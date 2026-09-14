@@ -1,0 +1,71 @@
+/** Typed, generation-scoped rendering services supplied to scenes and their extensions. */
+import { createBufferPool, createTextureManager, createGPUUploader,
+  type BufferPool, type TextureManager, type GPUUploader, type ShaderAssembler,
+  type PipelineCache, type GPUMemoryTracker } from '../../gpu/src/index.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+
+/** Public render services; allocation remains owned by L1. */
+export interface RenderResourceServices {
+  /** Scope-owned buffer allocation and release. */ readonly bufferPool: BufferPool;
+  /** Scope-owned texture allocation and release. */ readonly textureManager: TextureManager;
+  /** Uploads using the same buffer and texture owners. */ readonly uploader: GPUUploader;
+  /** Device-generation module assembler; module ids must be unique. */ readonly shaderAssembler: ShaderAssembler;
+  /** Shared asynchronous native pipeline cache. */ readonly pipelineCache: PipelineCache;
+}
+/** Resource scope prevents late asynchronous callbacks from reviving removed scene content. */
+export interface RenderResourceScope {
+  /** Borrowed services valid until dispose. */ readonly services: RenderResourceServices;
+  /** Release this scope only; safe to repeat. */ dispose(): void;
+}
+
+/**
+ * Fence service methods after disposal without copying or weakening their public types.
+ * @param service Canonical service instance.
+ * @param alive Scope lifetime predicate.
+ * @returns Typed service with stable bound methods and idempotent release access.
+ * @example const owned = guardService(pool, () => alive);
+ */
+function guardService<T extends object>(service: T, alive: () => boolean): T {
+  const bound = new Map<PropertyKey, unknown>();
+  return new Proxy(service, { get(target, key) {
+    const value: unknown = Reflect.get(target, key);
+    if (typeof value !== 'function') return value;
+    if (!bound.has(key)) bound.set(key, (...args: unknown[]) => {
+      // Disposal already released every owned handle. Late finally blocks must not call a destroyed pool.
+      if (!alive()) {
+        if (key === 'release' || key === 'destroy' || key === 'destroyAll') return;
+        throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+          'Render resource scope is disposed.', { method: String(key) });
+      }
+      return Reflect.apply(value, target, args);
+    });
+    return bound.get(key);
+  } });
+}
+
+/**
+ * Create isolated L1 allocation owners with shared accounting and shader compilation.
+ * @param device Borrowed device.
+ * @param tracker Shared memory accounting.
+ * @param shaderAssembler Borrowed assembler.
+ * @param pipelineCache Borrowed cache.
+ * @returns Disposable services; no GPU allocation is performed until requested.
+ * @stability experimental
+ * @example const scope = createRenderResourceScope(device, tracker, assembler, cache);
+ */
+export function createRenderResourceScope(device: GPUDevice, tracker: GPUMemoryTracker,
+  shaderAssembler: ShaderAssembler, pipelineCache: PipelineCache): RenderResourceScope {
+  const buffers = createBufferPool(device, tracker);
+  const textures = createTextureManager(device, tracker);
+  const uploader = createGPUUploader(device, buffers, textures);
+  let alive = true;
+  const isAlive = (): boolean => alive;
+  return { services: Object.freeze({ bufferPool: guardService(buffers, isAlive),
+    textureManager: guardService(textures, isAlive), uploader: guardService(uploader, isAlive),
+    shaderAssembler: guardService(shaderAssembler, isAlive), pipelineCache: guardService(pipelineCache, isAlive) }),
+    dispose(): void {
+      if (!alive) return;
+      alive = false;
+      try { textures.destroyAll(); } finally { buffers.destroyAll(); }
+    } };
+}

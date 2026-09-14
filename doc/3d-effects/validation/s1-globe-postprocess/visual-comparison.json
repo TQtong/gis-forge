@@ -1,0 +1,37 @@
+[
+  {
+    "scene": "space",
+    "sha256": "4005d57d51c5bd53d65e733fe75a712b63596ad0314e53c9416b6b8994723e1c",
+    "matchesPriorMrt": true
+  },
+  {
+    "scene": "orbit",
+    "sha256": "1b46b308e4f4e050eb231ca3c142f9cce6c159af3c60ae0c4ad3fd1d7d8e4163",
+    "matchesPriorMrt": true
+  },
+  {
+    "scene": "low",
+    "sha256": "2c7b22924d79be3d9e893934fb8e7df49fd5c5377a00a06bf4c4f026454ddbd5",
+    "matchesPriorMrt": true
+  },
+  {
+    "scene": "tilted",
+    "sha256": "82877ae909fd12d7621691ce4ee069714931a828fabf666b4fa41bdc0dc15f71",
+    "matchesPriorMrt": true
+  },
+  {
+    "scene": "dateline",
+    "sha256": "854073003e82cff65cbc23747b222de8334de47d8d9948b827616189f8ffd1e0",
+    "matchesPriorMrt": true
+  },
+  {
+    "scene": "north",
+    "sha256": "06e0edce50b590a8bffe31017489cc8cbc19f180f7fcbcb78eb262a33c1f4532",
+    "matchesPriorMrt": true
+  },
+  {
+    "scene": "south",
+    "sha256": "2fd752214c1a0b4b39b21827449bad5ad20d7ae61b63896f28c39074407d08d0",
+    "matchesPriorMrt": true
+  }
+]

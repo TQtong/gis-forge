@@ -20,10 +20,9 @@ import {
   splitDouble,
   splitDoubleArray,
   visvalingam,
-} from '@gis-forge/core';
+} from '../../core/src/index.ts';
 
-import type { BBox2D } from '@gis-forge/core';
-import type { RTreeItem } from '@gis-forge/core';
+import type { BBox2D, RTreeItem } from '../../core/src/index.ts';
 
 // ---------------------------------------------------------------------------
 // 消息协议（与 WorkerPool 提交的 `WorkerTask` 语义对齐）

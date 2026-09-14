@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Globe EP5 production validation</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createGlobeFramePipelineDescriptor} from '/src/packages/gpu/src/index.ts';
+const check=(condition,message)=>{if(!condition)throw new Error(message);};
+const near=(actual,expected,tolerance=.002)=>check(Math.abs(actual-expected)<=tolerance,`${actual} != ${expected}`);
+const half=value=>{const sign=value&0x8000?-1:1,exp=(value>>10)&31,mant=value&1023;return sign*(exp===0?mant*2**-24:exp===31?(mant?NaN:Infinity):(1+mant/1024)*2**(exp-15));};
+const waitFor=async(fn,label)=>{const start=performance.now();while(!fn()){check(performance.now()-start<25000,'Timeout '+label);await new Promise(resolve=>setTimeout(resolve,20));}};
+const gate=()=>{let resolve;const promise=new Promise(ok=>resolve=ok);return{promise,resolve};};
+const records=new Map();let generation=0;
+function factory(id,order,multiply,add,options={}){return()=>{
+  const record={setup:0,execute:0,resize:0,destroy:0,context:null,fail:false,afterExecute:null};records.set(id,record);
+  const params=new Float32Array([multiply,add,0,0]);let enabled=true,ctx,uniform,pipeline,copyPipeline,uniformGroup,lastInput,lastDepth,lastOutput,inputGroup,copyGroup,passDescriptor,copyDescriptor;
+  const spec=options.intermediate?[{name:'scratch',format:'rgba16float',scale:1}]:[];
+  const reset=()=>{lastInput=null;lastDepth=null;lastOutput=null;};
+  return{id,name:id,order,get enabled(){return enabled;},set enabled(v){enabled=v;},intermediateTextures:spec,
+    async setup(context){
+      ctx=context;record.context=context;record.setup++;
+      for(const name of ['bufferPool','textureManager','uploader','shaderAssembler','pipelineCache'])check(ctx[name],'Missing typed service '+name);
+      uniform=ctx.bufferPool.acquire(16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST,'EP5 probe '+id);
+      ctx.uploader.writeUniform(uniform,params);
+      if(options.gate)await options.gate.promise;
+      if(options.lateAllocate)ctx.bufferPool.acquire(16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST,'late allocation must fail');
+      if(options.setupError)throw new Error('injected-setup');
+      const unique='ep5-'+id+'-'+generation++;
+      ctx.shaderAssembler.registerModule({type:'style',id:unique,wgslCode:`
+        @group(1) @binding(0) var<uniform> params:vec4<f32>;
+        @group(3) @binding(0) var colorTexture:texture_2d<f32>;
+        @group(3) @binding(1) var depthTexture:texture_depth_2d;
+        fn computeColor(input:FragmentInput)->vec4<f32>{
+          let pixel=vec2<i32>(input.position.xy);let color=textureLoad(colorTexture,pixel,0);
+          let depth=textureLoad(depthTexture,pixel,0);
+          return vec4<f32>(color.rgb*params.x+vec3<f32>(params.y),select(0.0,1.0,depth>0.0));
+        }`});
+      const base=createGlobeFramePipelineDescriptor('display','rgba16float');
+      const descriptor={...base,shaderVariant:{...base.shaderVariant,style:unique,features:[]},
+        bindGroupLayouts:[{entries:[]},{entries:[{binding:0,visibility:2,buffer:{type:'uniform',minBindingSize:16}}]},
+          {entries:[]},{entries:[{binding:0,visibility:2,texture:{sampleType:'float'}},{binding:1,visibility:2,texture:{sampleType:'depth'}}]}]};
+      pipeline=await ctx.pipelineCache.getOrCreateAsync(descriptor);
+      uniformGroup=ctx.device.createBindGroup({layout:pipeline.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform.buffer,size:16}}]});
+      if(options.intermediate){
+        ctx.shaderAssembler.registerModule({type:'style',id:unique+'-copy',wgslCode:`
+          @group(3) @binding(0) var colorTexture:texture_2d<f32>;
+          fn computeColor(input:FragmentInput)->vec4<f32>{return textureLoad(colorTexture,vec2<i32>(input.position.xy),0);}`});
+        copyPipeline=await ctx.pipelineCache.getOrCreateAsync({...base,shaderVariant:{...base.shaderVariant,style:unique+'-copy',features:[]},
+          bindGroupLayouts:[{entries:[]},{entries:[]},{entries:[]},{entries:[{binding:0,visibility:2,texture:{sampleType:'float'}}]}]});
+      }
+    },
+    onResize(width,height){record.resize++;reset();if(options.intermediate)check(ctx.getIntermediateTexture('scratch'),'Missing declared intermediate');},
+    execute(encoder,input,depth,output){
+      record.execute++;if(record.fail)throw new Error('injected-EP5-encoding');
+      if(lastInput!==input||lastDepth!==depth||lastOutput!==output){
+        lastInput=input;lastDepth=depth;lastOutput=output;
+        inputGroup=ctx.device.createBindGroup({layout:pipeline.getBindGroupLayout(3),entries:[{binding:0,resource:input},{binding:1,resource:depth}]});
+        const target=options.intermediate?ctx.getIntermediateTexture('scratch'):output;
+        passDescriptor={colorAttachments:[{view:target,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]};
+        if(options.intermediate){copyGroup=ctx.device.createBindGroup({layout:copyPipeline.getBindGroupLayout(3),entries:[{binding:0,resource:target}]});
+          copyDescriptor={colorAttachments:[{view:output,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]};}
+      }
+      const pass=encoder.beginRenderPass(passDescriptor);pass.setPipeline(pipeline);pass.setBindGroup(1,uniformGroup);pass.setBindGroup(3,inputGroup);pass.draw(3);pass.end();
+      if(options.intermediate){const copy=encoder.beginRenderPass(copyDescriptor);copy.setPipeline(copyPipeline);copy.setBindGroup(3,copyGroup);copy.draw(3);copy.end();}
+      record.afterExecute?.();
+    },
+    setEnabled(value){enabled=value;},
+    setUniform(name,value){check(name==='multiply','Unknown probe uniform');params[0]=value;ctx.uploader.writeUniform(uniform,params);},
+    getUniform(name){return name==='multiply'?params[0]:undefined;},
+    destroy(){record.destroy++;if(uniform)ctx.bufferPool.release(uniform);}
+  };
+};}
+
+window.probeGlobePostprocess=async()=>{
+  const cases=[],errors=[],container=document.createElement('div');container.style.cssText='width:256px;height:256px;position:relative';document.body.append(container);
+  const globe=new Globe3D({container,center:[116.3974,39.9093],altitude:20000000,clockMultiplier:0,
+    dateTime:new Date('2026-06-21T04:00:00Z'),atmosphere:false,skybox:false,polarCaps:false,maxPixelRatio:1});
+  globe.on('error',event=>errors.push({message:event.message,cause:event.cause?.message,code:event.code}));
+  const delayed=gate();globe.extensions.registerPostProcess('multiply',factory('multiply',10,.5,0,{gate:delayed,intermediate:true}));
+  let device,resources;
+  try{
+    await globe.ready();cancelAnimationFrame(globe._rafId);globe._rafId=0;
+    const refs=globe._gpuRefs;device=refs.device;resources=refs.resources;const renderer=refs.frameRenderer,chain=globe.postprocessing;
+    const gpuErrors=[];device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+    const adapter=await navigator.gpu.requestAdapter();const info={vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter??false};
+    let submits=0,encoders=0,creates=0;
+    const submit=device.queue.submit.bind(device.queue),encode=device.createCommandEncoder.bind(device),create=device.createTexture.bind(device);
+    device.queue.submit=commands=>{submits++;return submit(commands);};device.createCommandEncoder=options=>{encoders++;return encode(options);};
+    device.createTexture=options=>{creates++;return create(options);};
+    const draw=async()=>{const before={submits,encoders,creates};globe._renderFrame(.016);await device.queue.onSubmittedWorkDone();return{submits:submits-before.submits,encoders:encoders-before.encoders,creates:creates-before.creates};};
+    const read=async(handle)=>{const bytes=await resources.uploader.readbackTexture(handle,Math.floor(handle.width/2),Math.floor(handle.height/2),1,1);
+      check(bytes.byteLength===8,'Incomplete HDR readback');return Array.from(new Uint16Array(bytes),half);};
+    await draw();await draw();const original=renderer.targets,base=await read(original.hdr),baseBytes=resources.memoryTracker.totalBytes;
+    check(chain.getStatus()[0].state==='initializing'&&!original.hdrB,'Pending setup entered graph');check(base[0]>0,'Real globe geometry missing');
+    cases.push({name:'base-renders-during-setup',base,baseBytes});
+    delayed.resolve();await waitFor(()=>chain.getStatus()[0].state==='ready','delayed setup');
+    globe.extensions.registerPostProcess('add',factory('add',20,1,.1));
+    await waitFor(()=>chain.getStatus().every(s=>s.state==='ready'),'second setup');
+    await draw();const output=await read(renderer.targets.hdr);for(let c=0;c<3;c++)near(output[c],base[c]*.5+.1);near(output[3],1);
+    check(renderer.targets.depth===original.depth&&renderer.targets.albedo===original.albedo,'Chain change reallocated G-buffer');
+    const steady=await draw();check(steady.submits===1&&steady.encoders===1&&steady.creates===0,'EP5 introduced per-frame allocation or extra submit');
+    check(records.get('multiply').resize===1,'Repeated resize on stable viewport');
+    cases.push({name:'ordered-hdr-and-intermediate',output,steady,depthPreserved:true});
+    chain.setEnabled('add',false);await draw();const one=await read(renderer.targets.hdrB);for(let c=0;c<3;c++)near(one[c],base[c]*.5);
+    const completionGate=gate(),workDone=device.queue.onSubmittedWorkDone.bind(device.queue);
+    device.queue.onSubmittedWorkDone=()=>completionGate.promise;
+    globe._renderFrame(.016);device.queue.onSubmittedWorkDone=workDone;
+    chain.setEnabled('multiply',false);await draw();check(!renderer.targets.hdrB,'Disabled chain retained HDR B');
+    const heldBytes=resources.memoryTracker.totalBytes;
+    completionGate.resolve();await waitFor(()=>resources.memoryTracker.totalBytes===heldBytes-256*256*8,'retired HDR B release');
+    const disabled=await read(renderer.targets.hdr);
+    for(let c=0;c<3;c++)near(disabled[c],base[c]);check(renderer.targets.depth===original.depth,'Disabling changed depth');
+    chain.setEnabled('multiply',true);chain.setUniform('multiply','multiply',.25);check(chain.getUniform('multiply','multiply')===.25,'Uniform facade');await draw();
+    const updated=await read(renderer.targets.hdrB);for(let c=0;c<3;c++)near(updated[c],base[c]*.25);
+    cases.push({name:'enabled-routing-and-uniform',one,disabled,updated,retiredHdrBytes:256*256*8});
+    const broken=records.get('multiply');broken.fail=true;const executionBefore=broken.execute,submitBefore=submits;
+    for(let i=0;i<5;i++){let rejected=false;try{await draw();}catch(error){rejected=error.code==='EXT_RENDER_FAILED';}check(rejected,'Failed callback submitted a frame');}
+    check(submits===submitBefore&&broken.execute===executionBefore+5,'Failure was not isolated before submission');
+    await draw();check(broken.execute===executionBefore+5&&chain.getStatus().find(s=>s.id==='multiply').state==='disabled','Sixth callback was executed');
+    broken.fail=false;check(await chain.reenable('multiply'),'Cannot reenable');await draw();near((await read(renderer.targets.hdrB))[0],base[0]*.25);
+    cases.push({name:'five-errors-disable-and-reenable',failedCallbacks:5,failedSubmissions:0});
+    container.style.width='257px';container.style.height='191px';await draw();check(renderer.targets.depth.width===257&&renderer.targets.depth.height===191,'Resize mismatch');
+    check(broken.resize===2,'Intermediate resize was not propagated');const resized=await read(renderer.targets.hdrB);check(resized.every(Number.isFinite),'Resize produced invalid HDR');
+    const failureOptions={setupError:true};globe.extensions.registerPostProcess('bad-setup',factory('bad-setup',30,1,0,failureOptions));
+    await waitFor(()=>chain.getStatus().some(s=>s.id==='bad-setup'&&s.state==='error'),'setup failure');check(records.get('bad-setup').destroy===1,'Partial setup not destroyed');await draw();
+    failureOptions.setupError=false;check(await chain.reenable('bad-setup'),'Setup retry failed');await draw();
+    globe.extensions.unregister('postProcess','bad-setup');
+    cases.push({name:'odd-resize-and-setup-failure',size:[257,191],resized,partialDestroy:1,retryReady:true});
+    const late=gate();globe.extensions.registerPostProcess('late',factory('late',40,1,0,{gate:late,lateAllocate:true}));
+    const lateContext=records.get('late').context;globe.extensions.unregister('postProcess','late');check(lateContext.signal.aborted,'Scope did not abort');
+    let fenced=false;try{lateContext.bufferPool.acquire(16,GPUBufferUsage.UNIFORM);}catch(error){fenced=error.code==='GPU_RESOURCE_DESTROYED';}check(fenced,'Disposed scope permits allocation');
+    late.resolve();await waitFor(()=>records.get('late').destroy===1,'late setup cleanup');check(!chain.getStatus().some(s=>s.id==='late'),'Late setup resurrected');
+    const current=records.get('multiply');current.afterExecute=()=>globe.extensions.unregister('postProcess','multiply');
+    let reentrant=false;try{await draw();}catch(error){reentrant=error.code==='EXT_RENDER_FAILED';}check(reentrant,'Reentrant removal submitted destroyed resources');
+    current.afterExecute=null;await draw();check(current.destroy===1,'Ready pass destroyed twice');
+    globe.extensions.unregister('postProcess','add');await draw();await device.queue.onSubmittedWorkDone();
+    check(!renderer.targets.hdrB&&chain.getStatus().length===0,'Empty chain not restored');
+    cases.push({name:'scope-cancellation-and-reentrant-remove',allocationFenced:fenced,lateDestroy:1,readyDestroy:1});
+    globe.remove();check(resources.memoryTracker.totalBytes===0,'Device-generation resources leaked');
+    check(errors.length===6&&errors.filter(e=>e.cause==='injected-EP5-encoding').length===5&&
+      errors.filter(e=>e.cause==='injected-setup').length===1,'Unexpected cleanup or stale-generation errors: '+JSON.stringify(errors));
+    cases.push({name:'destroy',afterBytes:resources.memoryTracker.totalBytes,reportedErrors:errors});
+    check(gpuErrors.length===0,'WebGPU validation errors: '+gpuErrors.join('\n'));
+    return{adapter:info,cases,gpuErrors,afterBytes:resources.memoryTracker.totalBytes};
+  }finally{globe.remove();container.remove();}
+};
+window.globePostprocessReady=true;
+</script></body></html>

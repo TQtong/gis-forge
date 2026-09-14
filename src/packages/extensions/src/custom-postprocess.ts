@@ -4,13 +4,18 @@
  * @description
  * **EP5** 定义屏幕空间后处理链中的可插拔 Pass：`execute` 接收 `GPUCommandEncoder`，
  * 内部自行开始/结束子通道并绑定 `inputColor`/`outputColor`。
- * `PostProcessContext` 聚合设备与格式，以及 L2 服务占位（`any`）以避免跨包类型引用。
+ * `PostProcessContext` 从场景注入类型化渲染服务；旧 l2Services 字段仅用于兼容。
  */
+import type { RenderResourceServices } from '../../scene/src/index.ts';
 
 /**
  * 引擎在 `setup` 时注入的上下文：设备、表面格式与可选 L2 服务句柄。
  */
-export interface PostProcessContext {
+export interface PostProcessContext extends Partial<RenderResourceServices> {
+  /** Owner cancellation; production hosts abort before removing this pass. */
+  readonly signal?: AbortSignal;
+  /** Borrow the current view of a declared intermediate; available during onResize/execute. */
+  readonly getIntermediateTexture?: (name: string) => GPUTextureView;
   /** WebGPU 设备。 */
   readonly device: GPUDevice;
   /** 颜色附件格式。 */
@@ -18,7 +23,7 @@ export interface PostProcessContext {
   /** 深度格式（与主场景一致，便于共享深度纹理视图）。 */
   readonly depthFormat: GPUTextureFormat;
   /**
-   * 可选：L2 子系统聚合（ShaderAssembler、PipelineCache、Uploader 等），类型为 `any`。
+   * @deprecated Use the named, typed service fields supplied by the scene.
    */
   readonly l2Services?: any;
 }
@@ -51,7 +56,7 @@ export interface PostProcessPass {
    * 分配管线、缓冲与绑定组。
    * @param context - 引擎注入
    */
-  setup(context: PostProcessContext): void;
+  setup(context: PostProcessContext): void | Promise<void>;
   /** 释放 GPU 资源。 */
   destroy(): void;
   /**

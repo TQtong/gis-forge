@@ -9,6 +9,7 @@ import type { Feature } from '../../core/src/types/feature.ts';
 import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Layer } from './scene-graph.ts';
 import { GeoForgeError } from './scene-graph.ts';
+import type { RenderResourceServices } from '../../runtime/src/index.ts';
 
 /**
  * LayerManager 使用的错误码。
@@ -74,6 +75,8 @@ export interface LayerSpec {
  * 强类型模块就绪后可逐步收窄为具体类。
  */
 export interface LayerContext {
+  /** Typed rendering services borrowed from the owning scene resource scope. */
+  readonly renderServices?: RenderResourceServices;
   /** 当前 WebGPU 设备（未创建管线时可为 null） */
   readonly gpuDevice?: GPUDevice | null;
   /** 2D 画布或离屏表面尺寸提示（CSS 像素） */

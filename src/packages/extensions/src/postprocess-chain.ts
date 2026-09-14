@@ -1,0 +1,296 @@
+/** Production EP5 lifecycle and encoder adapters; GPU submission belongs to the host graph. */
+import type { ExtensionRegistry, ExtensionLifecycle } from './contracts.ts';
+import type { PostProcessPass, PostProcessContext, PostProcessIntermediateTextureSpec } from './custom-postprocess.ts';
+import type { RenderResourceScope } from '../../scene/src/index.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+
+/** Stable encoder adapter structurally consumable by L2 without an upward dependency. */
+export type PostProcessEncoder = Pick<PostProcessPass, 'id' | 'execute'>;
+/** Read-only lifecycle summary; GPU resources stay private. */
+export interface PostProcessStatus {
+  /** Registered id. */ readonly id: string;
+  /** Actual initialization/execution state. */ readonly state: 'initializing' | 'ready' | 'disabled' | 'error';
+  /** Last callback error, or null. */ readonly error: Error | null;
+}
+/** One registered pass and its isolated device-generation resources. */
+interface Entry {
+  /** Validated per-pass intermediate declarations. */ specs: readonly PostProcessIntermediateTextureSpec[];
+  /** Current resolution-owned intermediate handles. */ intermediates: Map<string, ReturnType<RenderResourceScope['services']['textureManager']['create']>>;
+  /** Registry id. */ id: string;
+  /** Error boundary key. */ key: string;
+  /** Cancellation signal for setup and assets. */ abort: AbortController;
+  /** Scope lifetime. */ scope: RenderResourceScope;
+  /** Constructed payload, null before factory invocation. */ pass: PostProcessPass | null;
+  /** Whether setup completed successfully. */ ready: boolean;
+  /** Whether this entry was removed. */ removed: boolean;
+  /** Whether destroy was invoked. */ destroyed: boolean;
+  /** Last physical width. */ width: number;
+  /** Last physical height. */ height: number;
+  /** Current callback error. */ error: Error | null;
+  /** Setup settlement. */ setup: Promise<void>;
+  /** Stable graph adapter. */ encoder: PostProcessEncoder;
+}
+
+/**
+ * Manage registered EP5 passes with asynchronous setup and stable frame-graph callbacks.
+ * @stability experimental
+ * @example const chain = new PostProcessChain(registry, lifecycle, context, makeScope);
+ */
+export class PostProcessChain {
+  private readonly entries = new Map<string, Entry>();
+  private active: readonly PostProcessEncoder[] = [];
+  private readonly unlisten: (() => void)[];
+  private alive = true;
+  private revision = 0;
+  private readonly registry: ExtensionRegistry;
+  private readonly lifecycle: ExtensionLifecycle;
+  private readonly context: Pick<PostProcessContext, 'device' | 'format' | 'depthFormat'>;
+  private readonly makeScope: () => RenderResourceScope;
+
+  /**
+   * Attach to an existing registry and initialize its registered passes.
+   * @param registry Borrowed public registry.
+   * @param lifecycle Borrowed error boundary.
+   * @param context Device and linear HDR/depth formats.
+   * @param makeScope Factory for independent, accounted allocation owners.
+   * @example const chain = new PostProcessChain(registry, life, context, makeScope);
+   */
+  constructor(registry: ExtensionRegistry, lifecycle: ExtensionLifecycle,
+    context: Pick<PostProcessContext, 'device' | 'format' | 'depthFormat'>,
+    makeScope: () => RenderResourceScope) {
+    this.registry = registry; this.lifecycle = lifecycle; this.context = context; this.makeScope = makeScope;
+    this.unlisten = [registry.on('registered', info => { if (info.type === 'postProcess') this.add(info.id); }),
+      registry.on('unregistered', info => { if (info.type === 'postProcess') this.remove(info.id); }),
+      lifecycle.onError((key, error) => {
+        for (const entry of this.entries.values()) if (entry.key === key) entry.error = error;
+      })];
+    for (const info of registry.listByType('postProcess')) this.add(info.id);
+  }
+
+  /**
+   * Resize ready passes and return a stable, sorted list of active encoders.
+   * @param width Physical output width; zero pauses.
+   * @param height Physical output height; zero pauses.
+   * @returns Borrowed list, replaced only when membership/order changes.
+   * @stability experimental
+   * @example renderer.prepare(camera, viewport, chain.prepare(1280, 720));
+   */
+  prepare(width: number, height: number): readonly PostProcessEncoder[] {
+    this.assertAlive();
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0) throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid postprocess viewport.', { width, height });
+    if (width === 0 || height === 0) return this.active;
+    // Keep the same list on ordinary frames; allocation occurs only when registration/order changes.
+    let changed = false, count = 0;
+    for (const entry of this.entries.values()) {
+      const pass = entry.pass;
+      if (!entry.ready || !pass || !pass.enabled || this.lifecycle.isDisabled(entry.key)) continue;
+      if (entry.width !== width || entry.height !== height) {
+        const ok = this.lifecycle.safeExecute(entry.key, () => { this.resize(entry, width, height); return true; }, false);
+        if (!ok || entry.removed) continue;
+        entry.width = width; entry.height = height;
+      }
+      if (!this.active.includes(entry.encoder)) changed = true;
+      count++;
+    }
+    if (count !== this.active.length) changed = true;
+    if (!changed) {
+      for (let i = 1; i < this.active.length; i++) {
+        if (this.entries.get(this.active[i - 1]!.id)!.pass!.order > this.entries.get(this.active[i]!.id)!.pass!.order) changed = true;
+      }
+    }
+    if (changed) this.active = [...this.entries.values()].filter(e => e.ready && e.pass?.enabled &&
+      !this.lifecycle.isDisabled(e.key) && e.width === width && e.height === height)
+      .sort((a, b) => a.pass!.order - b.pass!.order || a.id.localeCompare(b.id)).map(e => e.encoder);
+    return this.active;
+  }
+
+  /**
+   * Retry a failed setup or manually reenable a callback-disabled pass.
+   * @param id Registered id.
+   * @returns Whether the pass is ready after retry.
+   * @stability experimental
+   * @example await chain.reenable('color');
+   */
+  async reenable(id: string): Promise<boolean> {
+    this.assertAlive();
+    if (!this.registry.has('postProcess', id)) return false;
+    const entry = this.entries.get(id);
+    if (entry?.ready) { await this.lifecycle.reenable('postProcess', id); entry.error = null; return true; }
+    this.remove(id); this.add(id);
+    const next = this.entries.get(id);
+    await next?.setup;
+    return next?.ready === true && !next.removed;
+  }
+
+  /**
+   * Invoke an enabled-state change through the error boundary.
+   * @param id Ready registered id.
+   * @param enabled Requested flag.
+   * @returns Whether the callback completed.
+   * @stability experimental
+   * @example chain.setEnabled('color', false);
+   */
+  setEnabled(id: string, enabled: boolean): boolean {
+    this.assertAlive();
+    if (typeof enabled !== 'boolean') throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess enabled must be boolean.', { id });
+    const entry = this.entries.get(id);
+    if (!entry?.ready || !entry.pass) return false;
+    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setEnabled(enabled); return true; }, false);
+  }
+
+  /**
+   * Update a ready pass uniform through lifecycle isolation.
+   * @param id Registered id.
+   * @param name Shader-specific uniform name.
+   * @param value Finite scalar or vector.
+   * @returns Whether the callback completed.
+   * @stability experimental
+   * @example chain.setUniform('color', 'strength', 0.5);
+   */
+  setUniform(id: string, name: string, value: number | readonly number[]): boolean {
+    this.assertAlive();
+    const valid = typeof value === 'number' ? Number.isFinite(value)
+      : Array.isArray(value) && value.every(component => typeof component === 'number' && Number.isFinite(component));
+    if (!valid || typeof name !== 'string' || !name.trim()) throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid postprocess uniform.', { id, name });
+    const entry = this.entries.get(id);
+    if (!entry?.ready || !entry.pass) return false;
+    const copy = typeof value === 'number' ? value : [...value];
+    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setUniform(name, copy); return true; }, false);
+  }
+
+  /** Read a copied uniform value. @param id Registered id. @param name Uniform name. @returns Scalar/vector or undefined. @stability experimental @example chain.getUniform('color', 'strength'); */
+  getUniform(id: string, name: string): number | readonly number[] | undefined {
+    this.assertAlive();
+    const entry = this.entries.get(id);
+    if (!entry?.ready || !entry.pass) return undefined;
+    return this.lifecycle.safeExecute(entry.key, () => {
+      const value = entry.pass!.getUniform(name);
+      return typeof value === 'number' || value === undefined ? value : [...value];
+    });
+  }
+
+  /** Return independent status snapshots. @returns States and actual failures. @stability experimental @example chain.getStatus(); */
+  getStatus(): readonly PostProcessStatus[] {
+    return [...this.entries.values()].map(e => ({ id: e.id, error: e.error,
+      state: this.lifecycle.isDisabled(e.key) || (e.ready && !e.pass?.enabled) ? 'disabled'
+        : e.error ? 'error' : e.ready ? 'ready' : 'initializing' }));
+  }
+
+  /** Detach registry events and cancel every owned pass. @returns No value. @stability experimental @example chain.destroy(); */
+  destroy(): void {
+    if (!this.alive) return;
+    this.alive = false;
+    for (const unsubscribe of this.unlisten) unsubscribe();
+    for (const id of this.entries.keys()) this.remove(id);
+    this.active = [];
+  }
+
+  /** Reject access after host teardown. @returns No value. @example this.assertAlive(); */
+  private assertAlive(): void {
+    if (!this.alive) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED, 'Postprocess chain is destroyed.');
+  }
+
+  /** Start one generation of setup. @param id Registered id. @returns No value. @example this.add('color'); */
+  private add(id: string): void {
+    if (!this.alive || this.entries.has(id)) return;
+    const factory = this.registry.getPostProcess(id);
+    if (!factory) return;
+    const scope = this.makeScope();
+    this.revision++;
+    const entry: Entry = { id, key: `postProcess:${id}`, abort: new AbortController(), scope, pass: null,
+      specs: [], intermediates: new Map(),
+      ready: false, removed: false, destroyed: false, width: 0, height: 0, error: null, setup: Promise.resolve(),
+      encoder: { id, execute: (encoder, color, depth, output) => {
+        if (entry.removed || !entry.ready || !entry.pass?.enabled) throw new GeoForgeError(
+          GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess membership changed during frame encoding.', { id });
+        const revision = this.revision;
+        const ok = this.lifecycle.safeExecute(entry.key, () => {
+          entry.pass!.execute(encoder, color, depth, output);
+          if (revision !== this.revision) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+            'Postprocess registry changed during frame encoding.', { id });
+          return true;
+        }, false);
+        if (!ok) throw new GeoForgeError(GeoForgeErrorCode.EXTENSION_RENDER_FAILED,
+          'Postprocess encoding failed; discard this frame.', { id }, entry.error ?? undefined);
+        entry.error = null;
+      } } };
+    this.entries.set(id, entry);
+    entry.setup = this.lifecycle.safeExecuteAsync(entry.key, async () => {
+      entry.pass = factory();
+      if (entry.pass.id !== id || !Number.isFinite(entry.pass.order)) throw new GeoForgeError(
+        GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess id/order is invalid.', { id });
+      const names = new Set<string>();
+      entry.specs = (entry.pass.intermediateTextures ?? []).map(spec => {
+        if (!spec.name.trim() || names.has(spec.name) || !Number.isFinite(spec.scale ?? 1) || (spec.scale ?? 1) <= 0)
+          throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid intermediate texture declaration.', { id, name: spec.name });
+        names.add(spec.name); return { ...spec };
+      });
+      await entry.pass.setup({ ...this.context, ...scope.services, signal: entry.abort.signal,
+        getIntermediateTexture: name => {
+          const texture = entry.intermediates.get(name);
+          if (!texture || entry.removed) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+            'Postprocess intermediate is not available for this frame.', { id, name });
+          return texture.view;
+        } });
+      return true;
+    }, false).then(ok => {
+      if (entry.removed) { this.cleanup(entry); return; }
+      entry.ready = ok;
+      if (!ok) this.cleanup(entry);
+    });
+  }
+
+  /** Cancel an entry before a new generation can reuse its key. @param id Registered id. @returns No value. @example this.remove('color'); */
+  private remove(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    entry.removed = true; entry.abort.abort(); this.entries.delete(id);
+    this.revision++;
+    this.lifecycle.destroy('postProcess', id);
+    // Already-submitted WebGPU commands retain resources; destruction only prevents future submissions.
+    if (entry.ready) this.cleanup(entry);
+    else entry.scope.dispose();
+  }
+
+  /** Call destroy once, including partial asynchronous setup. @param entry Retired or failed entry. @returns No value. @example this.cleanup(entry); */
+  private cleanup(entry: Entry): void {
+    if (entry.destroyed) return;
+    entry.destroyed = true;
+    entry.abort.abort();
+    // Separate cleanup key allows teardown even after render callbacks exhausted their budget.
+    this.lifecycle.safeExecute(`${entry.key}:destroy`, () => entry.pass?.destroy());
+    this.lifecycle.destroy('postProcess', `${entry.id}:destroy`);
+    entry.scope.dispose();
+  }
+
+  /**
+   * Replace declared intermediate attachments atomically before the resize callback.
+   * @param entry Ready owner.
+   * @param width Full physical width.
+   * @param height Full physical height.
+   * @returns No value; failures keep the previous complete set.
+   * @example this.resize(entry, 1280, 720);
+   */
+  private resize(entry: Entry, width: number, height: number): void {
+    const manager = entry.scope.services.textureManager;
+    const previous = entry.intermediates, next: Entry['intermediates'] = new Map();
+    try {
+      for (const spec of entry.specs) next.set(spec.name, manager.create({
+        size: [Math.max(1, Math.ceil(width * (spec.scale ?? 1))), Math.max(1, Math.ceil(height * (spec.scale ?? 1)))],
+        format: spec.format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+      }, `EP5:${entry.id}:${spec.name}`));
+      entry.intermediates = next;
+      entry.pass!.onResize(width, height);
+    } catch (error) {
+      entry.intermediates = previous;
+      for (const handle of next.values()) manager.release(handle);
+      throw error;
+    }
+    // Old views may still be referenced by already submitted work; release on its completion.
+    void this.context.device.queue.onSubmittedWorkDone().then(
+      () => { for (const handle of previous.values()) manager.release(handle); },
+      () => { for (const handle of previous.values()) manager.release(handle); });
+  }
+}

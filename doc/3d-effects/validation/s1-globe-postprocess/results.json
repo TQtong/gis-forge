@@ -1,0 +1,121 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "base-renders-during-setup",
+      "base": [
+        0.2998046875,
+        0.2998046875,
+        0.2998046875,
+        1
+      ],
+      "baseBytes": 2308084
+    },
+    {
+      "name": "ordered-hdr-and-intermediate",
+      "output": [
+        0.2498779296875,
+        0.2498779296875,
+        0.2498779296875,
+        1
+      ],
+      "steady": {
+        "submits": 1,
+        "encoders": 1,
+        "creates": 0
+      },
+      "depthPreserved": true
+    },
+    {
+      "name": "enabled-routing-and-uniform",
+      "one": [
+        0.14990234375,
+        0.14990234375,
+        0.14990234375,
+        1
+      ],
+      "disabled": [
+        0.2998046875,
+        0.2998046875,
+        0.2998046875,
+        1
+      ],
+      "updated": [
+        0.074951171875,
+        0.074951171875,
+        0.074951171875,
+        1
+      ],
+      "retiredHdrBytes": 524288
+    },
+    {
+      "name": "five-errors-disable-and-reenable",
+      "failedCallbacks": 5,
+      "failedSubmissions": 0
+    },
+    {
+      "name": "odd-resize-and-setup-failure",
+      "size": [
+        257,
+        191
+      ],
+      "resized": [
+        0.074951171875,
+        0.074951171875,
+        0.074951171875,
+        1
+      ],
+      "partialDestroy": 1,
+      "retryReady": true
+    },
+    {
+      "name": "scope-cancellation-and-reentrant-remove",
+      "allocationFenced": true,
+      "lateDestroy": 1,
+      "readyDestroy": 1
+    },
+    {
+      "name": "destroy",
+      "afterBytes": 0,
+      "reportedErrors": [
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-setup",
+          "code": "EXT_RENDER_FAILED"
+        }
+      ]
+    }
+  ],
+  "gpuErrors": [],
+  "afterBytes": 0
+}

@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：实施中；主场景 MRT/HDR 已接通，完整帧上下文、EP5 与恢复仍待实现
+> 实施状态：实施中；主场景 MRT/HDR 已接通，完整帧上下文、EP5 update 与恢复仍待实现
 >
 > 对应阶段：S1；依赖 S0 独立验收
 
@@ -28,11 +28,11 @@
 
 [Globe3D](../../src/packages/preset-3d/src/globe-3d.ts) 已通过 [生产离屏图](./validation/s1-globe-frame-graph.md) 写入真实 albedo、法线、速度、反向深度和 HDR，再输出到 swapchain。持续附件由 L2 协调、L1 分配，独立时域历史及完整效果服务仍需接入；不能因基础 HDR 路径完成而提前宣布完整后处理可用。
 
-S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 所有权句柄；相机、天空、极区参数及大气数据上传经过 GPUUploader，销毁通过所属服务统一释放。[原生验证](./validation/s1-managed-resources.md) 已覆盖显存计量、尺寸变化和部分初始化失败。后续 [瓦片缓存迁移](../bug-fixes/2026-09-14-globe-cache-resources.md) 已把影像与网格接入同一服务，覆盖失败回滚、同 key 过期结果、提交后淘汰及销毁。[极区迁移](../bug-fixes/2026-09-14-globe-polar-resources.md) 也已完成四个缓冲、两张纹理及可取消 URL 替换，渲染复用 RTE 数组；原生失败注入、真实超时、十次显隐和七场景回归已通过。[主表面模块化](../bug-fixes/2026-09-14-globe-shader-assembly.md) 已接通可注册渲染模板、RTC 投影、几何和影像样式，纹理绑定统一为 group(3)；模块替换与 Hook 已通过真实像素验证。[天空与基础大气模块化](../bug-fixes/2026-09-14-globe-environment-shader-assembly.md) 已接入该服务，保留原有射线插值、RTC 顶点、颜色和不写深度的背景约定；14 组原生像素及 11 张固定截图回归通过。[异步管线缓存生命周期](../bug-fixes/2026-09-14-pipeline-cache-async-lifecycle.md) 已修复同 key 请求去重、clear 取消及旧代次回写，渲染/计算原生编译与重试像素验证通过。[Globe 异步初始化与输入布局](../bug-fixes/2026-09-14-globe-async-pipelines.md) 已接通原生缓存，最初验证三条前向管线的成功、部分完成、三个失败位置及 remove；后续生产离屏图已扩展为五条管线全部成功后才发布并 ready，覆盖五个失败位置的八个初始化场景，证据见本节开头的生产离屏图记录。默认启动不再编译或分配未使用的地形原型，现有常驻资源为五缓冲加一白纹理。基础离屏主场景已在本次接线中完成，完整特效图、帧上下文、EP5 和设备恢复仍需继续，不以局部改造代替 S1 退出条件。
+S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 所有权句柄；相机、天空、极区参数及大气数据上传经过 GPUUploader，销毁通过所属服务统一释放。[原生验证](./validation/s1-managed-resources.md) 已覆盖显存计量、尺寸变化和部分初始化失败。后续 [瓦片缓存迁移](../bug-fixes/2026-09-14-globe-cache-resources.md) 已把影像与网格接入同一服务，覆盖失败回滚、同 key 过期结果、提交后淘汰及销毁。[极区迁移](../bug-fixes/2026-09-14-globe-polar-resources.md) 也已完成四个缓冲、两张纹理及可取消 URL 替换，渲染复用 RTE 数组；原生失败注入、真实超时、十次显隐和七场景回归已通过。[主表面模块化](../bug-fixes/2026-09-14-globe-shader-assembly.md) 已接通可注册渲染模板、RTC 投影、几何和影像样式，纹理绑定统一为 group(3)；模块替换与 Hook 已通过真实像素验证。[天空与基础大气模块化](../bug-fixes/2026-09-14-globe-environment-shader-assembly.md) 已接入该服务，保留原有射线插值、RTC 顶点、颜色和不写深度的背景约定；14 组原生像素及 11 张固定截图回归通过。[异步管线缓存生命周期](../bug-fixes/2026-09-14-pipeline-cache-async-lifecycle.md) 已修复同 key 请求去重、clear 取消及旧代次回写，渲染/计算原生编译与重试像素验证通过。[Globe 异步初始化与输入布局](../bug-fixes/2026-09-14-globe-async-pipelines.md) 已接通原生缓存，最初验证三条前向管线的成功、部分完成、三个失败位置及 remove；后续生产离屏图已扩展为五条管线全部成功后才发布并 ready，覆盖五个失败位置的八个初始化场景，证据见本节开头的生产离屏图记录。默认启动不再编译或分配未使用的地形原型，现有常驻资源为五缓冲加一白纹理。基础离屏主场景已在本次接线中完成，完整特效图、帧上下文、EP5 update 和设备恢复仍需继续，不以局部改造代替 S1 退出条件。
 
 [RenderGraph](../../src/packages/gpu/src/l2/render-graph.ts) 和 [FrameGraphBuilder](../../src/packages/gpu/src/l2/frame-graph-builder.ts) 已存在，但不能假定其资源描述、逐帧绑定和复用方式已经满足体积与时域需求。改造时扩展同一渲染图体系，不建立第二个独立提交循环。
 
-[EP5 后处理接口](../../src/packages/extensions/src/custom-postprocess.ts) 目前只有输入颜色、深度和输出颜色，服务使用弱类型。新增逐帧能力需要补全注入契约，同时保持旧 `execute` 调用签名。
+[EP5 后处理接口](../../src/packages/extensions/src/custom-postprocess.ts) 已注入类型化资源服务，异步 setup、中间纹理和生产 HDR 接线已通过 [原生验收](./validation/s1-globe-postprocess.md)。旧 execute 四参数签名保持；完整共享帧上下文和可选 update 仍需接入。
 
 ## 3. 实现方案、接口与数据流
 
@@ -91,9 +91,11 @@ RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的
 
 ### 3.4 扩展与资源服务
 
-EP5 保留 `setup(context)`、`execute(encoder, inputColor, inputDepth, outputColor)`、`onResize`、`destroy` 等入口，增加可选 `update(frame: GlobeEffectsFrameContext): void`。执行顺序为 setup → resize → 每帧 update/execute → destroy；所有扩展回调经生命周期隔离。
+EP5 保留 `setup(context)`、`execute(encoder, inputColor, inputDepth, outputColor)`、`onResize`、`destroy` 等入口，后续增加可选 `update(frame: GlobeEffectsFrameContext): void`。执行顺序为 setup → resize → 每帧 update/execute → destroy；所有扩展回调经生命周期隔离。
 
 Context 增加类型化资源、上传、着色器和管线服务，禁止新通道使用 `any` 或私自导入内部模块。旧 `l2Services` 仅保留兼容入口并标记废弃，新实现统一使用明确服务字段。注入 GPUDevice 不代表允许绕开 L1 创建资源。
+
+生产宿主已提供 bufferPool、textureManager、uploader、shaderAssembler、pipelineCache 和 signal；资源作用域在移除后拒绝分配，允许幂等释放。setup 兼容同步返回和 Promise，全部就绪后才进入链。声明的 intermediateTextures 由宿主管理，通过 getIntermediateTexture(name) 借用当前视图。每个扩展经 order 排序后进入同一渲染图，HDR A/B 交替使用；注销、禁用或失败会更新有效链，编码失败时不提交该帧。完整接口和验证见 [生产 EP5 记录](./validation/s1-globe-postprocess.md)。
 
 WGSL 按投影、几何、样式和共享功能模块组织；compute 与 fullscreen pass 的组装也经过 ShaderAssembler。Uniform 对齐、矩阵布局与绑定组定义共享，管线异步编译与预热不放入每帧热路径。
 
@@ -103,7 +105,7 @@ S0 的 StencilManager 已接入共享或私有 L1 TextureManager。`createStenci
 
 已有 L2 Compositor 返回的 `CompositorSubmission` 由提交拥有者管理：queue.submit 之后调用 submitted，确认完成后才复用资源；丢弃未提交的编码时调用 discard。S1 的渲染图提交点须接通该生命周期，不得以计时器猜测完成或忽略返回值。相同提交中的多次合成、Resize 和失败清理已有专项记录，但不代表整条特效图已经接通。
 
-S0 的现有 SSAO/EDL 消费者已使用同样的提交约定：`execute` 返回 `PostEffectSubmission`，FrameGraphBuilder 通过 `trackSubmission` 交给图；`CompiledRenderGraph.execute` 返回可观察完成/失败的 Promise。调用者须在使用前 `await effect.warmup(format)`。当前图附件已通过 L1 创建，storage 用途显式申请并验证，完成或失败后释放，详见 [帧图修复记录](../bug-fixes/2026-09-14-render-graph-depth-resources.md)。生产 Globe 现已复用持续附件并接通 HDR 三通道；完整共享帧上下文、EP5 和多效果合成服务仍需继续。
+S0 的现有 SSAO/EDL 消费者已使用同样的提交约定：`execute` 返回 `PostEffectSubmission`，FrameGraphBuilder 通过 `trackSubmission` 交给图；`CompiledRenderGraph.execute` 返回可观察完成/失败的 Promise。调用者须在使用前 `await effect.warmup(format)`。当前图附件已通过 L1 创建，storage 用途显式申请并验证，完成或失败后释放，详见 [帧图修复记录](../bug-fixes/2026-09-14-render-graph-depth-resources.md)。生产 Globe 现已复用持续附件并接通 HDR 三通道；完整共享帧上下文、EP5 update 和多效果合成服务仍需继续。
 
 - 初始化大气/LUT/云期间保留已经可用的地球画面，状态显示“加载中”；成功准备所需资源后才切换完整效果通道。
 - CPU/GPU 分配、编译和资产加载失败以结构化错误上报。单个特效不可用时禁用相关节点并重连基础输出；不得把失败标成 ready。

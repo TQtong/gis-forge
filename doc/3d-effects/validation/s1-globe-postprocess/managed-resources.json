@@ -1,0 +1,831 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "result": {
+    "normal": {
+      "frames": [
+        {
+          "frame": 248,
+          "width": 128,
+          "height": 128,
+          "accounting": {
+            "bytes": 1695332,
+            "entries": 19,
+            "buffers": 712288,
+            "textures": 8
+          },
+          "handles": [
+            {
+              "name": "cameraUniformHandle",
+              "id": "buf_1",
+              "tracked": {
+                "id": "buf_1",
+                "type": "buffer",
+                "size": 192,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:cameraUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:cameraUniforms",
+                "size": 192,
+                "destroyCalls": 0
+              },
+              "bytes": 192
+            },
+            {
+              "name": "tileParamsHandle",
+              "id": "buf_2",
+              "tracked": {
+                "id": "buf_2",
+                "type": "buffer",
+                "size": 32,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:tileParams",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:tileParams",
+                "size": 32,
+                "destroyCalls": 0
+              },
+              "bytes": 32
+            },
+            {
+              "name": "skyUniformHandle",
+              "id": "buf_3",
+              "tracked": {
+                "id": "buf_3",
+                "type": "buffer",
+                "size": 96,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:skyUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:skyUniforms",
+                "size": 96,
+                "destroyCalls": 0
+              },
+              "bytes": 96
+            },
+            {
+              "name": "atmoIndexHandle",
+              "id": "buf_4",
+              "tracked": {
+                "id": "buf_4",
+                "type": "buffer",
+                "size": 98304,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoIndexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoIndexBuffer",
+                "size": 98304,
+                "destroyCalls": 0
+              },
+              "bytes": 98304
+            },
+            {
+              "name": "atmoVertexHandle",
+              "id": "buf_5",
+              "tracked": {
+                "id": "buf_5",
+                "type": "buffer",
+                "size": 135200,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoVertexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoVertexBuffer",
+                "size": 135200,
+                "destroyCalls": 0
+              },
+              "bytes": 135200
+            },
+            {
+              "name": "fallbackHandle",
+              "id": "tex_6",
+              "tracked": {
+                "id": "tex_6",
+                "type": "texture",
+                "size": 4,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:fallbackTexture",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:fallbackTexture",
+                "destroyCalls": 0
+              },
+              "bytes": 4
+            }
+          ]
+        },
+        {
+          "frame": 259,
+          "width": 191,
+          "height": 97,
+          "accounting": {
+            "bytes": 1755336,
+            "entries": 19,
+            "buffers": 712288,
+            "textures": 8
+          },
+          "handles": [
+            {
+              "name": "cameraUniformHandle",
+              "id": "buf_1",
+              "tracked": {
+                "id": "buf_1",
+                "type": "buffer",
+                "size": 192,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:cameraUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:cameraUniforms",
+                "size": 192,
+                "destroyCalls": 0
+              },
+              "bytes": 192
+            },
+            {
+              "name": "tileParamsHandle",
+              "id": "buf_2",
+              "tracked": {
+                "id": "buf_2",
+                "type": "buffer",
+                "size": 32,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:tileParams",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:tileParams",
+                "size": 32,
+                "destroyCalls": 0
+              },
+              "bytes": 32
+            },
+            {
+              "name": "skyUniformHandle",
+              "id": "buf_3",
+              "tracked": {
+                "id": "buf_3",
+                "type": "buffer",
+                "size": 96,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:skyUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:skyUniforms",
+                "size": 96,
+                "destroyCalls": 0
+              },
+              "bytes": 96
+            },
+            {
+              "name": "atmoIndexHandle",
+              "id": "buf_4",
+              "tracked": {
+                "id": "buf_4",
+                "type": "buffer",
+                "size": 98304,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoIndexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoIndexBuffer",
+                "size": 98304,
+                "destroyCalls": 0
+              },
+              "bytes": 98304
+            },
+            {
+              "name": "atmoVertexHandle",
+              "id": "buf_5",
+              "tracked": {
+                "id": "buf_5",
+                "type": "buffer",
+                "size": 135200,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoVertexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoVertexBuffer",
+                "size": 135200,
+                "destroyCalls": 0
+              },
+              "bytes": 135200
+            },
+            {
+              "name": "fallbackHandle",
+              "id": "tex_6",
+              "tracked": {
+                "id": "tex_6",
+                "type": "texture",
+                "size": 4,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:fallbackTexture",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:fallbackTexture",
+                "destroyCalls": 0
+              },
+              "bytes": 4
+            }
+          ]
+        },
+        {
+          "frame": 269,
+          "width": 320,
+          "height": 180,
+          "accounting": {
+            "bytes": 2849380,
+            "entries": 19,
+            "buffers": 712288,
+            "textures": 8
+          },
+          "handles": [
+            {
+              "name": "cameraUniformHandle",
+              "id": "buf_1",
+              "tracked": {
+                "id": "buf_1",
+                "type": "buffer",
+                "size": 192,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:cameraUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:cameraUniforms",
+                "size": 192,
+                "destroyCalls": 0
+              },
+              "bytes": 192
+            },
+            {
+              "name": "tileParamsHandle",
+              "id": "buf_2",
+              "tracked": {
+                "id": "buf_2",
+                "type": "buffer",
+                "size": 32,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:tileParams",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:tileParams",
+                "size": 32,
+                "destroyCalls": 0
+              },
+              "bytes": 32
+            },
+            {
+              "name": "skyUniformHandle",
+              "id": "buf_3",
+              "tracked": {
+                "id": "buf_3",
+                "type": "buffer",
+                "size": 96,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:skyUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:skyUniforms",
+                "size": 96,
+                "destroyCalls": 0
+              },
+              "bytes": 96
+            },
+            {
+              "name": "atmoIndexHandle",
+              "id": "buf_4",
+              "tracked": {
+                "id": "buf_4",
+                "type": "buffer",
+                "size": 98304,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoIndexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoIndexBuffer",
+                "size": 98304,
+                "destroyCalls": 0
+              },
+              "bytes": 98304
+            },
+            {
+              "name": "atmoVertexHandle",
+              "id": "buf_5",
+              "tracked": {
+                "id": "buf_5",
+                "type": "buffer",
+                "size": 135200,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoVertexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoVertexBuffer",
+                "size": 135200,
+                "destroyCalls": 0
+              },
+              "bytes": 135200
+            },
+            {
+              "name": "fallbackHandle",
+              "id": "tex_6",
+              "tracked": {
+                "id": "tex_6",
+                "type": "texture",
+                "size": 4,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:fallbackTexture",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:fallbackTexture",
+                "destroyCalls": 0
+              },
+              "bytes": 4
+            }
+          ]
+        },
+        {
+          "frame": 280,
+          "width": 97,
+          "height": 191,
+          "accounting": {
+            "bytes": 1755336,
+            "entries": 19,
+            "buffers": 712288,
+            "textures": 8
+          },
+          "handles": [
+            {
+              "name": "cameraUniformHandle",
+              "id": "buf_1",
+              "tracked": {
+                "id": "buf_1",
+                "type": "buffer",
+                "size": 192,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:cameraUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:cameraUniforms",
+                "size": 192,
+                "destroyCalls": 0
+              },
+              "bytes": 192
+            },
+            {
+              "name": "tileParamsHandle",
+              "id": "buf_2",
+              "tracked": {
+                "id": "buf_2",
+                "type": "buffer",
+                "size": 32,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:tileParams",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:tileParams",
+                "size": 32,
+                "destroyCalls": 0
+              },
+              "bytes": 32
+            },
+            {
+              "name": "skyUniformHandle",
+              "id": "buf_3",
+              "tracked": {
+                "id": "buf_3",
+                "type": "buffer",
+                "size": 96,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:skyUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:skyUniforms",
+                "size": 96,
+                "destroyCalls": 0
+              },
+              "bytes": 96
+            },
+            {
+              "name": "atmoIndexHandle",
+              "id": "buf_4",
+              "tracked": {
+                "id": "buf_4",
+                "type": "buffer",
+                "size": 98304,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoIndexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoIndexBuffer",
+                "size": 98304,
+                "destroyCalls": 0
+              },
+              "bytes": 98304
+            },
+            {
+              "name": "atmoVertexHandle",
+              "id": "buf_5",
+              "tracked": {
+                "id": "buf_5",
+                "type": "buffer",
+                "size": 135200,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoVertexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoVertexBuffer",
+                "size": 135200,
+                "destroyCalls": 0
+              },
+              "bytes": 135200
+            },
+            {
+              "name": "fallbackHandle",
+              "id": "tex_6",
+              "tracked": {
+                "id": "tex_6",
+                "type": "texture",
+                "size": 4,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:fallbackTexture",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:fallbackTexture",
+                "destroyCalls": 0
+              },
+              "bytes": 4
+            }
+          ]
+        },
+        {
+          "frame": 290,
+          "width": 128,
+          "height": 128,
+          "accounting": {
+            "bytes": 1695332,
+            "entries": 19,
+            "buffers": 712288,
+            "textures": 8
+          },
+          "handles": [
+            {
+              "name": "cameraUniformHandle",
+              "id": "buf_1",
+              "tracked": {
+                "id": "buf_1",
+                "type": "buffer",
+                "size": 192,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:cameraUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:cameraUniforms",
+                "size": 192,
+                "destroyCalls": 0
+              },
+              "bytes": 192
+            },
+            {
+              "name": "tileParamsHandle",
+              "id": "buf_2",
+              "tracked": {
+                "id": "buf_2",
+                "type": "buffer",
+                "size": 32,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:tileParams",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:tileParams",
+                "size": 32,
+                "destroyCalls": 0
+              },
+              "bytes": 32
+            },
+            {
+              "name": "skyUniformHandle",
+              "id": "buf_3",
+              "tracked": {
+                "id": "buf_3",
+                "type": "buffer",
+                "size": 96,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:skyUniforms",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:skyUniforms",
+                "size": 96,
+                "destroyCalls": 0
+              },
+              "bytes": 96
+            },
+            {
+              "name": "atmoIndexHandle",
+              "id": "buf_4",
+              "tracked": {
+                "id": "buf_4",
+                "type": "buffer",
+                "size": 98304,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoIndexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoIndexBuffer",
+                "size": 98304,
+                "destroyCalls": 0
+              },
+              "bytes": 98304
+            },
+            {
+              "name": "atmoVertexHandle",
+              "id": "buf_5",
+              "tracked": {
+                "id": "buf_5",
+                "type": "buffer",
+                "size": 135200,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:atmoVertexBuffer",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:atmoVertexBuffer",
+                "size": 135200,
+                "destroyCalls": 0
+              },
+              "bytes": 135200
+            },
+            {
+              "name": "fallbackHandle",
+              "id": "tex_6",
+              "tracked": {
+                "id": "tex_6",
+                "type": "texture",
+                "size": 4,
+                "lastUsedFrame": 0,
+                "label": "Globe3D:fallbackTexture",
+                "refCount": 1
+              },
+              "allocation": {
+                "label": "Globe3D:fallbackTexture",
+                "destroyCalls": 0
+              },
+              "bytes": 4
+            }
+          ]
+        }
+      ],
+      "adapter": {
+        "vendor": "intel",
+        "architecture": "gen-12lp",
+        "device": "",
+        "description": "",
+        "isFallbackAdapter": false
+      },
+      "terrainUnused": true,
+      "after": {
+        "bytes": 0,
+        "entries": 0,
+        "buffers": 0,
+        "textures": 0
+      },
+      "destroyCalls": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "refsCleared": true
+    },
+    "failures": [
+      {
+        "injected": {
+          "kind": "buffer",
+          "label": "Globe3D:skyUniforms"
+        },
+        "failure": {
+          "message": "Injected managed-resource failure: Globe3D:skyUniforms",
+          "code": null,
+          "cause": null
+        },
+        "after": {
+          "bytes": 0,
+          "entries": 0,
+          "buffers": 0,
+          "textures": 0
+        },
+        "allocations": [
+          {
+            "label": "gis-forge-staging-ring-slot-0",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "gis-forge-staging-ring-slot-1",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "gis-forge-staging-ring-slot-2",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:cameraUniforms",
+            "size": 192,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:tileParams",
+            "size": 32,
+            "destroyCalls": 1
+          }
+        ],
+        "refsCleared": true
+      },
+      {
+        "injected": {
+          "kind": "texture",
+          "label": "Globe3D:fallbackTexture"
+        },
+        "failure": {
+          "message": "Managed texture or view creation failed.",
+          "code": "GPU_TEXTURE_CREATE",
+          "cause": "Injected managed-resource failure: Globe3D:fallbackTexture"
+        },
+        "after": {
+          "bytes": 0,
+          "entries": 0,
+          "buffers": 0,
+          "textures": 0
+        },
+        "allocations": [
+          {
+            "label": "gis-forge-staging-ring-slot-0",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "gis-forge-staging-ring-slot-1",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "gis-forge-staging-ring-slot-2",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:cameraUniforms",
+            "size": 192,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:tileParams",
+            "size": 32,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:skyUniforms",
+            "size": 96,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:atmoIndexBuffer",
+            "size": 98304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:atmoVertexBuffer",
+            "size": 135200,
+            "destroyCalls": 1
+          }
+        ],
+        "refsCleared": true
+      },
+      {
+        "injected": {
+          "kind": "bindGroup",
+          "label": "Globe3D:tileParamsBG"
+        },
+        "failure": {
+          "message": "Injected managed-resource failure: Globe3D:tileParamsBG",
+          "code": null,
+          "cause": null
+        },
+        "after": {
+          "bytes": 0,
+          "entries": 0,
+          "buffers": 0,
+          "textures": 0
+        },
+        "allocations": [
+          {
+            "label": "gis-forge-staging-ring-slot-0",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "gis-forge-staging-ring-slot-1",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "gis-forge-staging-ring-slot-2",
+            "size": 4194304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:cameraUniforms",
+            "size": 192,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:tileParams",
+            "size": 32,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:skyUniforms",
+            "size": 96,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:atmoIndexBuffer",
+            "size": 98304,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:atmoVertexBuffer",
+            "size": 135200,
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:fallbackTexture",
+            "destroyCalls": 1
+          }
+        ],
+        "refsCleared": true
+      }
+    ],
+    "gpuErrors": [],
+    "canvases": 0
+  },
+  "expectedConsoleErrors": [
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "Error: Injected managed-resource failure: Globe3D:skyUniforms\n    at checkFault (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:18:9)\n    at GPUDevice.createBuffer (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:22:2)\n    at Object.acquire (http://127.0.0.1:3011/src/packages/gpu/src/l1/buffer-pool.ts:294:28)\n    at createGlobeGPUResources (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-gpu.ts:48:37)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-3d.ts?t=1789401631391:1443:4)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "Error: Injected managed-resource failure: Globe3D:skyUniforms\n    at checkFault (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:18:9)\n    at GPUDevice.createBuffer (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:22:2)\n    at Object.acquire (http://127.0.0.1:3011/src/packages/gpu/src/l1/buffer-pool.ts:294:28)\n    at createGlobeGPUResources (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-gpu.ts:48:37)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-3d.ts?t=1789401631391:1443:4)"
+    ],
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "GeoForgeError: Managed texture or view creation failed.\n    at Object.create (http://127.0.0.1:3011/src/packages/gpu/src/l1/texture-manager.ts:533:10)\n    at Object.uploadTextureFromBuffer (http://127.0.0.1:3011/src/packages/gpu/src/l1/uploader.ts:355:29)\n    at createGlobeGPUResources (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-gpu.ts:79:33)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-3d.ts?t=1789401631391:1443:4)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "GeoForgeError: Managed texture or view creation failed.\n    at Object.create (http://127.0.0.1:3011/src/packages/gpu/src/l1/texture-manager.ts:533:10)\n    at Object.uploadTextureFromBuffer (http://127.0.0.1:3011/src/packages/gpu/src/l1/uploader.ts:355:29)\n    at createGlobeGPUResources (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-gpu.ts:79:33)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-3d.ts?t=1789401631391:1443:4)"
+    ],
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "Error: Injected managed-resource failure: Globe3D:tileParamsBG\n    at checkFault (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:18:9)\n    at GPUDevice.createBindGroup (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:43:2)\n    at createGlobeGPUResources (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-gpu.ts:97:36)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-3d.ts?t=1789401631391:1443:4)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "Error: Injected managed-resource failure: Globe3D:tileParamsBG\n    at checkFault (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:18:9)\n    at GPUDevice.createBindGroup (http://127.0.0.1:3011/tests/browser/globe-managed-resources.html?html-proxy&index=0.js:43:2)\n    at createGlobeGPUResources (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-gpu.ts:97:36)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3011/src/packages/preset-3d/src/globe-3d.ts?t=1789401631391:1443:4)"
+    ]
+  ]
+}

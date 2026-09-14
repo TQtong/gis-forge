@@ -1,0 +1,78 @@
+{
+  "baseline": "13c3046cdc8efdf86a3fc2e7dd45f4b81b2830a1",
+  "verifiedAt": "2026-09-14T16:11:28.544Z",
+  "scope": "Modified implementation and browser fixture files; raw worktree bytes.",
+  "files": [
+    {
+      "file": "src/packages/extensions/src/contracts.ts",
+      "bytes": 5329,
+      "sha256": "f042bd31ff6db5422daeb315ab095da048177113de2fcb2d626add6425748ce6"
+    },
+    {
+      "file": "src/packages/extensions/src/custom-postprocess.ts",
+      "bytes": 5742,
+      "sha256": "657609e77dd697f7bbc96fa7d1d5cb6ea951ef446fdec4147bd7fbb2e0a194fb"
+    },
+    {
+      "file": "src/packages/extensions/src/index.ts",
+      "bytes": 21256,
+      "sha256": "5361fb8b33204bb45437175809b5bda23eb6011bcb5b199f508beaa9102b35bc"
+    },
+    {
+      "file": "src/packages/extensions/src/postprocess-chain.ts",
+      "bytes": 15461,
+      "sha256": "725516514be2e9c7afb3665613b89127467dfce6d66ce4ccc2f0983edc6dd91b"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-frame-renderer.ts",
+      "bytes": 20775,
+      "sha256": "01d5e2cab6c6febb710f98bd21562a1fce75d13c6bdbc99acfefba72d0eb770b"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/index.ts",
+      "bytes": 11526,
+      "sha256": "301e8debab908ad5433ecaa436ce9d584ee72a6ac081c2af4b58b00beba52010"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "bytes": 83780,
+      "sha256": "6775bb10b4e97cb2b97951f3700b79e6b80568c4f08d014a5d0d6be8c81675af"
+    },
+    {
+      "file": "src/packages/runtime/src/index.ts",
+      "bytes": 6097,
+      "sha256": "d637e6e23f547d7061361813118da81552f14d13069b0214d206d564a1a89887"
+    },
+    {
+      "file": "src/packages/runtime/src/render-resources.ts",
+      "bytes": 3727,
+      "sha256": "a2999fc7f3b35136005551d7a97e5db63b61567ae670d82a5e0017749514c9c7"
+    },
+    {
+      "file": "src/packages/runtime/src/worker-entry.ts",
+      "bytes": 21068,
+      "sha256": "4cba5b371181047293585f639f609b23708fdb9eacc31d44d77e76e40431f648"
+    },
+    {
+      "file": "src/packages/scene/src/index.ts",
+      "bytes": 5769,
+      "sha256": "19e74cdcf655bea491225e0b55ef65e847482822a593b538760b0800f006553d"
+    },
+    {
+      "file": "src/packages/scene/src/layer-manager.ts",
+      "bytes": 21545,
+      "sha256": "5b8c5da318387e50830b3ab9c8cd642f0fa7825d5d4e9ea26f52b187c336a614"
+    },
+    {
+      "file": "tests/browser/globe-postprocess.html",
+      "bytes": 14282,
+      "sha256": "0f7d4e4a80f0fc61c4c7155b295632b65e0179e57af122ca6913e591c04950c8"
+    },
+    {
+      "file": "tests/browser/verify-globe-postprocess.cjs",
+      "bytes": 1956,
+      "sha256": "ab48040859d96e30a326c3d413fe3351cf2dc841293228dc43b6c843143fba88"
+    }
+  ],
+  "postValidationFormatting": "Removed one blank line at EOF in contracts.ts after cached diff check; no semantic change."
+}

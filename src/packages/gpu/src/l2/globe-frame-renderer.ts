@@ -16,6 +16,13 @@ export interface GlobeFrameTargets {
   /** Previous unjittered UV minus current unjittered UV. */ readonly velocity: TextureHandle;
   /** Finite reversed geometry depth, clear zero. */ readonly depth: TextureHandle;
   /** Linear HDR scene, before final display encoding. */ readonly hdr: TextureHandle;
+  /** HDR ping-pong target allocated only while a postprocess pass consumes it. */ readonly hdrB?: TextureHandle;
+}
+/** Encoder contract accepted structurally from EP5 without importing the extension layer. */
+export interface GlobeFramePostProcess {
+  /** Unique pass id. */ readonly id: string;
+  /** Encode one complete HDR transform; failures discard the entire frame. */
+  execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView): void;
 }
 /** Stable callbacks compose existing geometry/background owners into one graph. */
 export interface GlobeFrameDrawCallbacks {
@@ -25,6 +32,7 @@ export interface GlobeFrameDrawCallbacks {
 }
 /** One completely prepared resolution; retired only after its last submitted use. */
 interface TargetSet {
+  /** Active chain captured when the graph was compiled. */ postProcesses: readonly GlobeFramePostProcess[];
   /** Borrowed public attachment set. */ targets: GlobeFrameTargets;
   /** Persistent graph bindings. */ textures: Map<string, TextureHandle>;
   /** Compiled graph for this physical resolution. */ graph: CompiledRenderGraph;
@@ -33,7 +41,10 @@ interface TargetSet {
 /** Pipeline kinds are stable so warmup and tests observe the complete five-stage set. */
 const KINDS: readonly GlobeFramePipelineKind[] = ['gbuffer', 'sky', 'atmosphere', 'lighting', 'display'];
 /** Deterministic attachment formats; no unconsumed ping-pong target is allocated. */
-const FORMATS = { albedo: 'rgba8unorm', normal: 'rgba16float', velocity: 'rg16float', depth: SCENE_DEPTH_FORMAT, hdr: 'rgba16float' } as const;
+const FORMATS = { albedo: 'rgba8unorm', normal: 'rgba16float', velocity: 'rg16float', depth: SCENE_DEPTH_FORMAT,
+  hdr: 'rgba16float', hdrB: 'rgba16float' } as const;
+/** Shared empty list avoids allocating a default array in the frame loop. */
+const NO_POST_PROCESSES: readonly GlobeFramePostProcess[] = Object.freeze([]);
 /** Existing dark-space background decoded from the linear segment of the sRGB transfer function. */
 const BACKGROUND_LINEAR = [0.01 / 12.92, 0.01 / 12.92, 0.03 / 12.92, 1] as const;
 
@@ -52,6 +63,8 @@ export class GlobeFrameRenderer {
   private alive = true;
   private current: TargetSet | null = null;
   private readonly owned = new Set<TargetSet>();
+  /** Leases held by this owner's current and retiring compiled graphs. */
+  private readonly references = new Map<TextureHandle, number>();
   private pipelines: Record<GlobeFramePipelineKind, GPURenderPipeline> | null = null;
   private readonly previousVP = new Float64Array(16);
   private readonly previousOrigin = new Float64Array(3);
@@ -105,33 +118,48 @@ export class GlobeFrameRenderer {
    * Prepare a complete resolution atomically, preserving the previous set on allocation/compile failure.
    * @param camera Current shared camera snapshot.
    * @param viewport CSS and physical dimensions.
+   * @param postProcesses Stable active chain, sorted and initialized by its owner.
    * @returns Whether the attachment set changed; zero size only invalidates history.
    * @stability experimental
    * @example renderer.prepare(camera, viewport);
    */
-  prepare(camera: Readonly<CameraState>, viewport: Readonly<Viewport>): boolean {
+  prepare(camera: Readonly<CameraState>, viewport: Readonly<Viewport>,
+    postProcesses: readonly GlobeFramePostProcess[] = NO_POST_PROCESSES): boolean {
     this.assertAlive();
     const { physicalWidth: width, physicalHeight: height } = viewport;
     if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0 ||
       width > this.device.limits.maxTextureDimension2D || height > this.device.limits.maxTextureDimension2D) throw new GeoForgeError(
       GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid Globe frame dimensions.', { width, height });
     if (width === 0 || height === 0) { this.invalidateHistory(); return false; }
-    if (this.current?.targets.depth.width === width && this.current.targets.depth.height === height) return false;
+    const sameSize = this.current?.targets.depth.width === width && this.current.targets.depth.height === height;
+    if (sameSize && this.current!.postProcesses === postProcesses) return false;
     if (!this.pipelines) throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Warm up Globe frame pipelines before rendering.');
     const textures = new Map<string, TextureHandle>();
     try {
-      for (const [name, format] of Object.entries(FORMATS)) textures.set(name, this.services.textureManager.create({
-        size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
-      }, `Globe3D:frame:${name}`));
+      const ids = new Set<string>();
+      for (const pass of postProcesses) {
+        if (!pass.id || ids.has(pass.id)) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+          'Postprocess ids must be unique and non-empty.', { id: pass.id });
+        ids.add(pass.id);
+      }
+      for (const [name, format] of Object.entries(FORMATS)) {
+        if (name === 'hdrB' && postProcesses.length === 0) continue;
+        const existing = sameSize ? this.current!.textures.get(name) : undefined;
+        // Chain changes keep the existing G-buffer. Each compiled set owns one reference until retirement.
+        const handle = existing ?? this.services.textureManager.create({
+          size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
+        }, `Globe3D:frame:${name}`);
+        this.references.set(handle, (this.references.get(handle) ?? 0) + 1); textures.set(name, handle);
+      }
       const targets = Object.freeze(Object.fromEntries(textures)) as unknown as GlobeFrameTargets;
-      const graph = this.buildGraph(targets, camera, viewport);
-      const next: TargetSet = { targets, textures, graph, completion: null };
+      const graph = this.buildGraph(targets, camera, viewport, postProcesses);
+      const next: TargetSet = { targets, textures, graph, postProcesses, completion: null };
       const old = this.current;
       this.owned.add(next); this.current = next; this.invalidateHistory();
       if (old) this.retire(old);
       return true;
     } catch (error) {
-      for (const handle of textures.values()) this.services.textureManager.release(handle);
+      for (const handle of textures.values()) this.releaseReference(handle);
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Failed to prepare the Globe frame attachments.',
         { width, height }, error instanceof Error ? error : undefined);
     }
@@ -165,7 +193,7 @@ export class GlobeFrameRenderer {
   }
 
   /**
-   * Encode and submit the three passes once, returning observable GPU completion.
+   * Encode the scene and active postprocess chain in one submission, returning observable GPU completion.
    * @param camera Current shared camera snapshot.
    * @param viewport Current physical and CSS viewport.
    * @param frameIndex Submitted frame index.
@@ -217,7 +245,15 @@ export class GlobeFrameRenderer {
   /** Release each owned set exactly once. @param set Target set. @returns No value. @example this.release(set); */
   private release(set: TargetSet): void {
     if (!this.owned.delete(set)) return;
-    for (const handle of set.textures.values()) this.services.textureManager.release(handle);
+    for (const handle of set.textures.values()) this.releaseReference(handle);
+  }
+
+  /** Release a graph lease; L1 receives the texture only after its final compiled owner retires. @param handle Owned attachment. @returns No value. @example this.releaseReference(handle); */
+  private releaseReference(handle: TextureHandle): void {
+    const count = this.references.get(handle);
+    if (count === undefined) return;
+    if (count > 1) this.references.set(handle, count - 1);
+    else { this.references.delete(handle); this.services.textureManager.release(handle); }
   }
 
   /**
@@ -225,10 +261,12 @@ export class GlobeFrameRenderer {
    * @param targets Complete L1 attachment set.
    * @param camera Current shared camera.
    * @param viewport Valid physical viewport.
+   * @param postProcesses Fully initialized, sorted effect adapters.
    * @returns Graph with zero transient texture allocations and one submit per execution.
    * @example const graph = this.buildGraph(targets, camera, viewport);
    */
-  private buildGraph(targets: GlobeFrameTargets, camera: Readonly<CameraState>, viewport: Readonly<Viewport>): CompiledRenderGraph {
+  private buildGraph(targets: GlobeFrameTargets, camera: Readonly<CameraState>, viewport: Readonly<Viewport>,
+    postProcesses: readonly GlobeFramePostProcess[]): CompiledRenderGraph {
     const pipelines = this.pipelines!;
     const graph = new RenderGraphImpl(this.device, this.services);
     graph.bindFrame(camera, viewport, 0, this.surface);
@@ -238,8 +276,9 @@ export class GlobeFrameRenderer {
       { binding: 0, resource: targets.albedo.view }, { binding: 1, resource: targets.normal.view },
       { binding: 2, resource: targets.depth.view },
     ] });
+    const finalColor = postProcesses.length % 2 === 0 ? 'hdr' : 'hdrB';
     const displayGroup = this.device.createBindGroup({ layout: pipelines.display.getBindGroupLayout(3),
-      entries: [{ binding: 0, resource: targets.hdr.view }] });
+      entries: [{ binding: 0, resource: targets[finalColor]!.view }] });
     const geometryPass: GPURenderPassDescriptor = { label: 'Globe3D:geometry',
       colorAttachments: [targets.albedo, targets.normal, targets.velocity].map(handle => ({
         view: handle.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] })),
@@ -262,7 +301,16 @@ export class GlobeFrameRenderer {
         pass.setPipeline(pipelines.lighting); pass.setBindGroup(0, this.cameraGroup); pass.setBindGroup(3, lightingGroup); pass.draw(3);
         this.draws.atmosphere(pass); pass.end();
       } });
-    graph.addPass({ id: 'globe-display', type: 'screen', dependencies: ['globe-lighting'], inputs: [reference('hdr', 'read')],
+    let dependency = 'globe-lighting';
+    for (let i = 0; i < postProcesses.length; i++) {
+      const effect = postProcesses[i]!, input = i % 2 === 0 ? 'hdr' : 'hdrB', output = i % 2 === 0 ? 'hdrB' : 'hdr';
+      const id = `globe-postprocess:${effect.id}`;
+      graph.addPass({ id, type: 'postprocess', dependencies: [dependency],
+        inputs: [reference(input, 'read'), reference('depth', 'read')], outputs: [reference(output, 'write')],
+        execute: context => effect.execute(context.encoder, targets[input]!.view, targets.depth.view, targets[output]!.view) });
+      dependency = id;
+    }
+    graph.addPass({ id: 'globe-display', type: 'screen', dependencies: [dependency], inputs: [reference(finalColor, 'read')],
       outputs: [{ name: SWAPCHAIN_TEXTURE_NAME, type: 'texture', usage: 'write', format: this.surface.format }],
       execute: context => {
         displayAttachment.view = context.getTextureView(SWAPCHAIN_TEXTURE_NAME);

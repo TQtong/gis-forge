@@ -15,6 +15,8 @@
 
 export type { ErrorCategory, ErrorEvent, RetryPolicy, ErrorRecovery } from './error-recovery.ts';
 export { createErrorRecovery } from './error-recovery.ts';
+export type { RenderResourceServices, RenderResourceScope } from './render-resources.ts';
+export { createRenderResourceScope } from './render-resources.ts';
 
 export type { RequestConfig, RequestPriority, ScheduledRequest, RequestScheduler } from './request-scheduler.ts';
 export { createRequestScheduler } from './request-scheduler.ts';

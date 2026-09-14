@@ -67,7 +67,7 @@ export { registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT } from './globe-surf
 export { registerGlobeEnvironmentShaders, GLOBE_SKY_VARIANT, GLOBE_ATMOSPHERE_VARIANT } from './globe-environment-shaders.ts';
 export { createGlobePipelineDescriptor } from './globe-pipeline-descriptors.ts';
 export { registerGlobeDeferredShaders, createGlobeFramePipelineDescriptor, GLOBE_FRAME_UNIFORM_BYTES, type GlobeFramePipelineKind } from './globe-deferred-shaders.ts';
-export { GlobeFrameRenderer, type GlobeFrameTargets, type GlobeFrameDrawCallbacks } from './globe-frame-renderer.ts';
+export { GlobeFrameRenderer, type GlobeFrameTargets, type GlobeFrameDrawCallbacks, type GlobeFramePostProcess } from './globe-frame-renderer.ts';
 
 // --- Module 8: PipelineCache ---
 export type {

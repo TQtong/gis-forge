@@ -37,6 +37,9 @@ import { createTileSource, Geographic, WebMercator } from '../../core/src/geo/in
 
 import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
+import { createRenderResourceScope } from '../../runtime/src/index.ts';
+import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain,
+    type ExtensionRegistry } from '../../extensions/src/index.ts';
 import {
     DEFAULT_ALTITUDE,
     DEFAULT_CLOCK_MULTIPLIER,
@@ -193,6 +196,17 @@ export class Globe3D {
 
     /** 设备、管线、缓冲、深度等句柄的单对象聚合 */
     private readonly _gpuRefs: GlobeGPURefs = createEmptyGlobeGPURefs();
+    /** Registry exists before ready so callers can register asynchronous EP5 factories immediately. */
+    private readonly _extensions = createExtensionRegistry();
+    /** Error budgets are scoped to this Globe, not shared between modes or instances. */
+    private readonly _extensionLifecycle = createExtensionLifecycle(this._extensions);
+    /** Device-generation EP5 owner; the base scene can render while its passes initialize. */
+    private _postprocessing: PostProcessChain | null = null;
+    /** Forward real extension failures through the existing public error event. */
+    private readonly _stopExtensionErrors = this._extensionLifecycle.onError((id, cause) => {
+        if (!this._destroyed) this._emit('error', new CoreError(CoreErrorCode.EXTENSION_RENDER_FAILED,
+            'Globe postprocess callback failed.', { id }, cause));
+    });
     /** Synchronous graph callbacks borrow these inputs only during the current encoding. */
     private _frameGlobeCam: ReturnType<typeof computeGlobeCamera> | null = null;
     /** Current visible geometry; the graph never retains it for asynchronous completion. */
@@ -564,6 +578,18 @@ export class Globe3D {
         return this._camera3D;
     }
 
+    /** Register EP5 factories before or after ready. @returns Borrowed registry. @stability experimental @example globe.extensions.registerPostProcess('color', factory); */
+    get extensions(): ExtensionRegistry {
+        this._ensureAlive();
+        return this._extensions;
+    }
+
+    /** Inspect or control EP5 after base initialization. @returns Chain or null while bootstrapping. @stability experimental @example await globe.ready(); globe.postprocessing?.getStatus(); */
+    get postprocessing(): PostProcessChain | null {
+        this._ensureAlive();
+        return this._postprocessing;
+    }
+
     /**
      * 获取渲染器统计信息。
      *
@@ -698,6 +724,9 @@ export class Globe3D {
 
         // 销毁 GPU 资源
         this._destroyGPUResources();
+        this._stopExtensionErrors();
+        this._extensions.unregisterAll();
+        this._extensionLifecycle.destroyAll();
 
         // 移除 Canvas
         if (this._canvas.parentNode) {
@@ -1774,6 +1803,12 @@ export class Globe3D {
             this._gpuRefs.skyPipeline = pipelines.sky;
             this._gpuRefs.atmoPipeline = pipelines.atmosphere;
 
+            const resources = this._gpuRefs.resources!;
+            const assembler = this._gpuRefs.shaderAssembler!;
+            this._postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
+                { device, format: 'rgba16float', depthFormat: 'depth32float' },
+                () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache));
+
             // ── 创建极地冰盖 GPU 资源（程序化 Natural Earth 纹理）──
             if (this._polarCapsEnabled) {
                 createPolarCapResources(device, this._gpuRefs, this._polarCapState);
@@ -1885,7 +1920,8 @@ export class Globe3D {
         try { ctx.getCurrentTexture(); } catch { return; }
 
         // A replacement is published only when all G-buffer/HDR resources are prepared.
-        if (frameRenderer.prepare(camState, this._viewport)) this._lastGlobeCam = null;
+        const postProcesses = this._postprocessing?.prepare(this._viewport.physicalWidth, this._viewport.physicalHeight);
+        if (frameRenderer.prepare(camState, this._viewport, postProcesses)) this._lastGlobeCam = null;
         const targets = frameRenderer.targets!;
         this._gpuRefs.depthHandle = targets.depth;
         this._gpuRefs.depthTexture = targets.depth.texture;
@@ -2061,6 +2097,8 @@ export class Globe3D {
         const device = this._gpuRefs.device;
         const context = this._gpuRefs.gpuContext;
         try {
+            this._postprocessing?.destroy();
+            this._postprocessing = null;
             destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources);
             clearTileCache(this._tileState, this._gpuRefs.resources);
             clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources);
