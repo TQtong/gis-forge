@@ -116,7 +116,7 @@ export interface PipelineCacheStats {
   /** 当前缓存的管线条数（渲染 + 计算）。 */
   readonly cacheSize: number;
 
-  /** 缓存命中次数（getOrCreate / getOrCreateCompute 命中）。 */
+  /** 已完成缓存或当前同 key 编译请求的命中次数。 */
   readonly cacheHits: number;
 
   /** 缓存未命中次数。 */
@@ -126,7 +126,7 @@ export interface PipelineCacheStats {
   readonly compilationTimeMs: number;
 
   /**
-   * 当前正在进行中的 `createRenderPipeline` / `createComputePipeline` 调用数（O8）。
+   * 当前缓存代次正在进行的原生管线编译数；clear 后旧代次工作不再计入。
    * 用于 UI 显示并发编译数。
    */
   readonly compilationQueue: number;
@@ -191,10 +191,10 @@ export interface PipelineCache {
   getOrCreate(descriptor: PipelineDescriptor): GPURenderPipeline;
 
   /**
-   * 异步获取或创建渲染管线（优先 `createRenderPipelineAsync`，不可用时回退同步）。
+   * 异步获取或创建渲染管线（优先原生异步编译，同 key 请求共享进行中的编译）。
    *
    * @param descriptor - 管线描述
-   * @returns 解析为 `GPURenderPipeline` 的 Promise
+   * @returns 管线 Promise；clear 以 GPU_RESOURCE_DESTROYED 拒绝未完成请求。
    */
   getOrCreateAsync(descriptor: PipelineDescriptor): Promise<GPURenderPipeline>;
 
@@ -214,11 +214,11 @@ export interface PipelineCache {
    */
   has(descriptor: PipelineDescriptor): boolean;
 
-  /** 只读统计快照。 */
+  /** 只读实时统计视图；需要固定快照时调用方使用 `{ ...cache.stats }`。 */
   readonly stats: PipelineCacheStats;
 
   /**
-   * 当前飞行中的 GPU 管线编译数（与 `stats.compilationQueue` 相同）。
+   * 当前缓存代次飞行中的 GPU 管线编译数（与 `stats.compilationQueue` 相同）。
    */
   readonly compilationQueue: number;
 
@@ -246,12 +246,12 @@ export interface PipelineCache {
    * 全部通过 `getOrCreateAsync` 异步编译，不阻塞调用线程；单条失败不影响其它条目。
    *
    * @param options - 可选进度回调
-   * @returns 全部预热尝试结束时 resolve（不因单条编译失败而 reject）
+   * @returns 全部预热尝试结束时 resolve；单条编译失败继续，clear 取消以 GPU_RESOURCE_DESTROYED 拒绝。
    */
   autoWarmup(options?: AutoWarmupOptions): Promise<void>;
 
   /**
-   * 清空缓存并销毁已创建的 GPU 管线对象。
+   * 清空当前代次并拒绝未完成请求；无法取消的原生编译完成后丢弃，不写入新缓存。
    */
   clear(): void;
 
@@ -265,13 +265,21 @@ export interface PipelineCache {
   getOrCreateCompute(shaderCode: string, label?: string): GPUComputePipeline;
 
   /**
-   * 异步获取或创建计算管线。
+   * 异步获取或创建计算管线；去重、clear 取消和失败重试遵循渲染管线相同规则。
    *
    * @param shaderCode - 完整 WGSL 源码
    * @param label - 可选调试标签
    * @returns `GPUComputePipeline` 的 Promise
    */
   getOrCreateComputeAsync(shaderCode: string, label?: string): Promise<GPUComputePipeline>;
+}
+
+/** One shared request whose native compilation may outlive its cache generation. */
+interface PendingPipeline<T> {
+  /** Result shared by all asynchronous callers of this key. */
+  readonly promise: Promise<T>;
+  /** Reject waiters immediately when the owning cache generation is cleared. */
+  readonly reject: (error: unknown) => void;
 }
 
 /** 与 GIS-Forge 顶点模板一致的 `GPUVertexBufferLayout`（单流交错属性）。 */
@@ -659,6 +667,9 @@ export function createPipelineCache(
 
   const renderCache = new Map<string, GPURenderPipeline>();
   const computeCache = new Map<string, GPUComputePipeline>();
+  const pendingRender = new Map<string, PendingPipeline<GPURenderPipeline>>();
+  const pendingCompute = new Map<string, PendingPipeline<GPUComputePipeline>>();
+  let generation = 0;
 
   let cacheHits = 0;
   let cacheMisses = 0;
@@ -666,6 +677,57 @@ export function createPipelineCache(
 
   /** 飞行中的 `create*Pipeline` 调用数（O8） */
   let compilationQueue = 0;
+
+  /**
+   * Share pending work and publish only into its original generation.
+   * @param key Stable pipeline identity.
+   * @param cache Completed pipelines of this kind.
+   * @param pending Requests of this kind in the current generation.
+   * @param build Start native compilation after the pending entry is visible to reentrant callers.
+   * @returns Shared result; cancellation rejects immediately while native work is allowed to settle.
+   * @example requestPipeline(key, renderCache, pendingRender, () => buildRenderPipelineAsync(descriptor));
+   */
+  const requestPipeline = <T extends GPURenderPipeline | GPUComputePipeline>(
+    key: string, cache: Map<string, T>, pending: Map<string, PendingPipeline<T>>, build: () => Promise<T>,
+  ): Promise<T> => {
+    const hit = cache.get(key);
+    if (hit) { cacheHits++; return Promise.resolve(hit); }
+    const existing = pending.get(key);
+    if (existing) { cacheHits++; return existing.promise; }
+    cacheMisses++;
+
+    const requestGeneration = generation;
+    let accept!: (pipeline: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((resolve, fail) => { accept = resolve; reject = fail; });
+    const entry: PendingPipeline<T> = { promise, reject };
+    pending.set(key, entry);
+
+    // Entry identity also protects a newer request with the same key from an old completion.
+    const removePending = (): void => { if (pending.get(key) === entry) pending.delete(key); };
+    const failed = (cause: unknown): void => {
+      removePending();
+      if (requestGeneration !== generation) return; // clear already rejected these waiters.
+      reject(cause instanceof GeoForgeError ? cause : new GeoForgeError(
+        GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Asynchronous pipeline compilation failed.', { key, reason: String(cause) }, cause instanceof Error ? cause : undefined));
+    };
+    try {
+      void build().then(pipeline => {
+        removePending();
+        if (requestGeneration !== generation) { destroyPipelineIfSupported(pipeline); return; }
+        // A synchronous caller may have published a pipeline while this compilation was pending.
+        const published = cache.get(key);
+        if (published) {
+          if (published !== pipeline) destroyPipelineIfSupported(pipeline);
+          accept(published);
+        } else {
+          cache.set(key, pipeline);
+          accept(pipeline);
+        }
+      }, failed);
+    } catch (cause) { failed(cause); }
+    return promise;
+  };
 
   /**
    * 向调用方通知编译进度；回调异常时隔离，不中断编译。
@@ -884,16 +946,17 @@ export function createPipelineCache(
    */
   const buildRenderPipelineAsync = async (descriptor: PipelineDescriptor): Promise<GPURenderPipeline> => {
     const t0 = performance.now();
+    const requestGeneration = generation;
     let assembled;
     try {
       assembled = shaderAssembler.assemble(descriptor.shaderVariant);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`ShaderAssembler.assemble failed: ${msg}`);
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `ShaderAssembler.assemble failed: ${msg}`, {}, err instanceof Error ? err : undefined);
     }
 
     if (!assembled.vertexCode || !assembled.fragmentCode) {
-      throw new Error('AssembledShader vertex/fragment code is empty.');
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'AssembledShader vertex/fragment code is empty.');
     }
 
     let vertexModule: GPUShaderModule;
@@ -906,7 +969,7 @@ export function createPipelineCache(
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`createShaderModule failed: ${msg}`);
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `createShaderModule failed: ${msg}`, {}, err instanceof Error ? err : undefined);
     }
 
     let pipelineLayout: GPUPipelineLayout | 'auto';
@@ -914,7 +977,7 @@ export function createPipelineCache(
       pipelineLayout = createRenderPipelineLayout(device, assembled.bindGroupLayouts);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`createRenderPipelineLayout failed: ${msg}`);
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `createRenderPipelineLayout failed: ${msg}`, {}, err instanceof Error ? err : undefined);
     }
 
     const colorTarget: GPUColorTargetState = {
@@ -961,30 +1024,32 @@ export function createPipelineCache(
     emitCompileProgress({ type: 'start', key: descriptorKeyAsync });
     const pipelineCompileStartAsync = performance.now();
     try {
+      if (requestGeneration !== generation) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+        'Pipeline cache was cleared during compilation startup.', { generation });
       const asyncFn = device.createRenderPipelineAsync?.bind(device);
       if (typeof asyncFn === 'function') {
         pipeline = await asyncFn(desc);
       } else {
         pipeline = device.createRenderPipeline(desc);
       }
-      emitCompileProgress({
+      if (requestGeneration === generation) emitCompileProgress({
         type: 'done',
         key: descriptorKeyAsync,
         elapsed: performance.now() - pipelineCompileStartAsync,
       });
     } catch (err) {
-      emitCompileProgress({
+      if (requestGeneration === generation) emitCompileProgress({
         type: 'error',
         key: descriptorKeyAsync,
         elapsed: performance.now() - pipelineCompileStartAsync,
       });
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`createRenderPipelineAsync failed: ${msg}`);
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `createRenderPipelineAsync failed: ${msg}`, {}, err instanceof Error ? err : undefined);
     } finally {
-      compilationQueue -= 1;
+      if (requestGeneration === generation) compilationQueue -= 1;
     }
 
-    addCompilationTime(t0);
+    if (requestGeneration === generation) addCompilationTime(t0);
     return pipeline;
   };
 
@@ -999,15 +1064,16 @@ export function createPipelineCache(
     label: string | undefined,
   ): Promise<GPUComputePipeline> => {
     const t0 = performance.now();
+    const requestGeneration = generation;
     if (!shaderCode || shaderCode.trim().length === 0) {
-      throw new TypeError('getOrCreateComputeAsync: shaderCode must be non-empty.');
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'getOrCreateComputeAsync: shaderCode must be non-empty.');
     }
     let module: GPUShaderModule;
     try {
       module = device.createShaderModule({ label: label ?? 'compute-shader', code: shaderCode });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`createShaderModule (compute) failed: ${msg}`);
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `createShaderModule (compute) failed: ${msg}`, {}, err instanceof Error ? err : undefined);
     }
     const desc: GPUComputePipelineDescriptor = {
       label: label ?? 'compute-pipeline',
@@ -1024,29 +1090,31 @@ export function createPipelineCache(
     emitCompileProgress({ type: 'start', key: computeKeyAsync });
     const computeCompileStartAsync = performance.now();
     try {
+      if (requestGeneration !== generation) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+        'Pipeline cache was cleared during compilation startup.', { generation });
       const asyncFn = device.createComputePipelineAsync?.bind(device);
       if (typeof asyncFn === 'function') {
         pipeline = await asyncFn(desc);
       } else {
         pipeline = device.createComputePipeline(desc);
       }
-      emitCompileProgress({
+      if (requestGeneration === generation) emitCompileProgress({
         type: 'done',
         key: computeKeyAsync,
         elapsed: performance.now() - computeCompileStartAsync,
       });
     } catch (err) {
-      emitCompileProgress({
+      if (requestGeneration === generation) emitCompileProgress({
         type: 'error',
         key: computeKeyAsync,
         elapsed: performance.now() - computeCompileStartAsync,
       });
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`createComputePipelineAsync failed: ${msg}`);
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `createComputePipelineAsync failed: ${msg}`, {}, err instanceof Error ? err : undefined);
     } finally {
-      compilationQueue -= 1;
+      if (requestGeneration === generation) compilationQueue -= 1;
     }
-    addCompilationTime(t0);
+    if (requestGeneration === generation) addCompilationTime(t0);
     return pipeline;
   };
 
@@ -1097,46 +1165,35 @@ export function createPipelineCache(
     },
 
     async getOrCreateAsync(descriptor: PipelineDescriptor): Promise<GPURenderPipeline> {
-      validatePipelineDescriptor(descriptor);
       let key: string;
       try {
+        validatePipelineDescriptor(descriptor);
         key = serializePipelineDescriptor(descriptor);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`getOrCreateAsync: ${msg}`);
+        throw err instanceof GeoForgeError ? err : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
+          'Invalid asynchronous pipeline descriptor.', {}, err instanceof Error ? err : undefined);
       }
       recordSessionUsage(key);
-      const hit = renderCache.get(key);
-      if (hit) {
-        cacheHits++;
-        return hit;
-      }
-      cacheMisses++;
-      let pipeline: GPURenderPipeline;
-      try {
-        pipeline = await buildRenderPipelineAsync(descriptor);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        throw new Error(`getOrCreateAsync: ${msg}`);
-      }
-      renderCache.set(key, pipeline);
-      return pipeline;
+      return requestPipeline(key, renderCache, pendingRender, () => buildRenderPipelineAsync(descriptor));
     },
 
     async warmup(descriptors: PipelineDescriptor[]): Promise<void> {
+      const warmupGeneration = generation;
       if (!Array.isArray(descriptors)) {
-        throw new TypeError('warmup: descriptors must be an array.');
+        throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'warmup: descriptors must be an array.');
       }
       for (let i = 0; i < descriptors.length; i++) {
+        if (warmupGeneration !== generation) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+          'Pipeline warmup was cancelled by cache clear.', { generation });
         const d = descriptors[i];
         if (!d) {
-          throw new TypeError(`warmup: descriptors[${i}] is null or undefined.`);
+          throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `warmup: descriptors[${i}] is null or undefined.`);
         }
         try {
           await api.getOrCreateAsync(d);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          throw new Error(`warmup failed at index ${i}: ${msg}`);
+          throw err instanceof GeoForgeError ? err : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
+            `warmup failed at index ${i}.`, { index: i }, err instanceof Error ? err : undefined);
         }
       }
     },
@@ -1182,6 +1239,7 @@ export function createPipelineCache(
     },
 
     async autoWarmup(options?: AutoWarmupOptions): Promise<void> {
+      const warmupGeneration = generation;
       const onWarmupProgress = options?.onWarmupProgress;
       let queue: PipelineDescriptor[] = [];
       const storedKeys = readPipelineWarmupStatsFromStorage();
@@ -1208,6 +1266,8 @@ export function createPipelineCache(
       }
       let done = 0;
       for (let i = 0; i < queue.length; i++) {
+        if (warmupGeneration !== generation) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+          'Automatic pipeline warmup was cancelled by cache clear.', { generation });
         const desc = queue[i]!;
         let warmupKey = '';
         try {
@@ -1222,32 +1282,45 @@ export function createPipelineCache(
         try {
           await api.getOrCreateAsync(desc);
         } catch (err) {
+          if (warmupGeneration !== generation) throw err;
           if (__DEV__) {
             const msg = err instanceof Error ? err.message : String(err);
             console.warn(`[PipelineCache] autoWarmup: getOrCreateAsync failed at index ${i}: ${msg}`);
           }
-        } finally {
-          done++;
-          try {
-            onWarmupProgress?.(done, total);
-          } catch (cbErr) {
-            if (__DEV__) {
-              const msg = cbErr instanceof Error ? cbErr.message : String(cbErr);
-              console.warn(`[PipelineCache] autoWarmup: onWarmupProgress callback error: ${msg}`);
-            }
-          }
-          emitCompileProgress({
-            type: 'done',
-            key: warmupKey,
-            completed: done,
-            total,
-            elapsed: undefined,
-          });
         }
+        if (warmupGeneration !== generation) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+          'Automatic pipeline warmup was cancelled by cache clear.', { generation });
+        done++;
+        try {
+          onWarmupProgress?.(done, total);
+        } catch (cbErr) {
+          if (__DEV__) {
+            const msg = cbErr instanceof Error ? cbErr.message : String(cbErr);
+            console.warn(`[PipelineCache] autoWarmup: onWarmupProgress callback error: ${msg}`);
+          }
+        }
+        if (warmupGeneration !== generation) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+          'Automatic pipeline warmup was cancelled by its progress callback.', { generation });
+        emitCompileProgress({
+          type: 'done',
+          key: warmupKey,
+          completed: done,
+          total,
+          elapsed: undefined,
+        });
+        if (warmupGeneration !== generation) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+          'Automatic pipeline warmup was cancelled by cache clear.', { generation });
       }
     },
 
     clear(): void {
+      generation++;
+      const cancelled = new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+        'Pipeline cache was cleared before compilation completed.', { generation });
+      for (const entry of pendingRender.values()) entry.reject(cancelled);
+      for (const entry of pendingCompute.values()) entry.reject(cancelled);
+      pendingRender.clear();
+      pendingCompute.clear();
       for (const pl of renderCache.values()) {
         destroyPipelineIfSupported(pl);
       }
@@ -1277,16 +1350,10 @@ export function createPipelineCache(
     },
 
     async getOrCreateComputeAsync(shaderCode: string, label?: string): Promise<GPUComputePipeline> {
+      if (typeof shaderCode !== 'string' || !shaderCode.trim()) throw new GeoForgeError(
+        GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Compute shader code must be a non-empty string.');
       const key = hashStringDjb2(shaderCode);
-      const hit = computeCache.get(key);
-      if (hit) {
-        cacheHits++;
-        return hit;
-      }
-      cacheMisses++;
-      const pipeline = await buildComputePipelineAsync(shaderCode, label);
-      computeCache.set(key, pipeline);
-      return pipeline;
+      return requestPipeline(key, computeCache, pendingCompute, () => buildComputePipelineAsync(shaderCode, label));
     },
   };
 

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Native pipeline cache lifecycle</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import {createPipelineCache,createShaderAssembler,createUniformLayoutBuilder,createGPUMemoryTracker,createBufferPool,
+  createTextureManager,createGPUUploader} from '/src/packages/gpu/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const adapter=await navigator.gpu.requestAdapter();check(adapter,'No native adapter');
+const adapterInfo={vendor:adapter.info.vendor,architecture:adapter.info.architecture,
+  fallback:adapter.info.isFallbackAdapter??adapter.isFallbackAdapter??false};
+check(!adapterInfo.fallback,'Fallback adapter cannot prove native GPU validation');
+const device=await adapter.requestDevice(),gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+const tracker=createGPUMemoryTracker(),pool=createBufferPool(device,tracker),textures=createTextureManager(device,tracker);
+const uploader=createGPUUploader(device,pool,textures),assembler=createShaderAssembler(createUniformLayoutBuilder());
+assembler.registerRenderTemplate({id:'native-cache',vertexCode:'{{PROJECTION_MODULE}}\n{{GEOMETRY_MODULE}}\n@vertex fn vs_main(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return processVertex(i);}',
+  fragmentCode:'{{STYLE_MODULE}}\n@fragment fn fs_main()->@location(0) vec4<f32>{return computeColor();}'});
+assembler.registerModule({type:'projection',id:'native-project',wgslCode:'fn projectPosition(p:vec3<f32>)->vec4<f32>{return vec4<f32>(p,1.0);}'});
+assembler.registerModule({type:'geometry',id:'native-triangle',wgslCode:'fn processVertex(i:u32)->vec4<f32>{let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));return projectPosition(vec3<f32>(uv*2.0-1.0,0.5));}'});
+assembler.registerModule({type:'style',id:'native-color',wgslCode:'fn computeColor()->vec4<f32>{return vec4<f32>(0.2,0.4,0.6,1.0);}'});
+const descriptor={shaderVariant:{template:'native-cache',projection:'native-project',geometry:'native-triangle',style:'native-color',features:[]},
+  topology:'triangle-list',cullMode:'none',depthCompare:'greater',depthWriteEnabled:true,colorFormat:'rgba8unorm',depthFormat:'depth32float',sampleCount:1};
+const computeCode='@group(0) @binding(0) var output: texture_storage_2d<rgba8unorm,write>;\n@compute @workgroup_size(1) fn cs_main(@builtin(global_invocation_id) i:vec3<u32>){textureStore(output,vec2<i32>(i.xy),vec4<f32>(0.2,0.4,0.6,1.0));}';
+const color=textures.create({size:[4,4],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
+const depth=textures.create({size:[4,4],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+const vertex=pool.acquire(48*3,GPUBufferUsage.VERTEX,'cache:standard-vertex-slot');
+
+/** Hold delivery of an actual native compilation result; native completion has an explicit ready Promise. */
+function gate(kind){
+  const method=kind==='render'?'createRenderPipelineAsync':'createComputePipelineAsync',original=device[method].bind(device),jobs=[];
+  let failNext=false;
+  device[method]=descriptor=>{
+    const fail=failNext;failNext=false;
+    // A missing entry point produces a real GPUPipelineError without invalid WGSL or uncaptured errors.
+    const nativeDescriptor=fail?(kind==='render'?{...descriptor,vertex:{...descriptor.vertex,entryPoint:'missing_entry'}}:
+      {...descriptor,compute:{...descriptor.compute,entryPoint:'missing_entry'}}):descriptor;
+    let resolve,reject;const promise=new Promise((ok,no)=>{resolve=ok;reject=no;});
+    const job={released:false,value:null,error:null};jobs.push(job);
+    job.ready=original(nativeDescriptor).then(value=>{job.value=value;},error=>{job.error=error;});
+    job.release=()=>{check(!job.released,'Native result released twice');job.released=true;job.error?reject(job.error):resolve(job.value);};
+    return promise;
+  };
+  return{jobs,fail:()=>{failNext=true;},restore:()=>{device[method]=original;}};
+}
+
+/** Execute the actual cached pipeline and check every rendered/stored pixel, plus reversed render depth. */
+async function verifyPixels(kind,pipeline){
+  const encoder=device.createCommandEncoder();
+  if(kind==='render'){
+    const pass=encoder.beginRenderPass({colorAttachments:[{view:color.view,clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],
+      depthStencilAttachment:{view:depth.view,depthClearValue:0,depthLoadOp:'clear',depthStoreOp:'store'}});
+    pass.setPipeline(pipeline);pass.setVertexBuffer(0,vertex.buffer);pass.draw(3);pass.end();
+  }else{
+    const binding=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:color.view}]});
+    const pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,binding);pass.dispatchWorkgroups(4,4);pass.end();
+  }
+  device.queue.submit([encoder.finish()]);
+  const pixels=new Uint8Array(await uploader.readbackTexture(color,0,0,4,4));check(pixels.length===64,'Missing pixel readback');
+  for(let i=0;i<64;i++)check(Math.abs(pixels[i]-[51,102,153,255][i%4])<=1,'Incorrect native '+kind+' pixel');
+  if(kind==='render'){
+    const values=new Float32Array(await uploader.readbackTexture(depth,0,0,4,4));
+    check(values.length===16&&values.every(value=>value===.5),'Cached render pipeline changed reversed depth');
+  }
+  return{pixel:Array.from(pixels.slice(0,4)),pixelCount:16,depth:kind==='render'?.5:null};
+}
+
+window.probeNativePipelineLifecycle=async()=>{
+  const cases=[];
+  try{
+    for(const kind of ['render','compute']){
+      const control=gate(kind),events=[],cache=createPipelineCache(device,assembler,{onCompileProgress:event=>events.push(event)});
+      const request=()=>kind==='render'?cache.getOrCreateAsync(descriptor):cache.getOrCreateComputeAsync(computeCode);
+      try{
+        const a=request(),b=request();check(control.jobs.length===1,'Concurrent requests started duplicate native compilation');
+        await control.jobs[0].ready;check(!control.jobs[0].error,'Valid native pipeline failed');control.jobs[0].release();
+        const first=await a;check(await b===first&&await request()===first,'Cached pipeline identity was not retained');
+        const firstPixels=await verifyPixels(kind,first),deduplicated={...cache.stats};cache.clear();
+
+        const cancelled=request().catch(error=>error);await control.jobs[1].ready;cache.clear();
+        const cancellation=await cancelled;check(cancellation.code==='GPU_RESOURCE_DESTROYED','clear did not immediately reject waiters');
+        const current=request();await control.jobs[2].ready;control.jobs[1].release();
+        for(let i=0;i<8;i++)await Promise.resolve();
+        check(cache.stats.cacheSize===0&&cache.compilationQueue===1&&cache.stats.compilationTimeMs===0,'Obsolete completion modified the current generation');
+        const follower=request();check(control.jobs.length===3,'Obsolete completion removed the newer pending entry');
+        control.jobs[2].release();const second=await current;check(await follower===second,'Current waiters received different pipelines');
+        const currentPixels=await verifyPixels(kind,second),afterCancellation={...cache.stats};cache.clear();
+
+        control.fail();const failed=request().catch(error=>error);await control.jobs[3].ready;
+        check(control.jobs[3].error,'Failure injection did not produce a native pipeline rejection');control.jobs[3].release();
+        const failure=await failed;check(failure.code==='GPU_SHADER_COMPILE'&&failure.cause===control.jobs[3].error,'Native error cause was lost');
+        check(cache.compilationQueue===0&&cache.stats.cacheSize===0,'Failed request retained cache ownership');
+        const retry=request();await control.jobs[4].ready;control.jobs[4].release();
+        const retryPixels=await verifyPixels(kind,await retry);
+        cases.push({kind,nativeCompilations:control.jobs.length,deduplicated,cancelCode:cancellation.code,afterCancellation,
+          failure:{code:failure.code,causeName:failure.cause.name,causeMessage:failure.cause.message},firstPixels,currentPixels,retryPixels,events});
+      }finally{cache.clear();control.restore();}
+    }
+  }finally{
+    await device.queue.onSubmittedWorkDone();pool.destroyAll();textures.destroyAll();device.destroy();await device.lost;
+  }
+  check(gpuErrors.length===0,'Native GPU validation failed');check(tracker.totalBytes===0,'Cache verification leaked resources');
+  return{adapter:adapterInfo,cases,gpuErrors,after:tracker.totalBytes};
+};
+window.pipelineLifecycleReady=true;
+</script></body></html>

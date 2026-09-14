@@ -1,0 +1,73 @@
+{
+  "generatedAt": "2026-09-14T13:27:12.709Z",
+  "command": "node \"D:\\my\\code\\gis-forge\\node_modules\\vite\\bin\\vite.js\" build",
+  "exitCode": 0,
+  "budgets": {
+    "jsTotalGzipMax": 358400,
+    "cssTotalGzipMax": 15360,
+    "preset2dGzipMax": 122880,
+    "failThresholdRatio": 0.05
+  },
+  "assets": [
+    {
+      "relativePath": "dist/index.html",
+      "rawBytes": 727,
+      "gzipBytes": 420
+    },
+    {
+      "relativePath": "dist/assets/index-WVQiyv4D.css",
+      "rawBytes": 23665,
+      "gzipBytes": 5509
+    },
+    {
+      "relativePath": "dist/assets/index-aJXZImJ2.js",
+      "rawBytes": 607631,
+      "gzipBytes": 189235
+    }
+  ],
+  "summary": [
+    {
+      "label": "dist/index.html",
+      "rawBytes": 727,
+      "gzipBytes": 420,
+      "budgetBytes": null,
+      "status": "NOTE"
+    },
+    {
+      "label": "dist/assets/index-WVQiyv4D.css",
+      "rawBytes": 23665,
+      "gzipBytes": 5509,
+      "budgetBytes": null,
+      "status": "NOTE"
+    },
+    {
+      "label": "dist/assets/index-aJXZImJ2.js",
+      "rawBytes": 607631,
+      "gzipBytes": 189235,
+      "budgetBytes": null,
+      "status": "NOTE"
+    },
+    {
+      "label": "TOTAL JS (gzip, all .js chunks)",
+      "rawBytes": 607631,
+      "gzipBytes": 189235,
+      "budgetBytes": 358400,
+      "status": "PASS"
+    },
+    {
+      "label": "TOTAL CSS (gzip, all .css chunks)",
+      "rawBytes": 23665,
+      "gzipBytes": 5509,
+      "budgetBytes": 15360,
+      "status": "PASS"
+    },
+    {
+      "label": "Preset 2D (planned)",
+      "rawBytes": 0,
+      "gzipBytes": 0,
+      "budgetBytes": 122880,
+      "status": "NOTE",
+      "note": "Not built as a separate chunk yet; budget reserved. Full JS total is checked against 350 KiB gz."
+    }
+  ]
+}
