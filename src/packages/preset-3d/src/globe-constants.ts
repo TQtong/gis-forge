@@ -91,8 +91,8 @@ export { GLOBE_FRAME_UNIFORM_BYTES as CAMERA_UNIFORM_SIZE } from '../../gpu/src/
 /** `TileParams`（vec4）16 bytes */
 export const TILE_PARAMS_SIZE = 32;
 
-/** `SkyUniforms`：mat4 + f32 + pad → 96 bytes */
-export const SKY_UNIFORM_SIZE = 96;
+/** 天穹保留原 96 字节，追加太阳方向、角半径及 HDR 辐亮度。 */
+export { GLOBE_SKY_UNIFORM_BYTES as SKY_UNIFORM_SIZE } from '../../gpu/src/index.ts';
 
 // ─── 大气几何 ──────────────────────────────────────────────
 

@@ -1,0 +1,129 @@
+{
+  "baseCommit": "260391e",
+  "sourceEncoding": "UTF-8 normalized LF",
+  "sources": [
+    {
+      "path": "src/packages/gpu/src/l2/globe-solar-disc.ts",
+      "sha256": "181d03f98fd33f730b2a7a443df410526dfa3d56d10fcf387064ab83c8c7a119"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/feature/globe-solar-disc.wgsl",
+      "sha256": "ff63be53787c11c251be70fc554f5616ed6c2750603084fb5de17ff71ab76bf9"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/globe-solar-sky.wgsl",
+      "sha256": "18087f4824a8cad7a657119cf72a29ff92dd29064d819513e56115266ff47fef"
+    },
+    {
+      "path": "tests/browser/globe-solar-disc.html",
+      "sha256": "0946af226cceac55253582f10b4ab0d32132eabb7aa829a72c4b94c78a920367"
+    },
+    {
+      "path": "tests/browser/verify-globe-solar-disc.cjs",
+      "sha256": "9ecb0639c87a3d0a4546260ce1f8026b0a4730b34fc2511cb5ef22e6e64f525f"
+    },
+    {
+      "path": "tests/gpu/globe-solar-disc.test.ts",
+      "sha256": "5c231e5f44c9f08ef838af93f96ab5a44e44c0e6eb1cb7d8da67e0e67451b894"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-deferred-shaders.ts",
+      "sha256": "a35969f192d7f7fae91d5115243372e9b1f5f91551be3b109732fe59f9ce6a93"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/index.ts",
+      "sha256": "6168cedc807a08a89311e45187434ced60b5c61e5c2ea2bd4f95c354d27a22f4"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "e2a089e497e8acb7d3bc57860eeeb22bbc0432175b0b261e7127a7379a391ae1"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-buffers.ts",
+      "sha256": "3a8559a1ad1411bd1cd6cce57c3e9069f5a4ed77f899265e33a1cc30a91be900"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-constants.ts",
+      "sha256": "ab7299ea4a2a991faba3113e8d8154baa7a6deb4f3a6f9fe41abaec1b4dacc8a"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-render.ts",
+      "sha256": "c5603d46438c105911d301b1afdba4f88666d95d03fe5a007496be947cbd4f5c"
+    },
+    {
+      "path": "tests/browser/build-globe-recovery-fixtures.cjs",
+      "sha256": "0b5aaf53164b868fb13b99e185c9dd024303745f25d154e5ee5464dd1e048d1f"
+    }
+  ],
+  "nativeSolarBuild": [
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-solar-disc.html",
+      "sha256": "062bf66c5135c004bdfa6cd472717880f5fb621d49434ae8ef162113324fe334"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-solar-disc-BDVtaiMt.js",
+      "sha256": "2dd34bdd2984daf076ea7bb21dcaf15c534f89361f9bc2b8a0c36ab872c25a8d"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/src-C1tHKpoe.js",
+      "sha256": "0e42f580e7fdbea6644b2b3ca9429cf183b526a65c7a22cd997af4e4db47deb4"
+    }
+  ],
+  "evidence": [
+    {
+      "path": "solar.json",
+      "sha256": "969dea5b17b026d368418f065e112e22ec0c018e153b7eb794c195136d361256"
+    },
+    {
+      "path": "solar-disc.png",
+      "sha256": "71846434f4c0d9f17b017ca2aa0c61279e849f15361cf85953c1c17855a77ff7"
+    },
+    {
+      "path": "recovery.json",
+      "sha256": "0d7198fe1f015294c0b531c55569cf7752d7c1dcdf5efb25b96f0a86f02cbcc0"
+    },
+    {
+      "path": "postprocess.json",
+      "sha256": "1c2368d67db241b050b42035851da31918bbd23972a3953b3a3eacdc9b319ae8"
+    },
+    {
+      "path": "clock.json",
+      "sha256": "768f120c07272845774ffdc0619c8c3f779d2cca8d3f33b456be87e5473ac1eb"
+    },
+    {
+      "path": "bundle.json",
+      "sha256": "a073c0de749ab2f6604aedffae7265487f7d0220df76c2ebdde5ba4cb4d459e3"
+    }
+  ],
+  "reference": {
+    "commit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+    "files": [
+      {
+        "path": "packages/atmosphere/src/webgpu/AtmosphereParameters.ts",
+        "sha256": "3449d096d1aa7facc8eac6f0db12c56051a8af937f0738ccd6c514910bd3f5d8"
+      },
+      {
+        "path": "packages/atmosphere/src/webgpu/SunNode.ts",
+        "sha256": "62e6ee384b865c73260ea1a10b4fd36843057a5705427bb4f8eb8fc5028de38d"
+      },
+      {
+        "path": "packages/atmosphere/src/webgpu/runtime.ts",
+        "sha256": "ca12263b38cb06102a48ec0687d1e165262026d84d7c69f22f60c14785e31d3a"
+      },
+      {
+        "path": "LICENSE",
+        "sha256": "00846a358b3d0c38070523fc09e8bb2996d4515ca83b4cc18612e8a362398ffb"
+      }
+    ]
+  },
+  "licenses": [
+    {
+      "path": "public/3d-effects/licenses/three-geospatial-MIT.txt",
+      "sha256": "00846a358b3d0c38070523fc09e8bb2996d4515ca83b4cc18612e8a362398ffb"
+    },
+    {
+      "path": "public/3d-effects/licenses/ERFA.txt",
+      "sha256": "90b981413c5532de170ee45e46f303b812c7847e7a115c67ee0f7930e7598519"
+    }
+  ]
+}

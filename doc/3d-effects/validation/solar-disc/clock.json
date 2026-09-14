@@ -1,0 +1,127 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "constructor-validation",
+      "rejected": 6
+    },
+    {
+      "name": "raf-timestamp-before-initialization",
+      "deltaSeconds": 0,
+      "rendered": true
+    },
+    {
+      "name": "copied-options-and-paused-rendering",
+      "timeMs": 1782014400000,
+      "valid": 1
+    },
+    {
+      "name": "date-jump-history",
+      "cut": 0,
+      "stable": 1,
+      "timeMs": 1782100800000
+    },
+    {
+      "name": "atomic-invalid-updates",
+      "rejected": 8,
+      "timeMs": 1782100800000
+    },
+    {
+      "name": "production-raf-rate-and-reuse",
+      "timeMs": 1782100803000,
+      "expected": 1782100803000,
+      "reusedCelestialState": true
+    },
+    {
+      "name": "overflow-pause-and-feedback",
+      "errors": [
+        {
+          "code": "CONFIG_INVALID_SIMULATION_TIME",
+          "message": "Simulation time must be within the finite JavaScript Date range."
+        }
+      ],
+      "timeMs": 1782100803000
+    },
+    {
+      "name": "common-celestial-native-hdr",
+      "samples": [
+        {
+          "timeMs": 1782014400000,
+          "sunDirection": [
+            -0.46486741233026685,
+            0.7910230989784601,
+            0.3977194310514321
+          ],
+          "moonDirection": [
+            -0.9090823252608952,
+            -0.41654831461177644,
+            -0.007538401178808524
+          ],
+          "moonIlluminatedFraction": 0.45619065414703747,
+          "light": 0.9712926604493144,
+          "hdr": [
+            0.97119140625,
+            0.97119140625,
+            0.97119140625,
+            1
+          ],
+          "expected": [
+            0.9712926604493144,
+            0.9712926604493144,
+            0.9712926604493144
+          ]
+        },
+        {
+          "timeMs": 1782057600000,
+          "sunDirection": [
+            0.4652450492276853,
+            -0.7908031227647455,
+            0.3977153067140555
+          ],
+          "moonDirection": [
+            0.9129148502813944,
+            0.4036673748215995,
+            -0.060325174184064995
+          ],
+          "moonIlluminatedFraction": 0.4605072133587029,
+          "light": 0.3,
+          "hdr": [
+            0.2998046875,
+            0.2998046875,
+            0.2998046875,
+            1
+          ],
+          "expected": [
+            0.3,
+            0.3,
+            0.3
+          ]
+        }
+      ],
+      "pausedParallax": true,
+      "ephemerisIterations": 6000,
+      "elapsedMs": 451.5,
+      "meanCpuMs": 0.07525
+    },
+    {
+      "name": "teardown",
+      "frames": 14,
+      "pendingRAF": 0,
+      "rejected": 4,
+      "afterBytes": 0
+    }
+  ],
+  "gpuErrors": [],
+  "apiErrors": [
+    {
+      "code": "CONFIG_INVALID_SIMULATION_TIME",
+      "message": "Simulation time must be within the finite JavaScript Date range."
+    }
+  ],
+  "afterBytes": 0
+}

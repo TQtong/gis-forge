@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Native solar disc</title><link rel="icon" href="data:,"></head>
+<body style="margin:0;background:#000"><div id="map" style="width:1024px;height:720px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const half=value=>{const sign=value&0x8000?-1:1,exponent=(value>>10)&31,fraction=value&1023;
+  return sign*(exponent===0?fraction*2**-24:exponent===31?(fraction?NaN:Infinity):(1+fraction/1024)*2**(exponent-15));};
+const gpuErrors=[],apiErrors=[],cases=[],container=document.getElementById('map');
+const request=GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice=async function(...args){const device=await request.apply(this,args);
+  device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));return device;};
+let globe,resources,tick;
+/** Inspect pixels from the actual Globe HDR attachment, with no mocked draw or submit. */
+window.probeGlobeSolarDisc=async()=>{
+  const nativeRAF=window.requestAnimationFrame,nativeCancel=window.cancelAnimationFrame;
+  window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};
+  try {
+    globe=new Globe3D({container,center:[0,0],altitude:20000000,polarCaps:false,
+      atmosphere:false,skybox:true,adaptivePerformance:false,maxPixelRatio:1,dateTime:new Date('2026-06-21T04:00:00Z'),clockMultiplier:0});
+    globe.on('error',event=>apiErrors.push(event));await globe.ready();resources=globe._gpuRefs.resources;
+    tick=async()=>{globe._renderFrame(1/60);await globe._gpuRefs.device.queue.onSubmittedWorkDone();await globe._gpuRefs.frameRenderer.renderStats.resolveGPUTimers();};
+    await tick();
+    const state=globe._celestial,dir=state.sunObserverDirectionECEF;
+    const bearing=Math.atan2(dir[1],dir[2])*180/Math.PI,pitch=Math.asin(dir[0])*180/Math.PI;
+    globe.setCameraPosition({lon:0,lat:0,alt:20000000,bearing,pitch});await tick();await tick();
+    /** Project a direction independently, then measure the whole native HDR image. */
+    const sample=async label=>{
+      const renderer=globe._gpuRefs.frameRenderer,target=renderer.targets.hdr;
+      const width=target.width,height=target.height,m=globe._frameGlobeCam.vpMatrix,d=globe._celestial.sunObserverDirectionECEF;
+      const clip=[0,1,2,3].map(row=>m[row]*d[0]+m[4+row]*d[1]+m[8+row]*d[2]);
+      const expected=[(clip[0]/clip[3]+1)*width/2,(1-clip[1]/clip[3])*height/2];
+      const bytes=await resources.uploader.readbackTexture(target,0,0,width,height),values=new Uint16Array(bytes);
+      let sum=0,xSum=0,ySum=0,peak=0,count=0,finite=true;
+      for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+        const r=half(values[(y*width+x)*4]);finite&&=Number.isFinite(r);
+        if(r>100){count++;sum+=r;xSum+=(x+.5)*r;ySum+=(y+.5)*r;}peak=Math.max(peak,r);
+      }
+      check(finite,'Solar HDR contains a non-finite value');
+      const result={label,width,height,expected,centroid:sum?[xSum/sum,ySum/sum]:null,peak,count,sum};
+      cases.push(result);return result;
+    };
+    const first=await sample('centered-solar-disc');
+    check(first.count>10&&first.peak>10000&&first.peak<65504,'Solar source is absent, LDR, or overflowing');
+    check(Math.hypot(first.centroid[0]-first.expected[0],first.centroid[1]-first.expected[1])<.6,'Solar center is not the observer ephemeris direction');
+    // Compare the central source against independently integrated reference irradiance.
+    const expectedRed=1.9125070644544515/(Math.PI*Math.sin(state.sunAngularRadius)**2);
+    check(Math.abs(first.peak/expectedRed-1)<.002,'Solar source was gamma decoded or rescaled');
+    const projectedRadius=first.height/2*globe._frameGlobeCam.projectionMatrix[5]*Math.tan(state.sunAngularRadius);
+    first.expectedIntegratedRed=Math.PI*projectedRadius**2*expectedRed;
+    check(Math.abs(first.sum/first.expectedIntegratedRed-1)<.04,'Native solar radius or pixel coverage violates integrated irradiance');
+    const backgroundDepth=await resources.uploader.readbackTexture(globe._gpuRefs.frameRenderer.targets.depth,512,360,1,1);
+    check(new Float32Array(backgroundDepth)[0]===0&&await globe.pickGlobe(512,360)===null,'Solar background wrote geometry depth or became pickable');
+    globe.setCameraPosition({bearing:bearing+12,pitch:pitch+5,roll:27});await tick();
+    const moved=await sample('off-axis-and-roll');
+    check(moved.centroid&&Math.hypot(moved.centroid[0]-moved.expected[0],moved.centroid[1]-moved.expected[1])<.6,'Off-axis ray interpolation distorted solar direction');
+    check(Math.hypot(moved.centroid[0]-first.centroid[0],moved.centroid[1]-first.centroid[1])>20,'Camera movement did not move the Sun');
+    globe.setSkyboxEnabled(false);await tick();check((await sample('sky-disabled')).count===0,'Disabled sky still renders the Sun');
+    globe.setSkyboxEnabled(true);await tick();check((await sample('sky-restored')).count>0,'Restoring sky lost the solar source');
+    globe.setDateTime(new Date('2026-06-21T10:00:00Z'));await tick();
+    check((await sample('six-hour-time-change')).count===0,'UTC change left the Sun in its old position');
+    globe.setDateTime(new Date('2026-06-21T04:00:00Z'));await tick();
+    container.style.width='896px';container.style.height='480px';await tick();await tick();
+    const resized=await sample('resize');check(resized.width===896&&resized.height===480&&resized.centroid,'Resize did not render a valid solar source');
+    check(Math.hypot(resized.centroid[0]-resized.expected[0],resized.centroid[1]-resized.expected[1])<.6,'Resize solar projection is stale');
+    const sun=state.sunDirectionECEF;
+    globe.setCameraPosition({lon:Math.atan2(-sun[1],-sun[0])*180/Math.PI,lat:Math.asin(-sun[2])*180/Math.PI,alt:20000000,bearing:0,pitch:-90,roll:0});await tick();
+    check((await sample('earth-occludes-solar-disc')).count===0,'Sun was added over foreground Earth');
+    check(await globe.pickGlobe(448,240),'Occlusion test did not render opaque Earth');
+    globe.setCameraPosition({lon:0,lat:0,alt:20000000,bearing,pitch,roll:0});await tick();
+    const stats=globe._gpuRefs.frameRenderer.renderStats.currentFrame;
+    const adapter=await navigator.gpu.requestAdapter();
+    return {cases,adapter:{vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter},gpuErrors,apiErrors,stats};
+  } catch(error){globe?.remove();throw error;}
+  finally {window.requestAnimationFrame=nativeRAF;window.cancelAnimationFrame=nativeCancel;}
+};
+/** Capture happens before releasing the production owner. */
+window.finishGlobeSolarDisc=async()=>{globe.remove();await new Promise(resolve=>setTimeout(resolve,50));
+  return {afterBytes:resources.memoryTracker.totalBytes,gpuErrors,apiErrors};};
+window.globeSolarDiscReady=true;
+</script></body></html>

@@ -311,3 +311,4 @@ export function initializeL2(l1: L1Context): L2Context {
   };
 }
 export { TemporalHistory } from './temporal-history.ts';
+export { GLOBE_SKY_UNIFORM_BYTES, writeGlobeSolarUniforms } from './globe-solar-disc.ts';

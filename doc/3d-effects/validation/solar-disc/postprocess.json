@@ -1,0 +1,724 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "environment-constructor-validation",
+      "rejected": 8
+    },
+    {
+      "name": "base-renders-during-setup",
+      "base": [
+        0.97119140625,
+        0.97119140625,
+        0.97119140625,
+        1
+      ],
+      "baseBytes": 2320404
+    },
+    {
+      "name": "ordered-hdr-and-intermediate",
+      "output": [
+        0.58544921875,
+        0.58544921875,
+        0.58544921875,
+        1
+      ],
+      "steady": {
+        "submits": 1,
+        "encoders": 1,
+        "creates": 0
+      },
+      "depthPreserved": true,
+      "statistics": {
+        "tilesRendered": 1,
+        "tilesCached": 0,
+        "drawCalls": 6,
+        "drawCallsComplete": true,
+        "effectDrawCalls": 3,
+        "cpuEncodingTimeMs": 0.5,
+        "gpuFrameTimeMs": 0.393216,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "frameIndex": 3,
+        "passes": [
+          {
+            "id": "globe-geometry",
+            "cpuDurationMs": 0.30000001192092896,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-lighting",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:multiply",
+            "cpuDurationMs": 0.09999996423721313,
+            "gpuDurationMs": 0.131072,
+            "drawCallCount": 2,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 2,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:add",
+            "cpuDurationMs": 0.10000002384185791,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-display",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ],
+        "frameTimeMs": 0.8999999761581421
+      }
+    },
+    {
+      "name": "enabled-routing-and-uniform",
+      "one": [
+        0.485595703125,
+        0.485595703125,
+        0.485595703125,
+        1
+      ],
+      "disabled": [
+        0.97119140625,
+        0.97119140625,
+        0.97119140625,
+        1
+      ],
+      "updated": [
+        0.2427978515625,
+        0.2427978515625,
+        0.2427978515625,
+        1
+      ],
+      "retiredHdrBytes": 524288
+    },
+    {
+      "name": "five-errors-disable-and-reenable",
+      "failedCallbacks": 5,
+      "failedSubmissions": 0
+    },
+    {
+      "name": "odd-resize-and-setup-failure",
+      "size": [
+        257,
+        191
+      ],
+      "resized": [
+        0.242431640625,
+        0.242431640625,
+        0.242431640625,
+        1
+      ],
+      "partialDestroy": 1,
+      "retryReady": true
+    },
+    {
+      "name": "scope-cancellation-and-reentrant-remove",
+      "allocationFenced": true,
+      "lateDestroy": 1,
+      "readyDestroy": 1
+    },
+    {
+      "name": "shared-frame-native-attachments",
+      "normalOutput": [
+        0.32958984375,
+        0.84326171875,
+        0.8203125,
+        0
+      ],
+      "velocityOutput": [
+        0.000002086162567138672,
+        -7.748603820800781e-7,
+        0.03643798828125,
+        1
+      ],
+      "frame": {
+        "frameIndex": 16,
+        "time": 1782014400000,
+        "rate": 0,
+        "dt": 0.016,
+        "historyValid": true,
+        "cameraCut": false,
+        "reason": null,
+        "sceneVersion": 23,
+        "surfaceVersion": 2,
+        "width": 257,
+        "height": 191,
+        "vp": [
+          -1.607141027382401,
+          0.6886311398122502,
+          -0.00485862751002656,
+          0.3410311376382679,
+          -0.7977008355115732,
+          -1.3873965128989978,
+          0.009788756963160025,
+          -0.6870810565991982,
+          0,
+          1.851849128310072,
+          0.009140425760225624,
+          -0.6415741460062729,
+          0,
+          0,
+          1014246.8735953962,
+          0
+        ],
+        "previousVP": [
+          -1.607141027382401,
+          0.6886311398122502,
+          -0.00485862751002656,
+          0.3410311376382679,
+          -0.7977008355115732,
+          -1.3873965128989978,
+          0.009788756963160025,
+          -0.6870810565991982,
+          0,
+          1.851849128310072,
+          0.009140425760225624,
+          -0.6415741460062729,
+          0,
+          0,
+          1014246.8735953962,
+          0
+        ],
+        "inverse": [
+          -0.49923167158145654,
+          -0.2477925177375309,
+          -1.2815295346213432e-17,
+          -1.9397358535254795e-25,
+          0.11815042464689614,
+          -0.2380396088351906,
+          0.3177270794804205,
+          3.9485256498698227e-25,
+          0,
+          0,
+          0,
+          9.85953248694874e-7,
+          0.34103113763826787,
+          -0.687081056599198,
+          -0.6415741460062727,
+          1.4046751305126083e-8
+        ],
+        "projection": [
+          1.7942209743706659,
+          0,
+          0,
+          0,
+          0,
+          2.414213562373095,
+          0,
+          0,
+          0,
+          0,
+          0.01424687359539618,
+          -1,
+          0,
+          0,
+          1014246.8735953962,
+          0
+        ],
+        "origin": [
+          -8998769.106437827,
+          18129968.5083352,
+          16901748.720473897
+        ],
+        "previousOrigin": [
+          -8998769.106437827,
+          18129968.5083352,
+          16901748.720473897
+        ],
+        "delta": [
+          0,
+          0,
+          0
+        ],
+        "jitter": [
+          0,
+          0
+        ],
+        "near": 1000000,
+        "far": 71190838.24279496
+      },
+      "zeroSizeResumed": true
+    },
+    {
+      "name": "submitted-camera-time-and-reuse",
+      "moving": {
+        "frameIndex": 18,
+        "time": 1782014400000,
+        "rate": 0,
+        "dt": 0.016,
+        "historyValid": true,
+        "cameraCut": false,
+        "reason": null,
+        "sceneVersion": 23,
+        "surfaceVersion": 2,
+        "width": 257,
+        "height": 191,
+        "vp": [
+          -1.6071048272120236,
+          0.6887041568038579,
+          -0.004859026294930559,
+          0.34105883082402655,
+          -0.7977737644366565,
+          -1.3873855274020461,
+          0.009788444998122132,
+          -0.6870585594747302,
+          0,
+          1.851830204825114,
+          0.009140567255787943,
+          -0.6415835173766988,
+          0,
+          0,
+          1014253.1236561356,
+          0
+        ],
+        "previousVP": [
+          -1.607141027382401,
+          0.6886311398122502,
+          -0.00485862751002656,
+          0.3410311376382679,
+          -0.7977008355115732,
+          -1.3873965128989978,
+          0.009788756963160025,
+          -0.6870810565991982,
+          0,
+          1.851849128310072,
+          0.009140425760225624,
+          -0.6415741460062729,
+          0,
+          0,
+          1014246.8735953962,
+          0
+        ],
+        "inverse": [
+          -0.4992204265996775,
+          -0.24781517189703248,
+          -1.2815295346213434e-17,
+          -1.9397058437572155e-25,
+          0.11816295238208865,
+          -0.23803772402189255,
+          0.3177238327236966,
+          3.948501318147724e-25,
+          0,
+          0,
+          0,
+          9.859471730244651e-7,
+          0.34105883082402655,
+          -0.6870585594747302,
+          -0.6415835173766988,
+          1.4046677013357168e-8
+        ],
+        "projection": [
+          1.7942209743706659,
+          0,
+          0,
+          0,
+          0,
+          2.414213562373095,
+          0,
+          0,
+          0,
+          0,
+          0.014246886037786344,
+          -1,
+          0,
+          0,
+          1014253.1236561356,
+          0
+        ],
+        "origin": [
+          -8999541.883100623,
+          18129459.563314807,
+          16902074.68065574
+        ],
+        "previousOrigin": [
+          -8998769.106437827,
+          18129968.5083352,
+          16901748.720473897
+        ],
+        "delta": [
+          -772.7766627967358,
+          -508.9450203925371,
+          325.9601818434894
+        ],
+        "jitter": [
+          0,
+          0
+        ],
+        "near": 1000006.15,
+        "far": 71191214.76553401
+      },
+      "date": {
+        "frameIndex": 21,
+        "time": 1782057600000,
+        "rate": 0,
+        "dt": 0.016,
+        "historyValid": false,
+        "cameraCut": false,
+        "reason": "time-jump",
+        "sceneVersion": 23,
+        "surfaceVersion": 2,
+        "width": 257,
+        "height": 191,
+        "vp": [
+          -1.607141027382401,
+          0.6886311398122502,
+          -0.00485862751002656,
+          0.3410311376382679,
+          -0.7977008355115732,
+          -1.3873965128989978,
+          0.009788756963160025,
+          -0.6870810565991982,
+          0,
+          1.851849128310072,
+          0.009140425760225624,
+          -0.6415741460062729,
+          0,
+          0,
+          1014246.8735953962,
+          0
+        ],
+        "previousVP": [
+          -1.607141027382401,
+          0.6886311398122502,
+          -0.00485862751002656,
+          0.3410311376382679,
+          -0.7977008355115732,
+          -1.3873965128989978,
+          0.009788756963160025,
+          -0.6870810565991982,
+          0,
+          1.851849128310072,
+          0.009140425760225624,
+          -0.6415741460062729,
+          0,
+          0,
+          1014246.8735953962,
+          0
+        ],
+        "inverse": [
+          -0.49923167158145654,
+          -0.2477925177375309,
+          -1.2815295346213432e-17,
+          -1.9397358535254795e-25,
+          0.11815042464689614,
+          -0.2380396088351906,
+          0.3177270794804205,
+          3.9485256498698227e-25,
+          0,
+          0,
+          0,
+          9.85953248694874e-7,
+          0.34103113763826787,
+          -0.687081056599198,
+          -0.6415741460062727,
+          1.4046751305126083e-8
+        ],
+        "projection": [
+          1.7942209743706659,
+          0,
+          0,
+          0,
+          0,
+          2.414213562373095,
+          0,
+          0,
+          0,
+          0,
+          0.01424687359539618,
+          -1,
+          0,
+          0,
+          1014246.8735953962,
+          0
+        ],
+        "origin": [
+          -8998769.106437827,
+          18129968.5083352,
+          16901748.720473897
+        ],
+        "previousOrigin": [
+          -8998769.106437827,
+          18129968.5083352,
+          16901748.720473897
+        ],
+        "delta": [
+          0,
+          0,
+          0
+        ],
+        "jitter": [
+          0,
+          0
+        ],
+        "near": 1000000,
+        "far": 71190838.24279496
+      },
+      "pooledSlots": 2
+    },
+    {
+      "name": "late-imagery-and-environment-revisions",
+      "requestedVersion": 26,
+      "publishedVersion": 27,
+      "tiles": 2
+    },
+    {
+      "name": "five-update-errors-disable-and-recover",
+      "failedUpdates": 5,
+      "executeCallsDuringFailure": 0,
+      "submissionsDuringFailure": 0
+    },
+    {
+      "name": "update-invalidation-and-self-removal",
+      "dateCutDiscarded": true,
+      "updateRemovalDiscarded": true,
+      "pickFramePreserved": true
+    },
+    {
+      "name": "noop-preserves-production-hdr",
+      "identityBase": [
+        0.9697265625,
+        0.9697265625,
+        0.9697265625,
+        1
+      ],
+      "identityOutput": [
+        0.9697265625,
+        0.9697265625,
+        0.9697265625,
+        1
+      ],
+      "exactPixels": 49087,
+      "registrationCycles": 10,
+      "identitySteady": {
+        "submits": 1,
+        "encoders": 1,
+        "creates": 0
+      },
+      "statistics": {
+        "tilesRendered": 2,
+        "tilesCached": 0,
+        "drawCalls": 6,
+        "drawCallsComplete": true,
+        "effectDrawCalls": 2,
+        "cpuEncodingTimeMs": 0.5,
+        "gpuFrameTimeMs": 0.32768,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "frameIndex": 37,
+        "passes": [
+          {
+            "id": "globe-geometry",
+            "cpuDurationMs": 0.40000003576278687,
+            "gpuDurationMs": 0.131072,
+            "drawCallCount": 2,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-lighting",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:identity",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:identity-second",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-display",
+            "cpuDurationMs": 0.09999996423721313,
+            "gpuDurationMs": 0,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ],
+        "frameTimeMs": 0.699999988079071
+      }
+    },
+    {
+      "name": "noop-patterns-and-lifecycle",
+      "patternSizes": [
+        {
+          "width": 3,
+          "height": 5,
+          "exactComponents": 60
+        },
+        {
+          "width": 1,
+          "height": 1,
+          "exactComponents": 4
+        },
+        {
+          "width": 7,
+          "height": 2,
+          "exactComponents": 56
+        }
+      ],
+      "cancelled": [
+        "abort",
+        "destroy"
+      ],
+      "compileRetry": true,
+      "unknownUniform": true,
+      "destroyedRejected": true
+    },
+    {
+      "name": "environment-targets-and-native-output",
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.909300000000016,
+        "alt": 250000.00000000093,
+        "bearing": -1.2486799890303904e-13,
+        "pitch": -29.99999999999966,
+        "roll": 0
+      },
+      "rejectedUpdates": 12,
+      "changedBytes": {
+        "sky": 62550,
+        "atmosphere": 262911
+      },
+      "historyPreservedAfterRejection": true,
+      "historyInvalidatedAfterChange": true,
+      "restoredExactly": true
+    },
+    {
+      "name": "destroy",
+      "afterBytes": 0,
+      "reportedErrors": [
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-setup",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-update",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-update",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-update",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-update",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-update",
+          "code": "EXT_RENDER_FAILED"
+        }
+      ]
+    }
+  ],
+  "gpuErrors": [],
+  "afterBytes": 0
+}

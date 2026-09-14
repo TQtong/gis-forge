@@ -20,6 +20,8 @@ import skyVertex from '../wgsl/templates/globe-sky-vertex.wgsl?raw';
 import skyFragment from '../wgsl/templates/globe-sky-fragment.wgsl?raw';
 import atmoVertex from '../wgsl/templates/globe-atmosphere-vertex.wgsl?raw';
 import atmoFragment from '../wgsl/templates/globe-atmosphere-fragment.wgsl?raw';
+import solarDisc from '../wgsl/feature/globe-solar-disc.wgsl?raw';
+import solarGeometry from '../wgsl/geometry/globe-solar-sky.wgsl?raw';
 
 /** Actual scene stages; physical atmosphere replaces the baseline shell in S2. */
 export type GlobeFramePipelineKind = 'gbuffer' | 'sky' | 'atmosphere' | 'lighting' | 'display';
@@ -42,6 +44,8 @@ export function registerGlobeDeferredShaders(assembler: ShaderAssembler): void {
   assembler.registerModule({ type: 'geometry', id: 'globe-gbuffer', wgslCode: geometry });
   assembler.registerModule({ type: 'style', id: 'globe-albedo', wgslCode: albedo });
   assembler.registerModule({ type: 'feature', id: 'globe-color-space', wgslCode: colorSpace });
+  assembler.registerModule({ type: 'feature', id: 'globe-solar-disc', wgslCode: solarDisc });
+  assembler.registerModule({ type: 'geometry', id: 'globe-solar-sky', wgslCode: solarGeometry });
   assembler.registerModule({ type: 'projection', id: 'globe-screen', wgslCode: screenProjection });
   assembler.registerModule({ type: 'geometry', id: 'globe-fullscreen', wgslCode: fullscreenGeometry });
   assembler.registerModule({ type: 'style', id: 'globe-lighting', wgslCode: lighting });
@@ -52,8 +56,14 @@ export function registerGlobeDeferredShaders(assembler: ShaderAssembler): void {
 
   // Legacy artistic background colors were authored in display space. Decode once before HDR blending.
   const linearReturn = 'return vec4<f32>(globeSRGBToLinear(color.rgb), color.a);';
-  assembler.registerRenderTemplate({ id: 'globe-linear-sky', vertexCode: skyUniforms + skyVertex,
-    fragmentCode: skyUniforms + skyFragment.replace('return color;', linearReturn) });
+  // Extend only the production ABI. Existing direct gradient templates still accept 96 bytes.
+  const solarUniforms = skyUniforms.replace('_pad: vec3<f32>,',
+    '_pad: vec3<f32>,\n  sunDirectionAndChord: vec4<f32>,\n  sunRadianceAndEnabled: vec4<f32>,');
+  const solarVarying = '@location(0) rayDir: vec3<f32>,\n  @location(1) solarRayDir: vec3<f32>,';
+  assembler.registerRenderTemplate({ id: 'globe-linear-sky',
+    vertexCode: solarUniforms + skyVertex.replace('@location(0) rayDir: vec3<f32>,', solarVarying),
+    fragmentCode: solarUniforms + skyFragment.replace('@location(0) rayDir: vec3<f32>,', solarVarying)
+      .replace('return color;', 'return vec4<f32>(globeSRGBToLinear(color.rgb) + globeSolarRadiance(input.solarRayDir), color.a);') });
   assembler.registerRenderTemplate({ id: 'globe-linear-atmosphere', vertexCode: atmoVertex,
     fragmentCode: atmoFragment.replace('return color;', linearReturn) });
 }
@@ -73,7 +83,9 @@ export function createGlobeFramePipelineDescriptor(kind: GlobeFramePipelineKind,
     shaderVariant: { template: 'globe-gbuffer', projection: 'globe-rtc', geometry: 'globe-gbuffer', style: 'globe-albedo', features: [] },
     colorTargets: [{ format: 'rgba8unorm' }, { format: 'rgba16float' }, { format: 'rg16float' }], blendState: undefined };
   if (kind === 'sky' || kind === 'atmosphere') return { ...base, depthFormat: null,
-    shaderVariant: { ...base.shaderVariant, template: `globe-linear-${kind}`, features: ['globe-color-space'] } };
+    shaderVariant: { ...base.shaderVariant, template: `globe-linear-${kind}`,
+      geometry: kind === 'sky' ? 'globe-solar-sky' : base.shaderVariant.geometry,
+      features: kind === 'sky' ? ['globe-color-space', 'globe-solar-disc'] : ['globe-color-space'] } };
   const shaderVariant: ShaderVariantKey = { template: `globe-${kind}`, projection: 'globe-screen', geometry: 'globe-fullscreen',
     style: `globe-${kind}`, features: kind === 'display' ? ['globe-color-space'] : [] };
   const textures: GPUBindGroupLayoutEntry[] = kind === 'lighting' ? [

@@ -1882,7 +1882,8 @@ export class Globe3D {
                 },
                 sky: pass => {
                     const effects = this._effectsState.current;
-                    if (effects.enabled && effects.sky.enabled) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs);
+                    if (effects.enabled && effects.sky.enabled) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs,
+                        this._celestial, effects.sky.sun);
                 },
                 atmosphere: pass => {
                     const effects = this._effectsState.current;

@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：待实现
+> 实施状态：实施中；共享天体数学和生产太阳盘已接入，物理大气、月球与星空渲染待实现
 >
 > 对应阶段：S2；依赖 S1
 
@@ -18,13 +18,13 @@
 
 ## 2. 当前实现与需要修正的问题
 
-[基础环境着色模块](../../src/packages/gpu/src/l2/globe-environment-shaders.ts) 目前以基础天空渐变和几何大气壳绘制外观，尚未贯通预计算多次散射、太阳/月球和星空的统一链路。
+[基础环境着色模块](../../src/packages/gpu/src/l2/globe-environment-shaders.ts) 目前仍以基础天空渐变和几何大气壳绘制外观。[生产太阳盘](./validation/s2-solar-disc.md) 已接入同一 HDR 背景，预计算多次散射、可见月球和星空仍需继续接通。
 
 [独立大气模块](../../src/packages/globe/src/atmosphere.ts)、[太阳数学](../../src/packages/globe/src/sun.ts) 及 [GlobeRenderer 辅助模块](../../src/packages/globe/src/GlobeRenderer.ts) 有现有算法与原型。按可验证的数学复用，不继续维护互不一致的太阳方向、地球半径和重复天空渲染路径。GPU 的新大气实现完成后，稳定 Globe 主路径不再叠加旧壳造成双重散射。
 
 参考库 `celestialDirections.ts` 依赖 astronomy-engine；直接复制会违反运行时依赖约束。应实现覆盖本项目时间与精度需求的天体计算，并用独立参考数据检验，不能用固定方向冒充日期驱动。
 
-L0 现已提供 [共享天体解算](../../src/packages/core/src/geo/celestial.ts)，包含太阳/月球几何位置、观测者视差、月相、角半径、月面姿态和含岁差的星表坐标变换。Globe3D 已使用同一状态驱动生产太阳照明，旧太阳接口也已统一；[来源与模型边界](./validation/celestial-sources.md) 明确记录时间标度、系数和精度。大气参数、LUT、月球/太阳盘及星表可见渲染仍未完成，因此本篇实施清单保持待实现。
+L0 现已提供 [共享天体解算](../../src/packages/core/src/geo/celestial.ts)，包含太阳/月球几何位置、观测者视差、月相、角半径、月面姿态和含岁差的星表坐标变换。Globe3D 已使用同一状态驱动生产太阳照明和可见太阳盘，旧太阳接口也已统一；[来源与模型边界](./validation/celestial-sources.md) 明确记录时间标度、系数和精度。大气参数、LUT、月球及星表可见渲染仍未完成，因此本篇复合清单保持待实现。
 
 ## 3. 实现方案、接口与数据流
 
@@ -65,6 +65,8 @@ L0 现已提供 [共享天体解算](../../src/packages/core/src/geo/celestial.t
 天体计算目标是照明和展示。建立独立日期样本，覆盖春分、夏至、秋分、冬至、月相和跨 UTC 日期；精度结果记录在验收报告。不能宣称达到天文测量精度，也不能把参考库的运行时依赖加入项目来通过测试。
 
 太阳、月球、星空均通过 WebGPU 渲染并参与正确的地球/云遮挡。关闭 `sky.enabled` 时关闭可见天体背景，但场景仍可使用太阳方向计算照明；关闭大气不会改变天体几何位置。
+
+太阳盘源项现已使用 `sunObserverDirectionECEF` 与 `sunAngularRadius`，按圆盘投影立体角把参考辐照度转换为线性 HDR 辐亮度。WGSL 使用方向差的弦长与屏幕导数平滑边缘，射线插值后才归一化，避免离轴位置偏移。源项在不透明地球照明之前写入背景，因此几何遮挡不依赖最后叠加屏幕光斑。该改动没有提前实现大气透射、云遮挡、Bloom 或色调映射；这些消费者仍按本篇和后续阶段接入。[太阳专项验收](./validation/s2-solar-disc.md) 包含真实 HDR 读回、日期变化、离轴/滚转、Resize、地球遮挡和资源销毁证据；Uniform 布局由 [02](./02-rendering-pipeline.md) 维护。
 
 ### 3.4 与云和后处理的衔接
 

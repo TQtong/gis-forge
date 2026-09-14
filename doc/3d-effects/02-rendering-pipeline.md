@@ -84,6 +84,8 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 上下文是帧级借用对象，不能由扩展跨帧持有 GPU view。只为确需异步读回的任务保存小型 CPU 快照。热路径复用对象和 TypedArray，禁止每帧重新创建大数组。
 
+生产天空的 Uniform 现为 128 字节：0—95 保留渐变背景 ABI；96—107 为观察者到太阳的 ECEF 单位方向，108—111 为角半径对应的弦长平方；112—123 为线性 HDR 太阳辐亮度，124—127 为源项启用标记。大小由 L2 `GLOBE_SKY_UNIFORM_BYTES` 唯一定义，经现有 L1 缓冲上传。旧的独立渐变 Shader 仍可读取前 96 字节；新增太阳源项只由生产变体消费，不额外分配纹理、通道或提交，见 [S2 太阳盘验收](./validation/s2-solar-disc.md)。
+
 ### 3.3 通道依赖
 
 RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的 CameraState/Viewport、当前帧号、可选 Surface 及按逻辑名组织的 L1 TextureHandle。`ResourceReference.imported=true` 的纹理由该帧绑定提供，图不再分配或释放；调用方保持资源至 execute 完成后再回收。不同名称的导入不可指向同一原生纹理，输入映射在编码前捕获。尺寸变化须重编译，零物理尺寸暂停执行。旧单参数 execute 和临时附件行为保持；完整接口、限制及真实两通道证据见 [持续附件验收](./validation/s1-render-graph-imports.md)。它不是上方完整 GlobeEffectsFrameContext 的替代品，完整上下文已另外接入前后相机和时域信息。
