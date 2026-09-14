@@ -53,6 +53,7 @@ S1 的完整 L0 配置/统计契约和 L4 原子目标状态已完成，现有�
 - [x] 已完成：S1.1 — L0 配置/帧/统计契约和各层公开入口，无跨层违规；配置与现有环境接入见 [验收](./validation/s1-effects-target-state.md)。
 - [x] 已完成：S1.2 — L1 资源、MRT/HDR、渲染图读写和颜色空间测试；见 [生产 EP5 与 HDR A/B 验收](./validation/s1-globe-postprocess.md)。
 - [x] 已完成：S1.3 — EP5 Context、独立历史失效与提交、异步取消、设备重建和扩展错误状态；见 [历史验收](./validation/s1-temporal-history.md) 与 [恢复验收](./validation/s1-device-recovery.md)。
+- [ ] 待实现：S1.4 — 实际效果生命周期、请求与执行档位、效果显存和逐通道统计汇总；接通 PerformanceManager 的真实降级与恢复，并验证状态、资源和渲染行为一致。
 - [ ] 待实现：S2.1 — 天体数学、统一时间和物理 LUT 生成/替换。
 - [ ] 待实现：S2.2 — 大气、天体、天空/地表照明及跨高度验收。
 - [ ] 待实现：S3.1 — 固定种子地表/建筑、ENU/RTC 和阴影 caster 闭环。
