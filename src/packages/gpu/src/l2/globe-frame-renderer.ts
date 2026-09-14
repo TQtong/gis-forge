@@ -9,6 +9,8 @@ import { RenderGraphImpl, SWAPCHAIN_TEXTURE_NAME, type CompiledRenderGraph, type
   type ResourceReference } from './render-graph.ts';
 import { createGlobeFramePipelineDescriptor, type GlobeFramePipelineKind } from './globe-deferred-shaders.ts';
 import { createRenderStats, type RenderStats } from './render-stats.ts';
+import { GlobeFrameState, type GlobeEffectsAttachments } from './globe-frame-state.ts';
+import type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from '../../../core/src/types/globe-effects-frame.ts';
 
 /** Borrowed G-buffer/HDR views; consumers must never release these handles. */
 export interface GlobeFrameTargets {
@@ -23,7 +25,7 @@ export interface GlobeFrameTargets {
 export interface GlobeFramePostProcess {
   /** Unique pass id. */ readonly id: string;
   /** Encode one complete HDR transform; failures discard the entire frame. */
-  execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView): void;
+  execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView, frame?: GlobeEffectsFrameContext): void;
 }
 /** Stable callbacks compose existing geometry/background owners into one graph. */
 export interface GlobeFrameDrawCallbacks {
@@ -35,6 +37,7 @@ export interface GlobeFrameDrawCallbacks {
 interface TargetSet {
   /** Active chain captured when the graph was compiled. */ postProcesses: readonly GlobeFramePostProcess[];
   /** Borrowed public attachment set. */ targets: GlobeFrameTargets;
+  /** Stable frame-context views and formats. */ attachments: GlobeEffectsAttachments;
   /** Persistent graph bindings. */ textures: Map<string, TextureHandle>;
   /** Compiled graph for this physical resolution. */ graph: CompiledRenderGraph;
   /** Last submitted use, null before first submission. */ completion: Promise<void> | null;
@@ -64,17 +67,14 @@ export class GlobeFrameRenderer {
   private readonly cameraGroup: GPUBindGroup;
   private readonly draws: GlobeFrameDrawCallbacks;
   private alive = true;
+  /** Reentrant execution cannot overwrite the staged history of an encoder already in progress. */
+  private encoding = false;
   private current: TargetSet | null = null;
   private readonly owned = new Set<TargetSet>();
   /** Leases held by this owner's current and retiring compiled graphs. */
   private readonly references = new Map<TextureHandle, number>();
   private pipelines: Record<GlobeFramePipelineKind, GPURenderPipeline> | null = null;
-  private readonly previousVP = new Float64Array(16);
-  private readonly previousOrigin = new Float64Array(3);
-  private readonly pendingVP = new Float64Array(16);
-  private readonly pendingOrigin = new Float64Array(3);
-  private historyValid = false;
-  private motionPrepared = false;
+  private readonly frameState = new GlobeFrameState();
   private readonly surface: { -readonly [K in keyof SurfaceConfig]: SurfaceConfig[K] };
   private binding: { camera: Readonly<CameraState>; viewport: Readonly<Viewport>; frameIndex: number;
     surface: SurfaceConfig; textures: Map<string, TextureHandle> } | null = null;
@@ -134,7 +134,7 @@ export class GlobeFrameRenderer {
     if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0 ||
       width > this.device.limits.maxTextureDimension2D || height > this.device.limits.maxTextureDimension2D) throw new GeoForgeError(
       GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid Globe frame dimensions.', { width, height });
-    if (width === 0 || height === 0) { this.invalidateHistory(); return false; }
+    if (width === 0 || height === 0) { this.invalidateHistory('hidden'); return false; }
     const sameSize = this.current?.targets.depth.width === width && this.current.targets.depth.height === height;
     if (sameSize && this.current!.postProcesses === postProcesses) return false;
     if (!this.pipelines) throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Warm up Globe frame pipelines before rendering.');
@@ -157,9 +157,12 @@ export class GlobeFrameRenderer {
       }
       const targets = Object.freeze(Object.fromEntries(textures)) as unknown as GlobeFrameTargets;
       const graph = this.buildGraph(targets, camera, viewport, postProcesses);
-      const next: TargetSet = { targets, textures, graph, postProcesses, completion: null };
+      const attachments: GlobeEffectsAttachments = { color: targets.hdr.view, colorFormat: FORMATS.hdr,
+        depth: targets.depth.view, depthFormat: FORMATS.depth, normal: targets.normal.view, normalFormat: FORMATS.normal,
+        velocity: targets.velocity.view, velocityFormat: FORMATS.velocity };
+      const next: TargetSet = { targets, attachments, textures, graph, postProcesses, completion: null };
       const old = this.current;
-      this.owned.add(next); this.current = next; this.invalidateHistory();
+      this.owned.add(next); this.current = next; this.frameState.changeScene();
       if (old) this.retire(old);
       return true;
     } catch (error) {
@@ -180,20 +183,24 @@ export class GlobeFrameRenderer {
    */
   writeMotionUniforms(out: Float32Array, vp: ArrayLike<number>, origin: ArrayLike<number>): void {
     this.assertAlive();
-    if (!this.current || out.length < 48 || vp.length !== 16 || origin.length !== 3) throw new GeoForgeError(
-      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Globe motion requires prepared targets and complete camera data.');
-    for (let i = 0; i < 16; i++) if (!Number.isFinite(Math.fround(vp[i]!))) throw new GeoForgeError(
-      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Non-finite Globe motion matrix.');
-    for (let i = 0; i < 3; i++) if (!Number.isFinite(origin[i])) throw new GeoForgeError(
-      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Non-finite Globe motion origin.');
-    for (let i = 0; i < 16; i++) { this.pendingVP[i] = vp[i]!; out[24 + i] = this.historyValid ? this.previousVP[i]! : vp[i]!; }
-    for (let i = 0; i < 3; i++) {
-      this.pendingOrigin[i] = origin[i]!;
-      out[40 + i] = this.historyValid ? origin[i]! - this.previousOrigin[i]! : 0;
-    }
-    out[43] = this.historyValid ? 1 : 0;
-    out[44] = this.current.targets.depth.width; out[45] = this.current.targets.depth.height;
-    out[46] = 0; out[47] = 0; this.motionPrepared = true;
+    if (!this.current) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Prepare Globe targets before camera upload.');
+    this.frameState.writeMotion(out, vp, origin, this.current.targets.depth.width, this.current.targets.depth.height);
+  }
+
+  /**
+   * Stage complete shared inputs before writing camera uniforms.
+   * @param camera Current shared camera.
+   * @param viewport Current output dimensions.
+   * @param frameIndex Pending submission number.
+   * @param input Time, celestial solution and actual projection.
+   * @returns No value.
+   * @stability experimental
+   * @example renderer.prepareEffectsFrame(camera, viewport, frameIndex, input);
+   */
+  prepareEffectsFrame(camera: Readonly<CameraState>, viewport: Readonly<Viewport>, frameIndex: number, input: GlobeEffectsFrameInput): void {
+    this.assertAlive();
+    if (!this.current) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Prepare Globe targets before effects data.');
+    this.frameState.prepare(camera, viewport, frameIndex, input, this.current.attachments);
   }
 
   /**
@@ -207,9 +214,11 @@ export class GlobeFrameRenderer {
    */
   execute(camera: Readonly<CameraState>, viewport: Readonly<Viewport>, frameIndex: number): Promise<void> {
     this.assertAlive();
-    if (viewport.physicalWidth === 0 || viewport.physicalHeight === 0) { this.invalidateHistory(); return Promise.resolve(); }
+    if (this.encoding) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Globe frame execution cannot be reentrant.');
+    if (viewport.physicalWidth === 0 || viewport.physicalHeight === 0) { this.invalidateHistory('hidden'); return Promise.resolve(); }
     const set = this.current;
-    if (!set || !this.motionPrepared) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Prepare Globe motion data before submitting.');
+    if (!set) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Prepare Globe targets before submitting.');
+    this.frameState.assertPrepared(camera, viewport, frameIndex);
     this.surface.width = viewport.width; this.surface.height = viewport.height;
     this.surface.physicalWidth = viewport.physicalWidth; this.surface.physicalHeight = viewport.physicalHeight;
     this.surface.devicePixelRatio = viewport.pixelRatio;
@@ -217,17 +226,18 @@ export class GlobeFrameRenderer {
     if (!this.binding) this.binding = { camera, viewport, frameIndex, surface: this.surface, textures: set.textures };
     this.binding.camera = camera; this.binding.viewport = viewport; this.binding.frameIndex = frameIndex; this.binding.textures = set.textures;
     try {
+      this.encoding = true;
       const completion = set.graph.execute(this.device.queue, this.binding);
-      set.completion = completion; this.previousVP.set(this.pendingVP); this.previousOrigin.set(this.pendingOrigin);
-      this.historyValid = true; this.motionPrepared = false;
+      set.completion = completion; this.frameState.commit();
       // Observe internally as well; callers still receive and must handle the original rejection.
-      void completion.catch(() => { if (this.alive) this.invalidateHistory(); });
+      void completion.catch(() => { if (this.alive) this.invalidateHistory('failure'); });
       return completion;
-    } catch (error) { this.invalidateHistory(); throw error; }
+    } catch (error) { this.invalidateHistory('failure'); throw error; }
+    finally { this.encoding = false; }
   }
 
-  /** Clear temporal continuity after a camera cut, resize or failed frame. @returns No value. @stability experimental @example renderer.invalidateHistory(); */
-  invalidateHistory(): void { this.historyValid = false; this.motionPrepared = false; }
+  /** Clear temporal continuity. @param reason Cause; omitted means an explicit camera cut. @returns No value. @stability experimental @example renderer.invalidateHistory(); */
+  invalidateHistory(reason: GlobeHistoryInvalidation = 'camera-cut'): void { this.frameState.invalidate(reason); }
 
   /** Release all owned targets at owner teardown; does not destroy shared services. @returns No value. @stability experimental @example renderer.destroy(); */
   destroy(): void {
@@ -311,8 +321,12 @@ export class GlobeFrameRenderer {
       const effect = postProcesses[i]!, input = i % 2 === 0 ? 'hdr' : 'hdrB', output = i % 2 === 0 ? 'hdrB' : 'hdr';
       const id = `globe-postprocess:${effect.id}`;
       graph.addPass({ id, type: 'postprocess', dependencies: [dependency],
-        inputs: [reference(input, 'read'), reference('depth', 'read')], outputs: [reference(output, 'write')],
-        execute: context => effect.execute(context.encoder, targets[input]!.view, targets.depth.view, targets[output]!.view) });
+        inputs: [reference(input, 'read'), reference('depth', 'read'), reference('normal', 'read'), reference('velocity', 'read')],
+        outputs: [reference(output, 'write')],
+        execute: context => {
+          effect.execute(context.encoder, targets[input]!.view, targets.depth.view, targets[output]!.view, this.frameState.borrow(targets[input]!.view));
+          this.frameState.assertPrepared();
+        } });
       dependency = id;
     }
     graph.addPass({ id: 'globe-display', type: 'screen', dependencies: [dependency], inputs: [reference(finalColor, 'read')],
@@ -321,6 +335,7 @@ export class GlobeFrameRenderer {
         displayAttachment.view = context.getTextureView(SWAPCHAIN_TEXTURE_NAME);
         const pass = context.encoder.beginRenderPass(displayPass);
         pass.setPipeline(pipelines.display); pass.setBindGroup(0, this.cameraGroup); pass.setBindGroup(3, displayGroup); pass.draw(3); pass.end();
+        this.frameState.assertPrepared();
       } });
     return graph.compile();
   }

@@ -30,12 +30,30 @@ import type { GlobeGPURefs } from './globe-types.ts';
 /** 同步视距计算的复用缓冲；返回的帧相机保存独立参数值。 */
 const globeClipDistances = new Float64Array(3);
 
+/** Actual projection plus the existing Globe camera contract, reusable by the frame owner. */
+export interface GlobeFrameCamera extends GlobeCamera {
+    /** Unjittered finite reversed projection, column-major Float64[16]. */
+    readonly projectionMatrix: Float64Array;
+}
+/**
+ * Allocate one reusable camera slot; computeGlobeCamera fills it before publication.
+ * @returns Private storage for a staged or submitted frame.
+ * @stability internal
+ * @example const camera = createGlobeFrameCamera();
+ */
+export function createGlobeFrameCamera(): GlobeFrameCamera {
+    return { projectionMatrix: mat4d.create(), vpMatrix: mat4d.create(), inverseVP_ECEF: mat4d.create(),
+        inverseVP_RTE: mat4d.create(), cameraECEF: [0, 0, 0], center: [0, 0], zoom: 0, altitude: 0,
+        horizonDist: 0, nearPlane: 0, farPlane: 0, fov: 0, viewportWidth: 0, viewportHeight: 0 };
+}
+
 /**
  * 根据 `Camera3D` 当前位置与 `CameraState` 计算椭球视线用 {@link GlobeCamera}。
  *
  * @param camera3D - 用于 `getPosition()` 取 Float64 精度经纬高
  * @param camState - 帧更新结果（含 `fov`、注视中心、`altitude` 等）
  * @param vp - CSS 视口（宽高用于 aspect）
+ * @param out - 可复用相机槽；生产宿主使用两个槽保护最后提交的拾取帧
  * @returns 含 `vpMatrix`、`inverseVP_ECEF`（拾取）、`inverseVP_RTE`（天穹）、`horizonDist` 等
  *
  * @remarks
@@ -46,7 +64,8 @@ export function computeGlobeCamera(
     camera3D: Camera3D,
     camState: CameraState,
     vp: Viewport,
-): GlobeCamera {
+    out: GlobeFrameCamera = createGlobeFrameCamera(),
+): GlobeFrameCamera {
     const alt = camState.altitude;
     const fov = camState.fov;
     const aspect = vp.width / Math.max(vp.height, 1);
@@ -82,7 +101,7 @@ export function computeGlobeCamera(
     mat4d.lookAt(_tmpMat4B, _tmpVec3A, _tmpVec3B, _tmpVec3C);
 
     mat4d.multiply(_tmpMat4C, _tmpMat4A, _tmpMat4B);
-    const vpMatrix = mat4d.create();
+    const vpMatrix = out.vpMatrix;
     mat4d.copy(vpMatrix, _tmpMat4C);
 
     // ─── ECEF 视图矩阵（用于 screenToGlobe 拾取）────────────
@@ -98,27 +117,21 @@ export function computeGlobeCamera(
     mat4d.lookAt(_tmpMat4B, _tmpVec3A, _tmpVec3B, _tmpVec3C);
     mat4d.multiply(_tmpMat4C, _tmpMat4A, _tmpMat4B);
 
-    const inverseVP_ECEF = mat4d.create();
+    const inverseVP_ECEF = out.inverseVP_ECEF;
     mat4d.invert(inverseVP_ECEF, _tmpMat4C);
 
-    const inverseVP_RTE = mat4d.create();
+    const inverseVP_RTE = out.inverseVP_RTE;
     mat4d.invert(inverseVP_RTE, vpMatrix);
 
-    return {
-        vpMatrix,
-        inverseVP_ECEF,
-        inverseVP_RTE,
-        cameraECEF: [camECEFx, camECEFy, camECEFz],
-        center: [camState.center[0], camState.center[1]],
-        zoom: camState.zoom,
-        altitude: alt,
-        horizonDist,
-        nearPlane: nearZ,
-        farPlane: farZ,
-        fov,
-        viewportWidth: vp.width,
-        viewportHeight: vp.height,
-    };
+    // Only scalar fields change; all four matrices and coordinate tuples keep their identity.
+    out.projectionMatrix.set(_tmpMat4A);
+    const target = out as { -readonly [K in keyof GlobeFrameCamera]: GlobeFrameCamera[K] };
+    target.cameraECEF[0] = camECEFx; target.cameraECEF[1] = camECEFy; target.cameraECEF[2] = camECEFz;
+    target.center[0] = camState.center[0]; target.center[1] = camState.center[1];
+    target.zoom = camState.zoom; target.altitude = alt; target.horizonDist = horizonDist;
+    target.nearPlane = nearZ; target.farPlane = farZ; target.fov = fov;
+    target.viewportWidth = vp.width; target.viewportHeight = vp.height;
+    return out;
 }
 
 /**

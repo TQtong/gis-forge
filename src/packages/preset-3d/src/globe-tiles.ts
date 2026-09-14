@@ -182,6 +182,7 @@ export function loadTileTexture(
                     entry.retryCount = 0;
                     entry.retryAfter = 0;
                     entry.textureReady = true;
+                    refs.sceneVersion++; // Only successfully uploaded replacement imagery invalidates history.
                     handle = null;
                 } finally {
                     if (handle) resources.textureManager.release(handle);

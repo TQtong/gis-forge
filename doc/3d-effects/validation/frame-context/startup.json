@@ -1,0 +1,248 @@
+{
+  "samples": [
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": false,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 0,
+      "last": []
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": false,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 3,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/@react-refresh",
+          "duration": 424,
+          "start": 4654,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/node_modules/vite/dist/client/env.mjs",
+          "duration": 463.5999999642372,
+          "start": 5072.699999988079,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 21,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/infra/errors.ts?t=1789407669582",
+          "duration": 1923.3999999761581,
+          "start": 8107.5,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/unproject.ts?t=1789407669582",
+          "duration": 2557.5,
+          "start": 8107.699999988079,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 28,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/vec2d.ts",
+          "duration": 4625.600000023842,
+          "start": 8108.299999952316,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/vec3.ts",
+          "duration": 5017.800000011921,
+          "start": 8108.399999976158,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 39,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/frustum.ts?t=1789407669582",
+          "duration": 7861.099999964237,
+          "start": 8109,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/interpolate.ts",
+          "duration": 8353,
+          "start": 8109.099999964237,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 50,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/preset-3d/src/globe-buffers.ts?t=1789407669582",
+          "duration": 10068.5,
+          "start": 9280.5,
+          "size": 19813
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/runtime/src/index.ts?t=1789411381958",
+          "duration": 10069,
+          "start": 9280.5,
+          "size": 13577
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 62,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/geo/celestial-orbits.ts?t=1789408455652",
+          "duration": 13170.300000011921,
+          "start": 9486.399999976158,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/geo/celestial-time.ts?t=1789408455649",
+          "duration": 13182.899999976158,
+          "start": 9486.399999976158,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 70,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/precision/split-double.ts",
+          "duration": 15602.400000035763,
+          "start": 9486.799999952316,
+          "size": 13707
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/precision/rtc.ts",
+          "duration": 15861.200000047684,
+          "start": 9486.799999952316,
+          "size": 16168
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 82,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/stencil-manager.ts?t=1789407669582",
+          "duration": 11203.400000035763,
+          "start": 17236.099999964237,
+          "size": 29738
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/render-stats.ts?t=1789407669582",
+          "duration": 11407,
+          "start": 17236.19999998808,
+          "size": 82395
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 96,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/fog-config.ts?t=1789407669582",
+          "duration": 14539.399999976158,
+          "start": 17239.5,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/csm-cascades.ts?t=1789407669582",
+          "duration": 14565.900000035763,
+          "start": 17239.599999964237,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "ready": true,
+      "frameCount": 147,
+      "raf": 148,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": true,
+      "renderer": true,
+      "body": "",
+      "modules": 235,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/layer-terrain-drape/src/terrain-drape-scheduler.ts",
+          "duration": 28.80000001192093,
+          "start": 33612.89999997616,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/layer-tile-raster/src/raster-terrain-surface.ts?t=1789407669582",
+          "duration": 14.700000047683716,
+          "start": 33629.299999952316,
+          "size": 300
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

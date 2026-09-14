@@ -336,6 +336,8 @@ export function createEmptyPolarCapState(): PolarCapState {
  * 生命周期：`_bootstrapAsync` 填充 → `remove` / `destroyGlobeGPUResources` 清空。
  */
 export interface GlobeGPURefs {
+    /** Monotonic revision of published scene content, including late imagery uploads. */
+    sceneVersion: number;
     /** 本设备代次的 L2 着色器模块与模板服务，销毁后清除引用。 */
     shaderAssembler: ShaderAssembler | null;
     /** 本设备代次的异步管线缓存；销毁时先取消 pending 编译再释放 L1 资源。 */
@@ -429,6 +431,7 @@ export interface GlobeGPURefs {
  */
 export function createEmptyGlobeGPURefs(): GlobeGPURefs {
     return {
+        sceneVersion: 0,
         shaderAssembler: null,
         pipelineCache: null,
         frameRenderer: null,

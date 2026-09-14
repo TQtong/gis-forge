@@ -80,3 +80,5 @@ export type {
 } from './events.ts';
 
 export type { FrameStats, RenderPassStats, GPUTimingStatus } from './render-stats.ts';
+
+export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from './globe-effects-frame.ts';

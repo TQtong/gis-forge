@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：实施中；主场景 MRT/HDR 已接通，完整帧上下文、EP5 update 与恢复仍待实现
+> 实施状态：实施中；主场景 MRT/HDR、共享帧上下文与 EP5 update 已接通，独立历史、恢复和预算汇总仍待实现
 >
 > 对应阶段：S1；依赖 S0 独立验收
 
@@ -28,11 +28,11 @@
 
 [Globe3D](../../src/packages/preset-3d/src/globe-3d.ts) 已通过 [生产离屏图](./validation/s1-globe-frame-graph.md) 写入真实 albedo、法线、速度、反向深度和 HDR，再输出到 swapchain。持续附件由 L2 协调、L1 分配，独立时域历史及完整效果服务仍需接入；不能因基础 HDR 路径完成而提前宣布完整后处理可用。
 
-S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 所有权句柄；相机、天空、极区参数及大气数据上传经过 GPUUploader，销毁通过所属服务统一释放。[原生验证](./validation/s1-managed-resources.md) 已覆盖显存计量、尺寸变化和部分初始化失败。后续 [瓦片缓存迁移](../bug-fixes/2026-09-14-globe-cache-resources.md) 已把影像与网格接入同一服务，覆盖失败回滚、同 key 过期结果、提交后淘汰及销毁。[极区迁移](../bug-fixes/2026-09-14-globe-polar-resources.md) 也已完成四个缓冲、两张纹理及可取消 URL 替换，渲染复用 RTE 数组；原生失败注入、真实超时、十次显隐和七场景回归已通过。[主表面模块化](../bug-fixes/2026-09-14-globe-shader-assembly.md) 已接通可注册渲染模板、RTC 投影、几何和影像样式，纹理绑定统一为 group(3)；模块替换与 Hook 已通过真实像素验证。[天空与基础大气模块化](../bug-fixes/2026-09-14-globe-environment-shader-assembly.md) 已接入该服务，保留原有射线插值、RTC 顶点、颜色和不写深度的背景约定；14 组原生像素及 11 张固定截图回归通过。[异步管线缓存生命周期](../bug-fixes/2026-09-14-pipeline-cache-async-lifecycle.md) 已修复同 key 请求去重、clear 取消及旧代次回写，渲染/计算原生编译与重试像素验证通过。[Globe 异步初始化与输入布局](../bug-fixes/2026-09-14-globe-async-pipelines.md) 已接通原生缓存，最初验证三条前向管线的成功、部分完成、三个失败位置及 remove；后续生产离屏图已扩展为五条管线全部成功后才发布并 ready，覆盖五个失败位置的八个初始化场景，证据见本节开头的生产离屏图记录。默认启动不再编译或分配未使用的地形原型，现有常驻资源为五缓冲加一白纹理。基础离屏主场景已在本次接线中完成，完整特效图、帧上下文、EP5 update 和设备恢复仍需继续，不以局部改造代替 S1 退出条件。
+S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 所有权句柄；相机、天空、极区参数及大气数据上传经过 GPUUploader，销毁通过所属服务统一释放。[原生验证](./validation/s1-managed-resources.md) 已覆盖显存计量、尺寸变化和部分初始化失败。后续 [瓦片缓存迁移](../bug-fixes/2026-09-14-globe-cache-resources.md) 已把影像与网格接入同一服务，覆盖失败回滚、同 key 过期结果、提交后淘汰及销毁。[极区迁移](../bug-fixes/2026-09-14-globe-polar-resources.md) 也已完成四个缓冲、两张纹理及可取消 URL 替换，渲染复用 RTE 数组；原生失败注入、真实超时、十次显隐和七场景回归已通过。[主表面模块化](../bug-fixes/2026-09-14-globe-shader-assembly.md) 已接通可注册渲染模板、RTC 投影、几何和影像样式，纹理绑定统一为 group(3)；模块替换与 Hook 已通过真实像素验证。[天空与基础大气模块化](../bug-fixes/2026-09-14-globe-environment-shader-assembly.md) 已接入该服务，保留原有射线插值、RTC 顶点、颜色和不写深度的背景约定；14 组原生像素及 11 张固定截图回归通过。[异步管线缓存生命周期](../bug-fixes/2026-09-14-pipeline-cache-async-lifecycle.md) 已修复同 key 请求去重、clear 取消及旧代次回写，渲染/计算原生编译与重试像素验证通过。[Globe 异步初始化与输入布局](../bug-fixes/2026-09-14-globe-async-pipelines.md) 已接通原生缓存，最初验证三条前向管线的成功、部分完成、三个失败位置及 remove；后续生产离屏图已扩展为五条管线全部成功后才发布并 ready，覆盖五个失败位置的八个初始化场景，证据见本节开头的生产离屏图记录。默认启动不再编译或分配未使用的地形原型，现有常驻资源为五缓冲加一白纹理。基础离屏主场景已在本次接线中完成，完整特效图、独立历史和设备恢复仍需继续，不以局部改造代替 S1 退出条件。
 
 [RenderGraph](../../src/packages/gpu/src/l2/render-graph.ts) 和 [FrameGraphBuilder](../../src/packages/gpu/src/l2/frame-graph-builder.ts) 已存在，但不能假定其资源描述、逐帧绑定和复用方式已经满足体积与时域需求。改造时扩展同一渲染图体系，不建立第二个独立提交循环。
 
-[EP5 后处理接口](../../src/packages/extensions/src/custom-postprocess.ts) 已注入类型化资源服务，异步 setup、中间纹理和生产 HDR 接线已通过 [原生验收](./validation/s1-globe-postprocess.md)。旧 execute 四参数签名保持；完整共享帧上下文和可选 update 仍需接入。
+[EP5 后处理接口](../../src/packages/extensions/src/custom-postprocess.ts) 已注入类型化资源服务，异步 setup、中间纹理和生产 HDR 接线已通过 [原生验收](./validation/s1-globe-postprocess.md)。旧 execute 四参数签名保持；[共享帧上下文与可选 update](./validation/s1-frame-context.md) 已接入同一生产图并通过真实附件采样验证。
 
 [生产渲染统计](./validation/s1-render-statistics.md) 已接入同一图的编码与提交点，包含扩展实际绘制和逐节点 CPU/GPU 时间。完整效果状态与预算汇总仍由后续接口接线完成。
 
@@ -60,29 +60,33 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 ### 3.2 帧上下文
 
-共享 `GlobeEffectsFrameContext` 定义在 L0，L5 只重导出或扩展，不复制 CameraState 和 Viewport。
+共享 [GlobeEffectsFrameContext](../../src/packages/core/src/types/globe-effects-frame.ts) 已在 L0 定义，由 core、preset-3d 和 EP5 公开入口导出，不复制 CameraState 和 Viewport。
 
 | 数据组 | 必须提供的内容 |
 | --- | --- |
 | 帧与时间 | frameIndex、deltaTimeSeconds、simulationTimeMs、统一的时钟倍率 |
-| 相机 | 当前与上一帧的未抖动 VP、逆 VP、投影、near/far、当前抖动偏移 |
+| 相机 | 当前与上一帧的未抖动 RTE VP、逆 VP、投影、near/far 和抖动偏移 |
 | 精度 | Float64 相机 ECEF 原点，GPU 使用的 high/low 与前后帧原点差 |
 | Surface | 复用 Viewport，显式区分 CSS 和物理尺寸、像素比 |
 | 天体 | 同一时刻计算的 ECEF 太阳/月球方向及星空旋转 |
 | 场景附件 | 颜色、深度、法线、运动向量及其格式和有效尺寸 |
 | 时域状态 | historyValid、sceneVersion、cameraCut、surfaceVersion 等失效信息 |
 
-当前基础路径已使用 192 字节相机 Uniform：0—95 字节保留既有当前 VP、相机位置/高度、太阳方向；96—159 字节为 previousVP；160—171 字节为 currentOrigin−previousOrigin；172—175 字节为 historyValid；176—183 字节为物理视口；184—191 字节为 padding。差值在 CPU Float64 中计算后转为 GPU float，前帧数据仅在提交成功后推进。首帧、显式相机跳转、Resize、隐藏恢复和失败使历史失效；旧投影 w 非正或 UV 越界时输出零速度并清除法线 A。该布局是现有主场景的输入 ABI，尚不是上表完整 L0 帧上下文的实现。
+当前基础路径已使用 192 字节相机 Uniform：0—95 字节保留既有当前 VP、相机位置/高度、太阳方向；96—159 字节为 previousVP；160—171 字节为 currentOrigin−previousOrigin；172—175 字节为 historyValid；176—183 字节为物理视口；184—191 字节为 padding。差值在 CPU Float64 中计算后转为 GPU float，前帧数据仅在提交成功后推进。首帧、显式相机跳转、Resize、隐藏恢复和失败使历史失效；旧投影 w 非正或 UV 越界时输出零速度并清除法线 A。该布局仍是主场景的 GPU 输入 ABI；新增共享上下文与它由同一个 L2 提交状态生成，不能独立推进前帧数据。
 
-时间基础已接入 L3 SimulationClock：保存 UTC 毫秒、非负倍率和显式跳转版本，连续推进不分配 Date；日期跳转已连接生产历史失效，见 [时钟原生验收](../bug-fixes/2026-09-15-globe-simulation-clock.md)。完整上下文仍需把这些数据与天体、附件和场景版本一起提供给 EP5。
+时间基础已接入 L3 SimulationClock：保存 UTC 毫秒、非负倍率和显式跳转版本，连续推进不分配 Date；日期跳转已连接生产历史失效，见 [时钟原生验收](../bug-fixes/2026-09-15-globe-simulation-clock.md)。这些时间值已与天体、附件和场景版本一起进入 EP5 上下文。首次 RAF 时间戳早于初始化时按零间隔处理，避免负时间暂停时钟，见 [首帧修复](../bug-fixes/2026-09-15-globe-raf-first-frame.md)。
 
-天体输入现由 L0 `GlobeCelestialState` 提供，Globe3D 持有复用缓冲，暂停时只更新观察者几何关系；太阳 Uniform 已使用该状态。太阳/月球/星表使用同一时间和旋转，模型与限制见 [天体来源](./validation/celestial-sources.md)。该子状态还需并入完整帧上下文，不能单独视为 EP5 update 已接通。
+天体输入现由 L0 `GlobeCelestialState` 提供，Globe3D 持有复用缓冲，暂停时只更新观察者几何关系；太阳 Uniform 已使用该状态。太阳/月球/星表使用同一时间和旋转，模型与限制见 [天体来源](./validation/celestial-sources.md)。该子状态现通过 `frame.celestial` 借用；写运动 Uniform 前核对观察者原点与本帧相机一致。
+
+生产调用顺序为附件准备 → `prepareEffectsFrame(camera, viewport, frameIndex, input)` → 相机 Uniform 上传 → 同一图中的 update/execute → 成功提交后推进历史。`frame.color` 随当前 pass 的 HDR A/B 输入变化，其他附件在本帧保持一致。投影抖动单位为物理像素，X 向右、Y 向下；当前尚未启用 TAA，因此实际值为 `[0,0]`，不伪造采样序列。
+
+`sceneVersion` 纳入当前生产链的影像/极区纹理成功发布、环境与影像源改变、扩展链和 Uniform 改变。采用保守的全帧历史失效；请求等待期间不反复失效，真正上传后才产生新的内容版本。`surfaceVersion` 同时跟踪 CSS 尺寸、物理尺寸和 DPR；`cameraCut` 只指显式相机跳转，其他原因由 `historyInvalidation` 说明。无有效历史时前帧矩阵/裁剪/原点/抖动回退为当前值，原点差为零。完整行为与局部失效的后续范围见 [验收记录](./validation/s1-frame-context.md)。
 
 上下文是帧级借用对象，不能由扩展跨帧持有 GPU view。只为确需异步读回的任务保存小型 CPU 快照。热路径复用对象和 TypedArray，禁止每帧重新创建大数组。
 
 ### 3.3 通道依赖
 
-RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的 CameraState/Viewport、当前帧号、可选 Surface 及按逻辑名组织的 L1 TextureHandle。`ResourceReference.imported=true` 的纹理由该帧绑定提供，图不再分配或释放；调用方保持资源至 execute 完成后再回收。不同名称的导入不可指向同一原生纹理，输入映射在编码前捕获。尺寸变化须重编译，零物理尺寸暂停执行。旧单参数 execute 和临时附件行为保持；完整接口、限制及真实两通道证据见 [持续附件验收](./validation/s1-render-graph-imports.md)。它不是上方完整 GlobeEffectsFrameContext 的替代品，后者仍需接入前后相机和时域信息。
+RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的 CameraState/Viewport、当前帧号、可选 Surface 及按逻辑名组织的 L1 TextureHandle。`ResourceReference.imported=true` 的纹理由该帧绑定提供，图不再分配或释放；调用方保持资源至 execute 完成后再回收。不同名称的导入不可指向同一原生纹理，输入映射在编码前捕获。尺寸变化须重编译，零物理尺寸暂停执行。旧单参数 execute 和临时附件行为保持；完整接口、限制及真实两通道证据见 [持续附件验收](./validation/s1-render-graph-imports.md)。它不是上方完整 GlobeEffectsFrameContext 的替代品，完整上下文已另外接入前后相机和时域信息。
 
 1. UPDATE：统一时钟、相机、天体、可见瓦片与示例几何；判断历史是否失效。物理参数变化时调度 LUT，噪声资源变更时调度生成。
 2. 几何缓冲：输出 albedo、法线、运动向量和深度；阴影投射者使用相同场景位置。
@@ -97,7 +101,7 @@ RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的
 
 ### 3.4 扩展与资源服务
 
-EP5 保留 `setup(context)`、`execute(encoder, inputColor, inputDepth, outputColor)`、`onResize`、`destroy` 等入口，后续增加可选 `update(frame: GlobeEffectsFrameContext): void`。执行顺序为 setup → resize → 每帧 update/execute → destroy；所有扩展回调经生命周期隔离。
+EP5 保留 `setup(context)`、`execute(encoder, inputColor, inputDepth, outputColor)`、`onResize`、`destroy` 等入口，已增加可选 `update(frame: GlobeEffectsFrameContext): void`。执行顺序为 setup → resize → 每帧 update/execute → destroy；所有扩展回调经生命周期隔离。
 
 Context 增加类型化资源、上传、着色器和管线服务，禁止新通道使用 `any` 或私自导入内部模块。旧 `l2Services` 仅保留兼容入口并标记废弃，新实现统一使用明确服务字段。注入 GPUDevice 不代表允许绕开 L1 创建资源。
 
@@ -119,7 +123,7 @@ S0 的 StencilManager 已接入共享或私有 L1 TextureManager。`createStenci
 
 已有 L2 Compositor 返回的 `CompositorSubmission` 由提交拥有者管理：queue.submit 之后调用 submitted，确认完成后才复用资源；丢弃未提交的编码时调用 discard。S1 的渲染图提交点须接通该生命周期，不得以计时器猜测完成或忽略返回值。相同提交中的多次合成、Resize 和失败清理已有专项记录，但不代表整条特效图已经接通。
 
-S0 的现有 SSAO/EDL 消费者已使用同样的提交约定：`execute` 返回 `PostEffectSubmission`，FrameGraphBuilder 通过 `trackSubmission` 交给图；`CompiledRenderGraph.execute` 返回可观察完成/失败的 Promise。调用者须在使用前 `await effect.warmup(format)`。当前图附件已通过 L1 创建，storage 用途显式申请并验证，完成或失败后释放，详见 [帧图修复记录](../bug-fixes/2026-09-14-render-graph-depth-resources.md)。生产 Globe 现已复用持续附件并接通 HDR 三通道；完整共享帧上下文、EP5 update 和多效果合成服务仍需继续。
+S0 的现有 SSAO/EDL 消费者已使用同样的提交约定：`execute` 返回 `PostEffectSubmission`，FrameGraphBuilder 通过 `trackSubmission` 交给图；`CompiledRenderGraph.execute` 返回可观察完成/失败的 Promise。调用者须在使用前 `await effect.warmup(format)`。当前图附件已通过 L1 创建，storage 用途显式申请并验证，完成或失败后释放，详见 [帧图修复记录](../bug-fixes/2026-09-14-render-graph-depth-resources.md)。生产 Globe 现已复用持续附件并接通 HDR 三通道；共享帧上下文与 EP5 update 也已接通，多效果合成和独立历史服务仍需继续。
 
 - 初始化大气/LUT/云期间保留已经可用的地球画面，状态显示“加载中”；成功准备所需资源后才切换完整效果通道。
 - CPU/GPU 分配、编译和资产加载失败以结构化错误上报。单个特效不可用时禁用相关节点并重连基础输出；不得把失败标成 ready。
@@ -131,9 +135,9 @@ S0 的现有 SSAO/EDL 消费者已使用同样的提交约定：`execute` 返回
 
 ## 5. 实施清单与验收标准
 
-- [ ] 待实现：L0 共享帧契约、L1 托管附件、L2 渲染图接线及公开导出。
+- [x] 已完成：L0 共享帧契约、L1 托管附件、L2 渲染图接线及公开导出；见 [共享帧验收](./validation/s1-frame-context.md)。
 - [ ] 待实现：MRT 几何、HDR A/B、可采样深度和独立历史管理。
-- [ ] 待实现：类型化 EP5 Context 与可选 update，保持旧 execute 签名。
+- [x] 已完成：类型化 EP5 Context 与可选 update，保持旧 execute 签名；原生验证覆盖连续失败和更新期间注销。
 - [ ] 待实现：模式切换、Resize、设备丢失、编译失败及取消闭环。
 - [ ] 待实现：颜色空间、资源读写依赖、统计与预算验证。
 

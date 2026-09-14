@@ -503,6 +503,7 @@ function publishPolarTexture(refs: GlobeGPURefs, state: PolarCapState, isNorth: 
         state.southTextureHandle = handle;
         state.southBindGroup = bindGroup;
     }
+    refs.sceneVersion++; // Publish a visual revision only after the complete texture/binding replacement.
     if (previous) refs.resources!.textureManager.release(previous);
 }
 

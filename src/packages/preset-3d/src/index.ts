@@ -36,3 +36,5 @@ export type {
     /** 上一帧瓦片数、缓存量、draw call、帧时间 */
     GlobeRendererStats,
 } from './globe-3d.ts';
+
+export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from '../../core/src/index.ts';

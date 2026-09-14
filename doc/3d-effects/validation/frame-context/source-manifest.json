@@ -1,0 +1,79 @@
+{
+  "baseline": "f2e9c53",
+  "createdAt": "2026-09-14T19:08:44.403422+00:00",
+  "lineEndings": "SHA-256 of UTF-8 source normalized to LF",
+  "files": [
+    {
+      "path": "src/packages/core/src/index.ts",
+      "sha256": "3bde70d801e0c2cf1ff11faaeb6e38b258f428c283bfacf920c80e9e1925e7cb"
+    },
+    {
+      "path": "src/packages/core/src/types/index.ts",
+      "sha256": "61d694038a81cc0bd3abf7875426053d45dfd66cbe068e690928ee565e36e863"
+    },
+    {
+      "path": "src/packages/core/src/types/globe-effects-frame.ts",
+      "sha256": "8d9bc8c51da9854f3cfd89a9fb8fc2d111a4b9e375dc75a3480f42d167f9eaf6"
+    },
+    {
+      "path": "src/packages/extensions/src/custom-postprocess.ts",
+      "sha256": "de637d8828b115ab22c59f57a91bfdfe4ee351e0de8ba83118c6a7d7d80c025b"
+    },
+    {
+      "path": "src/packages/extensions/src/postprocess-chain.ts",
+      "sha256": "a7f7c09d11cb51762156c47c292c2ecad616805833e2354b1f1902f582be2eaf"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-frame-renderer.ts",
+      "sha256": "2a6ae64e03649724d176d2d026bb00186d2a7a8cd867170bd56b6b1d09d9b956"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-frame-state.ts",
+      "sha256": "d4c78cbd2f21765e76bd5feeafb8696bd37ee25cb1c13fda78211c79b9d20f16"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "68594ba049101902a7a2cddbbdefd6fa007b032b17d5eabc93e389482b907dbd"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-camera.ts",
+      "sha256": "c070f0b308c68423663a7c75dc9f264a1288031c1f36b4a510cb85436c755703"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-types.ts",
+      "sha256": "5925c6b891073760f750c7dcfb32478d8d34689501d86d32689066eebab8594c"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-tiles.ts",
+      "sha256": "82c3c3743004edf69879b00660163a1671a43cde8c81d17d46a762b0ac8f7451"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-polar-cap.ts",
+      "sha256": "e4a943ddea8c0c992da209f68c843d2b33f2feea1f22e21368a10cfdc0332fef"
+    },
+    {
+      "path": "src/packages/preset-3d/src/index.ts",
+      "sha256": "b745f5fe7b6db7074c4fbb8b4b5440de46d02adbda71814597ac2a314c1d6316"
+    },
+    {
+      "path": "tests/gpu/globe-frame-state.test.ts",
+      "sha256": "0e6e7c68805fc87e4e4ba6f9b9ae43c74e6b7825ea7d4c8bfc3d0c0903c881bd"
+    },
+    {
+      "path": "tests/browser/globe-clock.html",
+      "sha256": "826e5f90e6afee1c7d4a7d802cd8869e759d0cd7a484615459d386f14635a1f0"
+    },
+    {
+      "path": "tests/browser/globe-postprocess.html",
+      "sha256": "3a8452c0556d06453966253af5aab709866ffaf3039dcb378074fcedc9497efc"
+    },
+    {
+      "path": "tests/browser/verify-globe-clock.cjs",
+      "sha256": "8b27c26235239d36997cadce6a077c044128585966fd7d672504436fa7d67e6d"
+    },
+    {
+      "path": "tests/browser/verify-globe-postprocess.cjs",
+      "sha256": "b666b2ece9bacda37400810a5f0aa0c19bc544b496f3f84cd19dc69ef0c9db39"
+    }
+  ]
+}

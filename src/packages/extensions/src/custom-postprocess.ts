@@ -7,6 +7,8 @@
  * `PostProcessContext` 从场景注入类型化渲染服务；旧 l2Services 字段仅用于兼容。
  */
 import type { RenderResourceServices } from '../../scene/src/index.ts';
+import type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
+export type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
 
 /**
  * 引擎在 `setup` 时注入的上下文：设备、表面格式与可选 L2 服务句柄。
@@ -65,6 +67,12 @@ export interface PostProcessPass {
    * @param height - 像素高（正整数）
    */
   onResize(width: number, height: number): void;
+  /**
+   * Read the current Globe frame immediately before execute, within the same error boundary.
+   * @param frame Borrowed data; do not retain GPU views or mutate arrays.
+   * @stability experimental
+   */
+  update?(frame: GlobeEffectsFrameContext): void;
   /**
    * 编码本 Pass：在 `encoder` 上提交命令，读 `input*` 写 `outputColor`。
    * @param encoder - 帧级命令编码器

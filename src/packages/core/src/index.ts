@@ -129,3 +129,5 @@ export type { EngineConfig } from './infra/config.ts';
 export { registerCRS, getCRS, transform, registerTransform } from './infra/coordinate.ts';
 export type { CRSDefinition } from './infra/coordinate.ts';
 export type { ProjectionDef, TileGridDefinition } from './infra/projection.ts';
+
+export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from './types/globe-effects-frame.ts';

@@ -13,7 +13,7 @@ declare const __DEV__: boolean | undefined;
 
 import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
-import type { CameraState, Viewport } from '../../core/src/types/viewport.ts';
+import type { CameraState, Viewport, GlobeEffectsFrameInput } from '../../core/src/index.ts';
 import { uniqueId } from '../../core/src/infra/id.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../preset-2d/src/map-2d.ts';
 import {
@@ -56,6 +56,7 @@ import {
 } from './globe-constants.ts';
 import {
     computeGlobeCamera,
+    createGlobeFrameCamera,
     updateGlobeCameraUniforms,
 } from './globe-camera.ts';
 import {
@@ -192,6 +193,12 @@ export class Globe3D {
 
     /** 上一帧 `computeGlobeCamera` 结果，供 `pickGlobe` 与异步查询 */
     private _lastGlobeCam: GlobeCamera | null = null;
+    /** Two reusable slots keep failed or unsubmitted cameras out of picking. */
+    private readonly _globeCameraSlots = [createGlobeFrameCamera(), createGlobeFrameCamera()] as const;
+    /** Stable CPU envelope; filled before each uniform upload. */
+    private _effectsFrameInput: { -readonly [K in keyof GlobeEffectsFrameInput]: GlobeEffectsFrameInput[K] } | null = null;
+    /** Actual projection jitter is zero until TAA enables a jittered projection. */
+    private readonly _projectionJitter = new Float64Array(2);
 
     // ─── WebGPU 聚合（见 globe-types / globe-gpu）────────────
 
@@ -412,6 +419,7 @@ export class Globe3D {
      */
     private readonly _onDocumentVisibilityEndDrag = (): void => {
         if (document.visibilityState !== 'hidden') { return; }
+        this._gpuRefs.frameRenderer?.invalidateHistory('hidden');
         this._onWindowBlurEndDrag();
     };
 
@@ -688,7 +696,7 @@ export class Globe3D {
 
         // The frame graph compares actual target dimensions; cached depth dimensions describe the last attachment.
         const viewport = this._resizeCanvas(this._maxPixelRatio);
-        if (viewport !== this._viewport) this._gpuRefs.frameRenderer?.invalidateHistory();
+        if (viewport !== this._viewport) this._gpuRefs.frameRenderer?.invalidateHistory('surface');
         this._viewport = viewport;
     }
 
@@ -1031,6 +1039,7 @@ export class Globe3D {
         this._imageryOpacity = normalizeImageryOpacity(options.alpha);
 
         // 清空缓存以加载新瓦片
+        this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
         clearTileCache(this._tileState, this._gpuRefs.resources);
 
         this._emit('imageryLayer:added', { id });
@@ -1075,6 +1084,7 @@ export class Globe3D {
             this._imageryOpacity = 1;
         }
 
+        this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
         clearTileCache(this._tileState, this._gpuRefs.resources);
         this._emit('imageryLayer:removed', { id });
     }
@@ -1233,6 +1243,9 @@ export class Globe3D {
      */
     public setAtmosphereEnabled(enabled: boolean): void {
         this._ensureAlive();
+        if (this._atmosphere !== enabled) {
+            this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
+        }
         this._atmosphere = enabled;
     }
 
@@ -1250,6 +1263,9 @@ export class Globe3D {
      */
     public setPolarCapsEnabled(enabled: boolean): void {
         this._ensureAlive();
+        if (this._polarCapsEnabled !== enabled) {
+            this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
+        }
         this._polarCapsEnabled = enabled;
 
         // 如果首次启用且资源尚未创建，补充创建
@@ -1305,6 +1321,9 @@ export class Globe3D {
      */
     public setSkyboxEnabled(enabled: boolean): void {
         this._ensureAlive();
+        if (this._skybox !== enabled) {
+            this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
+        }
         this._skybox = enabled;
     }
 
@@ -1334,7 +1353,7 @@ export class Globe3D {
      */
     public setDateTime(date: Date): void {
         this._ensureAlive();
-        if (this._clock.setTime(readSimulationDate(date))) this._gpuRefs.frameRenderer?.invalidateHistory();
+        if (this._clock.setTime(readSimulationDate(date))) this._gpuRefs.frameRenderer?.invalidateHistory('time-jump');
     }
 
     /**
@@ -1892,16 +1911,17 @@ export class Globe3D {
             this._rafId = requestAnimationFrame(loop);
 
             try {
-                // 计算 deltaTime
-                const dt = Math.min((now - this._lastFrameTime) / 1000, 0.1);
-                this._lastFrameTime = now;
+                // A RAF batch timestamp may precede initialization's performance.now().
+                // Such a first frame has zero elapsed time and must not rewind the baseline or pause the clock.
+                const dt = Math.max(0, Math.min((now - this._lastFrameTime) / 1000, 0.1));
+                this._lastFrameTime = Math.max(now, this._lastFrameTime);
 
                 // 推进仿真时钟
                 try { this._clock.advance(dt); }
                 catch (error) {
                     // A finite but extreme rate can overflow Date's range. Pause once and keep the last valid scene.
                     this._clock.setMultiplier(0);
-                    this._gpuRefs.frameRenderer?.invalidateHistory();
+                    this._gpuRefs.frameRenderer?.invalidateHistory('time-jump');
                     this._emit('error', error instanceof Error ? error : new CoreError(CoreErrorCode.INVALID_SIMULATION_TIME,
                         'Simulation time advancement failed.'));
                 }
@@ -1932,7 +1952,7 @@ export class Globe3D {
         const frameRenderer = this._gpuRefs.frameRenderer;
         if (!device || !ctx || !frameRenderer) { return; }
         if (this._container.clientWidth === 0 || this._container.clientHeight === 0) {
-            frameRenderer.invalidateHistory(); this._lastGlobeCam = null; return;
+            frameRenderer.invalidateHistory('hidden'); this._lastGlobeCam = null; return;
         }
 
         const frameStart = performance.now();
@@ -1945,11 +1965,12 @@ export class Globe3D {
         const camState = this._camera3D.update(dt, this._viewport);
 
         // ── 计算 Globe 相机（自定义投影） ──
-        const globeCam = computeGlobeCamera(this._camera3D, camState, this._viewport);
+        const cameraSlot = this._lastGlobeCam === this._globeCameraSlots[0] ? this._globeCameraSlots[1] : this._globeCameraSlots[0];
+        const globeCam = computeGlobeCamera(this._camera3D, camState, this._viewport, cameraSlot);
 
         // Acquire before mutating targets or encoding geometry. A lost surface keeps the last submitted pick frame.
         // WebGPU returns the same current texture again when the graph resolves its screen output below.
-        try { ctx.getCurrentTexture(); } catch { return; }
+        try { ctx.getCurrentTexture(); } catch { frameRenderer.invalidateHistory('failure'); return; }
 
         // A replacement is published only when all G-buffer/HDR resources are prepared.
         const postProcesses = this._postprocessing?.prepare(this._viewport.physicalWidth, this._viewport.physicalHeight);
@@ -2000,6 +2021,17 @@ export class Globe3D {
 
         // ── 更新相机 uniforms ──
         updateGlobeCelestialState(this._celestial, this._clock.timeMs, globeCam.cameraECEF);
+        const sceneVersion = this._gpuRefs.sceneVersion + (this._postprocessing?.version ?? 0);
+        if (!this._effectsFrameInput) this._effectsFrameInput = {
+            deltaTimeSeconds: dt, simulationTimeMs: this._clock.timeMs, clockMultiplier: this._clock.multiplier,
+            sceneVersion, projectionMatrix: globeCam.projectionMatrix, inverseVPMatrix: globeCam.inverseVP_RTE,
+            nearPlane: globeCam.nearPlane, farPlane: globeCam.farPlane, jitter: this._projectionJitter, celestial: this._celestial,
+        };
+        const input = this._effectsFrameInput;
+        input.deltaTimeSeconds = dt; input.simulationTimeMs = this._clock.timeMs; input.clockMultiplier = this._clock.multiplier;
+        input.sceneVersion = sceneVersion; input.projectionMatrix = globeCam.projectionMatrix; input.inverseVPMatrix = globeCam.inverseVP_RTE;
+        input.nearPlane = globeCam.nearPlane; input.farPlane = globeCam.farPlane;
+        frameRenderer.prepareEffectsFrame(camState, this._viewport, this._frameCount, input);
         updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._celestial.sunDirectionECEF);
 
         this._frameGlobeCam = globeCam;
@@ -2133,6 +2165,7 @@ export class Globe3D {
             this._postprocessing?.destroy();
             this._postprocessing = null;
             destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources);
+            this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
             clearTileCache(this._tileState, this._gpuRefs.resources);
             clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources);
             destroyGlobeGPUResources(this._gpuRefs);

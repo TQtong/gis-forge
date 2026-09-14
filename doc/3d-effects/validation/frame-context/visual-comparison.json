@@ -1,0 +1,82 @@
+{
+  "baseline": "cfae5ff",
+  "scenes": [
+    {
+      "scene": "dateline",
+      "size": [
+        1280,
+        720
+      ],
+      "maximumChannelDifference": 0,
+      "changedPixels": 0,
+      "baselineSHA256": "4327a7a39bac552e459bc100b3bf2922430268f79a56d0d2f33f34ef0fcc39c5",
+      "currentSHA256": "4327a7a39bac552e459bc100b3bf2922430268f79a56d0d2f33f34ef0fcc39c5"
+    },
+    {
+      "scene": "low",
+      "size": [
+        1280,
+        720
+      ],
+      "maximumChannelDifference": 0,
+      "changedPixels": 0,
+      "baselineSHA256": "2c7b22924d79be3d9e893934fb8e7df49fd5c5377a00a06bf4c4f026454ddbd5",
+      "currentSHA256": "2c7b22924d79be3d9e893934fb8e7df49fd5c5377a00a06bf4c4f026454ddbd5"
+    },
+    {
+      "scene": "north",
+      "size": [
+        1280,
+        720
+      ],
+      "maximumChannelDifference": 0,
+      "changedPixels": 0,
+      "baselineSHA256": "71643e2fcb45ec59f5890567347dba776f002774e59fa27ec123a1446c2aea97",
+      "currentSHA256": "71643e2fcb45ec59f5890567347dba776f002774e59fa27ec123a1446c2aea97"
+    },
+    {
+      "scene": "orbit",
+      "size": [
+        1280,
+        720
+      ],
+      "maximumChannelDifference": 0,
+      "changedPixels": 0,
+      "baselineSHA256": "a194006434238df02602457e107c0ef70c986aa081962fcad6214bdc5cb3ea85",
+      "currentSHA256": "a194006434238df02602457e107c0ef70c986aa081962fcad6214bdc5cb3ea85"
+    },
+    {
+      "scene": "south",
+      "size": [
+        1280,
+        720
+      ],
+      "maximumChannelDifference": 0,
+      "changedPixels": 0,
+      "baselineSHA256": "2fd752214c1a0b4b39b21827449bad5ad20d7ae61b63896f28c39074407d08d0",
+      "currentSHA256": "2fd752214c1a0b4b39b21827449bad5ad20d7ae61b63896f28c39074407d08d0"
+    },
+    {
+      "scene": "space",
+      "size": [
+        1280,
+        720
+      ],
+      "maximumChannelDifference": 0,
+      "changedPixels": 0,
+      "baselineSHA256": "8752b2db40a5ac90b7a36665ffcf42591f0db8f15d8aba1231a1b7c58566f18f",
+      "currentSHA256": "8752b2db40a5ac90b7a36665ffcf42591f0db8f15d8aba1231a1b7c58566f18f"
+    },
+    {
+      "scene": "tilted",
+      "size": [
+        1280,
+        720
+      ],
+      "maximumChannelDifference": 0,
+      "changedPixels": 0,
+      "baselineSHA256": "9d008fb00c29487986d721d1759723c729bce3a0b57ec194c8614d96c0b7b5f3",
+      "currentSHA256": "9d008fb00c29487986d721d1759723c729bce3a0b57ec194c8614d96c0b7b5f3"
+    }
+  ]
+}

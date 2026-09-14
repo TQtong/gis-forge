@@ -5,7 +5,12 @@ import type { RenderResourceScope } from '../../scene/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 /** Stable encoder adapter structurally consumable by L2 without an upward dependency. */
-export type PostProcessEncoder = Pick<PostProcessPass, 'id' | 'execute'>;
+export interface PostProcessEncoder {
+  /** Registered pass id. */ readonly id: string;
+  /** Internal host adapter; public PostProcessPass.execute keeps its four arguments. */
+  execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView,
+    frame?: import('../../core/src/types/globe-effects-frame.ts').GlobeEffectsFrameContext): void;
+}
 /** Read-only lifecycle summary; GPU resources stay private. */
 export interface PostProcessStatus {
   /** Registered id. */ readonly id: string;
@@ -66,6 +71,9 @@ export class PostProcessChain {
       })];
     for (const info of registry.listByType('postProcess')) this.add(info.id);
   }
+
+  /** Configuration/registry revision for temporal invalidation. @stability experimental */
+  get version(): number { return this.revision; }
 
   /**
    * Resize ready passes and return a stable, sorted list of active encoders.
@@ -136,7 +144,7 @@ export class PostProcessChain {
     if (typeof enabled !== 'boolean') throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess enabled must be boolean.', { id });
     const entry = this.entries.get(id);
     if (!entry?.ready || !entry.pass) return false;
-    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setEnabled(enabled); return true; }, false);
+    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setEnabled(enabled); this.revision++; return true; }, false);
   }
 
   /**
@@ -157,7 +165,7 @@ export class PostProcessChain {
     const entry = this.entries.get(id);
     if (!entry?.ready || !entry.pass) return false;
     const copy = typeof value === 'number' ? value : [...value];
-    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setUniform(name, copy); return true; }, false);
+    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setUniform(name, copy); this.revision++; return true; }, false);
   }
 
   /** Read a copied uniform value. @param id Registered id. @param name Uniform name. @returns Scalar/vector or undefined. @stability experimental @example chain.getUniform('color', 'strength'); */
@@ -202,13 +210,22 @@ export class PostProcessChain {
     const entry: Entry = { id, key: `postProcess:${id}`, abort: new AbortController(), scope, pass: null,
       specs: [], intermediates: new Map(),
       ready: false, removed: false, destroyed: false, width: 0, height: 0, error: null, setup: Promise.resolve(),
-      encoder: { id, execute: (encoder, color, depth, output) => {
+      encoder: { id, execute: (encoder, color, depth, output, frame) => {
         if (entry.removed || !entry.ready || !entry.pass?.enabled) throw new GeoForgeError(
           GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess membership changed during frame encoding.', { id });
         const revision = this.revision;
         const ok = this.lifecycle.safeExecute(entry.key, () => {
-          entry.pass!.execute(encoder, color, depth, output);
-          if (revision !== this.revision) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+          const pass = entry.pass!;
+          if (pass.update) {
+            if (!frame) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+              'This postprocess requires a complete Globe frame context.', { id });
+            pass.update(frame);
+          }
+          // An update may unregister itself or change the chain. Never execute its disposed resources.
+          if (revision !== this.revision || entry.removed || !pass.enabled || this.lifecycle.isDisabled(entry.key))
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess changed during update.', { id });
+          pass.execute(encoder, color, depth, output);
+          if (revision !== this.revision || entry.removed || !pass.enabled) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
             'Postprocess registry changed during frame encoding.', { id });
           return true;
         }, false);

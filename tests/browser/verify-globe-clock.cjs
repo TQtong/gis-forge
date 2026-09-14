@@ -15,7 +15,7 @@ async function main(){
     const start=Date.now();while(!await evaluate('window.globeClockReady')){
       assert(Date.now()-start<30000,'Clock fixture did not initialize');assert.deepEqual(cdp.errors,[]);await new Promise(resolve=>setTimeout(resolve,100));}
     const result=await evaluate('window.probeGlobeClock()');
-    assert.equal(result.adapter.fallback,false);assert.equal(result.cases.length,8);assert.equal(result.afterBytes,0);
+    assert.equal(result.adapter.fallback,false);assert.equal(result.cases.length,9);assert.equal(result.afterBytes,0);
     assert.deepEqual(result.gpuErrors,[]);assert.deepEqual(cdp.errors,[]);assert.equal(result.apiErrors.length,1);
     const directory=path.resolve(__dirname,'../../artifacts/s1-globe-clock.local');await fs.mkdir(directory,{recursive:true});
     const browser=await(await fetch(endpoint+'/json/version')).json();

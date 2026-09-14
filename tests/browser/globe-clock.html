@@ -38,6 +38,9 @@ window.probeGlobeClock=async()=>{
     const valid=async()=>{const buffer=await resources.uploader.readbackTexture(renderer.targets.normal,128,128,1,1);
       check(buffer.byteLength===8,'Incomplete normal readback');const encoded=new Uint16Array(buffer)[3];
       check(encoded===0||encoded===0x3c00,'History validity was neither zero nor one');return encoded===0x3c00?1:0;};
+    const beforeFirst=globe._frameCount;await tick(-.005);
+    check(globe._frameCount===beforeFirst+1&&apiErrors.length===0&&globe.getDateTime().getTime()===initial,'RAF timestamp before initialization must render with zero delta');
+    cases.push({name:'raf-timestamp-before-initialization',deltaSeconds:0,rendered:true});
     await tick();await tick();check(globe.getDateTime().getTime()===initial&&globe.getClockMultiplier()===0,'Initial Date or paused rate ignored');
     check(await valid()===1,'Stable geometry history unavailable');
     check(await globe.pickGlobe(128,128),'Clock fixture has no real geometry');
