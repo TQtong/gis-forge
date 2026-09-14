@@ -11,6 +11,8 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Distance fog configuration or frame depth metadata is invalid. */
+  INVALID_FOG_CONFIG: 'CONFIG_INVALID_FOG',
   /** Compositor inputs, attachments or submission lifecycle is invalid. */
   INVALID_COMPOSITOR_CONFIG: 'CONFIG_INVALID_COMPOSITOR',
   /** GPU queue completion failed for an encoded rendering operation. */

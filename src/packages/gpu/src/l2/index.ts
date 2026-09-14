@@ -119,8 +119,8 @@ export {
 } from './sky-renderer.ts';
 
 // --- Module 15: Fog ---
-export type { FogConfig, FogManager, FogUniforms } from './fog-config.ts';
-export { createFogManager } from './fog-config.ts';
+export type { FogConfig, FogDepthParameters, FogManager, FogUniforms } from './fog-config.ts';
+export { createFogManager, FOG_UNIFORM_SIZE } from './fog-config.ts';
 
 // --- Module 16: CSM Cascades helper (stateless) ---
 export type { CSMParams, CSMCascades } from './csm-cascades.ts';

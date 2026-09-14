@@ -76,7 +76,7 @@
 
 DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保留兼容入口；其纹理经 L1 托管，并提供 `releaseDepthTexture` / `destroy`。CPU/WGSL 重建显式处理近远端点，真实 GPU 与多采样结果见 [DepthManager 修复记录](../bug-fixes/2026-09-14-depth-manager-contract.md)。
 
-L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。SSAO/EDL/Fog 等其他旧消费者尚需继续统一，不能据此提前关闭 S0。
+L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。L2 FogManager 也已强制接收实际投影和裁剪参数，移除原始深度补数近似，保留天空和预乘颜色；接口迁移与 30 个真实 GPU 用例见 [Fog 修复记录](../bug-fixes/2026-09-14-fog-reversed-depth.md)。SSAO/EDL 等其他旧消费者尚需继续统一，不能据此提前关闭 S0。
 
 有限视锥提取已统一到 L0 `writeReversedFrustumPlanes`，Globe 使用同一函数；修正物理近远顺序、有效小法线归一化和输出复用，见 [视锥修复记录](../bug-fixes/2026-09-14-reversed-frustum.md)。
 

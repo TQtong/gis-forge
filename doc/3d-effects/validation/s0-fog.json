@@ -1,0 +1,797 @@
+{
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "perspective-half-raw-is-near",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0.25,
+        "fogEnd": 0.75,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.5
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5
+      ]
+    },
+    {
+      "name": "perspective-view-midpoint",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "orthographic-view-midpoint",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "orthographic"
+      },
+      "inputDepth": [
+        0.5
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "different-finite-clips-midpoint",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 10,
+        "farPlane": 110,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.0833333358168602
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "exact-near",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        1
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5
+      ]
+    },
+    {
+      "name": "near-is-geometry",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 0.001,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        1
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5
+      ]
+    },
+    {
+      "name": "clear-is-background",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "exponential-squared",
+        "fogDensity": 1e+30
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5
+      ]
+    },
+    {
+      "name": "tiny-positive-geometry",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 1e+25,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        1.0000000195414814e-25
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "large-clips-no-product-overflow",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 100000000000000000000,
+        "farPlane": 1e+30,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        1.000000013351432e-10
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "small-near-no-epsilon",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1e-8,
+        "farPlane": 100,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        1.000000013351432e-10
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "exponential",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "exponential",
+        "fogDensity": 3
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.4776870012283325,
+        0.04462602734565735,
+        0.022313013672828674,
+        0.5
+      ]
+    },
+    {
+      "name": "exponential-squared",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "exponential-squared",
+        "fogDensity": 3
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.4894600808620453,
+        0.021079853177070618,
+        0.010539926588535309,
+        0.5
+      ]
+    },
+    {
+      "name": "squared-density-overflow-guard",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "exponential-squared",
+        "fogDensity": 1e+30
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.5,
+        0,
+        0,
+        0.5
+      ]
+    },
+    {
+      "name": "zero-exponential-density",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "exponential",
+        "fogDensity": 0
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5
+      ]
+    },
+    {
+      "name": "zoom-scaled-density",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "exponential",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.43934693932533264,
+        0.12130613625049591,
+        0.060653068125247955,
+        0.5
+      ]
+    },
+    {
+      "name": "disabled",
+      "config": {
+        "enabled": false,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5
+      ]
+    },
+    {
+      "name": "zero-fog-opacity",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f000",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5
+      ]
+    },
+    {
+      "name": "partial-fog-opacity",
+      "config": {
+        "enabled": true,
+        "fogColor": "#ff000080",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.4250980317592621,
+        0.14980392158031464,
+        0.07490196079015732,
+        0.5
+      ]
+    },
+    {
+      "name": "transparent-surface-coverage",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "srgb-color-to-linear",
+      "config": {
+        "enabled": true,
+        "fogColor": "#808080",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.2539651393890381,
+        0.15396513044834137,
+        0.10396512597799301,
+        0.5
+      ]
+    },
+    {
+      "name": "hdr-preserved-before-fog",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        8.25,
+        4,
+        2,
+        0.5
+      ]
+    },
+    {
+      "name": "last-row-column-and-background",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0,
+        1,
+        0.009803921915590763,
+        0.5,
+        9.999999974752427e-7,
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5,
+        0.4000000059604645,
+        0.20000000298023224,
+        0.10000000149011612,
+        0.5,
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5,
+        0.4009803831577301,
+        0.1980392187833786,
+        0.0990196093916893,
+        0.5,
+        0.49998989701271057,
+        0.000020191073417663574,
+        0.000010095536708831787,
+        0.5,
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-0",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-1",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-2",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-3",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-4",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-5",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-6",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    },
+    {
+      "name": "repeated-frame-7",
+      "config": {
+        "enabled": true,
+        "fogColor": "#f00",
+        "fogStart": 0,
+        "fogEnd": 1,
+        "fogType": "linear",
+        "fogDensity": 2
+      },
+      "depthParameters": {
+        "nearPlane": 1,
+        "farPlane": 101,
+        "depthProjection": "perspective"
+      },
+      "inputDepth": [
+        0.009803921915590763
+      ],
+      "pixels": [
+        0.44999998807907104,
+        0.10000000149011612,
+        0.05000000074505806,
+        0.5
+      ]
+    }
+  ],
+  "errors": [],
+  "steadyBytes": [
+    48,
+    48,
+    48,
+    48,
+    48,
+    48,
+    48,
+    48
+  ],
+  "finalBytes": 0,
+  "browser": "Edg/153.0.4234.32"
+}
