@@ -64,6 +64,7 @@ export type {
 } from './shader-assembler.ts';
 export { createShaderAssembler } from './shader-assembler.ts';
 export { registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT } from './globe-surface-shaders.ts';
+export { registerGlobeEnvironmentShaders, GLOBE_SKY_VARIANT, GLOBE_ATMOSPHERE_VARIANT } from './globe-environment-shaders.ts';
 
 // --- Module 8: PipelineCache ---
 export type {

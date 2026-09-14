@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Globe environment shader assembly</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:128px;height:128px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createSkyPipeline,createAtmoPipeline} from '/src/packages/preset-3d/src/globe-gpu.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const globe=new Globe3D({container:document.getElementById('map')});await globe.ready();
+cancelAnimationFrame(globe._rafId);globe._rafId=0;
+const refs=globe._gpuRefs,resources=refs.resources,device=refs.device,assembler=refs.shaderAssembler,gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+
+/** Read all actual pixels/depths from production background pipelines, including registered modules/Hooks. */
+window.probeEnvironmentModules=async()=>{
+  const before=resources.memoryTracker.totalBytes;
+  const color=resources.textureManager.create({size:[4,4],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+  const depth=resources.textureManager.create({size:[4,4],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+  const vertices=resources.uploader.uploadBuffer(new Float32Array([-1,-1,.5,0,0,1,.5,.5,3,-1,.5,0,0,1,.5,.5,-1,3,.5,0,0,1,.5,.5]),GPUBufferUsage.VERTEX,'environment:triangle');
+  const camera=new Float32Array(24);camera[0]=camera[5]=camera[10]=camera[15]=1;
+  resources.uploader.writeUniform(refs.cameraUniformHandle,camera);
+  const sky=new Float32Array(24);sky[0]=sky[5]=sky[10]=sky[15]=1;
+  const originals=['globe-sky-gradient','globe-atmosphere-shell'].map(id=>assembler.getModule('style',id));
+  const samples=[];
+  const render=async(name,kind,expected,clearDepth=0)=>{
+    resources.uploader.writeUniform(refs.skyUniformHandle,sky);
+    const pipeline=kind==='sky'?createSkyPipeline(device,'rgba8unorm',refs):createAtmoPipeline(device,'rgba8unorm',refs);
+    const binding=kind==='sky'?device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:refs.skyUniformHandle.buffer}}]}):refs.cameraBindGroup;
+    const encoder=device.createCommandEncoder(),pass=encoder.beginRenderPass({
+      colorAttachments:[{view:color.view,clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],
+      depthStencilAttachment:{view:depth.view,depthClearValue:clearDepth,depthLoadOp:'clear',depthStoreOp:'store'}});
+    pass.setPipeline(pipeline);pass.setBindGroup(0,binding);
+    if(kind==='atmosphere')pass.setVertexBuffer(0,vertices.buffer);
+    pass.draw(3);pass.end();device.queue.submit([encoder.finish()]);
+    const pixels=new Uint8Array(await resources.uploader.readbackTexture(color,0,0,4,4));
+    const depths=new Float32Array(await resources.uploader.readbackTexture(depth,0,0,4,4));
+    check(pixels.length===64&&depths.length===16,'Native readback size is incorrect');
+    for(let i=0;i<16;i++){
+      const rgba=typeof expected==='function'?expected(i):expected;
+      for(let c=0;c<4;c++)check(Math.abs(pixels[i*4+c]-rgba[c])<=1,name+' pixel '+i+' channel '+c+': '+pixels[i*4+c]+' vs '+rgba[c]);
+      check(depths[i]===clearDepth,name+' overwrote scene depth at pixel '+i);
+    }
+    samples.push({name,kind,firstPixel:Array.from(pixels.slice(0,4)),pixels:Array.from(pixels),depth:depths[0],pixelCount:16});
+  };
+  // Pixel-center rays through the known identity VP give an independent shell-density reference.
+  const shell=z=>pixel=>{const x=((pixel%4)+.5)/2-1,y=1-(Math.floor(pixel/4)+.5)/2;
+    const cosine=Math.abs(z/Math.hypot(x,y,z)),density=Math.min(1,1/(4*Math.max(cosine,.01)));
+    return [.18,.30,.60,.40].map(channel=>Math.round(channel*density*255));};
+  try{
+    await render('near-one-far-zero-ray','sky',[179,217,255,255]);
+    sky[10]=-1;await render('inverse-vp-orientation','sky',[26,77,204,255],.75);
+    sky[10]=1;sky[16]=250000;await render('altitude-transition','sky',[135,163,193,255]);
+    sky[16]=500000;await render('orbital-background','sky',[3,3,8,255],.75);
+    assembler.registerModule({...originals[0],wgslCode:'fn computeColor(input: FragmentInput) -> vec4<f32> { return vec4<f32>(0.2,0.4,0.6,1.0); }'});
+    await render('sky-style','sky',[51,102,153,255]);
+    assembler.registerHook({id:'environment-tint',hookPoint:'fragment_color_after_style',wgslCode:'color = vec4<f32>(0.0,1.0,0.0,1.0);'});
+    await render('sky-hook','sky',[0,255,0,255],.75);
+    assembler.unregisterHook('environment-tint');assembler.registerModule(originals[0]);
+    sky[16]=0;await render('sky-restored','sky',[179,217,255,255]);
+
+    await render('shell-density','atmosphere',shell(.5));
+    await render('shell-over-foreground-depth','atmosphere',shell(.5),.75);
+    assembler.registerHook({id:'environment-position',hookPoint:'vertex_position_before_projection',wgslCode:'worldPos.z = 0.25;'});
+    await render('shell-position-hook','atmosphere',shell(.25));
+    assembler.unregisterHook('environment-position');
+    assembler.registerHook({id:'environment-clip',hookPoint:'vertex_position_after_projection',wgslCode:'output.clipPosition.z = 2.0;'});
+    await render('shell-clip-hook','atmosphere',[0,0,0,0],.75);
+    assembler.unregisterHook('environment-clip');
+    assembler.registerModule({...originals[1],wgslCode:'fn computeColor(input: FragmentInput) -> vec4<f32> { return vec4<f32>(0.2,0.4,0.6,0.8); }'});
+    await render('shell-style','atmosphere',[51,102,153,204]);
+    assembler.registerHook({id:'environment-tint',hookPoint:'fragment_color_after_style',wgslCode:'color = vec4<f32>(0.0,1.0,0.0,1.0);'});
+    await render('shell-hook','atmosphere',[0,255,0,255],.75);
+    assembler.unregisterHook('environment-tint');assembler.registerModule(originals[1]);
+    await render('shell-restored','atmosphere',shell(.5));
+    return{samples,before};
+  }finally{
+    for(const id of ['environment-tint','environment-position','environment-clip'])assembler.unregisterHook(id);
+    for(const original of originals)assembler.registerModule(original);
+    await device.queue.onSubmittedWorkDone();
+    resources.bufferPool.destroy(vertices);resources.textureManager.release(color);resources.textureManager.release(depth);
+    check(resources.memoryTracker.totalBytes===before,'Environment shader probe leaked resources');
+  }
+};
+window.finishEnvironmentProbe=async()=>{await device.queue.onSubmittedWorkDone();globe.remove();
+  const loss=await device.lost;check(loss.reason==='destroyed','Unexpected native device loss');
+  check(resources.memoryTracker.totalBytes===0&&refs.shaderAssembler===null,'Owner retained GPU resources or shader service');
+  check(gpuErrors.length===0,'Native GPU validation failed');return{gpuErrors,after:resources.memoryTracker.totalBytes};};
+window.environmentShadersReady=true;
+</script></body></html>

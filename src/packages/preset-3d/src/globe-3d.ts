@@ -1752,7 +1752,7 @@ export class Globe3D {
 
             // ── 创建渲染管线 ──
             this._gpuRefs.globePipeline = createGlobePipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs);
-            this._gpuRefs.skyPipeline = createSkyPipeline(device, this._gpuRefs.surfaceFormat);
+            this._gpuRefs.skyPipeline = createSkyPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs);
             this._gpuRefs.atmoPipeline = createAtmoPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs);
 
             // ── 创建地形管线 GPU 资源（Phase 3）──

@@ -9,11 +9,7 @@
  * @stability experimental
  */
 
-import {
-    ATMOSPHERE_WGSL,
-    SKY_DOME_WGSL,
-    TERRAIN_TILE_WGSL,
-} from './globe-shaders.ts';
+import { TERRAIN_TILE_WGSL } from './globe-shaders.ts';
 import {
     ATMO_SPHERE_SEGMENTS,
     CAMERA_UNIFORM_SIZE,
@@ -29,7 +25,8 @@ import { tessellateAtmosphereShell } from './globe-atmosphere.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
 import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/index.ts';
 import { createGPUMemoryTracker, createBufferPool, createTextureManager, createGPUUploader,
-    createShaderAssembler, createUniformLayoutBuilder, registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT } from '../../gpu/src/index.ts';
+    createShaderAssembler, createUniformLayoutBuilder, registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT,
+    registerGlobeEnvironmentShaders, GLOBE_SKY_VARIANT, GLOBE_ATMOSPHERE_VARIANT } from '../../gpu/src/index.ts';
 
 /**
  * 一次性分配地球渲染所需的常驻资源，并写入 `refs`。
@@ -50,6 +47,7 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
     const uploader = refs.resources.uploader;
     refs.shaderAssembler = createShaderAssembler(createUniformLayoutBuilder());
     registerGlobeSurfaceShaders(refs.shaderAssembler);
+    registerGlobeEnvironmentShaders(refs.shaderAssembler);
     // 保留 L1 句柄直到本设备代次结束；绘制时只借用其中的 GPUBuffer。
     refs.cameraUniformHandle = bufferPool.acquire(CAMERA_UNIFORM_SIZE,
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:cameraUniforms');
@@ -220,13 +218,15 @@ export function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat,
  *
  * @param device - GPU 设备
  * @param format - 颜色格式
+ * @param refs - 已注册环境模块的设备代次资源
  * @returns 内置独立 `skyUniformLayout` 的 pipeline（不写入 `refs` 中的 layout 字段）
+ * @stability internal
+ * @example refs.skyPipeline = createSkyPipeline(device, format, refs);
  */
-export function createSkyPipeline(device: GPUDevice, format: GPUTextureFormat): GPURenderPipeline {
-    const shaderModule = device.createShaderModule({
-        code: SKY_DOME_WGSL,
-        label: 'Globe3D:skyShader',
-    });
+export function createSkyPipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): GPURenderPipeline {
+    const assembled = refs.shaderAssembler!.assemble(GLOBE_SKY_VARIANT);
+    const vertexModule = device.createShaderModule({ code: assembled.vertexCode, label: 'Globe3D:skyShader:vertex' });
+    const fragmentModule = device.createShaderModule({ code: assembled.fragmentCode, label: 'Globe3D:skyShader:fragment' });
 
     const skyLayout = device.createBindGroupLayout({
         label: 'Globe3D:skyUniformLayout',
@@ -245,13 +245,13 @@ export function createSkyPipeline(device: GPUDevice, format: GPUTextureFormat): 
     return device.createRenderPipeline({
         layout: pipelineLayout,
         vertex: {
-            module: shaderModule,
-            entryPoint: 'sky_vs',
+            module: vertexModule,
+            entryPoint: 'vs_main',
             buffers: [],
         },
         fragment: {
-            module: shaderModule,
-            entryPoint: 'sky_fs',
+            module: fragmentModule,
+            entryPoint: 'fs_main',
             targets: [{ format }],
         },
         primitive: {
@@ -274,13 +274,15 @@ export function createSkyPipeline(device: GPUDevice, format: GPUTextureFormat): 
  *
  * @param device - GPU 设备
  * @param format - 颜色格式
- * @param refs - 需已创建 `cameraBindGroupLayout`
+ * @param refs - 需已创建相机布局并注册环境模块
+ * @returns 基础大气壳管线
+ * @stability internal
+ * @example refs.atmoPipeline = createAtmoPipeline(device, format, refs);
  */
 export function createAtmoPipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): GPURenderPipeline {
-    const shaderModule = device.createShaderModule({
-        code: ATMOSPHERE_WGSL,
-        label: 'Globe3D:atmoShader',
-    });
+    const assembled = refs.shaderAssembler!.assemble(GLOBE_ATMOSPHERE_VARIANT);
+    const vertexModule = device.createShaderModule({ code: assembled.vertexCode, label: 'Globe3D:atmoShader:vertex' });
+    const fragmentModule = device.createShaderModule({ code: assembled.fragmentCode, label: 'Globe3D:atmoShader:fragment' });
 
     const pipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [refs.cameraBindGroupLayout!],
@@ -290,8 +292,8 @@ export function createAtmoPipeline(device: GPUDevice, format: GPUTextureFormat, 
     return device.createRenderPipeline({
         layout: pipelineLayout,
         vertex: {
-            module: shaderModule,
-            entryPoint: 'atmo_vs',
+            module: vertexModule,
+            entryPoint: 'vs_main',
             buffers: [{
                 arrayStride: VERTEX_BYTES,
                 stepMode: 'vertex',
@@ -303,8 +305,8 @@ export function createAtmoPipeline(device: GPUDevice, format: GPUTextureFormat, 
             }],
         },
         fragment: {
-            module: shaderModule,
-            entryPoint: 'atmo_fs',
+            module: fragmentModule,
+            entryPoint: 'fs_main',
             targets: [{
                 format,
                 blend: {

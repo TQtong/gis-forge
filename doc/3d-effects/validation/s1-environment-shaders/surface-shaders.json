@@ -1,0 +1,146 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "pixels": {
+    "samples": [
+      {
+        "name": "original",
+        "pixel": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "depth": 0.5
+      },
+      {
+        "name": "position-before-projection",
+        "pixel": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "depth": 0.75
+      },
+      {
+        "name": "position-after-projection",
+        "pixel": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "depth": 0.25
+      },
+      {
+        "name": "position-hooks-removed",
+        "pixel": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "depth": 0.5
+      },
+      {
+        "name": "registered-style",
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "depth": 0.5
+      },
+      {
+        "name": "registered-hook",
+        "pixel": [
+          0,
+          255,
+          0,
+          255
+        ],
+        "depth": 0.5
+      },
+      {
+        "name": "hook-removed",
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "depth": 0.5
+      },
+      {
+        "name": "style-restored",
+        "pixel": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "depth": 0.5
+      }
+    ],
+    "modules": [
+      {
+        "id": "globe-atmosphere",
+        "type": "geometry"
+      },
+      {
+        "id": "globe-sky",
+        "type": "geometry"
+      },
+      {
+        "id": "globe-surface",
+        "type": "geometry"
+      },
+      {
+        "id": "globe-rtc",
+        "type": "projection"
+      },
+      {
+        "id": "globe-sky",
+        "type": "projection"
+      },
+      {
+        "id": "globe-atmosphere-shell",
+        "type": "style"
+      },
+      {
+        "id": "globe-raster",
+        "type": "style"
+      },
+      {
+        "id": "globe-sky-gradient",
+        "type": "style"
+      }
+    ],
+    "before": 233764
+  },
+  "cache": {
+    "names": [
+      "globe-copy-a",
+      "globe-copy-b"
+    ],
+    "cached": {
+      "cacheSize": 2,
+      "cacheHits": 1,
+      "cacheMisses": 2,
+      "compilationTimeMs": 14.5,
+      "compilationQueue": 0
+    },
+    "restored": {
+      "cacheSize": 2,
+      "cacheHits": 0,
+      "cacheMisses": 2,
+      "compilationTimeMs": 2.300000011920929,
+      "compilationQueue": 0
+    }
+  },
+  "teardown": {
+    "gpuErrors": [],
+    "after": 0
+  }
+}
