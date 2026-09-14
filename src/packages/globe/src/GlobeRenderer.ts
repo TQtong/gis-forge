@@ -8,6 +8,9 @@
 
 declare const __DEV__: boolean;
 
+import { createGlobeCelestialState } from '../../core/src/geo/index.ts';
+import { readCelestialDate } from './sun.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import type { CameraState } from '../../core/src/types/viewport.ts';
 import type { LayerContext } from '../../scene/src/layer-manager.ts';
 import * as mat4 from '../../core/src/math/mat4.ts';
@@ -121,13 +124,6 @@ const CASCADE_SPLIT_LAMBDA: number = 0.5;
 const SHADOW_BIAS: number = 0.005;
 
 /**
- * 天文单位（Astronomical Unit）的米数。
- * 1 AU = 地球到太阳的平均距离。
- * 用于将太阳位置转换为 ECEF 坐标。
- */
-const AU_METERS: number = 1.496e11;
-
-/**
  * 默认椭球体网格细分段数。
  * 64 段（经度 64 × 纬度 32）生成 ~4K 个三角形。
  * 对于全球视图已足够光滑，更近的视角由瓦片系统接管。
@@ -143,15 +139,6 @@ const DEFAULT_STAR_COUNT: number = 10000;
 
 /** 角度到弧度的转换因子：π / 180 */
 const DEG_TO_RAD: number = Math.PI / 180;
-
-/** J2000.0 历元的儒略日数（2000年1月1日 12:00 TT） */
-const J2000_JD: number = 2451545.0;
-
-/** Unix 纪元（1970-01-01T00:00:00Z）对应的儒略日数 */
-const UNIX_EPOCH_JD: number = 2440587.5;
-
-/** 一天的毫秒数，用于 Date.getTime() → 儒略日转换 */
-const MS_PER_DAY: number = 86400000;
 
 /** 大气层厚度（米），从地表到大气外边界 */
 const ATMOSPHERE_HEIGHT: number = ATMOSPHERE_RADIUS - EARTH_RADIUS;
@@ -903,101 +890,19 @@ export function generateStarfield(count: number = DEFAULT_STAR_COUNT, seed: numb
 }
 
 /**
- * 计算给定日期时间的太阳 ECEF 位置。
- * 使用简化的太阳位置算法（基于 VSOP87 低精度近似）：
- *   1. Date → 儒略日 (JD)
- *   2. JD → 世纪数 T（自 J2000.0）
- *   3. T → 太阳平黄经 L₀ → 太阳黄经 λ
- *   4. λ → 赤经 α / 赤纬 δ（含黄道倾角修正）
- *   5. (α, δ) + GMST → ECEF 方向 → × 1 AU = 最终位置
- *
- * 精度约 ±1°，对 GIS 可视化（日照方向、阴影角度）完全足够。
- * 不适用于天文导航或精确日食预报。
- *
- * @param date - JavaScript Date 对象（UTC 时间）
- * @param out - 预分配的 Float32Array(3) 输出 ECEF 坐标（米）
- * @returns out 引用
- *
- * @example
- * const sunECEF = new Float32Array(3);
- * computeSunPositionECEF(new Date('2024-06-21T12:00:00Z'), sunECEF);
- * // sunECEF ≈ 指向夏至正午太阳方向 × 1AU
+ * Write the same geometric Sun centre used by Globe3D, retaining the legacy output type.
+ * @param date - UTC native Date; invalid dates raise a structured time error.
+ * @param out - Caller-owned Float32 output, ECEF metres, length at least three.
+ * @returns out. Distance follows the orbit instead of being fixed to one AU.
+ * @example computeSunPositionECEF(new Date('2026-06-21T04:00:00Z'), new Float32Array(3));
+ * @stability experimental
  */
 export function computeSunPositionECEF(date: Date, out: Float32Array): Float32Array {
-    // ---- Step 1: Date → 儒略日 (Julian Date) ----
-    // JD = Unix 时间戳（ms）/ 每天毫秒数 + Unix 纪元的 JD
-    const jd = date.getTime() / MS_PER_DAY + UNIX_EPOCH_JD;
-
-    // ---- Step 2: 儒略日 → 儒略世纪数 T（自 J2000.0 起的世纪数）----
-    // T 是各天文公式的核心自变量
-    const T = (jd - J2000_JD) / 36525.0;
-
-    // ---- Step 3: 太阳平黄经 L₀（Mean Longitude），单位度 ----
-    // Meeus (1998) 简化公式，精度对可视化足够
-    const L0 = (280.46646 + 36000.76983 * T + 0.0003032 * T * T) % 360.0;
-
-    // ---- Step 4: 太阳平近点角 M（Mean Anomaly），单位度 ----
-    // 描述地球绕太阳椭圆轨道上的角位置
-    const M = (357.52911 + 35999.05029 * T - 0.0001537 * T * T) % 360.0;
-    const Mrad = M * DEG_TO_RAD;
-
-    // ---- Step 5: 太阳中心差方程 C（Equation of Center）----
-    // 修正椭圆轨道偏离圆轨道导致的角度偏差
-    const C = (1.914602 - 0.004817 * T - 0.000014 * T * T) * Math.sin(Mrad)
-        + (0.019993 - 0.000101 * T) * Math.sin(2.0 * Mrad)
-        + 0.000289 * Math.sin(3.0 * Mrad);
-
-    // ---- Step 6: 太阳真黄经 λ（True Longitude），单位度 ----
-    // 太阳在黄道坐标系中的经度
-    const sunLongitude = (L0 + C) % 360.0;
-    const sunLongRad = sunLongitude * DEG_TO_RAD;
-
-    // ---- Step 7: 黄道倾角 ε（Obliquity of the Ecliptic），单位度 ----
-    // 地球自转轴与黄道面法线的夹角，当前约 23.44°
-    // 缓慢变化（每世纪约 -47 角秒），使用线性近似
-    const epsilon = 23.439291 - 0.0130042 * T;
-    const epsilonRad = epsilon * DEG_TO_RAD;
-
-    // ---- Step 8: 赤经 α（Right Ascension）和赤纬 δ（Declination）----
-    // 从黄道坐标（λ, β≈0）转换到赤道坐标（α, δ）
-    // β = 太阳黄纬，近似为 0（太阳几乎在黄道面上）
-    const sinLambda = Math.sin(sunLongRad);
-    const cosLambda = Math.cos(sunLongRad);
-    const cosEpsilon = Math.cos(epsilonRad);
-    const sinEpsilon = Math.sin(epsilonRad);
-
-    // α = atan2(cosε × sinλ, cosλ)
-    const ra = Math.atan2(cosEpsilon * sinLambda, cosLambda);
-    // δ = asin(sinε × sinλ)
-    const dec = Math.asin(sinEpsilon * sinLambda);
-
-    // ---- Step 9: 格林威治平恒星时 GMST（Greenwich Mean Sidereal Time），单位度 ----
-    // GMST 描述春分点相对于格林威治子午线的时角
-    // 公式来源：IAU 2006 简化版本
-    const GMST = (280.46061837 + 360.98564736629 * (jd - J2000_JD)
-        + 0.000387933 * T * T) % 360.0;
-    const GMSTrad = GMST * DEG_TO_RAD;
-
-    // ---- Step 10: 赤道坐标 → ECEF 方向 ----
-    // 太阳的时角 H = GMST - α（地球自转使太阳位置随时间变化）
-    const H = GMSTrad - ra;
-
-    // 在 ECEF 坐标系中，太阳方向 =
-    //   X = cos(δ) × cos(H)   → 指向格林威治子午线/赤道交点
-    //   Y = cos(δ) × sin(H)   → 指向 90°E/赤道交点
-    //   Z = sin(δ)             → 指向北极
-    // 注意：H 取负号是因为 GMST 增加 = 地球向东自转 = 太阳向西移动
-    const cosDec = Math.cos(dec);
-    const dirX = cosDec * Math.cos(H);
-    const dirY = -cosDec * Math.sin(H);
-    const dirZ = Math.sin(dec);
-
-    // ---- Step 11: 方向 × 距离 = ECEF 位置 ----
-    // 太阳距地球约 1 AU（1.496 × 10¹¹ 米）
-    out[0] = dirX * AU_METERS;
-    out[1] = dirY * AU_METERS;
-    out[2] = dirZ * AU_METERS;
-
+    if (!(out instanceof Float32Array) || out.length < 3) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_CELESTIAL_INPUT, 'Expected Float32 solar output with at least three elements', {});
+    }
+    const position = createGlobeCelestialState(readCelestialDate(date)).sunPositionECEF;
+    out[0] = position[0]; out[1] = position[1]; out[2] = position[2];
     return out;
 }
 
@@ -1670,15 +1575,8 @@ export function createGlobeRenderer(options: GlobeOptions = {}): GlobeRenderer {
          * @param date - UTC 日期时间
          */
         setSunFromDateTime(date: Date): void {
-            // 验证输入
-            if (!(date instanceof Date) || isNaN(date.getTime())) {
-                if (__DEV__) {
-                    console.warn('[GlobeRenderer] setSunFromDateTime: invalid Date object.');
-                }
-                return;
-            }
-
-            // 计算太阳 ECEF 位置
+            // The common solver validates the native Date before modifying the
+            // current position; invalid values no longer disappear in a dev-only warning.
             computeSunPositionECEF(date, state.sunPosition);
 
             // 同步更新归一化方向

@@ -15,12 +15,12 @@ async function main(){
     const start=Date.now();while(!await evaluate('window.globeClockReady')){
       assert(Date.now()-start<30000,'Clock fixture did not initialize');assert.deepEqual(cdp.errors,[]);await new Promise(resolve=>setTimeout(resolve,100));}
     const result=await evaluate('window.probeGlobeClock()');
-    assert.equal(result.adapter.fallback,false);assert.equal(result.cases.length,7);assert.equal(result.afterBytes,0);
+    assert.equal(result.adapter.fallback,false);assert.equal(result.cases.length,8);assert.equal(result.afterBytes,0);
     assert.deepEqual(result.gpuErrors,[]);assert.deepEqual(cdp.errors,[]);assert.equal(result.apiErrors.length,1);
     const directory=path.resolve(__dirname,'../../artifacts/s1-globe-clock.local');await fs.mkdir(directory,{recursive:true});
     const browser=await(await fetch(endpoint+'/json/version')).json();
     await fs.writeFile(path.join(directory,'results.json'),JSON.stringify({browser:browser.Browser,...result},null,2));
-    console.log('PASS: native Globe clock, Date isolation, temporal history, RAF rate, overflow feedback and teardown');
+    console.log('PASS: native Globe clock, Date isolation, history, RAF rate, overflow, celestial HDR lighting/parallax and teardown');
   }finally{cdp.close();await fetch(endpoint+'/json/close/'+target.id);}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

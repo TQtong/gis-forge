@@ -13,6 +13,8 @@
 export const GeoForgeErrorCode = {
   /** UTC timestamp, clock rate or scheduler interval is invalid. */
   INVALID_SIMULATION_TIME: 'CONFIG_INVALID_SIMULATION_TIME',
+  /** Invalid celestial vector, observer or astronomical time argument. */
+  INVALID_CELESTIAL_INPUT: 'CONFIG_INVALID_CELESTIAL_INPUT',
   /** Stencil attachment options, ownership or pass load operation is invalid. */
   INVALID_STENCIL_CONFIG: 'CONFIG_INVALID_STENCIL',
   /** Render graph resource descriptions or queue ownership conflict. */

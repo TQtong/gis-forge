@@ -1,0 +1,121 @@
+{
+  "samples": [
+    {
+      "utc": "1900-01-01T00:00:00Z",
+      "sunAngleArcsec": 0.028052689056290898,
+      "moonAngleArcsec": 1.2188890878277754,
+      "sunDistanceErrorMetres": 1297.5993347167969,
+      "moonDistanceErrorMetres": 1943.518122792244,
+      "timeStatus": "historical-ut1",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "1970-01-01T00:00:00Z",
+      "sunAngleArcsec": 0.0037619979288173564,
+      "moonAngleArcsec": 2.195841840505805,
+      "sunDistanceErrorMetres": 1231.8208312988281,
+      "moonDistanceErrorMetres": 2393.652118742466,
+      "timeStatus": "utc-drift",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2000-01-01T12:00:00Z",
+      "sunAngleArcsec": 0.005770050627707614,
+      "moonAngleArcsec": 1.4794145525401754,
+      "sunDistanceErrorMetres": 1037.6952209472656,
+      "moonDistanceErrorMetres": 3827.7600647211075,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-03-20T14:46:00Z",
+      "sunAngleArcsec": 0.002549454618144526,
+      "moonAngleArcsec": 4.616541150631944,
+      "sunDistanceErrorMetres": 2103.5309143066406,
+      "moonDistanceErrorMetres": 3881.0530577898026,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-06-21T08:25:00Z",
+      "sunAngleArcsec": 0.0075269188981724,
+      "moonAngleArcsec": 3.3968413769381662,
+      "sunDistanceErrorMetres": 323.08642578125,
+      "moonDistanceErrorMetres": 3974.9962656497955,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-09-23T00:05:00Z",
+      "sunAngleArcsec": 0.005046758542754044,
+      "moonAngleArcsec": 2.0035201831424696,
+      "sunDistanceErrorMetres": 2403.400634765625,
+      "moonDistanceErrorMetres": 503.1775880455971,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-12-21T20:50:00Z",
+      "sunAngleArcsec": 0.002016044088167565,
+      "moonAngleArcsec": 1.1909832826412268,
+      "sunDistanceErrorMetres": 535.7506408691406,
+      "moonDistanceErrorMetres": 4582.506084084511,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-09-11T03:27:00Z",
+      "sunAngleArcsec": 0.005824619734753196,
+      "moonAngleArcsec": 4.588089624016967,
+      "sunDistanceErrorMetres": 2301.418243408203,
+      "moonDistanceErrorMetres": 4093.5217270851135,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-09-18T20:44:00Z",
+      "sunAngleArcsec": 0.005252745873685409,
+      "moonAngleArcsec": 0.9464314217098709,
+      "sunDistanceErrorMetres": 2509.08642578125,
+      "moonDistanceErrorMetres": 654.1683559417725,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-09-26T16:49:00Z",
+      "sunAngleArcsec": 0.005115261250413424,
+      "moonAngleArcsec": 2.8698458112158556,
+      "sunDistanceErrorMetres": 2265.8429565429688,
+      "moonDistanceErrorMetres": 2014.6663864850998,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-09-15T23:59:59Z",
+      "sunAngleArcsec": 0.00541972571234171,
+      "moonAngleArcsec": 1.986452132937644,
+      "sunDistanceErrorMetres": 2409.3107299804688,
+      "moonDistanceErrorMetres": 2101.070244014263,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2026-09-16T00:00:00Z",
+      "sunAngleArcsec": 0.005419728748858071,
+      "moonAngleArcsec": 1.9864348189293475,
+      "sunDistanceErrorMetres": 2409.3113403320312,
+      "moonDistanceErrorMetres": 2101.1018198132515,
+      "timeStatus": "utc-leap-table",
+      "ephemerisStatus": "nominal-range"
+    },
+    {
+      "utc": "2100-01-01T00:00:00Z",
+      "sunAngleArcsec": 0.0037675060230006794,
+      "moonAngleArcsec": 3.022150291326413,
+      "sunDistanceErrorMetres": 2364.032470703125,
+      "moonDistanceErrorMetres": 4302.50879073143,
+      "timeStatus": "predicted-utc",
+      "ephemerisStatus": "nominal-range"
+    }
+  ]
+}

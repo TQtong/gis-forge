@@ -1,0 +1,29 @@
+{
+  "samples": [
+    {
+      "postReady": true,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": false,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 231,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/layer-terrain-drape/src/terrain-drape-scheduler.ts",
+          "duration": 29.799999952316284,
+          "start": 2338.2000000476837,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/layer-tile-raster/src/raster-terrain-surface.ts?t=1789407669582",
+          "duration": 20.600000023841858,
+          "start": 2347.600000023842,
+          "size": 300
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

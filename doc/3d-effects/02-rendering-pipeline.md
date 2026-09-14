@@ -76,6 +76,8 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 时间基础已接入 L3 SimulationClock：保存 UTC 毫秒、非负倍率和显式跳转版本，连续推进不分配 Date；日期跳转已连接生产历史失效，见 [时钟原生验收](../bug-fixes/2026-09-15-globe-simulation-clock.md)。完整上下文仍需把这些数据与天体、附件和场景版本一起提供给 EP5。
 
+天体输入现由 L0 `GlobeCelestialState` 提供，Globe3D 持有复用缓冲，暂停时只更新观察者几何关系；太阳 Uniform 已使用该状态。太阳/月球/星表使用同一时间和旋转，模型与限制见 [天体来源](./validation/celestial-sources.md)。该子状态还需并入完整帧上下文，不能单独视为 EP5 update 已接通。
+
 上下文是帧级借用对象，不能由扩展跨帧持有 GPU view。只为确需异步读回的任务保存小型 CPU 快照。热路径复用对象和 TypedArray，禁止每帧重新创建大数组。
 
 ### 3.3 通道依赖

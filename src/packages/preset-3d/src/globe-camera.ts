@@ -24,7 +24,6 @@ import {
     _tmpVec3B,
     _tmpVec3C,
 } from './globe-buffers.ts';
-import { computeSunDirectionECEF } from '../../globe/src/index.ts';
 import { computeGlobeClipPlanes } from '../../core/src/geo/index.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
 
@@ -128,7 +127,7 @@ export function computeGlobeCamera(
  * @param device - 当前 GPU 设备，保留既有调用签名
  * @param gc - 本帧 `computeGlobeCamera` 结果
  * @param refs - 需含相机 Uniform 句柄及本设备代次的 L1 服务
- * @param dateTime - 用于简化太阳方向（时角）
+ * @param sunDir - 同一仿真时刻计算的地心 ECEF 太阳单位方向
  *
  * @remarks
  * 深度完全由有限反向投影产生；旧对数系数字段保留为零填充以保持 Uniform 布局。
@@ -137,15 +136,12 @@ export function updateGlobeCameraUniforms(
     device: GPUDevice,
     gc: GlobeCamera,
     refs: GlobeGPURefs,
-    dateTime: Date,
+    sunDir: ArrayLike<number>,
 ): void {
     if (!refs.cameraUniformHandle || !refs.resources) { return; }
 
-    // ─── 太阳方向：基于真实天文算法计算 ECEF 方向 ───────────
-    // 使用简化 Meeus 算法计算太阳赤经/赤纬 + GMST，得到太阳在 ECEF 坐标系中的归一化方向。
-    // 精度约 ±1°，随本地时间自动更新，正确反映季节性太阳赤纬变化。
-    const sunDir = computeSunDirectionECEF(dateTime);
-
+    // Sun/Moon/star time conversion is evaluated once by the frame owner. The
+    // uploader only serializes that result, keeping all effects on one instant.
     _cameraUniformData.set(gc.vpMatrix, 0);
     _cameraUniformData[16] = gc.cameraECEF[0];
     _cameraUniformData[17] = gc.cameraECEF[1];

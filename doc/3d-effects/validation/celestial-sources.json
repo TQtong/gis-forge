@@ -1,0 +1,56 @@
+{
+  "retrieved": "2026-09-15",
+  "erfaCommit": "1a8044cde5b7763295d472a6443387239127c6c8",
+  "files": [
+    {
+      "name": "epv00.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/epv00.c",
+      "sha256": "4568b28026cd83800b4a4f66d44f8f3451d7306f1c3fcf7e4cd6bfeb206dde57"
+    },
+    {
+      "name": "moon98.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/moon98.c",
+      "sha256": "8633f78b8ec33132743596700fd3ecfbb2ebcb4e886894e377556de9655d1237"
+    },
+    {
+      "name": "pfw06.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/pfw06.c",
+      "sha256": "085f49861026fab98633d8479795090b3278a0d246a938ebdf10fde326ef1987"
+    },
+    {
+      "name": "obl06.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/obl06.c",
+      "sha256": "550260874d5e5fa3be77296b85b92c54c726fee6fbb1bb44748d04c17ffb37c2"
+    },
+    {
+      "name": "gmst06.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/gmst06.c",
+      "sha256": "5adeede2ed23b37209870778e52083bd57a7870c5b4779c425cf254d26d2e420"
+    },
+    {
+      "name": "era00.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/era00.c",
+      "sha256": "91c092c322d070305ba02873005bcb03110d7c26674fbdc7105477c50543ffb5"
+    },
+    {
+      "name": "dat.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/dat.c",
+      "sha256": "09e3377ff0c770372c759dc16af12aadc70975d3c549d9524e5c3dd44e24fa88"
+    },
+    {
+      "name": "t_erfa_c.c",
+      "url": "https://raw.githubusercontent.com/liberfa/erfa/1a8044cde5b7763295d472a6443387239127c6c8/src/t_erfa_c.c",
+      "sha256": "8a92d0099c48df31ca566bea881c19497dc295dba58dba7136cc2f8443c31f15"
+    },
+    {
+      "name": "pck00011.tpc",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc",
+      "sha256": "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1"
+    },
+    {
+      "name": "Leap_Second.dat",
+      "url": "https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat",
+      "sha256": "6cb6f5d4b819f2e568e25db4b0b26d89dedf031fdffb18bc94d40f4e94e268d7"
+    }
+  ]
+}

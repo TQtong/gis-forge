@@ -1,0 +1,93 @@
+[
+  {
+    "scene": "space",
+    "width": 1280,
+    "height": 720,
+    "baselineSha256": "4005d57d51c5bd53d65e733fe75a712b63596ad0314e53c9416b6b8994723e1c",
+    "sha256": "8752b2db40a5ac90b7a36665ffcf42591f0db8f15d8aba1231a1b7c58566f18f",
+    "meanAbsoluteRGBDifference": [
+      0.01665473090277778,
+      0.02035590277777778,
+      0.018530815972222222
+    ],
+    "maxChannelDifference": 1
+  },
+  {
+    "scene": "orbit",
+    "width": 1280,
+    "height": 720,
+    "baselineSha256": "1b46b308e4f4e050eb231ca3c142f9cce6c159af3c60ae0c4ad3fd1d7d8e4163",
+    "sha256": "a194006434238df02602457e107c0ef70c986aa081962fcad6214bdc5cb3ea85",
+    "meanAbsoluteRGBDifference": [
+      0.04672743055555555,
+      0.04945963541666667,
+      0.037109375
+    ],
+    "maxChannelDifference": 1
+  },
+  {
+    "scene": "low",
+    "width": 1280,
+    "height": 720,
+    "baselineSha256": "2c7b22924d79be3d9e893934fb8e7df49fd5c5377a00a06bf4c4f026454ddbd5",
+    "sha256": "2c7b22924d79be3d9e893934fb8e7df49fd5c5377a00a06bf4c4f026454ddbd5",
+    "meanAbsoluteRGBDifference": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "maxChannelDifference": 0
+  },
+  {
+    "scene": "tilted",
+    "width": 1280,
+    "height": 720,
+    "baselineSha256": "82877ae909fd12d7621691ce4ee069714931a828fabf666b4fa41bdc0dc15f71",
+    "sha256": "9d008fb00c29487986d721d1759723c729bce3a0b57ec194c8614d96c0b7b5f3",
+    "meanAbsoluteRGBDifference": [
+      0.0,
+      0.005109592013888889,
+      0.0
+    ],
+    "maxChannelDifference": 1
+  },
+  {
+    "scene": "dateline",
+    "width": 1280,
+    "height": 720,
+    "baselineSha256": "854073003e82cff65cbc23747b222de8334de47d8d9948b827616189f8ffd1e0",
+    "sha256": "4327a7a39bac552e459bc100b3bf2922430268f79a56d0d2f33f34ef0fcc39c5",
+    "meanAbsoluteRGBDifference": [
+      0.15103081597222223,
+      0.254873046875,
+      0.31777452256944444
+    ],
+    "maxChannelDifference": 1
+  },
+  {
+    "scene": "north",
+    "width": 1280,
+    "height": 720,
+    "baselineSha256": "06e0edce50b590a8bffe31017489cc8cbc19f180f7fcbcb78eb262a33c1f4532",
+    "sha256": "71643e2fcb45ec59f5890567347dba776f002774e59fa27ec123a1446c2aea97",
+    "meanAbsoluteRGBDifference": [
+      0.023453776041666666,
+      0.03400282118055555,
+      0.04289713541666667
+    ],
+    "maxChannelDifference": 1
+  },
+  {
+    "scene": "south",
+    "width": 1280,
+    "height": 720,
+    "baselineSha256": "2fd752214c1a0b4b39b21827449bad5ad20d7ae61b63896f28c39074407d08d0",
+    "sha256": "2fd752214c1a0b4b39b21827449bad5ad20d7ae61b63896f28c39074407d08d0",
+    "meanAbsoluteRGBDifference": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "maxChannelDifference": 0
+  }
+]

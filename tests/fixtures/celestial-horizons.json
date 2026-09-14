@@ -1,0 +1,210 @@
+{
+  "source": "NASA JPL Horizons API",
+  "retrieved": "2026-09-15",
+  "samples": [
+    {
+      "utc": "1900-01-01T00:00:00Z",
+      "timeMs": -2208988800000,
+      "sunECIMetres": [
+        29453898181.44775,
+        -132210630141.6086,
+        -57355207183.85622
+      ],
+      "moonECIMetres": [
+        24462870.280810907,
+        -339984385.4087479,
+        -139725503.9444085
+      ]
+    },
+    {
+      "utc": "1970-01-01T00:00:00Z",
+      "timeMs": 0,
+      "sunECIMetres": [
+        27008624874.78203,
+        -132664491614.99231,
+        -57527655182.02657
+      ],
+      "moonECIMetres": [
+        -384362818.9994943,
+        -63066269.10269621,
+        -44407686.759533495
+      ]
+    },
+    {
+      "utc": "2000-01-01T12:00:00Z",
+      "timeMs": 946728000000,
+      "sunECIMetres": [
+        26500945987.106087,
+        -132757095248.71921,
+        -57556578840.32085
+      ],
+      "moonECIMetres": [
+        -291567076.07796437,
+        -266759582.5881826,
+        -76121826.61145245
+      ]
+    },
+    {
+      "utc": "2026-03-20T14:46:00Z",
+      "timeMs": 1774017960000,
+      "sunECIMetres": [
+        148984173958.6148,
+        -863917510.9840279,
+        -375097683.5871387
+      ],
+      "moonECIMetres": [
+        345549563.1503355,
+        107412676.3403835,
+        70979318.40960789
+      ]
+    },
+    {
+      "utc": "2026-06-21T08:25:00Z",
+      "timeMs": 1782030300000,
+      "sunECIMetres": [
+        971103258.2483851,
+        139476873285.6147,
+        60460515615.666595
+      ],
+      "moonECIMetres": [
+        -382045740.69520485,
+        48572561.666395135,
+        7449837.031316412
+      ]
+    },
+    {
+      "utc": "2026-09-23T00:05:00Z",
+      "timeMs": 1790121900000,
+      "sunECIMetres": [
+        -150129824089.1246,
+        889964195.4108083,
+        386659683.93092227
+      ],
+      "moonECIMetres": [
+        281246071.27509844,
+        -251521068.25332168,
+        -118473557.7836873
+      ]
+    },
+    {
+      "utc": "2026-12-21T20:50:00Z",
+      "timeMs": 1797886200000,
+      "sunECIMetres": [
+        -960290235.2022887,
+        -135021381490.9291,
+        -58528463595.10128
+      ],
+      "moonECIMetres": [
+        188088498.6602874,
+        270179500.3406142,
+        152045200.1398018
+      ]
+    },
+    {
+      "utc": "2026-09-11T03:27:00Z",
+      "timeMs": 1789097220000,
+      "sunECIMetres": [
+        -147362393611.796,
+        28585773018.10624,
+        12392226256.45228
+      ],
+      "moonECIMetres": [
+        -368338213.6810987,
+        75878146.33469637,
+        20854426.239061233
+      ]
+    },
+    {
+      "utc": "2026-09-18T20:44:00Z",
+      "timeMs": 1789764240000,
+      "sunECIMetres": [
+        -149861241955.65723,
+        10616787873.45993,
+        4602730861.137982
+      ],
+      "moonECIMetres": [
+        -31038888.135637857,
+        -355357263.80932736,
+        -190042923.7516402
+      ]
+    },
+    {
+      "utc": "2026-09-26T16:49:00Z",
+      "timeMs": 1790441340000,
+      "sunECIMetres": [
+        -149735492222.5178,
+        -7800589764.4182205,
+        -3380163997.7520943
+      ],
+      "moonECIMetres": [
+        378338025.8040244,
+        12007188.51036672,
+        26212870.94970116
+      ]
+    },
+    {
+      "utc": "2026-09-15T23:59:59Z",
+      "timeMs": 1789516799000,
+      "sunECIMetres": [
+        -149236777371.22958,
+        17319906689.88842,
+        7508364936.621409
+      ],
+      "moonECIMetres": [
+        -248814351.45543182,
+        -269020664.5867029,
+        -155804577.8862385
+      ]
+    },
+    {
+      "utc": "2026-09-16T00:00:00Z",
+      "timeMs": 1789516800000,
+      "sunECIMetres": [
+        -149236780618.2327,
+        17319879670.05298,
+        7508353223.831065
+      ],
+      "moonECIMetres": [
+        -248813610.87327132,
+        -269021253.56252646,
+        -155804851.006852
+      ]
+    },
+    {
+      "utc": "2100-01-01T00:00:00Z",
+      "timeMs": 4102444800000,
+      "sunECIMetres": [
+        23549839336.47837,
+        -133241460877.6492,
+        -57731662287.89321
+      ],
+      "moonECIMetres": [
+        -339548436.79688746,
+        135808006.1239865,
+        66569743.22703534
+      ]
+    }
+  ],
+  "queries": [
+    {
+      "name": "sun",
+      "url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%2710%27&CENTER=%27500%40399%27&EPHEM_TYPE=%27VECTORS%27&REF_PLANE=%27FRAME%27&REF_SYSTEM=%27ICRF%27&VEC_TABLE=%272%27&CSV_FORMAT=%27YES%27&VEC_CORR=%27NONE%27&TIME_TYPE=%27UT%27&OUT_UNITS=%27KM-S%27&TLIST=%271900-01-01+00%3A00%3A00%27+%271970-01-01+00%3A00%3A00%27+%272000-01-01+12%3A00%3A00%27+%272026-03-20+14%3A46%3A00%27+%272026-06-21+08%3A25%3A00%27+%272026-09-23+00%3A05%3A00%27+%272026-12-21+20%3A50%3A00%27+%272026-09-11+03%3A27%3A00%27+%272026-09-18+20%3A44%3A00%27+%272026-09-26+16%3A49%3A00%27+%272026-09-15+23%3A59%3A59%27+%272026-09-16+00%3A00%3A00%27+%272100-01-01+00%3A00%3A00%27",
+      "signature": {
+        "source": "NASA/JPL Horizons API",
+        "version": "1.2"
+      },
+      "sha256": "251bfd907e9c29c44fb5fb952e2f34c8821ab0e703c54441c9d515140a1aab07",
+      "header": "*******************************************************************************\n Revised: July 31, 2013                  Sun                                 10\n\n PHYSICAL PROPERTIES (updated 2024-Oct-30):\n  GM, km^3/s^2          = 132712440041.93938  Mass, 10^24 kg        = ~1988410\n  Vol. mean radius, km  = 695700              Volume, 10^12 km^3    = 1412000\n  Solar radius (IAU2015)= 695700 km           Mean density, g/cm^3  = 1.408\n  Radius (photosphere)  = 696500 km           Angular diam at 1 AU  = 1919.3\"\n  Photosphere temp., K  = 6600 (bottom)       Photosphere temp., K  = 4400(top)\n  Photospheric depth    = ~500 km             Chromospheric depth   = ~2500 km\n  Flatness, f           = 0.00005             Adopted sid. rot. per.= 25.38 d\n  Surface gravity       =  274.0 m/s^2        Escape speed, km/s    =  617.7\n  Pole (RA,DEC), deg.   = (286.13, 63.87)     Obliquity to ecliptic = 7.25 deg.\n  Solar constant (1 AU) = 1367.6 W/m^2        Luminosity, 10^24 J/s = 382.8\n  Mass-energy conv rate = 4.260 x 10^9 kg/s   Effective temp, K     = 5772\n  Sunspot cycle         = 11.4 yr             Cycle 24 sunspot min. = 2008 A.D.\n\n  Motion relative to nearby stars = apex : R.A.= 271 deg.; DEC.= +30 deg.\n                                    speed: 19.4 km/s (0.0112 au/day)\n  Motion relative to 2.73K BB/CBR = apex : l= 264.7 +- 0.8; b= 48.2 +- 0.5 deg.\n                                    speed: 369 +-11 km/s\n*******************************************************************************\n\n\n*******************************************************************************\nEphemeris / API_USER Mon Sep 14 10:48:10 2026 Pasadena, USA      / Horizons\n*******************************************************************************\nTarget body name: Sun (10)                        {source: DE441}\nCenter body name: Earth (399)                     {source: DE441}\nCenter-site name: BODY CENTER\n*******************************************************************************\nStart time      : A.D. 1900-Jan-01 00:00:00.0000 UT \nStop  time      : A.D. 2100-Jan-01 00:00:00.0000 UT \nStep-size       : DISCRETE TIME-LIST\n*******************************************************************************\nCenter geodetic : 0.0, 0.0, 0.0                   {E-lon(deg),Lat(deg),Alt(km)}\nCenter cylindric: 0.0, 0.0, 0.0                   {E-lon(deg),Dxy(km),Dz(km)}\nCenter radii    : 6378.137, 6378.137, 6356.752 km {Equator_a, b, pole_c}\nOutput units    : KM-S\nCalendar mode   : Mixed Julian/Gregorian\nOutput type     : GEOMETRIC cartesian states\nOutput format   : 2 (position and velocity)\nEOP file        : eop.260911.p261208\nEOP coverage    : DATA-BASED 1962-JAN-20 TO 2026-SEP-11. PREDICTS-> 2026-DEC-07\nReference frame : ICRF\n*******************************************************************************\n            JDUT ,            Calendar Date (UT ),                      X,                      Y,                      Z,                     VX,                     VY,                     VZ,\n**************************************************************************************************************************************************************************************************\n"
+    },
+    {
+      "name": "moon",
+      "url": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%27301%27&CENTER=%27500%40399%27&EPHEM_TYPE=%27VECTORS%27&REF_PLANE=%27FRAME%27&REF_SYSTEM=%27ICRF%27&VEC_TABLE=%272%27&CSV_FORMAT=%27YES%27&VEC_CORR=%27NONE%27&TIME_TYPE=%27UT%27&OUT_UNITS=%27KM-S%27&TLIST=%271900-01-01+00%3A00%3A00%27+%271970-01-01+00%3A00%3A00%27+%272000-01-01+12%3A00%3A00%27+%272026-03-20+14%3A46%3A00%27+%272026-06-21+08%3A25%3A00%27+%272026-09-23+00%3A05%3A00%27+%272026-12-21+20%3A50%3A00%27+%272026-09-11+03%3A27%3A00%27+%272026-09-18+20%3A44%3A00%27+%272026-09-26+16%3A49%3A00%27+%272026-09-15+23%3A59%3A59%27+%272026-09-16+00%3A00%3A00%27+%272100-01-01+00%3A00%3A00%27",
+      "signature": {
+        "version": "1.2",
+        "source": "NASA/JPL Horizons API"
+      },
+      "sha256": "e35b62d0a57921f0d0f58246a6dbdf852e33988ef08c923e5ee193ed91c9d776",
+      "header": "*******************************************************************************\n Revised: July 31, 2013             Moon / (Earth)                          301\n \n GEOPHYSICAL DATA (updated 2018-Aug-15):\n  Vol. mean radius, km  = 1737.53+-0.03    Mass, x10^22 kg       =    7.349\n  Radius (gravity), km  = 1738.0           Surface emissivity    =    0.92\n  Radius (IAU), km      = 1737.4           GM, km^3/s^2          = 4902.800066\n  Density, g/cm^3       =    3.3437        GM 1-sigma, km^3/s^2  =  +-0.0001  \n  V(1,0)                =   +0.21          Surface accel., m/s^2 =    1.62\n  Earth/Moon mass ratio = 81.3005690769    Farside crust. thick. = ~80 - 90 km\n  Mean crustal density  = 2.97+-.07 g/cm^3 Nearside crust. thick.= 58+-8 km \n  Heat flow, Apollo 15  = 3.1+-.6 mW/m^2   Mean angular diameter = 31'05.2\"\n  Heat flow, Apollo 17  = 2.2+-.5 mW/m^2   Sid. rot. rate, rad/s = 0.0000026617\n  Geometric Albedo      = 0.12             Mean solar day        = 29.5306 d\n  Obliquity to orbit    = 6.67 deg         Orbit period          = 27.321582 d\n  Semi-major axis, a    = 384400 km        Eccentricity          = 0.05490\n  Mean motion, rad/s    = 2.6616995x10^-6  Inclination           = 5.145 deg\n  Apsidal period        = 3231.50 d        Nodal period          = 6798.38 d\n                                 Perihelion  Aphelion    Mean\n  Solar Constant (W/m^2)         1414+-7     1323+-7     1368+-7\n  Maximum Planetary IR (W/m^2)   1314        1226        1268\n  Minimum Planetary IR (W/m^2)      5.2         5.2         5.2\n********************************************************************************\n\n\n*******************************************************************************\nEphemeris / API_USER Mon Sep 14 10:48:11 2026 Pasadena, USA      / Horizons\n*******************************************************************************\nTarget body name: Moon (301)                      {source: DE441}\nCenter body name: Earth (399)                     {source: DE441}\nCenter-site name: BODY CENTER\n*******************************************************************************\nStart time      : A.D. 1900-Jan-01 00:00:00.0000 UT \nStop  time      : A.D. 2100-Jan-01 00:00:00.0000 UT \nStep-size       : DISCRETE TIME-LIST\n*******************************************************************************\nCenter geodetic : 0.0, 0.0, 0.0                   {E-lon(deg),Lat(deg),Alt(km)}\nCenter cylindric: 0.0, 0.0, 0.0                   {E-lon(deg),Dxy(km),Dz(km)}\nCenter radii    : 6378.137, 6378.137, 6356.752 km {Equator_a, b, pole_c}\nOutput units    : KM-S\nCalendar mode   : Mixed Julian/Gregorian\nOutput type     : GEOMETRIC cartesian states\nOutput format   : 2 (position and velocity)\nEOP file        : eop.260911.p261208\nEOP coverage    : DATA-BASED 1962-JAN-20 TO 2026-SEP-11. PREDICTS-> 2026-DEC-07\nReference frame : ICRF\n*******************************************************************************\n            JDUT ,            Calendar Date (UT ),                      X,                      Y,                      Z,                     VX,                     VY,                     VZ,\n**************************************************************************************************************************************************************************************************\n"
+    }
+  ]
+}

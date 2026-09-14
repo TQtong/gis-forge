@@ -160,3 +160,9 @@ export type {
     TileSource,
     TileSourceFormat,
 } from './tile-source.ts';
+
+export { createGlobeCelestialState, updateGlobeCelestialState } from './celestial.ts';
+export type { GlobeCelestialState } from './celestial.ts';
+export { sunPositionECI, moonPositionECI, moonFixedToECI, ASTRONOMICAL_UNIT_METRES,
+    SOLAR_RADIUS_METRES, LUNAR_RADIUS_METRES } from './celestial-orbits.ts';
+export { terrestrialTimeOffsetSeconds, greenwichMeanSidereal06, eciToECEFRotation } from './celestial-time.ts';

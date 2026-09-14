@@ -33,7 +33,8 @@ import type {
     GlobeCamera,
 } from '../../globe/src/index.ts';
 import { tileKeyAuto, type TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
-import { createTileSource, Geographic, WebMercator } from '../../core/src/geo/index.ts';
+import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
+    updateGlobeCelestialState, type GlobeCelestialState } from '../../core/src/geo/index.ts';
 
 import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
@@ -338,8 +339,8 @@ export class Globe3D {
     /** 天穹 pass 是否执行 */
     private _skybox: boolean;
 
-    /** Reused Date boundary for the legacy solar helper; the L3 timestamp is authoritative. */
-    private readonly _dateTime: Date;
+    /** Per-instance Sun/Moon/star solution; borrowed arrays survive ordinary frames and resize. */
+    private readonly _celestial: GlobeCelestialState;
 
     /** Per-instance UTC simulation clock; continuous advancement allocates no Date. */
     private readonly _clock: SimulationClock;
@@ -434,7 +435,7 @@ export class Globe3D {
         // Validate time before mounting a canvas or starting asynchronous GPU initialization.
         this._clock = createSimulationClock(options.dateTime === undefined ? Date.now() : readSimulationDate(options.dateTime),
             options.clockMultiplier === undefined ? DEFAULT_CLOCK_MULTIPLIER : options.clockMultiplier);
-        this._dateTime = new Date(this._clock.timeMs);
+        this._celestial = createGlobeCelestialState(this._clock.timeMs);
 
         // ── 解析容器 DOM ──
         this._container = this._resolveContainer(options.container);
@@ -1998,8 +1999,8 @@ export class Globe3D {
         }
 
         // ── 更新相机 uniforms ──
-        this._dateTime.setTime(this._clock.timeMs);
-        updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._dateTime);
+        updateGlobeCelestialState(this._celestial, this._clock.timeMs, globeCam.cameraECEF);
+        updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._celestial.sunDirectionECEF);
 
         this._frameGlobeCam = globeCam;
         this._frameGlobeTiles = tiles;

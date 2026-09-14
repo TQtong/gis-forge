@@ -1,0 +1,78 @@
+{
+  "baselineCommit": "6a95d82",
+  "hashRepresentation": "raw worktree bytes before Git line-ending normalization",
+  "files": [
+    {
+      "file": "src/packages/core/src/geo/celestial-coefficients.ts",
+      "sha256": "1ae3b40fd319c32579a99fdc344ae8dd96d6e1060f6c62c272ffb0d7600127fb"
+    },
+    {
+      "file": "src/packages/core/src/geo/celestial-leap-seconds.ts",
+      "sha256": "d01bf3a00af7afc0a4cf5bdb8283c3a058040afb0f7b35f44c958428d7f25b37"
+    },
+    {
+      "file": "src/packages/core/src/geo/celestial-time.ts",
+      "sha256": "071f8517427995958032fb6eab172612b49d1d50e12fca4c55909c542ff07fa2"
+    },
+    {
+      "file": "src/packages/core/src/geo/celestial-orbits.ts",
+      "sha256": "d7f98bd7e8bfc691f2c073de2a1878882c33b1d2d37a1a770933fe1d589dc59f"
+    },
+    {
+      "file": "src/packages/core/src/geo/celestial.ts",
+      "sha256": "fdc1f3925e5b407e1f1f11314f935d57b8f68736c9524655e438ac70fbccd322"
+    },
+    {
+      "file": "src/packages/core/src/geo/index.ts",
+      "sha256": "dc4ad08a7ee01b951a16021679e3624e7061194f85fd07ac11d49f7db80be077"
+    },
+    {
+      "file": "src/packages/core/src/index.ts",
+      "sha256": "026d38514caf0f93b5219c40afc92884c733c3a2c513c6dd9312dbc6a10b877c"
+    },
+    {
+      "file": "src/packages/core/src/infra/errors.ts",
+      "sha256": "f426d407066914ff76cd955e3bfb804972aae30d7be144e7b32974116af64ab9"
+    },
+    {
+      "file": "src/packages/globe/src/sun.ts",
+      "sha256": "c1effd9cdee6e08c234995d617a9f72ae4b5ff901e2d5c1544bd5bb3257170ed"
+    },
+    {
+      "file": "src/packages/globe/src/GlobeRenderer.ts",
+      "sha256": "086b2d0feedc41241905a67825dca20117e9cc2e7d7334178217f05d62ab440e"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "594b214f56d3ec776496a6db88f54093cd4e65cab6c538dc494e631d4a044a31"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-camera.ts",
+      "sha256": "410ad8409f1a7b0bf5bf4eb782b2754c99d1cf046ca70e749c786d996f320f25"
+    },
+    {
+      "file": "tests/core/celestial.test.ts",
+      "sha256": "4644088e45aba4995ebac023a319b76d73486f8d36860a967c1d84c1668afdb9"
+    },
+    {
+      "file": "tests/browser/globe-clock.html",
+      "sha256": "58f98fbce0cdd941d7db262693a734ebf05383d1368d53bfe660029f49454708"
+    },
+    {
+      "file": "tests/browser/verify-globe-clock.cjs",
+      "sha256": "84704e62c01d43da4ba7a86c1b6b0205b024b9527b20625c0a2a211fcb414713"
+    },
+    {
+      "file": "tests/fixtures/celestial-horizons.json",
+      "sha256": "87d89410fc5c2de05364d7915db29190defe69f80843f609902ab0fbbd89007f"
+    },
+    {
+      "file": "tests/fixtures/celestial-lunar-orientation.json",
+      "sha256": "d08a6c8d7564be4d0573fb34d9b2fd45b617272b084e9a3298eadc5475676c8a"
+    },
+    {
+      "file": "public/3d-effects/licenses/ERFA.txt",
+      "sha256": "90b981413c5532de170ee45e46f303b812c7847e7a115c67ee0f7930e7598519"
+    }
+  ]
+}

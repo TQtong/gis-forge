@@ -74,6 +74,12 @@ export {
 
 export type { VincentyDirectResult, NearestPointResult } from './geo/geodesic.ts';
 
+export { createGlobeCelestialState, updateGlobeCelestialState } from './geo/celestial.ts';
+export type { GlobeCelestialState } from './geo/celestial.ts';
+export { sunPositionECI, moonPositionECI, moonFixedToECI, ASTRONOMICAL_UNIT_METRES,
+  SOLAR_RADIUS_METRES, LUNAR_RADIUS_METRES } from './geo/celestial-orbits.ts';
+export { terrestrialTimeOffsetSeconds, greenwichMeanSidereal06, eciToECEFRotation } from './geo/celestial-time.ts';
+
 // --- 算法模块 ---
 export {
     CHUNK_THRESHOLD,

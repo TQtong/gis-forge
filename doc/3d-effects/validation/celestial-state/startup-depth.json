@@ -1,0 +1,71 @@
+{
+  "samples": [
+    {
+      "ready": true,
+      "frameCount": 303,
+      "raf": 304,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": false,
+      "device": true,
+      "renderer": true,
+      "body": ""
+    },
+    {
+      "ready": true,
+      "frameCount": 798,
+      "raf": 799,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": false,
+      "device": true,
+      "renderer": true,
+      "body": ""
+    },
+    {
+      "ready": true,
+      "frameCount": 1297,
+      "raf": 1298,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": true,
+      "renderer": true,
+      "body": ""
+    },
+    {
+      "ready": true,
+      "frameCount": 1789,
+      "raf": 1790,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": true,
+      "renderer": true,
+      "body": ""
+    },
+    {
+      "ready": true,
+      "frameCount": 2284,
+      "raf": 2285,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": true,
+      "renderer": true,
+      "body": ""
+    },
+    {
+      "ready": true,
+      "frameCount": 2778,
+      "raf": 2779,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": true,
+      "renderer": true,
+      "body": ""
+    }
+  ],
+  "errors": []
+}
