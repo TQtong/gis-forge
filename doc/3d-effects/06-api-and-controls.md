@@ -93,7 +93,7 @@ L4 状态保存的是用户目标，不能把其中尚未接入的字段当作�
 
 已落地的类型明确：`effectiveQuality` 在没有活跃效果配置时为 null；`disabledByBudget` 是 boolean；`frameIndex=-1` 表示尚未提交，CPU 时间在首帧之前为 0。整体同时提供 `gpuTimingStatus/gpuTimingError` 和 `reason`；每项 pass 继承 L0 `RenderPassStats`，增加效果 `status`、`disabledByBudget` 和 `reason`。GPU 未完整测量时必须为 null，不能把初始化中、暂停或失败映射成已测得的零耗时。
 
-当前任意 EP5 未声明三档采样能力，因此实际采样档位为 null；后续内置算法必须提供真实档位。新增 `renderScale` 表示相对于请求 DPR 的实际 Surface 边长比例，与效果采样档位分开。显存只累计当前 EP5 作用域与额外 HDR B，基础天空/大气在公共照明节点中的成本保留在整帧时间中。pass 的状态表示当前所有者，计数/时间表示 frameIndex 对应的最后提交；移除后未提交新帧时保留该帧的实际计数和已移除原因。
+当前任意 EP5 未声明三档采样能力，因此实际采样档位为 null；后续内置算法必须提供真实档位。新增 `renderScale` 表示相对于请求 DPR 的实际 Surface 边长比例，与效果采样档位分开。`effectsGpuMemoryBytes` 累计当前 EP5 作用域、额外 HDR B，以及上述月球和星表资产所有者的实际显存；包括尚未退休的资源，不重复计入基础 G-buffer。基础天空/大气在公共照明节点中的成本保留在整帧时间中。pass 的状态表示当前所有者，计数/时间表示 frameIndex 对应的最后提交；移除后未提交新帧时保留该帧的实际计数和已移除原因。
 
 `Globe3DOptions.performanceBudget?: Partial<PerformanceBudget>` 与 `adaptivePerformance?: boolean` 已接通，后者默认 true。`globe.performance` 提供只读 budget、renderScale、isAdaptiveEnabled、activeDowngrades 和 `setAdaptiveEnabled(enabled)`；关闭自动预算会撤销已应用动作，保留用户最新目标。它不改动效果 quality 或仿真时间。预算、采样和恢复规则由 [02](./02-rendering-pipeline.md) 维护。
 
