@@ -10,7 +10,7 @@
 import type { GlobeTileID, GlobeCamera } from '../../globe/src/index.ts';
 import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
 import type { GlobeCelestialState } from '../../core/src/index.ts';
-import { writeGlobeSolarUniforms } from '../../gpu/src/index.ts';
+import { writeGlobeSolarUniforms, writeGlobeLunarUniforms } from '../../gpu/src/index.ts';
 import {
     meshToRTE,
     meshToRTEInto,
@@ -126,6 +126,7 @@ let _rteScratch = new Float32Array(4096 * 8);
  * @param refs - 需含天空管线、Uniform 句柄及 L1 服务
  * @param celestial - 当前观察者和 UTC 时间的共享天体状态
  * @param sunEnabled - 太阳盘可见性，不影响日照方向
+ * @param moonTexture - 已就绪的月面颜色；null 时不显示月球
  * @returns 无返回值；向当前背景通道编码绘制。
  * @stability experimental
  * @example renderSkyDome(device, pass, camera, refs, frame.celestial, true);
@@ -137,6 +138,7 @@ export function renderSkyDome(
     refs: GlobeGPURefs,
     celestial?: GlobeCelestialState,
     sunEnabled = true,
+    moonTexture: GPUTextureView | null = null,
 ): void {
     if (!refs.skyPipeline || !refs.skyUniformHandle || !refs.resources) { return; }
 
@@ -146,6 +148,7 @@ export function renderSkyDome(
     _skyUniformData[18] = 0;
     _skyUniformData[19] = 0;
     writeGlobeSolarUniforms(_skyUniformData, celestial, sunEnabled);
+    writeGlobeLunarUniforms(_skyUniformData, celestial, moonTexture !== null);
 
     refs.resources.uploader.writeUniform(refs.skyUniformHandle, _skyUniformData);
 
@@ -160,6 +163,16 @@ export function renderSkyDome(
 
     pass.setPipeline(refs.skyPipeline);
     pass.setBindGroup(0, skyBG);
+    if (refs.skyTextureLayout && refs.skyTextureSampler) {
+        const view = moonTexture ?? refs.fallbackHandle!.view;
+        if (view !== refs.skyTextureView || !refs.skyTextureGroup) {
+            refs.skyTextureGroup = device.createBindGroup({ layout: refs.skyTextureLayout, label: 'Globe3D:sky-textures', entries: [
+                { binding: 0, resource: refs.skyTextureSampler }, { binding: 1, resource: view },
+            ] });
+            refs.skyTextureView = view;
+        }
+        pass.setBindGroup(3, refs.skyTextureGroup);
+    }
     pass.draw(3);
 }
 

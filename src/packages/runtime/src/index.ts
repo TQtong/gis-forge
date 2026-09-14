@@ -24,6 +24,7 @@ export { GlobePerformanceController } from './globe-performance.ts';
 export type { GlobePerformanceControls, GlobePerformanceHost } from './globe-performance.ts';
 export type { SimulationClock } from './simulation-clock.ts';
 export { createSimulationClock, readSimulationDate } from './simulation-clock.ts';
+export { GlobeMoonTexture } from './globe-moon-texture.ts';
 
 export type { RequestConfig, RequestPriority, ScheduledRequest, RequestScheduler } from './request-scheduler.ts';
 export { createRequestScheduler } from './request-scheduler.ts';

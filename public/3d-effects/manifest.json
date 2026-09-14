@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "moon-color",
+      "file": "moon-color.webp",
+      "format": "image/webp",
+      "width": 1024,
+      "height": 512,
+      "colorSpace": "srgb",
+      "bytes": 55412,
+      "sha256": "b196296cdbb64ad0e0153bfccdeab0cf999f9d24e72e4594901b0fd9548e835d",
+      "source": "https://svs.gsfc.nasa.gov/4720/",
+      "credit": "NASA's Scientific Visualization Studio",
+      "usageGuidelines": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+      "referenceRepository": "https://github.com/takram-design-engineering/three-geospatial",
+      "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+      "referenceFile": "storybook-webgpu/assets/moon/color.webp",
+      "referenceAttribution": "storybook-webgpu/assets/README.md",
+      "modifications": "Copied byte-for-byte from the reference WebP. Prior encoding settings are not specified by its README. Linear-light mipmaps are generated at runtime."
+    }
+  ]
+}

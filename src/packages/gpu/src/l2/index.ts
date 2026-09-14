@@ -312,3 +312,5 @@ export function initializeL2(l1: L1Context): L2Context {
 }
 export { TemporalHistory } from './temporal-history.ts';
 export { GLOBE_SKY_UNIFORM_BYTES, writeGlobeSolarUniforms } from './globe-solar-disc.ts';
+export { writeGlobeLunarUniforms } from './globe-lunar-disc.ts';
+export { createGlobeLunarMipDescriptor, encodeGlobeLunarMipmaps, GLOBE_LUNAR_MIP_LEVELS } from './globe-lunar-mipmaps.ts';

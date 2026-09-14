@@ -1,11 +1,12 @@
 /** L4 presentation of actual owner state and submitted measurements; called only on API queries. */
 import type { GlobeEffectsPassState, GlobeEffectsPassStats, GlobeEffectsStats, GlobeEffectsQuality,
-  GlobeEffectsStatus } from '../../core/src/types/globe-effects.ts';
+  GlobeEffectsStatus, GlobeEffectsAssetStats } from '../../core/src/types/globe-effects.ts';
 import type { DeviceRecoveryStatus } from '../../core/src/types/device-recovery.ts';
 import type { FrameStats, RenderPassStats } from '../../core/src/types/render-stats.ts';
 
 /** Actual inputs supplied by the composition root; no GPU ownership crosses this boundary. */
 export interface GlobeEffectsStatsInput {
+  /** Built-in asset owners; these do not invent additional draw/pass measurements. */ readonly assets?: readonly GlobeEffectsAssetStats[];
   /** Current base-device generation state. */ readonly device: DeviceRecoveryStatus;
   /** User's requested effect sampling quality. */ readonly requestedQuality: GlobeEffectsQuality;
   /** Actual quality of active built-in sampling algorithms; null until such an algorithm is active. */ readonly effectiveQuality: GlobeEffectsQuality | null;
@@ -37,6 +38,10 @@ export function collectGlobeEffectsStats(input: GlobeEffectsStatsInput): GlobeEf
   const nodes = new Map(input.frame?.passes.map(pass => [pass.id, pass]));
   const passes: GlobeEffectsPassStats[] = [];
   let memory = input.graphMemoryBytes, ready = false, initializing = false, failed = false, disabledByBudget = false;
+  const assets = Object.freeze((input.assets ?? []).map(asset => Object.freeze({ ...asset })));
+  for (const asset of assets) {
+    memory += asset.gpuMemoryBytes; ready ||= asset.status === 'ready'; initializing ||= asset.status === 'initializing'; failed ||= asset.status === 'error';
+  }
   for (const state of input.states) {
     passes.push(passSnapshot(state, nodes.get(state.nodeId))); nodes.delete(state.nodeId);
     memory += state.gpuMemoryBytes; ready ||= state.state === 'ready'; initializing ||= state.state === 'initializing';
@@ -47,14 +52,14 @@ export function collectGlobeEffectsStats(input: GlobeEffectsStatsInput): GlobeEf
       reason: 'Removed since the last submitted frame.', gpuMemoryBytes: 0 }, node));
   }
   let status: GlobeEffectsStatus = failed ? 'error' : initializing ? 'initializing' : ready ? 'ready' : 'disabled';
-  let reason = passes.find(pass => pass.status === status && pass.reason)?.reason ??
+  let reason = assets.find(asset => asset.status === status && asset.reason)?.reason ?? passes.find(pass => pass.status === status && pass.reason)?.reason ??
     (status === 'disabled' ? 'No active registered effect pass.' : null);
   if (input.device.state !== 'ready') {
     status = input.device.state === 'error' ? 'error' : input.device.state === 'destroyed' ? 'disabled' : 'initializing';
     reason = input.device.reason ?? 'Preparing the GPU device.';
   }
   const frame = input.frame;
-  return Object.freeze({ status, requestedQuality: input.requestedQuality,
+  return Object.freeze({ status, assets, requestedQuality: input.requestedQuality,
     effectiveQuality: input.device.state === 'ready' && ready ? input.effectiveQuality : null,
     renderScale: input.renderScale, disabledByBudget,
     cpuFrameTimeMs: frame?.frameDurationMs ?? 0,

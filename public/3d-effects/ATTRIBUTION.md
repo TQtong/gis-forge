@@ -1,9 +1,11 @@
 # 三维特效来源
 
-本清单只列已经随项目交付的算法与文件。月球纹理、星表、云噪声与完整大气 LUT 尚未接入。
+本清单只列已经随项目交付的算法与文件。星表、云噪声与完整大气 LUT 尚未接入。资产尺寸、字节数和校验值见 [资产清单](./manifest.json)。
 
 | 内容 | 来源 | 许可与改动 |
 | --- | --- | --- |
+| 月面颜色 `moon-color.webp` | [NASA CGI Moon Kit](https://svs.gsfc.nasa.gov/4720/)；经 three-geospatial 固定版本 `b012ad06d858fc035d88aacfd73f092f93c994e4` 的 `storybook-webgpu/assets/moon/color.webp` 取得 | 署名：NASA's Scientific Visualization Studio；原始资产说明见同版本 `storybook-webgpu/assets/README.md`。遵守 [NASA Images and Media Usage Guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)，不以参考仓库 MIT 替代素材使用说明。本项目逐字节复制 WebP，不重新编码；GPU 以 sRGB 读取并在线性空间生成 mipmap。NASA Kit 面向可视化用途，素材来源不表示 NASA 对本项目的审核或背书 |
+| 月球球面求交、粗糙漫反射和辐射标定参考 | three-geospatial，同上固定版本，`packages/atmosphere/src/webgpu/MoonNode.ts` | [MIT 许可](./licenses/three-geospatial-MIT.txt)，Copyright (c) 2024 Shota Matsuda；移植为模块化 WGSL。使用真实观察者角半径、月球到太阳方向和月面旋转；表面亮度以参考固定角半径 0.0045 标定，不因观察者接近而变暗；未移植可选位移纹理 |
 | 太阳/月球轨道系数、岁差和时间计算 | ERFA，固定源码版本 `1a8044cde5b7763295d472a6443387239127c6c8`；详见仓库 `doc/3d-effects/validation/celestial-sources.md` | [ERFA 许可](./licenses/ERFA.txt)；移植为原生 TypeScript，使用本项目 UTC 时钟和 Float64 输出 |
 | 太阳盘辐射参数、弦长边缘采样参考 | three-geospatial，固定版本 `b012ad06d858fc035d88aacfd73f092f93c994e4`；`packages/atmosphere/src/webgpu/AtmosphereParameters.ts`、`SunNode.ts`、`runtime.ts` | [MIT 许可](./licenses/three-geospatial-MIT.txt)，Copyright (c) 2024 Shota Matsuda；重写为模块化 WGSL 与原生 WebGPU，使用观察者角半径、对称像素覆盖、延迟归一化射线及线性 HDR |
 

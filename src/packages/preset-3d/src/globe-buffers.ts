@@ -75,9 +75,9 @@ export const _ecefCenter64 = new Float64Array(3);
 export const _cameraUniformData = new Float32Array(48);
 
 /**
- * 天穹保留前 24 float 的 ABI，追加方向/弦长与线性太阳辐亮度，共 32 float。
+ * 天穹保留前 24 float 的 ABI，追加日月方向、辐亮度和月面姿态，共 56 float。
  */
-export const _skyUniformData = new Float32Array(32);
+export const _skyUniformData = new Float32Array(56);
 
 /**
  * 瓦片 UV 变换 `TileParams`：uvOffset.xy + uvScale.xy，共 4 float。

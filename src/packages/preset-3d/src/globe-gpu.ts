@@ -349,6 +349,10 @@ export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     refs.globePipeline = null;
     refs.shaderAssembler = null;
     refs.skyPipeline = null;
+    refs.skyTextureLayout = null;
+    refs.skyTextureSampler = null;
+    refs.skyTextureGroup = null;
+    refs.skyTextureView = null;
     refs.atmoPipeline = null;
 
     refs.cameraBindGroup = null;

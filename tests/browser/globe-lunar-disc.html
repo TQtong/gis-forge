@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Native lunar disc</title><link rel="icon" href="data:,"></head>
+<body style="margin:0;background:#000"><div id="map" style="width:1024px;height:720px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {ecefToGeodetic} from '/src/packages/core/src/geo/index.ts';
+const check=(v,m)=>{if(!v)throw new Error(m);},pause=ms=>new Promise(done=>setTimeout(done,ms));
+const half=v=>{const sign=v&32768?-1:1,e=(v>>10)&31,f=v&1023;return sign*(e===0?f*2**-24:e===31?(f?NaN:Infinity):(1+f/1024)*2**(e-15));};
+const gpuErrors=[],apiErrors=[],cases=[],container=document.getElementById('map');
+const request=GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice=async function(...args){const device=await request.apply(this,args);
+  device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));return device;};
+const nativeFetch=window.fetch,nativeRAF=window.requestAnimationFrame,nativeCancel=window.cancelAnimationFrame;
+let globe,resources,tick,assetMode='normal',releaseFetch=null,fetchCount=0;
+window.fetch=async (...args)=>{
+  if(String(args[0]).includes('/moon-color.webp')) {
+    fetchCount++;
+    if(assetMode==='defer') await new Promise(done=>{releaseFetch=done;});
+    if(assetMode==='invalid') return new Response('invalid image',{headers:{'Content-Type':'text/plain'}});
+  }
+  return nativeFetch(...args);
+};
+/** Await actual resource status without advancing the paused simulation clock. */
+async function waitAsset(status='ready') {
+  const start=performance.now();
+  while(globe.getEffectsStats().assets[0]?.status!==status) {
+    const current=globe.getEffectsStats().assets[0];
+    check(performance.now()-start<10000,`Asset never became ${status}: ${JSON.stringify(current)}`); await pause(10);
+  }
+}
+/** Exact HDR readback, not the clamped display output. */
+async function readHDR() {const target=globe._gpuRefs.frameRenderer.targets.hdr;
+  return new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));}
+/** Centre the actual observer-to-Moon direction in the native ENU camera. */
+async function aimMoon(distance=50000000) {
+  const p=globe._celestial.moonPositionECEF,d=Math.hypot(...p),lon=Math.atan2(p[1],p[0]),lat=Math.asin(p[2]/d);
+  globe.setCameraPosition({lon:lon*180/Math.PI,lat:lat*180/Math.PI,alt:d-distance-6378137,bearing:0,pitch:90,roll:0});await tick();
+  const m=globe._celestial.moonDirectionECEF,cl=Math.cos(lon),sl=Math.sin(lon),cp=Math.cos(lat),sp=Math.sin(lat);
+  const east=-sl*m[0]+cl*m[1],north=-sp*cl*m[0]-sp*sl*m[1]+cp*m[2],up=cp*cl*m[0]+cp*sl*m[1]+sp*m[2];
+  globe.setCameraPosition({bearing:Math.atan2(east,north)*180/Math.PI,pitch:Math.asin(up)*180/Math.PI});await tick();
+}
+/** Place the real observer on the Moon-to-Sun line to check occultation by its dark disk. */
+window.eclipseLunar=async()=>{
+  globe.setDateTime(new Date('2026-06-15T00:00:00Z'));await tick();
+  const state=globe._celestial,moon=state.moonPositionECEF,light=state.moonSunDirectionECEF,geo=new Float64Array(3);
+  ecefToGeodetic(geo,...[0,1,2].map(i=>moon[i]-light[i]*50000000));
+  const [lon,lat,alt]=geo;globe.setCameraPosition({lon:lon*180/Math.PI,lat:lat*180/Math.PI,alt,roll:0});await tick();
+  const m=state.moonDirectionECEF,cl=Math.cos(lon),sl=Math.sin(lon),cp=Math.cos(lat),sp=Math.sin(lat);
+  globe.setCameraPosition({bearing:Math.atan2(-sl*m[0]+cl*m[1],-sp*cl*m[0]-sp*sl*m[1]+cp*m[2])*180/Math.PI,
+    pitch:Math.asin(cp*cl*m[0]+cp*sl*m[1]+sp*m[2])*180/Math.PI});await tick();
+  const covered=await readHDR();globe._effectsState.update({sky:{moon:false}});await tick();const visible=await readHDR();
+  const pixel=(360*1024+512)*4,coveredRed=half(covered[pixel]),visibleRed=half(visible[pixel]);
+  check(visibleRed>10000&&coveredRed<.01,'Dark lunar disk did not occult the actual solar source');
+  globe._effectsState.update({sky:{moon:true}});await tick();await waitAsset();await tick();
+  cases.push({label:'dark-moon-occults-sun',coveredRed,visibleRed});return cases.at(-1);
+};
+/** Measure actual GPU timestamps and camera changes for the shared background draw. */
+window.inspectLunar=async()=>{
+  globe.setDateTime(new Date('2026-06-29T00:00:00Z'));await tick();await aimMoon();
+  const beforePose=globe.getCameraPosition(),base=await readHDR();globe.setCameraPosition({roll:180});await tick();const rolled=await readHDR();
+  let error=0,sum=0;const rings=Array.from({length:4},()=>({error:0,sum:0,max:0}));
+  for(let y=296;y<424;y++)for(let x=448;x<576;x++){
+    const i=(y*1024+x)*4,difference=Math.abs(half(base[i])-half(rolled[base.length-4-i]));error+=difference;sum+=half(base[i]);
+    const ring=rings[Math.min(3,Math.floor(Math.hypot(x+.5-512,y+.5-360)/10))];ring.error+=difference;ring.sum+=half(base[i]);ring.max=Math.max(ring.max,difference);}
+  check(error/sum<.001,`Camera roll changed Moon texture orientation or radiance: ${JSON.stringify({error,sum,ratio:error/sum,rings,beforePose,afterPose:globe.getCameraPosition()})}`);
+  const owner=globe._moonTexture.view;container.style.width='896px';container.style.height='480px';await tick();await tick();
+  check(globe._gpuRefs.frameRenderer.targets.hdr.width===896&&globe._moonTexture.view===owner,'Resize reloaded the moon asset');
+  container.style.width='1024px';container.style.height='720px';globe.setCameraPosition({roll:0});await tick();await tick();
+  const samples=[];
+  for(const enabled of [false,true]) {
+    globe._effectsState.update({sky:{moon:enabled}});await tick();if(enabled)await waitAsset();
+    for(let i=0;i<20;i++)await tick();
+    const frameCPU=[],frameGPU=[],lightingGPU=[];
+    for(let i=0;i<60;i++) {
+      await tick();const stats=globe._gpuRefs.frameRenderer.renderStats.currentFrame;
+      frameCPU.push(stats.frameDurationMs);frameGPU.push(stats.gpuDurationMs??null);
+      lightingGPU.push(stats.passes.find(pass=>pass.id==='globe-lighting')?.gpuDurationMs??null);
+      check(stats.drawCallCount===4,'Moon created an extra scene draw');
+    }
+    const summary=values=>{if(values.some(v=>v===null))return null;const s=[...values].sort((a,b)=>a-b);return {median:s[30],p95:s[56]};};
+    samples.push({enabled,frameCPU,frameGPU,lightingGPU,summary:{frameCPU:summary(frameCPU),frameGPU:summary(frameGPU),lightingGPU:summary(lightingGPU)}});
+  }
+  cases.push({label:'camera-roll-resize-and-cost',rollRelativeError:error/sum,samples});return {label:'camera-roll-resize-and-cost',rollRelativeError:error/sum,samples:samples.map(s=>({enabled:s.enabled,...s.summary}))};
+};
+window.startLunar=async()=>{
+  window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};assetMode='defer';
+  globe=new Globe3D({container,center:[0,0],altitude:20000000,maximumZoomDistance:1e9,polarCaps:false,
+    atmosphere:false,skybox:true,adaptivePerformance:false,maxPixelRatio:1,dateTime:new Date('2026-06-29T00:00:00Z'),clockMultiplier:0});
+  globe.on('error',e=>apiErrors.push(e));await globe.ready();resources=globe._gpuRefs.resources;
+  tick=async()=>{globe._renderFrame(1/60);await globe._gpuRefs.device.queue.onSubmittedWorkDone();await globe._gpuRefs.frameRenderer.renderStats.resolveGPUTimers();};
+  await tick();check(globe.getEffectsStats().assets[0].status==='initializing','Base ready waited for the lunar request');
+  const initialBytes=resources.memoryTracker.totalBytes;
+  assetMode='normal';releaseFetch();await waitAsset();await tick();
+  const asset=globe.getEffectsStats().assets[0];check(asset.gpuMemoryBytes===2796204,'Mipmap allocation is not counted exactly');
+  cases.push({label:'nonblocking-load-and-complete-mips',asset,initialBytes});return cases.at(-1);
+};
+/** Compare physical terminator visibility against independent double-precision ray/sphere geometry. */
+window.phaseLunar=async(date,label)=>{
+  globe.setDateTime(new Date(date));await tick();await aimMoon();
+  globe._effectsState.update({sky:{moon:false}});await tick();const base=await readHDR();
+  globe._effectsState.update({sky:{moon:true}});await tick();await waitAsset();await tick();const pixels=await readHDR();
+  const state=globe._celestial,dir=[...state.moonDirectionECEF],light=[...state.moonSunDirectionECEF];
+  const m=globe._frameGlobeCam.inverseVP_RTE,target=globe._gpuRefs.frameRenderer.targets.hdr,w=target.width,h=target.height;
+  const radius=Math.sin(state.moonAngularRadius);let lit=0,litVisible=0,dark=0,darkLeaked=0,sum=0,peak=0,finite=true;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++) {
+    const index=(y*w+x)*4,signal=half(pixels[index])-half(base[index]);finite&&=Number.isFinite(signal);sum+=signal;peak=Math.max(peak,signal);
+    const nx=(x+.5)/w*2-1,ny=1-(y+.5)/h*2;
+    const v=[0,1,2].map(row=>m[row]*nx+m[row+4]*ny+m[row+8]+m[row+12]),len=Math.hypot(...v),ray=v.map(a=>a/len);
+    const projected=ray.reduce((s,a,i)=>s+a*dir[i],0),perp=1-projected*projected;
+    if(projected<=0||perp>=radius*radius*.9)continue;
+    const t=projected-Math.sqrt(radius*radius-perp),normal=ray.map((a,i)=>(a*t-dir[i])/radius),cos=normal.reduce((s,a,i)=>s+a*light[i],0);
+    if(cos>.08){lit++;if(signal>0)litVisible++;}else if(cos<-.08){dark++;if(signal>1e-6)darkLeaked++;}
+  }
+  check(finite,'Nonfinite lunar HDR');check(lit===0||litVisible/lit>.97,`Lit hemisphere missing: ${litVisible}/${lit}`);
+  check(dark===0||darkLeaked/dark<.005,`Dark hemisphere is illuminated: ${darkLeaked}/${dark}`);
+  if(label==='full')check(lit>1500&&dark===0&&sum>0,'Full Moon geometry was not visible');
+  if(label==='quarter')check(lit>500&&dark>500,'Quarter Moon does not contain both phases');
+  if(label==='crescent')check(lit>20&&dark>lit,'Crescent geometry was not obtained');
+  const depth=new Float32Array(await resources.uploader.readbackTexture(globe._gpuRefs.frameRenderer.targets.depth,w/2,h/2,1,1))[0];
+  check(depth===0&&await globe.pickGlobe(w/2,h/2)===null,'Moon altered reversed geometry depth/picking');
+  cases.push({label,date,radius:state.moonAngularRadius,illuminatedFraction:state.moonIlluminatedFraction,lit,litVisible,dark,darkLeaked,sum,peak,depth});
+  return cases.at(-1);
+};
+window.lifecycleLunar=async()=>{
+  globe.setSkyboxEnabled(false);await tick();await pause(10);
+  check(globe.getEffectsStats().assets[0].gpuMemoryBytes===0,'Disabling sky retained lunar allocations');
+  assetMode='invalid';globe.setSkyboxEnabled(true);await waitAsset('error');await tick();
+  check(apiErrors.length===1&&apiErrors[0].code==='DATA_EFFECT_ASSET_LOAD','Asset error was not structured');
+  const failed=globe.getEffectsStats().assets[0],requests=fetchCount;
+  for(let i=0;i<5;i++)await tick();check(fetchCount===requests,'Frames repeatedly retried failed asset');
+  assetMode='normal';globe.setSkyboxEnabled(true);await waitAsset();await tick();
+  for(let i=0;i<10;i++){globe.setSkyboxEnabled(false);globe.setSkyboxEnabled(true);await waitAsset();await tick();}
+  check(globe.getEffectsStats().assets[0].gpuMemoryBytes===2796204,'Repeated toggles leaked resource owners');
+  const moon=globe._celestial.moonPositionECEF,len=Math.hypot(...moon);
+  globe.setCameraPosition({lon:Math.atan2(-moon[1],-moon[0])*180/Math.PI,lat:Math.asin(-moon[2]/len)*180/Math.PI,alt:20000000,bearing:0,pitch:-90});await tick();
+  const withMoon=await readHDR();globe._effectsState.update({sky:{moon:false}});await tick();const withoutMoon=await readHDR();
+  check(withMoon.every((v,i)=>v===withoutMoon[i]),'Moon leaks over opaque Earth');check(await globe.pickGlobe(512,360),'Earth occlusion target is absent');
+  globe._effectsState.update({sky:{moon:true}});await tick();await waitAsset();await tick();
+  const old=resources,oldMoon=globe._moonTexture;globe._gpuRefs.device.destroy();
+  const start=performance.now();while(globe.deviceStatus.state!=='ready'||globe._gpuRefs.resources===old){
+    check(performance.now()-start<15000,'Device did not recover');await pause(10);}
+  resources=globe._gpuRefs.resources;await waitAsset();await tick();
+  check(old.memoryTracker.totalBytes===0&&oldMoon.status.gpuMemoryBytes===0,'Old device generation leaked lunar resources');
+  check(globe.getEffectsStats().assets[0].gpuMemoryBytes===2796204,'Recovered generation did not recreate Moon');
+  cases.push({label:'failure-retry-toggles-occlusion-recovery',failed,fetchCount,oldBytes:old.memoryTracker.totalBytes,asset:globe.getEffectsStats().assets[0]});
+  return cases.at(-1);
+};
+window.finishLunar=async()=>{
+  globe.remove();await pause(30);window.fetch=nativeFetch;window.requestAnimationFrame=nativeRAF;window.cancelAnimationFrame=nativeCancel;
+  const adapter=await navigator.gpu.requestAdapter();return {cases,afterBytes:resources.memoryTracker.totalBytes,gpuErrors,apiErrors,
+    adapter:{vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter}};
+};
+window.lunarReady=true;
+</script></body></html>

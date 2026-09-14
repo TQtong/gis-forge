@@ -1,0 +1,293 @@
+{
+  "createdAt": "2026-09-14T23:04:27.462Z",
+  "baseCommit": "4b655dec317a0b688f6ed30f22ed510ab2a90f83",
+  "sourceHashEncoding": "UTF-8 with LF newlines",
+  "sources": [
+    {
+      "file": "package-lock.json",
+      "sha256": "2d91cf9c0387ff423fcf61ef635c459394bd9e08d9b04653f00bd2a5bfd5b3ca"
+    },
+    {
+      "file": "package.json",
+      "sha256": "bd129349b39d491d1afeefbf26c7e04e50c91fcdf3b92f03d0e6c2564a16c0da"
+    },
+    {
+      "file": "src/packages/camera-3d/src/Camera3D.ts",
+      "sha256": "32a4c1435c651849e024a8d55b643cbfc77f46dd42f1c97ba397f0e60fdea76a"
+    },
+    {
+      "file": "src/packages/core/src/geo/celestial.ts",
+      "sha256": "fdc1f3925e5b407e1f1f11314f935d57b8f68736c9524655e438ac70fbccd322"
+    },
+    {
+      "file": "src/packages/core/src/index.ts",
+      "sha256": "dd21c777fb2fefc643ccc41dc08b13e70255c45d9a9bc451a89f16c66e2e8912"
+    },
+    {
+      "file": "src/packages/core/src/infra/errors.ts",
+      "sha256": "0614fe0b09183f51682611e1886685496a6decd65f2ab9103ab73fb3b6ee85f2"
+    },
+    {
+      "file": "src/packages/core/src/types/globe-effects.ts",
+      "sha256": "6ef289c4510e2e1810bf9ee1fb156254e3c9be95a2fc193f06e50cc8aaf85c77"
+    },
+    {
+      "file": "src/packages/core/src/types/index.ts",
+      "sha256": "391dd9ff8c0ccaeee6086269db14b3ed57cd6d94a2cd63215a2bb2f10cb6c0f3"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-celestial-radiometry.ts",
+      "sha256": "239980f464eded05e693105a45d99f06f8539fec9474e2907953f9db359aa097"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-deferred-shaders.ts",
+      "sha256": "a433881408303b1b688083108f3e9cdb3174de150dc8a2ef582cfb2cd2486da0"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-lunar-disc.ts",
+      "sha256": "df33ec69896b8604bc5f8a3ef519a8b2cd06c16f515026649862cb3a5bd8bca2"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-lunar-mipmaps.ts",
+      "sha256": "d7e1c462c87f8b48f075dc731c8ad8e1a3ed88a433fa837004e477b38edc295f"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-solar-disc.ts",
+      "sha256": "8d2987efa2b51f167dead97e47555c6a2734b0590704ec56f50923ab44c46926"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/index.ts",
+      "sha256": "af31dbd9dce1f059543a99b9d8596d1d4b931a8607d676006b8407a69f481689"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/globe-lunar-disc.wgsl",
+      "sha256": "5921be9c235a46c8528f819543c42eec9a855ebbd5544a443e8c2ffbfea64b64"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/style/globe-lunar-mip.wgsl",
+      "sha256": "32a527970389f413134c9266c5e88d30ab5181237cac3611509e1f9abd9f0d9f"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "8fcd4969b91808602119a41619813b88546ff8685a2d852c97b1e54aeb7d1425"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-buffers.ts",
+      "sha256": "dbb0c8527eee3a9bb6d9baff6af82c51deeca52c56a3f64fcbb54d1a77e80cb8"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-constants.ts",
+      "sha256": "f64e2f7f9ad16779ba6eaf20243a6941efec13f3e21a516dbb914a5498755f04"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-gpu.ts",
+      "sha256": "546d5095a09a2cfee403c18958a2068bcdee760cd662e2fd2702063910b96bb4"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-render.ts",
+      "sha256": "773656b36451038e35e1081917610cece332ce59557aaf129161e12fb756bd12"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-types.ts",
+      "sha256": "93bed8baa7643d53d4c01fd03900948ac8bb1a51551f72c17217678a2a78a289"
+    },
+    {
+      "file": "src/packages/preset-3d/src/index.ts",
+      "sha256": "3fb748d8f6b6763491dce3a639340adb610b3bbed660c4b7e8bf33b40c80843d"
+    },
+    {
+      "file": "src/packages/runtime/src/globe-moon-texture.ts",
+      "sha256": "2dee422ec3d4662a89fa8d5e09368cba6cd7d088b600a2afff9ffa04bc594934"
+    },
+    {
+      "file": "src/packages/runtime/src/index.ts",
+      "sha256": "b8c6571d8d91930aa56a6e20bf9730c15bd0de392b5c5e6986dbba86dd5bf95d"
+    },
+    {
+      "file": "src/packages/scene/src/globe-effects-stats.ts",
+      "sha256": "5ca3c7b7531886dcd3a175423f116504eb5c47b3f9ad3e114fc78ff484b7a11a"
+    },
+    {
+      "file": "tests/browser/build-globe-recovery-fixtures.cjs",
+      "sha256": "c287d9268b49c5ed87c97e2a81272b3814967edd45868e120b111f8b83bc1a9b"
+    },
+    {
+      "file": "tests/browser/cdp-connection.cjs",
+      "sha256": "fc62b1075bc8acd090f9141860e51e039523fde2836e7bbddf702e6b02d5ee0f"
+    },
+    {
+      "file": "tests/browser/globe-lunar-disc.html",
+      "sha256": "e20d096eeead6db117ac3d275c0e0df5a553f12cb0c91e8e57599aaab4bf029f"
+    },
+    {
+      "file": "tests/browser/verify-globe-lunar-disc.cjs",
+      "sha256": "0b28e44a5ecd5ee3a565e3a4ef44a54fad83ad9f911deafb1f766d1032cc7d03"
+    },
+    {
+      "file": "tests/gpu/globe-lunar-disc.test.ts",
+      "sha256": "1311d13a6a7ca4764ebd2f9a192ab94d7f193e16f679338357d5325ebc055145"
+    },
+    {
+      "file": "tests/gpu/globe-solar-disc.test.ts",
+      "sha256": "a2cff8138d83c7e28904dba7ac697587b63c51dba1615462a5a176d612370684"
+    },
+    {
+      "file": "tests/runtime/globe-moon-texture.test.ts",
+      "sha256": "5493c79dff338f9807f3a0f2eb1f49103b0dd6ae4a34a993b5f7278bf61bcadc"
+    },
+    {
+      "file": "tests/scene/globe-effects-stats.test.ts",
+      "sha256": "b0112577dcaa44946a91eb02dcde8311742ec2dfd6402b0c5515c27c7f580603"
+    },
+    {
+      "file": "vite.config.ts",
+      "sha256": "1ba8ea4fa3cc2e7a6316110aa15a20c3f85e2abd0ddd231258f8997b98037bfa"
+    }
+  ],
+  "nativeBundles": [
+    {
+      "file": "assets/globe-clock-BLIMU4oq.js",
+      "sha256": "9814d20febf2d454f9364cd3c693ed478bbc2c828c9197cc2860de01be16b9f0"
+    },
+    {
+      "file": "assets/globe-device-recovery-BZL-aswd.js",
+      "sha256": "d1ef7152ac070373f68281f64958cb81c5671e5e3689b9bb0e6c272067144600"
+    },
+    {
+      "file": "assets/globe-lunar-disc-DRhy8sFO.js",
+      "sha256": "0a4ebd916d85101b6af881cec0cb459caacc26141051bc9356ff077f2c66132b"
+    },
+    {
+      "file": "assets/globe-performance-BmJUYx5n.js",
+      "sha256": "8e8d74d317d17cd9d417d299a842d1e6a0d82cc37676442ab7e6749e1e1b3e8a"
+    },
+    {
+      "file": "assets/globe-postprocess-DRongwlN.js",
+      "sha256": "9e01c6becdb14686c0747ecd5cb9163229e74172745b21a80890a203fbeba34b"
+    },
+    {
+      "file": "assets/globe-solar-disc-Dww8a90N.js",
+      "sha256": "b0af3287aedf6a8b66d03dfb60487dbe648593a715016162df5cf1064e8d5a1a"
+    },
+    {
+      "file": "assets/globe-temporal-history-BzvGu8ml.js",
+      "sha256": "b3be777b0158145d293a92fb62ac193faf63106ab6a1a806d4c5bcfa971bf7ef"
+    },
+    {
+      "file": "assets/src-CS3OxAeY.js",
+      "sha256": "f12ddebe457aefa4f65070c3081b3c872e14821e3165c51f6eed0c393d0c50aa"
+    },
+    {
+      "file": "tests/browser/globe-clock.html",
+      "sha256": "4dddd25f128c03b8a1ac274d805fadad5182140d510c9243f4440ea3122fa470"
+    },
+    {
+      "file": "tests/browser/globe-device-recovery.html",
+      "sha256": "93ecc340a1930ee31ec7e6a7faa8278f7dafa8b3c2f1cb3560d2786e94de1560"
+    },
+    {
+      "file": "tests/browser/globe-lunar-disc.html",
+      "sha256": "73287152ec7723522170d1075da4367193af7246f8ffb506d193bd6ee3b3fd42"
+    },
+    {
+      "file": "tests/browser/globe-performance.html",
+      "sha256": "98cce9d20b876ee858fba0968966f1dd4458aba774116fefa90e4b34e7fa2d2f"
+    },
+    {
+      "file": "tests/browser/globe-postprocess.html",
+      "sha256": "9d3d2c513254a6c5bec4e3ca67103eed457650c197b8fde7eec89d24b56cb522"
+    },
+    {
+      "file": "tests/browser/globe-solar-disc.html",
+      "sha256": "5e29e409dcb2750c6a3e6a1e18cfdf9cab810be156278e3ed6c429416c78e425"
+    },
+    {
+      "file": "tests/browser/globe-temporal-history.html",
+      "sha256": "9dce63fd4679b54c232553bac7802cb12ca8b32527733215a58e91fae3c955e6"
+    }
+  ],
+  "asset": {
+    "id": "moon-color",
+    "file": "moon-color.webp",
+    "format": "image/webp",
+    "width": 1024,
+    "height": 512,
+    "colorSpace": "srgb",
+    "bytes": 55412,
+    "sha256": "b196296cdbb64ad0e0153bfccdeab0cf999f9d24e72e4594901b0fd9548e835d",
+    "source": "https://svs.gsfc.nasa.gov/4720/",
+    "credit": "NASA's Scientific Visualization Studio",
+    "usageGuidelines": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "referenceRepository": "https://github.com/takram-design-engineering/three-geospatial",
+    "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+    "referenceFile": "storybook-webgpu/assets/moon/color.webp",
+    "referenceAttribution": "storybook-webgpu/assets/README.md",
+    "modifications": "Copied byte-for-byte from the reference WebP. Prior encoding settings are not specified by its README. Linear-light mipmaps are generated at runtime.",
+    "copiedByteForByte": true
+  },
+  "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+  "references": [
+    {
+      "file": "packages/atmosphere/src/webgpu/MoonNode.ts",
+      "sha256": "9985a3830e609481d547f683bdb5893ae1b8c4f3a5ae9a58f4b538c73bda5a10"
+    },
+    {
+      "file": "storybook-webgpu/assets/README.md",
+      "sha256": "9cb982fdb3812880efdc91316f0df2c3dcc6630e4fcbcf838176a32d78fde38b"
+    },
+    {
+      "file": "LICENSE",
+      "sha256": "79944481ac5fae2a94a2d71ad9e2914504dd10ea329d03f4c8081f8d9e39545a"
+    }
+  ],
+  "evidence": [
+    {
+      "file": "bundle.json",
+      "sha256": "8e988698907e0ba0e3b9acb2c001693e4194995ae9d39a380c6c9bcd27e23195"
+    },
+    {
+      "file": "clock.json",
+      "sha256": "9b974dde8146b7fead5ede642449754670117eb7267ff660a623209280e650c7"
+    },
+    {
+      "file": "crescent.png",
+      "sha256": "c38e6f8306f39d192df0eb54fb796ff5e0ac3b3f5e3a4306133275c8ff60eaa1"
+    },
+    {
+      "file": "full.png",
+      "sha256": "43db3cc0e2d1422e26803fb32a73f5dfe0a52eaf877b02022964b9143cc2e86d"
+    },
+    {
+      "file": "history.json",
+      "sha256": "81322117c300cbb9e9664414ef401e6264cf19a129ec7b4b42648a0f60edcd8a"
+    },
+    {
+      "file": "moon.json",
+      "sha256": "d596cf717168b9b532132bd5d158ff3e8d204ffd90fdf32fdcd3ca59759d3988"
+    },
+    {
+      "file": "new.png",
+      "sha256": "2fcdcde39a0c2012a4d2516f615124368561f606169eadd9d0ad1b11ca40bb71"
+    },
+    {
+      "file": "performance.json",
+      "sha256": "e887513cb2e8dfefb107205b3338ebc8053ffcab36c36fea6a289d20da8b3422"
+    },
+    {
+      "file": "postprocess.json",
+      "sha256": "c570aa495260eac246cf2bb1df79f6a79e52248e7600d019da28326e9db67585"
+    },
+    {
+      "file": "quarter.png",
+      "sha256": "632594e0737bf9e06f317fb83f9f87b579f721e72276d6d03f8b40c6370a4f4b"
+    },
+    {
+      "file": "recovery.json",
+      "sha256": "0d7198fe1f015294c0b531c55569cf7752d7c1dcdf5efb25b96f0a86f02cbcc0"
+    },
+    {
+      "file": "solar.json",
+      "sha256": "65dca973b6c6f6684b59a07382d6ae1b96019fb96b56db2b6df0debc5a358f84"
+    }
+  ]
+}

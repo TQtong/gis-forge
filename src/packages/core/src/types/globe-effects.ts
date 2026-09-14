@@ -112,6 +112,7 @@ export interface GlobeEffectsPassStats extends RenderPassStats {
 }
 /** Independent readonly snapshot of actual execution; never fabricate GPU timing. @stability experimental */
 export interface GlobeEffectsStats {
+  /** Actual built-in asset readiness and owned memory, separate from measured graph passes. */ readonly assets: readonly GlobeEffectsAssetStats[];
   /** Actual surface edge scale relative to requested DPR, independent of effect sampling quality. */ readonly renderScale: number;
   /** Actual graph lifecycle; a requested configuration is not proof of readiness. */ readonly status: GlobeEffectsStatus;
   /** Requested sampling quality. */ readonly requestedQuality: GlobeEffectsQuality;
@@ -126,4 +127,12 @@ export interface GlobeEffectsStats {
   /** Last submitted frame index; -1 before the first successful submission. */ readonly frameIndex: number;
   /** Graph/pass state explanation, null when none applies. */ readonly reason: string | null;
   /** Independent snapshots, including initializing or disabled requested passes. */ readonly passes: readonly GlobeEffectsPassStats[];
+}
+
+/** Read-only built-in asset state; contains no GPU handles or image data. @stability experimental */
+export interface GlobeEffectsAssetStats {
+  /** Stable asset identity. */ readonly id: string;
+  /** Whether the asset is requested and usable. */ readonly status: GlobeEffectsStatus;
+  /** Most recent failure or preparation explanation, null when ready. */ readonly reason: string | null;
+  /** Owned live and retiring GPU bytes; excludes shared fallback resources. */ readonly gpuMemoryBytes: number;
 }

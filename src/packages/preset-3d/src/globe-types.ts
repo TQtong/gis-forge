@@ -379,6 +379,10 @@ export interface GlobeGPURefs {
     globePipeline: GPURenderPipeline | null;
     /** 天穹全屏三角形 pipeline */
     skyPipeline: GPURenderPipeline | null;
+    /** Production sky texture ABI; absent on legacy standalone gradient pipelines. */ skyTextureLayout: GPUBindGroupLayout | null;
+    /** Repeat-U, clamp-V sampler for the lunar longitude/latitude map. */ skyTextureSampler: GPUSampler | null;
+    /** Cached group for the published lunar map or borrowed fallback. */ skyTextureGroup: GPUBindGroup | null;
+    /** Texture identity used by the cached sky group. */ skyTextureView: GPUTextureView | null;
     /** 大气加性混合 pipeline */
     atmoPipeline: GPURenderPipeline | null;
     /** 192B 相机/前帧运动 Uniform 的 L1 所有权句柄。 */
@@ -449,6 +453,10 @@ export function createEmptyGlobeGPURefs(): GlobeGPURefs {
         depthH: 0,
         globePipeline: null,
         skyPipeline: null,
+        skyTextureLayout: null,
+        skyTextureSampler: null,
+        skyTextureGroup: null,
+        skyTextureView: null,
         atmoPipeline: null,
         cameraUniformHandle: null,
         tileParamsHandle: null,

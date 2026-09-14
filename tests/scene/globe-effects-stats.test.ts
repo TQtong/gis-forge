@@ -13,6 +13,17 @@ function input(): GlobeEffectsStatsInput { return { device: { state: 'ready', ge
   states: [{ id: 'color', nodeId: node.id, state: 'ready', disabledByBudget: false, gpuMemoryBytes: 64, reason: null }] }; }
 
 describe('effect state snapshots', () => {
+  it('reports asset ownership without inventing a pass, draw, timing or sampling quality', () => {
+    const source = input(), asset = { id: 'moon-color', status: 'ready' as const, reason: null, gpuMemoryBytes: 2796204 };
+    const result = collectGlobeEffectsStats({ ...source, states: [], frame: undefined, graphMemoryBytes: 0, assets: [asset] });
+    expect(result).toMatchObject({ status: 'ready', effectsGpuMemoryBytes: 2796204, effectDrawCalls: 0, passes: [], effectiveQuality: null });
+    asset.gpuMemoryBytes = 0;
+    expect(result.assets[0].gpuMemoryBytes).toBe(2796204);
+    expect(Object.isFrozen(result.assets[0]) && Object.isFrozen(result.assets)).toBe(true);
+    const failed = collectGlobeEffectsStats({ ...source, assets: [{ ...asset, status: 'error', reason: 'decode failed' }] });
+    expect(failed.status).toBe('error'); expect(failed.reason).toBe('decode failed');
+    expect(failed.effectDrawCalls).toBe(3);
+  });
   it('reports actual owner memory and commands without claiming a sampling quality for arbitrary EP5', () => {
     const result = collectGlobeEffectsStats(input());
     expect(result).toMatchObject({ status: 'ready', requestedQuality: 'medium', effectiveQuality: null,

@@ -5,10 +5,11 @@ import { GLOBE_SKY_UNIFORM_BYTES, writeGlobeSolarUniforms } from '../../src/pack
 describe('production solar source', () => {
   it('preserves the original sky block and observer solution', () => {
     const state = createGlobeCelestialState(Date.UTC(2026, 5, 21, 4));
-    const out = new Float32Array(32).fill(7), direction = [...state.sunObserverDirectionECEF];
+    const out = new Float32Array(GLOBE_SKY_UNIFORM_BYTES / 4).fill(7), direction = [...state.sunObserverDirectionECEF];
     expect(writeGlobeSolarUniforms(out, state)).toBe(out);
     expect(GLOBE_SKY_UNIFORM_BYTES).toBe(out.byteLength);
     expect([...out.slice(0, 24)]).toEqual(Array(24).fill(7));
+    expect([...out.slice(32)]).toEqual(Array(out.length - 32).fill(7));
     expect([...state.sunObserverDirectionECEF]).toEqual(direction);
     for (let i = 0; i < 3; i++) expect(out[24 + i]).toBeCloseTo(direction[i], 7);
     expect(out[31]).toBe(1);

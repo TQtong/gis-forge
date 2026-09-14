@@ -22,6 +22,8 @@ import atmoVertex from '../wgsl/templates/globe-atmosphere-vertex.wgsl?raw';
 import atmoFragment from '../wgsl/templates/globe-atmosphere-fragment.wgsl?raw';
 import solarDisc from '../wgsl/feature/globe-solar-disc.wgsl?raw';
 import solarGeometry from '../wgsl/geometry/globe-solar-sky.wgsl?raw';
+import lunarDisc from '../wgsl/feature/globe-lunar-disc.wgsl?raw';
+import lunarMip from '../wgsl/style/globe-lunar-mip.wgsl?raw';
 
 /** Actual scene stages; physical atmosphere replaces the baseline shell in S2. */
 export type GlobeFramePipelineKind = 'gbuffer' | 'sky' | 'atmosphere' | 'lighting' | 'display';
@@ -45,11 +47,13 @@ export function registerGlobeDeferredShaders(assembler: ShaderAssembler): void {
   assembler.registerModule({ type: 'style', id: 'globe-albedo', wgslCode: albedo });
   assembler.registerModule({ type: 'feature', id: 'globe-color-space', wgslCode: colorSpace });
   assembler.registerModule({ type: 'feature', id: 'globe-solar-disc', wgslCode: solarDisc });
+  assembler.registerModule({ type: 'feature', id: 'globe-lunar-disc', wgslCode: lunarDisc });
   assembler.registerModule({ type: 'geometry', id: 'globe-solar-sky', wgslCode: solarGeometry });
   assembler.registerModule({ type: 'projection', id: 'globe-screen', wgslCode: screenProjection });
   assembler.registerModule({ type: 'geometry', id: 'globe-fullscreen', wgslCode: fullscreenGeometry });
   assembler.registerModule({ type: 'style', id: 'globe-lighting', wgslCode: lighting });
   assembler.registerModule({ type: 'style', id: 'globe-display', wgslCode: display });
+  assembler.registerModule({ type: 'style', id: 'globe-lunar-mip', wgslCode: lunarMip });
   assembler.registerRenderTemplate({ id: 'globe-lighting', vertexCode: fullscreenVertex,
     fragmentCode: camera + fullscreenFragment });
   assembler.registerRenderTemplate({ id: 'globe-display', vertexCode: fullscreenVertex, fragmentCode: fullscreenFragment });
@@ -58,12 +62,14 @@ export function registerGlobeDeferredShaders(assembler: ShaderAssembler): void {
   const linearReturn = 'return vec4<f32>(globeSRGBToLinear(color.rgb), color.a);';
   // Extend only the production ABI. Existing direct gradient templates still accept 96 bytes.
   const solarUniforms = skyUniforms.replace('_pad: vec3<f32>,',
-    '_pad: vec3<f32>,\n  sunDirectionAndChord: vec4<f32>,\n  sunRadianceAndEnabled: vec4<f32>,');
+    '_pad: vec3<f32>,\n  sunDirectionAndChord: vec4<f32>,\n  sunRadianceAndEnabled: vec4<f32>,\n'
+    + '  moonDirectionAndRadius: vec4<f32>,\n  moonLightAndChord: vec4<f32>,\n  moonFixedToECEF: mat3x3<f32>,\n  moonRadianceAndEnabled: vec4<f32>,');
   const solarVarying = '@location(0) rayDir: vec3<f32>,\n  @location(1) solarRayDir: vec3<f32>,';
   assembler.registerRenderTemplate({ id: 'globe-linear-sky',
     vertexCode: solarUniforms + skyVertex.replace('@location(0) rayDir: vec3<f32>,', solarVarying),
     fragmentCode: solarUniforms + skyFragment.replace('@location(0) rayDir: vec3<f32>,', solarVarying)
-      .replace('return color;', 'return vec4<f32>(globeSRGBToLinear(color.rgb) + globeSolarRadiance(input.solarRayDir), color.a);') });
+      .replace('return color;', 'let moon = globeLunarRadiance(input.solarRayDir);\n'
+        + '  return vec4<f32>(globeSRGBToLinear(color.rgb) + globeSolarRadiance(input.solarRayDir) * (1.0 - moon.a) + moon.rgb * moon.a, color.a);') });
   assembler.registerRenderTemplate({ id: 'globe-linear-atmosphere', vertexCode: atmoVertex,
     fragmentCode: atmoFragment.replace('return color;', linearReturn) });
 }
@@ -83,9 +89,13 @@ export function createGlobeFramePipelineDescriptor(kind: GlobeFramePipelineKind,
     shaderVariant: { template: 'globe-gbuffer', projection: 'globe-rtc', geometry: 'globe-gbuffer', style: 'globe-albedo', features: [] },
     colorTargets: [{ format: 'rgba8unorm' }, { format: 'rgba16float' }, { format: 'rg16float' }], blendState: undefined };
   if (kind === 'sky' || kind === 'atmosphere') return { ...base, depthFormat: null,
+    bindGroupLayouts: kind === 'sky' ? [base.bindGroupLayouts![0]!, { entries: [] }, { entries: [] }, { entries: [
+      { binding: 0, visibility: 2, sampler: { type: 'filtering' } },
+      { binding: 1, visibility: 2, texture: { sampleType: 'float' } },
+    ] }] : base.bindGroupLayouts,
     shaderVariant: { ...base.shaderVariant, template: `globe-linear-${kind}`,
       geometry: kind === 'sky' ? 'globe-solar-sky' : base.shaderVariant.geometry,
-      features: kind === 'sky' ? ['globe-color-space', 'globe-solar-disc'] : ['globe-color-space'] } };
+      features: kind === 'sky' ? ['globe-color-space', 'globe-solar-disc', 'globe-lunar-disc'] : ['globe-color-space'] } };
   const shaderVariant: ShaderVariantKey = { template: `globe-${kind}`, projection: 'globe-screen', geometry: 'globe-fullscreen',
     style: `globe-${kind}`, features: kind === 'display' ? ['globe-color-space'] : [] };
   const textures: GPUBindGroupLayoutEntry[] = kind === 'lighting' ? [

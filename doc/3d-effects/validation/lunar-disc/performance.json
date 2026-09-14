@@ -1,0 +1,310 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "actual-state-and-isolated-bytes",
+      "expectedBytes": 983568,
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": null,
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 17.19999998807907,
+        "gpuFrameTimeMs": 0.262144,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 983568,
+        "effectDrawCalls": 10,
+        "frameIndex": 0,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-postprocess:marker",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0.699999988079071,
+            "gpuDurationMs": 0.196608,
+            "drawCallCount": 10,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 3,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:idle",
+            "status": "disabled",
+            "disabledByBudget": false,
+            "reason": "Disabled by user.",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": null,
+            "drawCallCount": 0,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 0,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "unavailable"
+          }
+        ]
+      },
+      "pendingBytes": 16,
+      "sample": {
+        "frameIndex": 0,
+        "frameDurationMs": 17.19999998807907,
+        "gpuDurationMs": 0.262144,
+        "gpuTimingStatus": "ready",
+        "drawCallCount": 13,
+        "triangleCount": 0,
+        "drawCallsComplete": true,
+        "geometryCountsComplete": false
+      }
+    },
+    {
+      "name": "thirty-sample-real-downgrade",
+      "stats": {
+        "status": "disabled",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": null,
+        "renderScale": 1,
+        "disabledByBudget": true,
+        "cpuFrameTimeMs": 0.2999999523162842,
+        "gpuFrameTimeMs": 0,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32,
+        "effectDrawCalls": 0,
+        "frameIndex": 30,
+        "reason": "Suspended by performance budget.",
+        "passes": [
+          {
+            "id": "globe-postprocess:marker",
+            "status": "disabled",
+            "disabledByBudget": true,
+            "reason": "Suspended by performance budget.",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": null,
+            "drawCallCount": 0,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 0,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "unavailable"
+          },
+          {
+            "id": "globe-postprocess:idle",
+            "status": "disabled",
+            "disabledByBudget": false,
+            "reason": "Disabled by user.",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": null,
+            "drawCallCount": 0,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 0,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "unavailable"
+          }
+        ]
+      },
+      "baseDraws": 3,
+      "steadySubmissions": 29,
+      "steadyTextureAllocations": 0
+    },
+    {
+      "name": "sixty-sample-reverse-recovery",
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": null,
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.3999999761581421,
+        "gpuFrameTimeMs": 0.32768,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 983568,
+        "effectDrawCalls": 10,
+        "frameIndex": 90,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-postprocess:marker",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0.09999996423721313,
+            "gpuDurationMs": 0.196608,
+            "drawCallCount": 10,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 3,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:idle",
+            "status": "disabled",
+            "disabledByBudget": false,
+            "reason": "Disabled by user.",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": null,
+            "drawCallCount": 0,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 0,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "unavailable"
+          }
+        ]
+      },
+      "historyValid": false
+    },
+    {
+      "name": "latest-user-target-preserved",
+      "enabled": false
+    },
+    {
+      "name": "failed-owner-zero-bytes-and-retry",
+      "failedBytes": 0,
+      "retriedBytes": 16
+    },
+    {
+      "name": "mid-frame-gate-discards-entire-submission",
+      "rejected": true,
+      "extraSubmissions": 0
+    },
+    {
+      "name": "physical-resolution-and-picking",
+      "scale": 0.5,
+      "size": [
+        129,
+        96
+      ],
+      "css": [
+        257,
+        191
+      ],
+      "hit": [
+        116.3974,
+        40.68740496012685,
+        -5665.832504893653
+      ],
+      "actions": [
+        {
+          "id": "globe-postprocess",
+          "type": "disable-postprocess",
+          "appliedAt": 6482.400000035763,
+          "reason": "gpu-bound"
+        },
+        {
+          "id": "globe-resolution-075",
+          "type": "reduce-resolution",
+          "appliedAt": 6653.5,
+          "reason": "gpu-bound"
+        },
+        {
+          "id": "globe-resolution-050",
+          "type": "reduce-resolution",
+          "appliedAt": 6822.400000035763,
+          "reason": "gpu-bound"
+        }
+      ]
+    },
+    {
+      "name": "device-generation-restores-targets",
+      "oldBytes": 0,
+      "scale": 1,
+      "oldContextFenced": true
+    }
+  ],
+  "finalStats": {
+    "status": "ready",
+    "assets": [
+      {
+        "id": "moon-color",
+        "status": "disabled",
+        "reason": null,
+        "gpuMemoryBytes": 0
+      }
+    ],
+    "requestedQuality": "medium",
+    "effectiveQuality": null,
+    "renderScale": 1,
+    "disabledByBudget": false,
+    "cpuFrameTimeMs": 1.100000023841858,
+    "gpuFrameTimeMs": 0.393216,
+    "gpuTimingStatus": "ready",
+    "gpuTimingError": null,
+    "effectsGpuMemoryBytes": 983552,
+    "effectDrawCalls": 10,
+    "frameIndex": 92,
+    "reason": null,
+    "passes": [
+      {
+        "id": "globe-postprocess:marker",
+        "status": "ready",
+        "disabledByBudget": false,
+        "reason": null,
+        "cpuDurationMs": 0.10000002384185791,
+        "gpuDurationMs": 0.196608,
+        "drawCallCount": 10,
+        "indirectDrawCallCount": 0,
+        "dispatchCount": 0,
+        "renderPassCount": 3,
+        "computePassCount": 0,
+        "untrackedBundleCount": 0,
+        "gpuTimingStatus": "ready"
+      }
+    ]
+  },
+  "gpuErrors": [],
+  "errors": [
+    {
+      "code": "EXT_RENDER_FAILED",
+      "cause": "budget-probe-setup"
+    },
+    {
+      "code": "EXT_RENDER_FAILED",
+      "cause": "Postprocess registry changed during frame encoding."
+    }
+  ],
+  "afterBytes": 0,
+  "pendingRAFs": 0
+}
