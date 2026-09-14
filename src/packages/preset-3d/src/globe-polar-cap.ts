@@ -520,7 +520,7 @@ function publishPolarTexture(refs: GlobeGPURefs, state: PolarCapState, isNorth: 
 function uploadPolarCapTexture(device: GPUDevice, refs: GlobeGPURefs, state: PolarCapState,
     isNorth: boolean, pixels: Uint8Array, size: number): void {
     const manager = refs.resources!.textureManager;
-    const handle = manager.create({ size: { width: size, height: size }, format: 'rgba8unorm',
+    const handle = manager.create({ size: { width: size, height: size }, format: 'rgba8unorm-srgb',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST },
         `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:texture`);
     try {
@@ -583,7 +583,7 @@ export async function loadPolarCapTextureFromUrl(url: string, isNorth: boolean, 
         controller.signal.throwIfAborted();
 
         handle = resources.textureManager.create({
-            size: { width: bitmap.width, height: bitmap.height }, format: 'rgba8unorm',
+            size: { width: bitmap.width, height: bitmap.height }, format: 'rgba8unorm-srgb',
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
         }, `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:urlTexture`);
         device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: handle.texture },

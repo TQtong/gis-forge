@@ -154,7 +154,7 @@ export function loadTileTexture(
                     // 成功创建纹理、上传并绑定之后才转交缓存；此前由本次请求负责回滚。
                     handle = resources.textureManager.create({
                         size: { width: bitmap.width, height: bitmap.height },
-                        format: 'rgba8unorm',
+                        format: 'rgba8unorm-srgb',
                         usage: GPUTextureUsage.TEXTURE_BINDING
                             | GPUTextureUsage.COPY_DST
                             | GPUTextureUsage.RENDER_ATTACHMENT,

@@ -36,16 +36,13 @@ import { tileKeyAuto, type TilingScheme } from '../../core/src/geo/tiling-scheme
 import { createTileSource, Geographic, WebMercator } from '../../core/src/geo/index.ts';
 
 import { _ecefTmp } from './globe-buffers.ts';
+import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
 import {
-    CLEAR_G,
-    CLEAR_R,
-    CLEAR_B,
     DEFAULT_ALTITUDE,
     DEFAULT_CLOCK_MULTIPLIER,
     DEFAULT_FLIGHT_DURATION_MS,
     DEFAULT_FOV,
     DEG2RAD,
-    DEPTH_CLEAR_VALUE,
     MAX_DEFAULT_PIXEL_RATIO,
     MIN_CANVAS_DIM,
     MORPH_DEFAULT_DURATION_MS,
@@ -58,12 +55,8 @@ import {
     updateGlobeCameraUniforms,
 } from './globe-camera.ts';
 import {
-    createAtmoPipeline,
     createGlobeGPUResources,
-    createGlobePipeline,
-    createSkyPipeline,
     destroyGlobeGPUResources,
-    ensureGlobeDepthTexture,
 } from './globe-gpu.ts';
 import { createGlobeMouseHandlers, runMorph } from './globe-interaction.ts';
 import {
@@ -200,6 +193,12 @@ export class Globe3D {
 
     /** 设备、管线、缓冲、深度等句柄的单对象聚合 */
     private readonly _gpuRefs: GlobeGPURefs = createEmptyGlobeGPURefs();
+    /** Synchronous graph callbacks borrow these inputs only during the current encoding. */
+    private _frameGlobeCam: ReturnType<typeof computeGlobeCamera> | null = null;
+    /** Current visible geometry; the graph never retains it for asynchronous completion. */
+    private _frameGlobeTiles: ReturnType<typeof coveringTilesGlobe> = [];
+    /** Stable cancellation predicate shared by tile requests. */
+    private readonly _isDestroyed = (): boolean => this._destroyed;
 
     // ─── 瓦片与网格（见 globe-tiles）─────────────────────────
 
@@ -648,12 +647,10 @@ export class Globe3D {
     public resize(): void {
         this._ensureAlive();
 
-        // 重新计算 Canvas 尺寸和视口
-        this._viewport = this._resizeCanvas(this._maxPixelRatio);
-
-        // 标记深度纹理需要重建（_renderFrame 中检查）
-        this._gpuRefs.depthW = 0;
-        this._gpuRefs.depthH = 0;
+        // The frame graph compares actual target dimensions; cached depth dimensions describe the last attachment.
+        const viewport = this._resizeCanvas(this._maxPixelRatio);
+        if (viewport !== this._viewport) this._gpuRefs.frameRenderer?.invalidateHistory();
+        this._viewport = viewport;
     }
 
     /**
@@ -822,6 +819,8 @@ export class Globe3D {
         const pitch = (pos.pitch !== undefined) ? pos.pitch * DEG2RAD : curOrient.pitch;
         const roll = (pos.roll !== undefined) ? pos.roll * DEG2RAD : curOrient.roll;
         this._camera3D.setOrientation(bearing, pitch, roll);
+        // An explicit pose assignment is a camera cut, unlike continuous input during frame updates.
+        this._gpuRefs.frameRenderer?.invalidateHistory();
     }
 
     /**
@@ -1749,17 +1748,31 @@ export class Globe3D {
             // ── 创建 GPU 资源 ──
             createGlobeGPUResources(device, this._gpuRefs);
 
-            // Compile concurrently, then publish the complete set only while this owner is still alive.
-            const pipelineCache = this._gpuRefs.pipelineCache;
-            const [globePipeline, skyPipeline, atmoPipeline] = await Promise.all([
-                createGlobePipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs),
-                createSkyPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs),
-                createAtmoPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs),
-            ]);
+            // L2 owns the persistent attachments and encodes the same graph for each frame.
+            const pipelineCache = this._gpuRefs.pipelineCache!;
+            const frameRenderer = new GlobeFrameRenderer(device, this._gpuRefs.resources!, pipelineCache,
+                this._canvas, this._gpuRefs.surfaceFormat, this._gpuRefs.cameraBindGroup!, {
+                    geometry: pass => {
+                        const camera = this._frameGlobeCam!;
+                        const result = renderGlobeTiles(device, pass, camera, this._frameGlobeTiles,
+                            this._gpuRefs, this._tileState, this._imageryScheme, this._imageryOpacity, this._isDestroyed);
+                        this._statsTilesRendered = result.tilesRendered;
+                        this._statsDrawCalls += result.drawCalls;
+                        if (this._polarCapsEnabled) this._statsDrawCalls += renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
+                    },
+                    sky: pass => {
+                        if (this._skybox) { renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs); this._statsDrawCalls++; }
+                    },
+                    atmosphere: pass => {
+                        if (this._atmosphere) { renderAtmosphere(device, pass, this._frameGlobeCam!, this._gpuRefs); this._statsDrawCalls++; }
+                    },
+                });
+            this._gpuRefs.frameRenderer = frameRenderer;
+            const pipelines = await frameRenderer.warmup();
             if (this._destroyed || this._gpuRefs.device !== device || this._gpuRefs.pipelineCache !== pipelineCache) { return; }
-            this._gpuRefs.globePipeline = globePipeline;
-            this._gpuRefs.skyPipeline = skyPipeline;
-            this._gpuRefs.atmoPipeline = atmoPipeline;
+            this._gpuRefs.globePipeline = pipelines.gbuffer;
+            this._gpuRefs.skyPipeline = pipelines.sky;
+            this._gpuRefs.atmoPipeline = pipelines.atmosphere;
 
             // ── 创建极地冰盖 GPU 资源（程序化 Natural Earth 纹理）──
             if (this._polarCapsEnabled) {
@@ -1849,7 +1862,11 @@ export class Globe3D {
         const ctx = this._gpuRefs.gpuContext;
 
         // GPU 未初始化则跳过
-        if (!device || !ctx) { return; }
+        const frameRenderer = this._gpuRefs.frameRenderer;
+        if (!device || !ctx || !frameRenderer) { return; }
+        if (this._container.clientWidth === 0 || this._container.clientHeight === 0) {
+            frameRenderer.invalidateHistory(); this._lastGlobeCam = null; return;
+        }
 
         const frameStart = performance.now();
 
@@ -1863,23 +1880,17 @@ export class Globe3D {
         // ── 计算 Globe 相机（自定义投影） ──
         const globeCam = computeGlobeCamera(this._camera3D, camState, this._viewport);
 
-        // ── 获取 surface texture ──
-        let surfaceTexture: GPUTexture;
-        try {
-            surfaceTexture = ctx.getCurrentTexture();
-        } catch {
-            // 上下文可能已丢失
-            return;
-        }
+        // Acquire before mutating targets or encoding geometry. A lost surface keeps the last submitted pick frame.
+        // WebGPU returns the same current texture again when the graph resolves its screen output below.
+        try { ctx.getCurrentTexture(); } catch { return; }
 
-        const targetView = surfaceTexture.createView();
-
-        // ── 确保深度纹理尺寸匹配 ──
-        const previousDepth = this._gpuRefs.depthTexture;
-        ensureGlobeDepthTexture(device, surfaceTexture.width, surfaceTexture.height, this._gpuRefs);
-        // 新附件在提交前没有可拾取的帧；后续编码失败时也不能配用旧矩阵。
-        if (previousDepth !== this._gpuRefs.depthTexture) this._lastGlobeCam = null;
-        const depthView = this._gpuRefs.depthTexture!.createView();
+        // A replacement is published only when all G-buffer/HDR resources are prepared.
+        if (frameRenderer.prepare(camState, this._viewport)) this._lastGlobeCam = null;
+        const targets = frameRenderer.targets!;
+        this._gpuRefs.depthHandle = targets.depth;
+        this._gpuRefs.depthTexture = targets.depth.texture;
+        this._gpuRefs.depthW = targets.depth.width;
+        this._gpuRefs.depthH = targets.depth.height;
 
         // ── 计算可见瓦片 ──
         const tileCamera = this._imageryMaximumLevel < globeCam.zoom
@@ -1922,62 +1933,17 @@ export class Globe3D {
         // ── 更新相机 uniforms ──
         updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._dateTime);
 
-        // ── 创建命令编码器 ──
-        const encoder = device.createCommandEncoder({ label: 'Globe3D:frame' });
-
-        // ── 开始渲染通道 ──
-        const pass = encoder.beginRenderPass({
-            colorAttachments: [{
-                view: targetView,
-                clearValue: { r: CLEAR_R, g: CLEAR_G, b: CLEAR_B, a: 1.0 },
-                loadOp: 'clear',
-                storeOp: 'store',
-            }],
-            depthStencilAttachment: {
-                view: depthView,
-                depthClearValue: DEPTH_CLEAR_VALUE,
-                depthLoadOp: 'clear',
-                depthStoreOp: 'store',
-            },
-            label: 'Globe3D:mainPass',
+        this._frameGlobeCam = globeCam;
+        this._frameGlobeTiles = tiles;
+        this._statsDrawCalls = 2; // Fullscreen lighting and display, plus callbacks below.
+        this._statsTilesRendered = 0;
+        const completion = frameRenderer.execute(camState, this._viewport, this._frameCount);
+        void completion.catch(error => {
+            if (this._destroyed || this._gpuRefs.frameRenderer !== frameRenderer) return;
+            this._lastGlobeCam = null;
+            this._emit('error', new CoreError(CoreErrorCode.INVALID_RENDER_GRAPH,
+                'Globe frame submission failed.', undefined, error instanceof Error ? error : undefined));
         });
-
-        let drawCalls = 0;
-        let tilesRendered = 0;
-
-        // ── 1. 天穹（背景） ──
-        if (this._skybox) {
-            renderSkyDome(device, pass, globeCam, this._gpuRefs);
-            drawCalls++;
-        }
-
-        const tileResult = renderGlobeTiles(
-            device,
-            pass,
-            globeCam,
-            tiles,
-            this._gpuRefs,
-            this._tileState,
-            this._imageryScheme,
-            this._imageryOpacity,
-            () => this._destroyed,
-        );
-        tilesRendered = tileResult.tilesRendered;
-        drawCalls += tileResult.drawCalls;
-
-        // ── 3. 极地冰盖（在瓦片之后、大气之前渲染，覆盖 ±85°→±90° 空白区域）──
-        if (this._polarCapsEnabled) {
-            drawCalls += renderPolarCaps(pass, globeCam, this._gpuRefs, this._polarCapState);
-        }
-
-        if (this._atmosphere) {
-            renderAtmosphere(device, pass, globeCam, this._gpuRefs);
-            drawCalls++;
-        }
-
-        // ── 结束渲染通道并提交 ──
-        pass.end();
-        device.queue.submit([encoder.finish()]);
         // 只有已经提交的几何和相机才能对外查询，取不到 Surface 的帧保留旧快照。
         this._lastCamState = camState;
         this._lastGlobeCam = globeCam;
@@ -1988,8 +1954,6 @@ export class Globe3D {
         flushPendingDestroys(this._tileState, this._gpuRefs.resources);
 
         // ── 更新统计 ──
-        this._statsTilesRendered = tilesRendered;
-        this._statsDrawCalls = drawCalls;
         this._statsFrameTimeMs = performance.now() - frameStart;
         this._frameCount++;
     }

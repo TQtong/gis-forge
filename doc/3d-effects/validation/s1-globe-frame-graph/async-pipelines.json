@@ -1,0 +1,428 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "scenarios": [
+    {
+      "name": "ready-after-all",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "completed": {
+        "partial": {
+          "status": "pending",
+          "cacheSize": 4,
+          "queue": 1,
+          "unpublished": true
+        },
+        "frames": 5,
+        "cacheSize": 5,
+        "queue": 0,
+        "terrainUnallocated": true
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 1,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      },
+      "adapter": {
+        "vendor": "intel",
+        "architecture": "gen-12lp",
+        "fallback": false
+      }
+    },
+    {
+      "name": "failure-surface",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "error": {
+        "code": "GPU_SHADER_COMPILE",
+        "causeName": "GPUPipelineError"
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 0,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      }
+    },
+    {
+      "name": "failure-sky",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "error": {
+        "code": "GPU_SHADER_COMPILE",
+        "causeName": "GPUPipelineError"
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 0,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      }
+    },
+    {
+      "name": "failure-atmosphere",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "error": {
+        "code": "GPU_SHADER_COMPILE",
+        "causeName": "GPUPipelineError"
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 0,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      }
+    },
+    {
+      "name": "failure-lighting",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "error": {
+        "code": "GPU_SHADER_COMPILE",
+        "causeName": "GPUPipelineError"
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 0,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      }
+    },
+    {
+      "name": "failure-display",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "error": {
+        "code": "GPU_SHADER_COMPILE",
+        "causeName": "GPUPipelineError"
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 0,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      }
+    },
+    {
+      "name": "remove-before-results",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "error": {
+        "code": "MAP_DESTROYED"
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 0,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      }
+    },
+    {
+      "name": "remove-after-one",
+      "before": {
+        "pipelineCount": 5,
+        "vertexStrides": [
+          {
+            "kind": "surface",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "sky",
+            "strides": []
+          },
+          {
+            "kind": "atmosphere",
+            "strides": [
+              32
+            ]
+          },
+          {
+            "kind": "lighting",
+            "strides": []
+          },
+          {
+            "kind": "display",
+            "strides": []
+          }
+        ],
+        "pendingBytes": 233828
+      },
+      "error": {
+        "code": "MAP_DESTROYED"
+      },
+      "after": {
+        "bytes": 0,
+        "cacheSize": 0,
+        "queue": 0,
+        "refsCleared": true,
+        "loadCount": 0,
+        "destroyCalls": 1,
+        "syncCalls": 0
+      }
+    }
+  ],
+  "gpuErrors": [],
+  "canvases": 0,
+  "expectedConsoleErrors": [
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-rtc|globe-gbuffer|globe-albedo||template:\"globe-gbuffer\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-rtc|globe-gbuffer|globe-albedo||template:\"globe-gbuffer\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-rtc|globe-gbuffer|globe-albedo||template:\"globe-gbuffer\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-rtc|globe-gbuffer|globe-albedo||template:\"globe-gbuffer\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-sky|globe-sky|globe-sky-gradient|globe-color-space|template:\"globe-linear-sky\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-sky|globe-sky|globe-sky-gradient|globe-color-space|template:\"globe-linear-sky\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-sky|globe-sky|globe-sky-gradient|globe-color-space|template:\"globe-linear-sky\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-sky|globe-sky|globe-sky-gradient|globe-color-space|template:\"globe-linear-sky\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-rtc|globe-atmosphere|globe-atmosphere-shell|globe-color-space|template:\"globe-linear-atmosphere\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-rtc|globe-atmosphere|globe-atmosphere-shell|globe-color-space|template:\"globe-linear-atmosphere\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-rtc|globe-atmosphere|globe-atmosphere-shell|globe-color-space|template:\"globe-linear-atmosphere\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-rtc|globe-atmosphere|globe-atmosphere-shell|globe-color-space|template:\"globe-linear-atmosphere\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-screen|globe-fullscreen|globe-lighting||template:\"globe-lighting\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-screen|globe-fullscreen|globe-lighting||template:\"globe-lighting\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-screen|globe-fullscreen|globe-lighting||template:\"globe-lighting\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-screen|globe-fullscreen|globe-lighting||template:\"globe-lighting\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-screen|globe-fullscreen|globe-display|globe-color-space|template:\"globe-display\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-screen|globe-fullscreen|globe-display|globe-color-space|template:\"globe-display\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "GeoForgeError: createRenderPipelineAsync failed: Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"globe-screen|globe-fullscreen|globe-display|globe-color-space|template:\"globe-display\"-fragment\"].\n - While validating fragment stage ([ShaderModule \"globe-screen|globe-fullscreen|globe-display|globe-color-space|template:\"globe-display\"-fragment\"], entryPoint: \"missing_entry\").\n - While validating fragment state.\n\n    at buildRenderPipelineAsync (http://127.0.0.1:3010/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789394826735:844:10)"
+    ]
+  ]
+}

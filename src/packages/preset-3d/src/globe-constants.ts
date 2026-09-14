@@ -85,8 +85,8 @@ export const DEFAULT_ALTITUDE = 20_000_000;
 
 // ─── GPU buffer 布局（字节） ───────────────────────────────
 
-/** `CameraUniforms`（6×vec4）在 WGSL 中对齐后 96 bytes */
-export const CAMERA_UNIFORM_SIZE = 96;
+/** 相机与前帧运动数据共 192 bytes；与 L2 的唯一 Uniform ABI 保持一致。 */
+export { GLOBE_FRAME_UNIFORM_BYTES as CAMERA_UNIFORM_SIZE } from '../../gpu/src/index.ts';
 
 /** `TileParams`（vec4）16 bytes */
 export const TILE_PARAMS_SIZE = 32;

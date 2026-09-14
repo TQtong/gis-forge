@@ -69,10 +69,12 @@ window.probeCacheResources=async()=>{
     const texture=state.tileCache.get('normal').textureHandle;
     check(resources.memoryTracker.entries.get(texture.id)?.size===texture.width*texture.height*4,'Ready imagery is not accounted');
     check(byResource.get(texture.texture).destroyCalls===0,'Live imagery was destroyed');
-    const drawMesh=mesh(4096),color=resources.textureManager.create({size:[1,1],format:refs.surfaceFormat,usage:GPUTextureUsage.RENDER_ATTACHMENT}),
+    check(texture.format==='rgba8unorm-srgb','Imagery must decode before linear lighting');
+    const drawMesh=mesh(4096),colors=['rgba8unorm','rgba16float','rg16float'].map(format=>
+      resources.textureManager.create({size:[1,1],format,usage:GPUTextureUsage.RENDER_ATTACHMENT})),
       depth=resources.textureManager.create({size:[1,1],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT});
     const textureEncoder=device.createCommandEncoder(),pass=textureEncoder.beginRenderPass({
-      colorAttachments:[{view:color.view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}],
+      colorAttachments:colors.map(color=>({view:color.view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]})),
       depthStencilAttachment:{view:depth.view,depthLoadOp:'clear',depthStoreOp:'store',depthClearValue:0}});
     pass.setPipeline(refs.globePipeline);pass.setBindGroup(0,refs.cameraBindGroup);
     pass.setBindGroup(3,state.tileCache.get('normal').bindGroup);pass.setBindGroup(2,drawMesh.tileParamsBindGroup);
@@ -83,7 +85,8 @@ window.probeCacheResources=async()=>{
     check(state.pendingDestroyTextures.length===1&&byResource.get(texture.texture).destroyCalls===0,'Encoded imagery was released before submit');
     device.queue.submit([textureEncoder.finish()]);flushPendingDestroys(state,resources);await device.queue.onSubmittedWorkDone();
     check(byResource.get(texture.texture).destroyCalls===1&&!resources.memoryTracker.entries.has(texture.id),'Submitted imagery was not released');
-    resources.textureManager.release(color);resources.textureManager.release(depth);cleanup();atBaseline();
+    for(const color of colors)resources.textureManager.release(color);
+    resources.textureManager.release(depth);cleanup();atBaseline();
     result.normalTexture={width:texture.width,height:texture.height,bytes:texture.width*texture.height*4};
 
     // Hold a real decoded bitmap across same-key eviction and replacement in the same source generation.
@@ -119,7 +122,7 @@ window.probeCacheResources=async()=>{
     check(resources.memoryTracker.totalBytes===0&&resources.memoryTracker.entryCount===0,'Destroyed owner kept managed cache resources');
     check(records.every(record=>record.destroyCalls===1),'A captured cache allocation leaked or was destroyed twice');
     check(bitmaps.every(record=>record.closeCalls===1),'A decoded bitmap leaked or was closed twice');
-    await new Promise(resolve=>setTimeout(resolve,50));check(gpuErrors.length===0,'Native GPU validation failed');
+    await new Promise(resolve=>setTimeout(resolve,50));check(gpuErrors.length===0,'Native GPU validation failed: '+gpuErrors.join('\n'));
     result.cancelled={bitmapCloseCalls:cancelledBitmap.closeCalls,after:accounting()};
     return{...result,allocationCount:records.length,bitmapCount:bitmaps.length,bitmapCloseCalls:bitmaps.map(record=>record.closeCalls),gpuErrors};
   }finally{

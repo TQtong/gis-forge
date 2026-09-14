@@ -157,5 +157,7 @@ export function updateGlobeCameraUniforms(
     _cameraUniformData[22] = sunDir[2];
     _cameraUniformData[23] = 0;
 
+    // CPU 双精度相减后才转换为 GPU float，避免 ECEF 大数抵消造成伪运动。
+    refs.frameRenderer?.writeMotionUniforms(_cameraUniformData, gc.vpMatrix, gc.cameraECEF);
     refs.resources.uploader.writeUniform(refs.cameraUniformHandle, _cameraUniformData);
 }

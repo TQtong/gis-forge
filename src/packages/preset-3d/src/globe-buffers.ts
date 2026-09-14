@@ -69,10 +69,10 @@ export const _ecefCam64 = new Float64Array(3);
 export const _ecefCenter64 = new Float64Array(3);
 
 /**
- * 相机 WGSL `CameraUniforms` 的 CPU 镜像：6×vec4 = 24 个 float（96 bytes）。
+ * 相机 WGSL `CameraUniforms` 的 CPU 镜像：12×vec4 = 48 个 float（192 bytes，前 96 bytes 兼容原布局）。
  * 完整布局见 `globe-surface-uniforms.wgsl`；大气顶点阶段只读取前 64 字节 VP。
  */
-export const _cameraUniformData = new Float32Array(24);
+export const _cameraUniformData = new Float32Array(48);
 
 /**
  * 天穹 `SkyUniforms`：inverseVP（16）+ altitude（1）+ padding（3），共 24 float。

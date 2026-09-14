@@ -9,7 +9,7 @@
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
 import type { TileSource } from '../../core/src/geo/index.ts';
-import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler, PipelineCache } from '../../gpu/src/index.ts';
+import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler, PipelineCache, GlobeFrameRenderer } from '../../gpu/src/index.ts';
 
 /**
  * 构造 {@link import('./globe-3d.ts').Globe3D} 时的选项。
@@ -320,6 +320,8 @@ export interface GlobeGPURefs {
     shaderAssembler: ShaderAssembler | null;
     /** 本设备代次的异步管线缓存；销毁时先取消 pending 编译再释放 L1 资源。 */
     pipelineCache: PipelineCache | null;
+    /** 当前生产离屏图；拥有 MRT/HDR/深度附件，销毁时先于共享 L1 服务释放。 */
+    frameRenderer: GlobeFrameRenderer | null;
     /** 本设备代次的 L1 服务；托管常驻缓冲、纹理、附件及读回。 */
     resources: {
         /** 托管资源计量；缓存资源迁移后也使用同一跟踪器。 */
@@ -333,7 +335,7 @@ export interface GlobeGPURefs {
         /** 实例销毁时取消尚未完成的读回。 */
         readbackAbort: AbortController;
     } | null;
-    /** 深度纹理的 L1 所有权句柄；depthTexture 只是借用引用。 */
+    /** 生产路径借用 frameRenderer 的深度句柄；独立辅助路径由本聚合管理。 */
     depthHandle: TextureHandle | null;
     /** 当前逻辑设备；未初始化或销毁后为 `null` */
     device: GPUDevice | null;
@@ -353,7 +355,7 @@ export interface GlobeGPURefs {
     skyPipeline: GPURenderPipeline | null;
     /** 大气加性混合 pipeline */
     atmoPipeline: GPURenderPipeline | null;
-    /** 96B 相机 Uniform 的 L1 所有权句柄。 */
+    /** 192B 相机/前帧运动 Uniform 的 L1 所有权句柄。 */
     cameraUniformHandle: BufferHandle | null;
     /** TILE_PARAMS_SIZE 字节的极区 UV/覆盖 Uniform 句柄。 */
     tileParamsHandle: BufferHandle | null;
@@ -409,6 +411,7 @@ export function createEmptyGlobeGPURefs(): GlobeGPURefs {
     return {
         shaderAssembler: null,
         pipelineCache: null,
+        frameRenderer: null,
         resources: null,
         depthHandle: null,
         device: null,

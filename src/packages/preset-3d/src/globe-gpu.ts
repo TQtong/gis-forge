@@ -26,7 +26,7 @@ import type { GlobeGPURefs } from './globe-types.ts';
 import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/index.ts';
 import { createGPUMemoryTracker, createBufferPool, createTextureManager, createGPUUploader,
     createShaderAssembler, createUniformLayoutBuilder, registerGlobeSurfaceShaders,
-    registerGlobeEnvironmentShaders, createPipelineCache, createGlobePipelineDescriptor } from '../../gpu/src/index.ts';
+    registerGlobeEnvironmentShaders, registerGlobeDeferredShaders, createPipelineCache, createGlobePipelineDescriptor } from '../../gpu/src/index.ts';
 
 /**
  * 一次性分配地球渲染所需的常驻资源，并写入 `refs`。
@@ -49,6 +49,7 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
     refs.shaderAssembler = createShaderAssembler(createUniformLayoutBuilder());
     registerGlobeSurfaceShaders(refs.shaderAssembler);
     registerGlobeEnvironmentShaders(refs.shaderAssembler);
+    registerGlobeDeferredShaders(refs.shaderAssembler);
     refs.pipelineCache = createPipelineCache(device, refs.shaderAssembler);
     // 保留 L1 句柄直到本设备代次结束；绘制时只借用其中的 GPUBuffer。
     refs.cameraUniformHandle = bufferPool.acquire(CAMERA_UNIFORM_SIZE,
@@ -325,6 +326,8 @@ export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     // 先同步取消 mapAsync，随后释放服务；晚到的 finally 允许幂等释放。
     refs.pipelineCache?.clear();
     refs.pipelineCache = null;
+    refs.frameRenderer?.destroy();
+    refs.frameRenderer = null;
     refs.resources?.readbackAbort.abort();
     refs.resources?.textureManager.destroyAll();
     refs.resources?.bufferPool.destroyAll();

@@ -18,7 +18,7 @@
 
 ## 2. 当前实现与需要修正的问题
 
-[Globe 着色器](../../src/packages/preset-3d/src/globe-shaders.ts) 目前以基础天空渐变和几何大气壳绘制外观，尚未贯通预计算多次散射、太阳/月球和星空的统一链路。
+[基础环境着色模块](../../src/packages/gpu/src/l2/globe-environment-shaders.ts) 目前以基础天空渐变和几何大气壳绘制外观，尚未贯通预计算多次散射、太阳/月球和星空的统一链路。
 
 [独立大气模块](../../src/packages/globe/src/atmosphere.ts)、[太阳数学](../../src/packages/globe/src/sun.ts) 及 [GlobeRenderer 辅助模块](../../src/packages/globe/src/GlobeRenderer.ts) 有现有算法与原型。按可验证的数学复用，不继续维护互不一致的太阳方向、地球半径和重复天空渲染路径。GPU 的新大气实现完成后，稳定 Globe 主路径不再叠加旧壳造成双重散射。
 

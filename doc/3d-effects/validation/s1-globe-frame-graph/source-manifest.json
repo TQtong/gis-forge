@@ -1,0 +1,117 @@
+{
+  "baseCommit": "fd58282059cb3f3818aeb5c4af2ab940e4458d01",
+  "sources": [
+    {
+      "file": "src/packages/gpu/src/l2/globe-deferred-shaders.ts",
+      "sha256": "a372f6f671d478b5a94bf12076d76bdf81b57cde9ee353ce238bb95e609ddc7d"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-frame-renderer.ts",
+      "sha256": "d84ff6cd5e931e0454c6f65ec664e9b88af2e3f6aba104c333178938ad110230"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/index.ts",
+      "sha256": "c7899119e65db3695df29031ac2449b5337d509ab35d35321b25e1ef9b2d5517"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/globe-color-space.wgsl",
+      "sha256": "b732ce05c92ea96254148d6f0959c1f5ef556fefab5397a3f8fe6cfd705f3517"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/geometry/globe-fullscreen.wgsl",
+      "sha256": "5ef22b6ac0e2ad02e1c9b4e415180ae7b440072b430c8f22ca25337defd51f14"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/geometry/globe-gbuffer.wgsl",
+      "sha256": "843118fafd4749372ff1000fcf5ce87d417a6b1bea55ea82289e8292dd678f8e"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/projection/globe-screen.wgsl",
+      "sha256": "564455653965afd13020aca5a84e2b313f57f84505c0b1eb0a2fce615978d4d0"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/style/globe-albedo.wgsl",
+      "sha256": "9af5afc1cad1cd6891296bbfc788ac33b9a897ec08d68baa8254ae82820e1100"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/style/globe-display.wgsl",
+      "sha256": "7f117f82c132fdbf33fbc2ab8daa2cb018d4cedcb7df4b25fe556f074e34c77d"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/style/globe-lighting.wgsl",
+      "sha256": "ac318c350c3806495b66fd3d28c1696bc2b17738acc39d47f60996887be19963"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-fullscreen-fragment.wgsl",
+      "sha256": "99dd2a96897f44e1475f804e89fe8a5f322a0678c610303a948185cb80c45557"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-fullscreen-vertex.wgsl",
+      "sha256": "897e1882c8f05aa0164a0c35d64c95a41e21879c4a36b73d7fbfd8eae195a1dd"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-gbuffer-fragment.wgsl",
+      "sha256": "c432a13ce8797a9f224b0e49d73840d97d86d4af180b3d7b11973d6c30ade853"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-gbuffer-vertex.wgsl",
+      "sha256": "a6208c1e8735b360fcfe2116242a68aa0f23f800d9eea0288352e074af90150d"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-motion-uniforms.wgsl",
+      "sha256": "0864d3c9ac1b3417c6d7713c860e9396dc6f81b0933d867247ea0a8ad61535a0"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "9aa17daf685575d30cfd5151eae910057da61a89ce64a532be8484eefcd2357b"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-buffers.ts",
+      "sha256": "8a599c24c59d891d7bf26e9eec196132d9fc566d66e22d6c7b45f5ea652b6bad"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-camera.ts",
+      "sha256": "26d7851fa9db54cff4148cb80123423f8f04ff2b043621b642303836d741090f"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-constants.ts",
+      "sha256": "ac268f16e301328281ea0ddcf34298e9a9bfc30b8cfd78abef2b40d773d97a3a"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-gpu.ts",
+      "sha256": "8b7784bdd95a1e5532bbf4ab902bde837d15b4b73ffe1562ba7c74ef8113ff1b"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-polar-cap.ts",
+      "sha256": "5cd0c68367a7a5232a549ddb067023ca2bba7ac56d69b8ed8fa024c2e14d7ec9"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-tiles.ts",
+      "sha256": "2c4458b2db26d892c115672268a90ae14f37970685fc263769adb770a8f2575d"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-types.ts",
+      "sha256": "0b4a4e3a3610e1149b7cb65ba39067e59912a12d46cdb6dbb3ab6c5986a3b27f"
+    },
+    {
+      "file": "tests/browser/globe-async-pipelines.html",
+      "sha256": "82095782b0df619203152bc3e66bb4cf8db5413cb2132eef876519e7ce613d94"
+    },
+    {
+      "file": "tests/browser/globe-cache-resources.html",
+      "sha256": "926240941644016326f542ab24d596e2bfe83a4e69673dff228646c7de594e3b"
+    },
+    {
+      "file": "tests/browser/globe-frame-graph.html",
+      "sha256": "5bda94461ca53a70c0afb808bceaee5252dd1033e7744a6eeca1db245092b541"
+    },
+    {
+      "file": "tests/browser/verify-globe-async-pipelines.cjs",
+      "sha256": "8d3effe312373bc3ac4ca39334b1b27ea3c620e303cf509787dfa9951dd8a0e9"
+    },
+    {
+      "file": "tests/browser/verify-globe-frame-graph.cjs",
+      "sha256": "f5d5deafff7acf03fa633f840168b859eb2a78a03cbb43e945d19ef15b94c098"
+    }
+  ]
+}

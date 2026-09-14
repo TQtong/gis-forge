@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Production Globe frame graph</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import {GlobeFrameRenderer} from '/src/packages/gpu/src/index.ts';
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createEmptyGlobeGPURefs} from '/src/packages/preset-3d/src/globe-types.ts';
+import {createGlobeGPUResources,destroyGlobeGPUResources} from '/src/packages/preset-3d/src/globe-gpu.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const close=(a,b,tolerance=0.001)=>check(Math.abs(a-b)<=tolerance,`${a} != ${b} within ${tolerance}`);
+const half=value=>{const sign=value&0x8000?-1:1,exp=(value>>10)&31,mant=value&1023;
+  return sign*(exp===0?mant*2**-24:exp===31?(mant?NaN:Infinity):(1+mant/1024)*2**(exp-15));};
+const adapter=await navigator.gpu.requestAdapter();check(adapter,'WebGPU adapter unavailable');
+const info={vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter??adapter.isFallbackAdapter??false};
+check(!info.fallback,'Native GPU required');
+const device=await adapter.requestDevice(),gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+const refs=createEmptyGlobeGPURefs();createGlobeGPUResources(device,refs);
+const canvas=document.createElement('canvas');canvas.width=8;canvas.height=8;document.body.append(canvas);
+const ctx=canvas.getContext('webgpu');ctx.configure({device,format:'rgba8unorm',alphaMode:'opaque',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+const camera={center:[0,0],zoom:0,pitch:0,bearing:0,altitude:1000};
+let viewport={width:8,height:8,physicalWidth:8,physicalHeight:8,pixelRatio:1},frame=0,failEncoding=false;
+const data=new Float32Array(48),vp=new Float64Array(16),origin=new Float64Array([6000000,0,0]);
+vp[0]=vp[5]=vp[10]=vp[15]=1;data.set(vp);data[22]=1;
+const baseVertices=new Float32Array([-1,-1,.5,0,0,1,0,0, 3,-1,.5,0,0,1,1,0, -1,3,.5,0,0,1,0,1]);
+const vertices=new Float32Array(baseVertices),resources=refs.resources;
+const vertex=resources.uploader.uploadBuffer(vertices,GPUBufferUsage.VERTEX,'frame-probe-vertices');
+const texture=resources.uploader.uploadTextureFromBuffer(new Uint8Array([128,64,32,255]),1,1,
+  {format:'rgba8unorm-srgb',bytesPerRow:4,label:'frame-probe-srgb'});
+const tileGroup=device.createBindGroup({layout:refs.tileBindGroupLayout,entries:[{binding:0,resource:refs.sampler},{binding:1,resource:texture.view}]});
+resources.uploader.writeUniform(refs.tileParamsHandle,new Float32Array([0,0,1,1,.5,0,0,0]));
+const renderer=new GlobeFrameRenderer(device,resources,refs.pipelineCache,canvas,'rgba8unorm',refs.cameraBindGroup,{
+  geometry:pass=>{
+    if(failEncoding)throw new Error('injected-encoding');
+    pass.setPipeline(refs.globePipeline);pass.setBindGroup(0,refs.cameraBindGroup);pass.setBindGroup(2,refs.tileParamsBindGroup);
+    pass.setBindGroup(3,tileGroup);pass.setVertexBuffer(0,vertex.buffer);pass.draw(3);
+  },sky:()=>{},atmosphere:()=>{},
+});
+refs.frameRenderer=renderer;
+const pipelines=await renderer.warmup();refs.globePipeline=pipelines.gbuffer;
+let creates=0,submits=0,encoders=0;
+const create=device.createTexture.bind(device),submit=device.queue.submit.bind(device.queue),encode=device.createCommandEncoder.bind(device);
+device.createTexture=descriptor=>{creates++;return create(descriptor);};
+device.createCommandEncoder=descriptor=>{encoders++;return encode(descriptor);};
+device.queue.submit=commands=>{submits++;return submit(commands);};
+const counts=()=>({creates,submits,encoders});
+async function pixels(handle){const bytes=await resources.uploader.readbackTexture(handle,0,0,handle.width,handle.height);
+  const size=handle.width*handle.height;
+  const channels=handle.format==='rg16float'?2:handle.format==='depth32float'?1:4;
+  const componentBytes=handle.format.includes('16float')?2:handle.format==='depth32float'?4:1;
+  check(bytes.byteLength===size*channels*componentBytes,'Incomplete GPU readback '+handle.format);
+  return handle.format.includes('16float')?Array.from(new Uint16Array(bytes),half):handle.format==='depth32float'?Array.from(new Float32Array(bytes)):Array.from(new Uint8Array(bytes));
+}
+function draw(){
+  renderer.prepare(camera,viewport);renderer.writeMotionUniforms(data,vp,origin);resources.uploader.writeUniform(refs.cameraUniformHandle,data);
+  const before=counts(),surface=ctx.getCurrentTexture();
+  const done=renderer.execute(camera,viewport,frame++);
+  const delta={creates:creates-before.creates,submits:submits-before.submits,encoders:encoders-before.encoders};
+  // Start copying the exact rendered surface in this task, before the browser expires it.
+  const display=pixels({id:'surface',texture:surface,view:surface.createView(),format:'rgba8unorm',width:canvas.width,height:canvas.height});
+  return{done,display,delta};
+}
+async function snapshot(result){const display=await result.display;await result.done;
+  const values={};for(const [key,handle] of Object.entries(renderer.targets))values[key]=await pixels(handle);
+  return{values,display,counts:result.delta};}
+window.probeGlobeFrame=async()=>{
+  const cases=[];let globe=null,container=null;
+  try{
+    const first=await snapshot(draw());
+    check(JSON.stringify(first.counts)===JSON.stringify({creates:0,submits:1,encoders:1}),'Per-frame graph allocation/submit count');
+    for(let p=0;p<64;p++){
+      check(first.values.albedo.slice(p*4,p*4+4).join(',')==='55,13,4,128','sRGB albedo decode/coverage');
+      check(first.values.normal.slice(p*4,p*4+4).join(',')==='0,0,1,0','First-frame normal/history');
+      close(first.values.depth[p],.5,1e-7);close(first.values.velocity[p*2],0,1e-7);close(first.values.velocity[p*2+1],0,1e-7);
+    }
+    const linear=c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4;
+    const encodeSRGB=c=>c<=.0031308?c*12.92:1.055*c**(1/2.4)-.055;
+    for(let c=0;c<3;c++){
+      const expected=[55,13,4][c]/255*(128/255)+linear([.01,.01,.03][c])*(1-128/255);
+      close(first.values.hdr[c],expected,.00015);close(first.display[c],Math.round(encodeSRGB(expected)*255),1);
+    }
+    cases.push({name:'linear-albedo-coverage-hdr-display',albedo:first.values.albedo.slice(0,4),hdr:first.values.hdr.slice(0,4),display:first.display.slice(0,4),counts:first.counts});
+    const second=await snapshot(draw());check(second.values.velocity.every(v=>Math.abs(v)<1e-6),'Static motion');
+    for(let p=0;p<64;p++)close(second.values.normal[p*4+3],1,0);
+    origin[0]+=.25;origin[1]+=.5;
+    for(let i=0;i<3;i++){vertices[i*8]=baseVertices[i*8]-.25;vertices[i*8+1]=baseVertices[i*8+1]-.5;}
+    resources.uploader.updateBuffer(vertex,vertices);
+    const moved=await snapshot(draw()),center=4*8+3;
+    close(moved.values.velocity[center*2],.125,1e-5);close(moved.values.velocity[center*2+1],-.25,1e-5);
+    cases.push({name:'double-origin-motion',velocity:moved.values.velocity.slice(center*2,center*2+2),staticMaximum:Math.max(...second.values.velocity.map(Math.abs))});
+
+    failEncoding=true;renderer.writeMotionUniforms(data,vp,origin);const beforeFail=submits;
+    try{renderer.execute(camera,viewport,frame++);throw new Error('Encoding did not fail');}catch(error){check(error.message==='injected-encoding','Wrong encoding failure');}
+    const encodingSubmits=submits-beforeFail;
+    check(encodingSubmits===0,'Encoding failure submitted');failEncoding=false;
+    const reset=await snapshot(draw());check(reset.values.velocity.every(v=>v===0),'Failed frame retained history');
+    cases.push({name:'encoding-failure-history-reset',submitted:encodingSubmits});
+
+    const submittedDone=device.queue.onSubmittedWorkDone.bind(device.queue);
+    device.queue.onSubmittedWorkDone=()=>Promise.reject(new Error('injected-completion'));
+    renderer.writeMotionUniforms(data,vp,origin);resources.uploader.writeUniform(refs.cameraUniformHandle,data);
+    const completionFailure=renderer.execute(camera,viewport,frame++).then(()=>null,error=>error);
+    device.queue.onSubmittedWorkDone=submittedDone;
+    const failure=await completionFailure;
+    check(failure?.code==='GPU_SUBMISSION_FAILED'&&failure.cause.message==='injected-completion','GPU completion failure was lost');
+    const afterFailure=await snapshot(draw());check(afterFailure.values.velocity.every(v=>v===0),'GPU failure retained history');
+    cases.push({name:'gpu-completion-failure',code:failure.code,cause:failure.cause.message});
+
+    const old=renderer.targets,bytesBefore=resources.memoryTracker.totalBytes,allocate=resources.textureManager.create.bind(resources.textureManager);let attempt=0;
+    resources.textureManager.create=(...args)=>{if(++attempt===3)throw new Error('injected-allocation');return allocate(...args);};
+    try{renderer.prepare(camera,{...viewport,physicalWidth:7});throw new Error('Resize did not fail');}
+    catch(error){check(error.code==='CONFIG_INVALID_RENDER_GRAPH'&&error.cause.message==='injected-allocation','Wrong resize failure');}
+    finally{resources.textureManager.create=allocate;}
+    check(renderer.targets===old&&resources.memoryTracker.totalBytes===bytesBefore,'Failed resize changed/leaked targets');
+    const zeroBefore=counts();renderer.prepare(camera,{...viewport,physicalWidth:0});await renderer.execute(camera,{...viewport,physicalWidth:0},frame++);
+    check(JSON.stringify(counts())===JSON.stringify(zeroBefore),'Zero size allocated or submitted');
+    cases.push({name:'atomic-resize-and-zero-size',oldTargetsPreserved:true});
+
+    const realDone=device.queue.onSubmittedWorkDone.bind(device.queue);let release;
+    device.queue.onSubmittedWorkDone=()=>new Promise(resolve=>{release=resolve;});
+    renderer.writeMotionUniforms(data,vp,origin);resources.uploader.writeUniform(refs.cameraUniformHandle,data);
+    const pending=renderer.execute(camera,viewport,frame++);device.queue.onSubmittedWorkDone=realDone;
+    viewport={width:7,height:3,physicalWidth:7,physicalHeight:3,pixelRatio:1};canvas.width=7;canvas.height=3;
+    renderer.prepare(camera,viewport);check(resources.memoryTracker.totalBytes>bytesBefore,'Old targets retired before GPU completion');
+    await realDone();release();await pending;await Promise.resolve();
+    // Restore full coverage: the earlier camera translation intentionally moved a triangle edge onscreen.
+    vertices.set(baseVertices);resources.uploader.updateBuffer(vertex,vertices);origin.set([6000000,0,0]);
+    const resized=await snapshot(draw());check(resized.values.depth.length===21&&resized.values.depth.every(v=>v===.5),'Resized depth');
+    check(resized.values.velocity.every(v=>v===0),'Resize did not reset motion');
+    cases.push({name:'in-flight-resize-retirement',width:renderer.targets.depth.width,height:renderer.targets.depth.height,counts:resized.counts});
+    await realDone();renderer.destroy();renderer.destroy();destroyGlobeGPUResources(refs);check(resources.memoryTracker.totalBytes===0,'Fixture resources leaked');
+
+    container=document.createElement('div');container.style.cssText='width:256px;height:256px';document.body.append(container);
+    globe=new Globe3D({container,center:[116.3974,39.9093],atmosphere:false,skybox:false,
+      polarCaps:{enabled:false},clockMultiplier:0,maxPixelRatio:1,dateTime:new Date('2026-06-21T04:00:00Z')});
+    await globe.ready();cancelAnimationFrame(globe._rafId);globe._rafId=0;
+    const actual=globe._gpuRefs,actualResources=actual.resources,actualErrors=[];
+    actual.device.addEventListener('uncapturederror',event=>actualErrors.push(event.error.message));
+    globe._renderFrame(0);await actual.device.queue.onSubmittedWorkDone();
+    const firstTargets=actual.frameRenderer.targets;
+    check(actual.depthTexture===firstTargets.depth.texture,'Picking depth is not production G-buffer');
+    const hit=await globe.pickGlobe(128,128);check(hit&&hit.every(Number.isFinite),'Production pick failed');
+    close(hit[0],116.3974,1);close(hit[1],39.9093,1);
+    globe._renderFrame(0);await actual.device.queue.onSubmittedWorkDone();
+    const actualVelocity=await actualResources.uploader.readbackTexture(firstTargets.velocity,128,128,1,1);
+    check(actualVelocity.byteLength===4,'Production velocity readback length');
+    const velocity=Array.from(new Uint16Array(actualVelocity),half);velocity.forEach(v=>close(v,0,.00001));
+    container.style.width='320px';globe.resize();globe._renderFrame(0);await actual.device.queue.onSubmittedWorkDone();
+    check(actual.depthW===320&&actual.depthH===256&&actual.depthTexture!==firstTargets.depth.texture,'Production resize failed');
+    check(await globe.pickGlobe(160,128),'Production pick after resize failed');
+    globe.setCameraPosition({lon:116.5});globe._renderFrame(0);await actual.device.queue.onSubmittedWorkDone();
+    const cutNormal=await actualResources.uploader.readbackTexture(actual.frameRenderer.targets.normal,160,128,1,1);
+    check(cutNormal.byteLength===8&&half(new Uint16Array(cutNormal)[3])===0,'Explicit camera cut retained history');
+    const beforeHidden=globe._frameCount;container.style.width='0px';globe._renderFrame(0);
+    check(globe._frameCount===beforeHidden&&await globe.pickGlobe(0,128)===null,'Hidden production surface submitted or retained a pick frame');
+    container.style.width='320px';globe._renderFrame(0);await actual.device.queue.onSubmittedWorkDone();
+    const resumed=await actualResources.uploader.readbackTexture(actual.frameRenderer.targets.normal,160,128,1,1);
+    check(resumed.byteLength===8&&half(new Uint16Array(resumed)[3])===0,'Hidden surface resume retained history');
+    check(actualResources.memoryTracker.totalBytes>0&&actual.pipelineCache.stats.cacheSize===5,'Production pipelines/targets absent');
+    const productionBytes=actualResources.memoryTracker.totalBytes;
+    globe.remove();globe=null;check(actualResources.memoryTracker.totalBytes===0,'Production resources leaked');
+    check(actualErrors.length===0,'Production GPU errors: '+actualErrors.join('\n'));
+    cases.push({name:'real-globe-production-picking-resize-dispose',hit,velocity,cameraCutValid:0,hiddenFrameDelta:0,resumeValid:0,
+      productionBytes,afterBytes:actualResources.memoryTracker.totalBytes});
+    await device.queue.onSubmittedWorkDone();check(gpuErrors.length===0,'GPU errors: '+gpuErrors.join('\n'));
+    return{adapter:info,cases,gpuErrors,afterBytes:resources.memoryTracker.totalBytes};
+  }finally{globe?.remove();container?.remove();renderer.destroy();destroyGlobeGPUResources(refs);ctx.unconfigure();device.destroy();canvas.remove();}
+};
+window.globeFrameReady=true;
+</script></body></html>

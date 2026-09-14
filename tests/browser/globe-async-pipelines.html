@@ -19,8 +19,8 @@ GPUDevice.prototype.createRenderPipeline=function(descriptor){const record=recor
 GPUDevice.prototype.destroy=function(){const record=records.get(this);if(record)record.destroyCalls++;return destroyDevice.call(this);};
 GPUDevice.prototype.createRenderPipelineAsync=function(descriptor){
   const record=records.get(this);if(!record)return createAsync.call(this,descriptor);
-  const kind=descriptor.label.includes('globe-raster')?'surface':descriptor.label.includes('globe-sky-gradient')?'sky':
-    descriptor.label.includes('globe-atmosphere-shell')?'atmosphere':null;
+  const kind=descriptor.label.includes('globe-albedo')?'surface':descriptor.label.includes('globe-sky-gradient')?'sky':
+    descriptor.label.includes('globe-atmosphere-shell')?'atmosphere':descriptor.label.includes('globe-lighting')?'lighting':descriptor.label.includes('globe-display')?'display':null;
   check(kind,'Unexpected production pipeline: '+descriptor.label);
   const fail=activeCase.fail===kind;
   const nativeDescriptor=fail?{...descriptor,fragment:{...descriptor.fragment,entryPoint:'missing_entry'}}:descriptor;
@@ -46,14 +46,14 @@ function make(name,fail=null){
   return scenario;
 }
 async function prepared(scenario){
-  await waitFor(()=>scenario.record?.jobs.length===3);await Promise.all(scenario.record.jobs.map(job=>job.nativeReady));
+  await waitFor(()=>scenario.record?.jobs.length===5);await Promise.all(scenario.record.jobs.map(job=>job.nativeReady));
   const refs=scenario.globe._gpuRefs;
   scenario.resources=refs.resources;scenario.cache=refs.pipelineCache;
   check(scenario.status==='pending'&&scenario.loadCount===0&&scenario.globe._frameCount===0,'Globe reported ready before native results were delivered');
   check(!refs.globePipeline&&!refs.skyPipeline&&!refs.atmoPipeline,'Partial pipeline set was published');
   check(scenario.record.syncCalls===0,'Globe invoked synchronous pipeline creation');
-  check(scenario.cache.compilationQueue===3,'Expected three outstanding native pipeline results');
-  return{pipelineCount:3,vertexStrides:scenario.record.jobs.map(job=>({kind:job.kind,strides:job.vertexStrides})),
+  check(scenario.cache.compilationQueue===5,'Expected five outstanding native pipeline results');
+  return{pipelineCount:5,vertexStrides:scenario.record.jobs.map(job=>({kind:job.kind,strides:job.vertexStrides})),
     pendingBytes:scenario.resources.memoryTracker.totalBytes};
 }
 function cleanState(scenario){const refs=scenario.globe._gpuRefs;
@@ -69,22 +69,22 @@ window.probeAsyncGlobe=async()=>{
   const scenarios=[];
   try{
     const normal=make('ready-after-all'),before=await prepared(normal);
-    for(const kind of ['sky','atmosphere']){normal.record.jobs.find(job=>job.kind===kind).release();await settle();}
+    for(const kind of ['sky','atmosphere','lighting','display']){normal.record.jobs.find(job=>job.kind===kind).release();await settle();}
     const partial={status:normal.status,cacheSize:normal.cache.stats.cacheSize,queue:normal.cache.compilationQueue,
       unpublished:['globePipeline','skyPipeline','atmoPipeline'].every(name=>normal.globe._gpuRefs[name]===null)};
-    check(partial.status==='pending'&&partial.unpublished&&partial.cacheSize===2&&partial.queue===1,'Partial completion was published');
+    check(partial.status==='pending'&&partial.unpublished&&partial.cacheSize===4&&partial.queue===1,'Partial completion was published');
     normal.record.jobs.find(job=>job.kind==='surface').release();check(await normal.ready===null,'Normal compilation failed');
     await waitFor(()=>normal.globe._frameCount>=4);check(normal.loadCount===1,'load was not emitted exactly once');
     const completed={partial,frames:normal.globe._frameCount,cacheSize:normal.cache.stats.cacheSize,queue:normal.cache.compilationQueue,
       terrainUnallocated:normal.globe._gpuRefs.terrainPipeline===null&&normal.globe._gpuRefs.terrainParamsHandle===null&&normal.globe._gpuRefs.drapingParamsHandle===null};
     await dispose(normal);scenarios.push({name:normal.name,before,completed,after:cleanState(normal),adapter:normal.record.adapter});
 
-    for(const kind of ['surface','sky','atmosphere']){
+    for(const kind of ['surface','sky','atmosphere','lighting','display']){
       const failure=make('failure-'+kind,kind),before=await prepared(failure),job=failure.record.jobs.find(value=>value.kind===kind);
       check(job.error?.name==='GPUPipelineError','Failure injection did not produce a real GPUPipelineError');
       if(kind==='atmosphere'){
         for(const other of failure.record.jobs)if(other!==job)other.release();await settle();
-        check(failure.cache.stats.cacheSize===2&&failure.status==='pending','Partial success before failure was not exercised');
+        check(failure.cache.stats.cacheSize===4&&failure.status==='pending','Partial success before failure was not exercised');
       }
       job.release();const error=await failure.ready;
       check(error?.code==='GPU_SHADER_COMPILE'&&error.cause===job.error,'ready did not expose the original native error');
