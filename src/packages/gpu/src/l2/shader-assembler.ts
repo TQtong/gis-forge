@@ -525,9 +525,11 @@ function expandModuleWithDependencies(
   root: ShaderModuleDefinition,
   resolve: (id: string) => ShaderModuleDefinition | undefined,
 ): ShaderModuleDefinition[] {
-  const ids = topologicalSortModuleIds([root.id], resolve);
+  // The root was selected by (type, id). Resolving it again by id can pick another module type.
+  const resolveRoot = (id: string): ShaderModuleDefinition | undefined => id === root.id ? root : resolve(id);
+  const ids = topologicalSortModuleIds([root.id], resolveRoot);
   return ids.map((id) => {
-    const d = resolve(id);
+    const d = resolveRoot(id);
     if (!d) {
       throw new Error(`ShaderAssembler: internal error resolving "${id}".`);
     }
