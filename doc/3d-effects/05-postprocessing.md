@@ -18,7 +18,7 @@
 
 现有 [BloomPass](../../src/packages/postprocess-bloom/src/BloomPass.ts) 使用 CPU Float32Array 像素缓冲，是算法原型，不等于已接入 Globe 的 GPU 后处理。现有 SSAO、DOF 原型不在参考效果清单内，本次不顺带扩展它们。
 
-稳定 Globe 缺少运动向量和历史缓冲。不能只新增 TAA 的 UI 开关，也不能用普通屏幕模糊替代时域重投影。镜头效果需消费被场景与云遮挡后的 HDR 高亮，不通过太阳屏幕坐标强行绘制始终可见的光晕。
+稳定 Globe 已接通 [生产运动向量](./validation/s1-globe-frame-graph.md)，提供前后相机原点补偿和重投影有效标记；独立 TAA 历史缓冲、投影抖动和时域重建仍待实现。不能只新增 TAA 的 UI 开关，也不能用普通屏幕模糊替代时域重投影。镜头效果需消费被场景与云遮挡后的 HDR 高亮，不通过太阳屏幕坐标强行绘制始终可见的光晕。
 
 ## 3. 实现方案、接口与数据流
 
