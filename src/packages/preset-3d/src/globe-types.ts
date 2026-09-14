@@ -593,7 +593,7 @@ export interface GlobeInteractionState {
      * 对标 Cesium `_zoomWorldPosition`。
      * 在整个连续缩放手势中保持不变（光标不移动时复用），
      * 光标移动或 mouseDown 时重置为 null。
-     * 引用 `_zoomWorldPosBuf` 模块缓冲——零分配。
+     * 引用当前 Globe 鼠标处理器在初始化时分配的独立缓冲；事件内零分配。
      */
     zoomWorldPosition: Float64Array | null;
 

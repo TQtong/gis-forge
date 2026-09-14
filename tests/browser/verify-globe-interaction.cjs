@@ -1,0 +1,160 @@
+// Run with Vite on 3010 and a real WebGPU Chromium browser exposing CDP on 9223.
+// node --experimental-websocket tests/browser/verify-globe-interaction.cjs
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { connect } = require('./cdp-connection.cjs');
+const endpoint = process.env.CDP_ENDPOINT || 'http://127.0.0.1:9223';
+const base = process.env.TEST_BASE_URL || 'http://127.0.0.1:3010';
+const output = path.resolve(__dirname, '../../artifacts/globe-interaction.local');
+const pixelTolerance = 0.001;
+const scenes = [
+    ['orbit',116.3974,39.9093,2000000,-90,820,400,8],
+    ['low',116.3974,39.9093,1000,-90,820,400,8],
+    ['tilted',116.3974,39.9093,1000,-30,820,400,8],
+    ['space',116.3974,39.9093,20000000,-90,670,370,8],
+    ['north',0,89.99,2000000,-90,800,370,8],
+    ['south',0,-89.99,2000000,-90,800,370,8],
+    ['dateline',179.999,0,2000000,-90,800,370,8],
+    ['dateline-west',-179.999,0,2000000,-90,800,370,8],
+    ['minimum',116.3974,39.9093,1000,-30,820,400,40],
+    ['maximum',116.3974,39.9093,48000000,-90,645,365,20],
+];
+
+/** Verify native inputs and independent projection/readback; each page is closed even on failure. */
+async function main() {
+    await fs.mkdir(output, {recursive:true});
+    const target = await (await fetch(`${endpoint}/json/new?about:blank`, {method:'PUT'})).json();
+    const cdp = await connect(target.webSocketDebuggerUrl);
+    const report = {pixelTolerance, viewport:[1280,720,1], scenes:[]};
+    const evaluate = async expression => {
+        const response = await cdp.send('Runtime.evaluate', {expression, awaitPromise:true, returnByValue:true});
+        if (response.exceptionDetails) throw new Error(JSON.stringify(response.exceptionDetails));
+        return response.result.value;
+    };
+    const waitFor = async expression => {
+        const start = Date.now();
+        while (!await evaluate(expression)) {
+            assert.deepEqual(cdp.errors, [], 'browser input/render exceptions');
+            assert(Date.now()-start < 40000, expression);
+            await new Promise(resolve => setTimeout(resolve, 30));
+        }
+    };
+    const reset = async position => {
+        await evaluate(`globe.setCameraPosition(${JSON.stringify({...position,bearing:0,roll:0})}); window.startFrame=globe._frameCount`);
+        await waitFor('globe._frameCount>startFrame+5');
+    };
+    const clearAnchor = async (x,y) => {
+        await cdp.send('Input.dispatchMouseEvent', {type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
+        await cdp.send('Input.dispatchMouseEvent', {type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
+    };
+    const wheel = async (x,y,deltaY) => {
+        await evaluate('window.startFrame=globe._frameCount');
+        await cdp.send('Input.dispatchMouseEvent', {type:'mouseWheel',x,y,deltaX:0,deltaY});
+        await waitFor('globe._frameCount>startFrame+1');
+    };
+    const sample = async (anchor,x,y) => {
+        const result = await evaluate(`({position:globe.getCameraPosition(), screen:globe.cartographicToScreen(...${JSON.stringify(anchor)}),
+            min:globe.camera.effectiveMinAltitude,max:globe.camera.maximumZoomDistance,
+            frame:globe._frameCount,basis:[...globe.camera.getDirection(),...globe.camera.getUp(),...globe.camera.getRight()]})`);
+        assert(result.screen && result.screen.every(Number.isFinite), 'anchor remains projectable');
+        assert(Object.values(result.position).every(Number.isFinite), 'finite camera');
+        assert(result.basis.every(Number.isFinite), 'finite orientation');
+        result.drift = Math.hypot(result.screen[0]-x,result.screen[1]-y);
+        assert(result.drift < pixelTolerance, `anchor drift ${result.drift}px`);
+        assert(result.position.alt >= result.min-0.01 && result.position.alt <= result.max+0.01, 'altitude limits');
+        assert.deepEqual(cdp.errors, [], 'browser input/render exceptions');
+        return result;
+    };
+    try {
+        await cdp.send('Runtime.enable');
+        await cdp.send('Page.enable');
+        await cdp.send('Emulation.setDeviceMetricsOverride', {width:1280,height:720,deviceScaleFactor:1,mobile:false});
+        await cdp.send('Page.navigate', {url:`${base}/tests/browser/globe-depth.html`});
+        await waitFor('window.globeReady&&globe._frameCount>30');
+        report.adapter = await evaluate('window.adapterInfo');
+        report.browser = await cdp.send('Browser.getVersion');
+        assert.equal(report.adapter.fallback, false, 'real hardware adapter required');
+
+        for (const [name,lon,lat,alt,pitch,x,y,count] of scenes) {
+            await reset({lon,lat,alt,pitch});
+            await clearAnchor(x,y);
+            const anchor = await evaluate(`globe.screenToCartographic(${x},${y})`);
+            assert(anchor, `${name}: surface under cursor`);
+            const initial = await evaluate('globe.getCameraPosition()');
+            const entries = [], delta = name === 'maximum' ? 30 : -30;
+            for (let i = 0; i < count; i++) {
+                await wheel(x,y,delta);
+                entries.push(await sample(anchor,x,y));
+            }
+            const moved = entries.at(-1).position.alt - initial.alt;
+            assert(delta > 0 ? moved > 1 : moved < -1, `${name}: zoom must actually move the camera`);
+            if (name === 'minimum') assert(Math.abs(entries.at(-1).position.alt-entries.at(-1).min)<0.01, 'minimum reached');
+            if (name === 'maximum') assert(Math.abs(entries.at(-1).position.alt-entries.at(-1).max)<0.01, 'maximum reached');
+            // Reverse the same gesture without resetting its persistent anchor.
+            const reversed = [];
+            for (let i = 0; i < 8; i++) { await wheel(x,y,-delta); reversed.push(await sample(anchor,x,y)); }
+            const reverseMove = reversed.at(-1).position.alt - entries.at(-1).position.alt;
+            assert(delta > 0 ? reverseMove < -1 : reverseMove > 1, `${name}: opposite wheel direction moves`);
+            const depth = await evaluate(`globe._readDepthAtPixel(${x},${y})`);
+            assert(depth > 0 && depth <= 1, `${name}: real reversed depth at cursor`);
+            if (['orbit','tilted','minimum'].includes(name)) {
+                const screenshot = await cdp.send('Page.captureScreenshot', {format:'png'});
+                await fs.writeFile(path.join(output,`${name}.png`),Buffer.from(screenshot.data,'base64'));
+            }
+
+            await reset({lon,lat,alt,pitch});
+            const center = await evaluate('globe.screenToCartographic(640,360)'), middle = [];
+            const middleInitial = await evaluate('[...globe.camera.getDirection(),...globe.camera.getUp(),...globe.camera.getRight()]');
+            assert(center, `${name}: center pivot`);
+            await cdp.send('Input.dispatchMouseEvent', {type:'mousePressed',x:640,y:360,button:'middle',buttons:4,clickCount:1});
+            for (let i = 1; i <= 8; i++) {
+                await evaluate('window.startFrame=globe._frameCount');
+                await cdp.send('Input.dispatchMouseEvent', {type:'mouseMoved',x:640+4*i,y:360+3*i,button:'middle',buttons:4});
+                await waitFor('globe._frameCount>startFrame+1');
+                middle.push(await sample(center,640,360));
+            }
+            await cdp.send('Input.dispatchMouseEvent', {type:'mouseReleased',x:672,y:384,button:'middle',buttons:0,clickCount:1});
+            // At nadir the vertical component can be constrained; the full basis still records horizontal rotation.
+            assert(Math.hypot(...middle.at(-1).basis.map((v,i)=>v-middleInitial[i]))>0.001, 'middle button rotates the camera basis');
+            report.scenes.push({name,initial,cursor:[x,y],anchor,entries,reversed,depth,center,middleInitial,middle});
+            console.log(`${name}: ${count+8} wheel and 8 middle steps; max drift ${Math.max(...entries.concat(reversed,middle).map(item=>item.drift))}px`);
+        }
+
+        // A moved cursor starts a fresh anchor without requiring a mouse button reset.
+        await reset({lon:116.3974,lat:39.9093,alt:2000000,pitch:-90});
+        await clearAnchor(800,400);
+        await wheel(800,400,-30);
+        const changed = await evaluate('globe.screenToCartographic(560,320)');
+        await wheel(560,320,-30);
+        report.changedCursor = await sample(changed,560,320);
+        // Sky must clear the old anchor and use the established view-direction fallback.
+        await reset({lon:116.3974,lat:39.9093,alt:20000000,pitch:-90});
+        assert.equal(await evaluate('globe.screenToCartographic(10,10)'), null);
+        const skyBefore = await evaluate('globe.getCameraPosition()');
+        await wheel(10,10,-30);
+        report.sky = await evaluate('({position:globe.getCameraPosition(),anchor:globe._interactionState.useZoomWorldPosition})');
+        report.sky.depth = await evaluate('globe._readDepthAtPixel(10,10)');
+        report.sky.rawDepth = await evaluate(`(async () => {
+            const {resources,depthHandle}=globe._gpuRefs;
+            return new Float32Array(await resources.uploader.readbackTexture(depthHandle,10,10,1,1))[0];
+        })()`);
+        assert.equal(report.sky.anchor,false);
+        assert.equal(report.sky.depth,null);
+        assert.equal(report.sky.rawDepth,0);
+        assert(report.sky.position.alt < skyBefore.alt-1);
+        report.gpuErrors = await evaluate('window.gpuErrors');
+        report.errors = cdp.errors;
+        assert.deepEqual(report.gpuErrors,[]);
+        assert.deepEqual(report.errors,[]);
+        await fs.writeFile(path.join(output,'verified.json'),JSON.stringify(report,null,2));
+    } catch (error) {
+        await fs.writeFile(path.join(output,'failure.json'),JSON.stringify({report,error:String(error),errors:cdp.errors},null,2));
+        throw error;
+    } finally {
+        await evaluate('globe.remove()').catch(()=>{});
+        cdp.close();
+        await fetch(`${endpoint}/json/close/${target.id}`);
+    }
+}
+main().catch(error => { console.error(error); process.exitCode=1; });

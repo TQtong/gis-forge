@@ -149,9 +149,6 @@ export const _zoomUnitPos = new Float64Array(3);
 
 // ─── handleZoom 预分配缓冲（对标 Cesium SSCC handleZoom scratch 变量）───
 
-/** 持久缩放锚点 ECEF 缓冲（对标 Cesium _zoomWorldPosition） */
-export const _zoomWorldPosBuf = new Float64Array(3);
-
 /** 屏幕中心 pick 结果复制（pickGlobe 共享缓冲，第二次 pick 前必须复制） */
 export const _zoomCenterHit = new Float64Array(3);
 

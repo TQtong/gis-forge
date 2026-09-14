@@ -78,11 +78,11 @@
 
 DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保留兼容入口；其纹理经 L1 托管，并提供 `releaseDepthTexture` / `destroy`。CPU/WGSL 重建显式处理近远端点，真实 GPU 与多采样结果见 [DepthManager 修复记录](../bug-fixes/2026-09-14-depth-manager-contract.md)。
 
-L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。L2 FogManager 也已强制接收实际投影和裁剪参数，移除原始深度补数近似，保留天空和预乘颜色；接口迁移与 30 个真实 GPU 用例见 [Fog 修复记录](../bug-fixes/2026-09-14-fog-reversed-depth.md)。[SSAO](../bug-fixes/2026-09-14-ssao-reversed-depth.md) 与 [EDL](../bug-fixes/2026-09-14-edl-reversed-depth.md) 也已修正背景、距离/采样和独立 Uniform 快照，并通过真实 FrameGraphBuilder 路径验证；合计 44 个 GPU 用例见关联记录。模板附件已完成浮点格式、预设、Resize 所有权以及消费者联动，详见 [模板修复记录](../bug-fixes/2026-09-14-stencil-reversed-depth.md)。联合附件的渲染视图包含两个 aspect，所有深度采样和读回显式选择 `depth-only`；L1 读回返回每像素 4 字节浮点深度，不包含模板值。设备未启用所需 feature 时允许创建惰性管理器，但实际申请联合附件报结构化不支持错误。资源稳定后的视觉专项及最终审计尚未完成，不能据此提前关闭 S0。
+L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。L2 FogManager 也已强制接收实际投影和裁剪参数，移除原始深度补数近似，保留天空和预乘颜色；接口迁移与 30 个真实 GPU 用例见 [Fog 修复记录](../bug-fixes/2026-09-14-fog-reversed-depth.md)。[SSAO](../bug-fixes/2026-09-14-ssao-reversed-depth.md) 与 [EDL](../bug-fixes/2026-09-14-edl-reversed-depth.md) 也已修正背景、距离/采样和独立 Uniform 快照，并通过真实 FrameGraphBuilder 路径验证；合计 44 个 GPU 用例见关联记录。模板附件已完成浮点格式、预设、Resize 所有权以及消费者联动，详见 [模板修复记录](../bug-fixes/2026-09-14-stencil-reversed-depth.md)。联合附件的渲染视图包含两个 aspect，所有深度采样和读回显式选择 `depth-only`；L1 读回返回每像素 4 字节浮点深度，不包含模板值。设备未启用所需 feature 时允许创建惰性管理器，但实际申请联合附件报结构化不支持错误。[三维连续滚轮锚点](../bug-fixes/2026-09-14-globe-wheel-anchor.md) 已通过真实 GPU 交互专项；三维资源稳定后的视觉专项及最终审计尚未完成，不能据此提前关闭 S0。
 
 有限视锥提取已统一到 L0 `writeReversedFrustumPlanes`，Globe 使用同一函数；修正物理近远顺序、有效小法线归一化和输出复用，见 [视锥修复记录](../bug-fixes/2026-09-14-reversed-frustum.md)。
 
-Map2D/Map25D 的主深度附件已交给 DepthManager，相关影像和地形管线同步使用场景格式；实际地形读回、Resize、50 次基础模式切换以及期间发现的 Globe 设备泄漏，见 [平面附件记录](../bug-fixes/2026-09-14-planar-depth-format.md) 和 [设备生命周期记录](../bug-fixes/2026-09-14-globe-device-lifecycle.md)。这组截图尚未满足影像请求稳定后的完整视觉验收，其他消费者及 S0 退出条件继续保持未完成。
+Map2D/Map25D 的主深度附件已交给 DepthManager，相关影像和地形管线同步使用场景格式；实际地形读回、Resize、50 次基础模式切换以及期间发现的 Globe 设备泄漏，见 [平面附件记录](../bug-fixes/2026-09-14-planar-depth-format.md) 和 [设备生命周期记录](../bug-fixes/2026-09-14-globe-device-lifecycle.md)。历史截图的就绪等待已修正，[平面固定帧视觉验证](../bug-fixes/2026-09-14-planar-visual-readiness.md) 已通过；三维视觉及 S0 最终退出条件继续保持未完成。
 
 ## 4. 边界处理与资源生命周期
 

@@ -5,13 +5,13 @@
 //       中键 tilt3D（对标 Cesium MIDDLE_DRAG）、morph 动画。
 // ============================================================
 
-import { eastNorthUpToFixedFrame, type Camera3D } from '../../camera-3d/src/index.ts';
+import { createCameraAnchorConstraint, eastNorthUpToFixedFrame, type Camera3D, type CameraAnchorConstraint } from '../../camera-3d/src/index.ts';
 import type { GlobeInteractionState, MorphState } from './globe-types.ts';
 import {
     _panEast, _panPlaneNormal, _panRejA, _panRejB,
     _panTmpA, _panTmpB, _panBasis1, _panBasis2,
     _zoomDir, _zoomUnitPos,
-    _zoomWorldPosBuf, _zoomCenterHit,
+    _zoomCenterHit,
     _zoomPosNormal, _zoomPickNormal, _zoomRotAxis,
     _zoomPosToTarget, _zoomPosToTargetNorm,
     _zoomCamPos, _zoomCenter, _zoomForward, _zoomUp, _zoomRight,
@@ -453,6 +453,8 @@ function zoom3D(
     pickGlobe: (x: number, y: number) => Float64Array | null,
     getViewport: () => { width: number; height: number },
     minimumZoomDistance: number,
+    anchorConstraint: CameraAnchorConstraint,
+    anchorStorage: Float64Array,
 ): void {
     const vp = getViewport();
     const camPos = camera3D.getPositionECEF();
@@ -504,7 +506,10 @@ function zoom3D(
         distanceMeasure, unitPosDotDir,
         pickGlobe, getViewport,
         minimumZoomDistance, centerHit,
+        anchorConstraint, anchorStorage,
     );
+    // 包括内部提前返回的低空分支：位置及高度限制完成后，统一恢复精确屏幕锚点。
+    anchorConstraint.restore();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -760,6 +765,8 @@ function handleZoom(
     getViewport: () => { width: number; height: number },
     minimumZoomDistance: number,
     centerHit: Float64Array | null,
+    anchorConstraint: CameraAnchorConstraint,
+    anchorStorage: Float64Array,
 ): void {
     // ━━━━ Phase 1: 计算缩放量 distance（对标 Cesium handleZoom:567-616）━━━━
 
@@ -806,8 +813,8 @@ function handleZoom(
         // 在光标位置 pick 球面交点作为缩放锚点
         const pickedRaw = pickGlobe(cursorSX, cursorSY);
         if (pickedRaw) {
-            v3Copy(_zoomWorldPosBuf, pickedRaw);
-            state.zoomWorldPosition = _zoomWorldPosBuf;
+            v3Copy(anchorStorage, pickedRaw);
+            state.zoomWorldPosition = anchorStorage;
             state.useZoomWorldPosition = true;
         } else {
             state.useZoomWorldPosition = false;
@@ -822,6 +829,9 @@ function handleZoom(
         camera3D.zoomIn(distance);
         return;
     }
+
+    // 在所有位置变化之前保存相机局部射线；朝向校正由 zoom3D 在移动后统一完成。
+    anchorConstraint.capture(state.zoomWorldPosition);
 
     // ━━━━ Phase 3: 旋转缩放（对标 Cesium handleZoom:681-943 SCENE3D）━━━━
 
@@ -888,16 +898,7 @@ function handleZoom(
         camera3D.zoomIn(distance);
     }
 
-    // ━━━━ Phase 5: 不执行 HPR 重建 ━━━━
-    //
-    // Sub-path A (camera.rotate) 同时旋转 position+direction+up → 方向已对齐。
-    // Sub-path B (setPositionDirectionUp) 直接设置所有向量 → 方向已对齐。
-    // zoomIn 沿视线方向移动 → 方向不变。
-    // zoomOnVector 方向轻微偏差可接受。
-    //
-    // ⚠ _restoreOrientationAtPosition 会改变 ENU 帧导致 bearing 漂移，
-    // 使地球在缩放时可见旋转。因此不执行 Phase 5。
-    // camera.rotate 引入的微小 roll 在正常使用中可忽略。
+    // 不重建 ENU/HPR；zoom3D 中的相机约束以最短旋转消除位置估算和高度钳制的误差。
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1071,6 +1072,9 @@ export function createGlobeMouseHandlers(
     onContextMenu: (e: Event) => void;
 } {
     const rect = () => canvas.getBoundingClientRect();
+    // 生命周期跟随当前 Globe；避免两个实例交替滚轮时覆盖彼此的持久锚点。
+    const anchorConstraint = createCameraAnchorConstraint(camera3D);
+    const anchorStorage = new Float64Array(3);
 
     function onMouseDown(e: MouseEvent): void {
         if (guard.isDestroyed()) return;
@@ -1172,7 +1176,7 @@ export function createGlobeMouseHandlers(
         // 当前最粗 LOD 的弦割下沉量推送给相机。这是防止"视锥进入 mesh 内部
         // → 双地平线黑屏"的关键。
         zoom3D(camera3D, state, -e.deltaY, sx, sy,
-               pickGlobe, getViewport, camera3D.effectiveMinAltitude);
+               pickGlobe, getViewport, camera3D.effectiveMinAltitude, anchorConstraint, anchorStorage);
     }
 
     function onContextMenu(e: Event): void {
