@@ -96,8 +96,7 @@
 | `fog` / `setFogEnabled()` | 实现闭环后映射到 `fog.enabled` |
 | `shadows` / `setShadowsEnabled()` | 实现闭环后映射到 `shadows.enabled`；子阴影选择保留 |
 | `setDateTime()` / `getDateTime()` | 复用 UTC 时间语义，复制 Date，日期跳变通知历史失效 |
-| `setClockMultiplier()` / `getClockMultiplier()` | 设置/查询有限非负倍率；零暂停，非法输入保持原状态，时间溢出通过 error 事件反馈 |
-| `setClockMultiplier()` | 0 暂停，非负倍率；不另设冲突的 effects 时钟 |
+| `setClockMultiplier()` / `getClockMultiplier()` | 设置/查询有限非负倍率；零暂停，非法输入保持原状态，时间溢出通过 error 事件反馈；不另设冲突的 effects 时钟 |
 | `antialias` | 保留 MSAA 原含义，不将 TAA 冒充 MSAA；尚未实现的 true 继续显式报错 |
 | `reversedZ` | 固定 true，false 按 01 拒绝；此项是强制约束收敛，不保留普通深度兼容模式 |
 | `pickGlobe()` / `screenToCartographic()` | 前者维持异步经纬高返回类型并读取实际几何深度，高程反映渲染网格；后者保留同步椭球求交、表面高程 0 的交互语义 |

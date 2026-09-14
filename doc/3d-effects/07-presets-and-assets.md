@@ -102,7 +102,7 @@
 
 ### 3.5 资产与来源
 
-实施时新增项目资产目录 `public/3d-effects/`，实际运行只使用项目相对 URL，不引用本机 `D:\my\explore` 路径或远程 CDN。优先复用已有本地 Natural Earth 底图。
+项目资产统一放入 `public/3d-effects/`，实际运行只使用项目相对 URL，不引用本机 `D:\my\explore` 路径或远程 CDN。优先复用已有本地 Natural Earth 底图。该目录当前已包含共享天体算法的 [ERFA 许可证](../../public/3d-effects/licenses/ERFA.txt)；下表中的星表、噪声、月球纹理、CLUT 及完整资产清单仍待接入。
 
 本地 `NaturalEarthII/tilemapresource.xml` 声明地理 TMS、南端原点，配置 `scheme: 'geographic'` 与 `tmsFlipY: true`。内部网格仍按北至南编号，仅请求 URL 翻转行号；无需翻转图像像素。实现和真实请求验证见 [影像行号修复](../bug-fixes/2026-09-14-globe-imagery-tms.md)。
 
