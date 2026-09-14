@@ -16,6 +16,7 @@ import type { ProjectionModule } from './custom-projection.ts';
 import type { ShaderHookDefinition, ShaderHookPoint } from './shader-hook.ts';
 
 import { createInteractionManager } from './interaction-manager.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 /**
  * 可注册扩展类别（与 EP1~EP6 一一对应）。
@@ -134,6 +135,9 @@ export interface ExtensionLifecycle {
 
   safeExecute<T>(extensionId: string, fn: () => T, fallback?: T): T;
   safeExecuteAsync<T>(extensionId: string, fn: () => Promise<T>, fallback?: T): Promise<T>;
+
+  /** Whether this execution key has exhausted its consecutive-error budget. @stability experimental */
+  isDisabled(extensionId: string): boolean;
 
   readonly maxConsecutiveErrors: number;
   setMaxConsecutiveErrors(count: number): void;
@@ -423,6 +427,8 @@ export function createExtensionLifecycle(registry: ExtensionRegistry): Extension
   const instances = new Map<string, ExtensionInstance>();
   const errorStrikes = new Map<string, number>();
   const disabled = new Set<string>();
+  // Identity tokens separate pending asynchronous callbacks from later owners of the same key.
+  const executions = new Map<string, object>();
 
   let maxConsecutiveErrors = 5;
 
@@ -430,6 +436,31 @@ export function createExtensionLifecycle(registry: ExtensionRegistry): Extension
   const errorListeners = new Set<(extensionId: string, error: Error) => void>();
 
   const keyOf = (type: ExtensionType, id: string): string => registryKey(type, id);
+
+  /** Get the current callback generation. @param id Execution key. @returns Stable identity. @example const epoch = execution('postProcess:color'); */
+  const execution = (id: string): object => {
+    let epoch = executions.get(id);
+    if (!epoch) { epoch = {}; executions.set(id, epoch); }
+    return epoch;
+  };
+
+  /** Invalidate pending callbacks and their error budget. @param id Execution key. @returns No value. @example forget('postProcess:color'); */
+  const forget = (id: string): void => {
+    executions.delete(id); errorStrikes.delete(id); disabled.delete(id);
+  };
+
+  /** Record a current-generation failure before notifying reentrant listeners. @param id Execution key. @param epoch Captured generation. @param reason Thrown value. @returns No value. @example failed(id, epoch, error); */
+  const failed = (id: string, epoch: object, reason: unknown): void => {
+    if (executions.get(id) !== epoch) return;
+    const error = reason instanceof Error ? reason : new GeoForgeError(
+      GeoForgeErrorCode.EXTENSION_RENDER_FAILED, 'Extension callback failed.', { extensionId: id, reason: String(reason) });
+    const count = (errorStrikes.get(id) ?? 0) + 1;
+    errorStrikes.set(id, count);
+    if (count >= maxConsecutiveErrors) disabled.add(id);
+    for (const cb of errorListeners) {
+      try { cb(id, error); } catch { /* A diagnostic listener cannot break extension isolation. */ }
+    }
+  };
 
   const setState = (
     type: ExtensionType,
@@ -568,8 +599,7 @@ export function createExtensionLifecycle(registry: ExtensionRegistry): Extension
     destroy(type: ExtensionType, id: string): void {
       const k = keyOf(type, id);
       instances.delete(k);
-      errorStrikes.delete(k);
-      disabled.delete(k);
+      forget(k); forget(id);
     },
 
     destroyAll(type?: ExtensionType): void {
@@ -577,15 +607,16 @@ export function createExtensionLifecycle(registry: ExtensionRegistry): Extension
         instances.clear();
         errorStrikes.clear();
         disabled.clear();
+        executions.clear();
         return;
       }
-      for (const k of [...instances.keys()]) {
+      for (const k of new Set([...instances.keys(), ...executions.keys()])) {
         if (k.startsWith(`${type}:`)) {
           instances.delete(k);
-          errorStrikes.delete(k);
-          disabled.delete(k);
+          forget(k);
         }
       }
+      for (const info of registry.listByType(type)) forget(info.id);
     },
 
     getInstance(type: ExtensionType, id: string): ExtensionInstance | undefined {
@@ -601,58 +632,41 @@ export function createExtensionLifecycle(registry: ExtensionRegistry): Extension
     },
 
     safeExecute<T>(extensionId: string, fn: () => T, fallback?: T): T {
+      if (disabled.has(extensionId)) return fallback as T;
+      const epoch = execution(extensionId);
       try {
         const result = fn();
+        if (executions.get(extensionId) !== epoch) return fallback as T;
         errorStrikes.set(extensionId, 0);
         return result;
       } catch (err) {
-        const error = err instanceof Error ? err : new Error(String(err));
-        for (const cb of errorListeners) {
-          try {
-            cb(extensionId, error);
-          } catch (listenerErr) {
-            void listenerErr;
-          }
-        }
-        const n = (errorStrikes.get(extensionId) ?? 0) + 1;
-        errorStrikes.set(extensionId, n);
-        if (n >= maxConsecutiveErrors) {
-          disabled.add(extensionId);
-        }
+        failed(extensionId, epoch, err);
         return fallback as T;
       }
     },
 
     async safeExecuteAsync<T>(extensionId: string, fn: () => Promise<T>, fallback?: T): Promise<T> {
+      if (disabled.has(extensionId)) return fallback as T;
+      const epoch = execution(extensionId);
       try {
         const result = await fn();
+        if (executions.get(extensionId) !== epoch) return fallback as T;
         errorStrikes.set(extensionId, 0);
         return result;
       } catch (err) {
-        const error = err instanceof Error ? err : new Error(String(err));
-        for (const cb of errorListeners) {
-          try {
-            cb(extensionId, error);
-          } catch (listenerErr) {
-            void listenerErr;
-          }
-        }
-        const n = (errorStrikes.get(extensionId) ?? 0) + 1;
-        errorStrikes.set(extensionId, n);
-        if (n >= maxConsecutiveErrors) {
-          disabled.add(extensionId);
-        }
+        failed(extensionId, epoch, err);
         return fallback as T;
       }
     },
+
+    isDisabled(extensionId: string): boolean { return disabled.has(extensionId); },
 
     async reenable(type: ExtensionType, id: string): Promise<boolean> {
       const k = keyOf(type, id);
       if (!registry.has(type, id)) {
         return false;
       }
-      disabled.delete(k);
-      errorStrikes.delete(k);
+      forget(k); forget(id);
       setState(type, id, 'active');
       return true;
     },
