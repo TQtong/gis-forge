@@ -74,6 +74,25 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:1280,height:720,deviceScaleFactor:1,mobile:false });
     await cdp.send('Page.navigate', { url: `${base}/tests/browser/globe-depth.html` });
     await waitFor('window.globeReady && globe._frameCount > 10');
+    const picking = await evaluate('window.probePickingEngine()');
+    assert.equal(picking.point.featureId,7);
+    assert.deepEqual(picking.region,[7,7,7,7]);
+    assert.equal(picking.rect.length,1);assert.equal(picking.rect[0].featureId,7);
+    assert.equal(picking.depth,0.75);assert(Math.abs(picking.tiny-1e-5)<1e-10);
+    assert.deepEqual(picking.mixed,[7,9]);assert.equal(picking.dpr,9);assert.equal(picking.outside,null);
+    assert.equal(picking.invalidDepth,'GPU_READBACK_FAILED');
+    assert.deepEqual(picking.boundWorld,[100.015625,-0.015625,0.75]);assert.equal(picking.boundDepth,0.75);
+    assert.equal(picking.empty,null);
+    assert.equal(picking.cleared,0);
+    for(const entry of picking.geo) {
+      assert(entry.actual,'reversed near-to-far segment must hit the ellipsoid');
+      assert(Math.abs(entry.actual[1]-entry.expected[1])<1e-6);
+      if(Math.abs(entry.expected[1])<89)assert(Math.abs(entry.actual[0]-entry.expected[0])<1e-6);
+      assert(Math.abs(entry.actual[2])<0.001);
+    }
+    assert.equal(picking.raycast,'CONFIG_UNSUPPORTED_OPERATION');
+    assert.equal(picking.cancelled,'GPU_READBACK_CANCELLED');assert.equal(picking.afterDestroy,'GPU_READBACK_CANCELLED');
+    assert.equal(picking.resourceDelta,0);
     const probes = await evaluate('window.probeDepth()');
     assert.equal(probes.length, 3);
     for (const probe of probes.slice(0, 2)) {
@@ -90,6 +109,7 @@ async function main() {
     assert.equal(probes[2].sampledDepth, probes[2].depth, 'production readback retains tiny geometry depth');
     const resources = await evaluate('window.verifyReadbackResources()');
     assert.match(resources.originalError,/entire subresource/,'the original partial depth copy must reproduce the validation failure');
+    assert.equal(resources.destroyedSource,'GPU_READBACK_FAILED','GPU validation failure must not become fake background');
     assert.deepEqual(resources.codes, Array(5).fill('GPU_READBACK_FAILED').concat('GPU_READBACK_CANCELLED'));
     assert.deepEqual(resources.subrectangle, [4,5,6,7,8,9,10,11,16,17,18,19,20,21,22,23]);
     assert.equal(resources.before,resources.after,'temporary readback memory must be released after failure and cancellation');
@@ -178,7 +198,7 @@ async function main() {
     assert.equal(teardown.trackedBytes,0);
     assert.equal(teardown.entries,0);
     assert.equal(await evaluate('document.querySelectorAll("canvas").length'), 0);
-    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
+    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,picking,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
     console.log(`PASS: ${output}`);
   } finally {
     cdp.close();

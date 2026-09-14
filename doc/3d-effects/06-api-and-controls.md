@@ -98,6 +98,7 @@
 | `antialias` | 保留 MSAA 原含义，不将 TAA 冒充 MSAA；尚未实现的 true 继续显式报错 |
 | `reversedZ` | 固定 true，false 按 01 拒绝；此项是强制约束收敛，不保留普通深度兼容模式 |
 | `pickGlobe()` / `screenToCartographic()` | 前者维持异步经纬高返回类型并读取实际几何深度，高程反映渲染网格；后者保留同步椭球求交、表面高程 0 的交互语义 |
+| L2 `PickingEngine` | 保留工厂二参数和原拾取方法；可选注入 TextureManager 和 CSS 视口尺寸，新增帧绑定的 `readWorldAt` 与幂等 `destroy`。通用 `raycast` 明确拒绝未支持操作；[实际验证](../bug-fixes/2026-09-14-picking-engine-readback.md) |
 | 真实地形、3D Tiles、模型/通用实体 | 继续保持未实现能力的明确错误，示例几何不能改变其状态 |
 | EP5 后处理 | 旧 execute 签名保持；逐帧 update 和服务扩展见 02 |
 

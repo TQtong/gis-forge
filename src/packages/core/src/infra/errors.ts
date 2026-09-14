@@ -11,6 +11,8 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** The requested operation has no supported implementation in this configuration. */
+  UNSUPPORTED_OPERATION: 'CONFIG_UNSUPPORTED_OPERATION',
   /** Scene rendering cannot disable reversed depth. */
   REVERSED_Z_REQUIRED: 'CONFIG_REVERSED_Z_REQUIRED',
   /** Projection inputs or depth values cannot produce a valid matrix/position. */

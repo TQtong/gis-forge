@@ -8,6 +8,8 @@ import { createEmptyGlobeGPURefs } from '/src/packages/preset-3d/src/globe-types
 import { createGlobeGPUResources, createGlobePipeline, createSkyPipeline, destroyGlobeGPUResources } from '/src/packages/preset-3d/src/globe-gpu.ts';
 import { DEPTH_CLEAR_VALUE } from '/src/packages/preset-3d/src/globe-constants.ts';
 import { mat4, mat4d } from '/src/packages/core/src/math/index.ts';
+import { createPickingEngine } from '/src/packages/gpu/src/l2/picking-engine.ts';
+import { geodeticToECEF } from '/src/packages/core/src/geo/ellipsoid.ts';
 
 window.gpuErrors = [];
 // Observe every real device before initialization; no GPU commands are mocked.
@@ -30,6 +32,72 @@ const adapter = await navigator.gpu.requestAdapter();
 window.adapterInfo = adapter ? { ...adapter.info.toJSON?.(), vendor: adapter.info.vendor,
   architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description,
   fallback: adapter.info.isFallbackAdapter } : null;
+
+/** Draw known IDs into the real PickingEngine and compare point/region/depth readers. */
+window.probePickingEngine = async () => {
+  const device=globe._gpuRefs.device, resources=globe._gpuRefs.resources;
+  const before=resources.memoryTracker.totalBytes;
+  const engine=createPickingEngine(device,resources.uploader,resources.textureManager);
+  engine.resizePickingTarget(64,64);
+  const shader=device.createShaderModule({code:`
+    @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+      var p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+      return vec4f(p[i],0.75,1);
+    }
+    struct Output { @location(0) id:vec4u, @builtin(frag_depth) depth:f32 }
+    @fragment fn fs(@builtin(position) p:vec4f)->Output {
+      return Output(vec4u(select(7u,9u,p.x>=48),0,0,0),select(0.75,0.00001,p.x>=48));
+    }
+  `});
+  const pipeline=device.createRenderPipeline({layout:'auto',vertex:{module:shader,entryPoint:'vs'},
+    fragment:{module:shader,entryPoint:'fs',targets:[{format:'rgba32uint'}]},
+    depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'greater'}});
+  const result={featureId:7,layerId:'known',sourceId:'known',coordinates:[0,0],screenPosition:[0,0],depth:0.75};
+  engine.registerLayer('known',id=>id===7?result:id===9?{...result,featureId:9,depth:0.00001}:null);
+  const encoder=device.createCommandEncoder();
+  engine.renderPickingFrame({passes:new Map([['known',{encodePicking(pass){pass.setPipeline(pipeline);pass.draw(3);}}]])},encoder);
+  device.queue.submit([encoder.finish()]);
+  try {
+    const values={point:await engine.pickAt(32,32),region:Array.from(await engine.pickRegion(31,31,2,2)),
+      rect:await engine.pickInRect(31,31,32,32),depth:await engine.readDepthAt(32,32),
+      tiny:await engine.readDepthAt(60,32),mixed:Array.from(await engine.pickRegion(47,32,2,1))};
+    // Keep the physical attachments and change only the logical viewport to exercise DPR mapping.
+    engine.resizePickingTarget(64,64,32,32);
+    values.dpr=(await engine.pickAt(25,16))?.featureId;
+    values.outside=await engine.pickAt(32,16);
+    values.invalidDepth=await engine.readDepthAt(-1,0).then(()=>null,error=>error.code);
+    const inverse=mat4d.create(); inverse[12]=100;
+    const pendingWorld=engine.readWorldAt(16,16,inverse);
+    const pendingDepth=engine.readDepthAt(16,16);
+    inverse[12]=900; // Mutate the caller matrix before asynchronous mapping completes.
+    const empty=device.createCommandEncoder();
+    engine.renderPickingFrame({passes:new Map()},empty); device.queue.submit([empty.finish()]);
+    const cleared=engine.readDepthAt(16,16);
+    engine.resizePickingTarget(128,128,64,64);
+    values.boundWorld=Array.from(await pendingWorld);
+    values.boundDepth=await pendingDepth;
+    values.cleared=await cleared;
+    values.empty=await engine.readWorldAt(16,16,mat4d.create());
+    values.geo=[];
+    for(const [lon,lat] of [[0,0],[116.39,39.91],[179.999,0],[0,90],[0,-90]]) {
+      const eye=new Float64Array(3),target=new Float64Array(3),up=new Float64Array([0,0,1]);
+      geodeticToECEF(eye,lon*Math.PI/180,lat*Math.PI/180,1000);
+      geodeticToECEF(target,lon*Math.PI/180,lat*Math.PI/180,0);
+      if(Math.abs(lat)>89)up.set([0,1,0]);
+      const view=mat4d.create(),projection=mat4d.create(),vp=mat4d.create(),inv=mat4d.create();
+      mat4d.lookAt(view,eye,target,up);mat4d.perspectiveReversedZ(projection,Math.PI/3,1,1,1e8);
+      mat4d.multiply(vp,projection,view);mat4d.invert(inv,vp);
+      values.geo.push({expected:[lon,lat],actual:engine.screenToGeodetic(32,32,vp,inv)});
+    }
+    values.raycast=await engine.raycast(new Float32Array(3),new Float32Array([1,0,0]),100).then(()=>null,error=>error.code);
+    const cancel=engine.readDepthAt(16,16).then(()=>null,error=>error.code);
+    engine.destroy(); engine.destroy();
+    values.cancelled=await cancel;
+    values.afterDestroy=await engine.readDepthAt(16,16).then(()=>null,error=>error.code);
+    values.resourceDelta=resources.memoryTracker.totalBytes-before;
+    return values;
+  } finally { engine.destroy(); }
+};
 
 /**
  * Draw known overlapping triangles through the production Globe and sky pipelines.
@@ -159,6 +227,12 @@ window.verifyReadbackResources = async () => {
   oldEncoder.finish();
   const originalError=(await device.popErrorScope())?.message ?? null;
   resources.bufferPool.destroy(original);
+  // A destroyed source used to map successfully to zeros even though submit was invalid.
+  const stale=resources.textureManager.create({size:[4,4],format:'depth32float',
+    usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+  resources.textureManager.release(stale);
+  const destroyedSource=await resources.uploader.readbackTexture(stale,0,0,1,1)
+    .then(()=> 'unexpected-success',error=>error.code);
   for (const rect of [[-1,0,1,1],[0.5,0,1,1],[0,0,0,1],[NaN,0,1,1],[depthHandle.width,0,1,1]]) {
     try { await resources.uploader.readbackTexture(depthHandle,...rect); codes.push('unexpected-success'); }
     catch (error) { codes.push(error.code); }
@@ -174,7 +248,7 @@ window.verifyReadbackResources = async () => {
     const pixels = new Uint8Array(Array.from({length:24},(_,i)=>i));
     device.queue.writeTexture({texture:color.texture},pixels,{bytesPerRow:12},[3,2]);
     const subrectangle = Array.from(new Uint8Array(await resources.uploader.readbackTexture(color,1,0,2,2)));
-    return { codes,subrectangle,originalError,before,after:resources.bufferPool.stats.totalAllocated };
+    return { codes,subrectangle,originalError,destroyedSource,before,after:resources.bufferPool.stats.totalAllocated };
   } finally { resources.textureManager.release(color); }
 };
 </script></body></html>

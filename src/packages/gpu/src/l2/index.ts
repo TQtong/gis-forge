@@ -86,7 +86,7 @@ export type { CompositorInput, Compositor } from './compositor.ts';
 export { createCompositor } from './compositor.ts';
 
 // --- Module 11: PickingEngine ---
-export type { PickingEngine } from './picking-engine.ts';
+export type { PickingEngine, PickingEngineInstance } from './picking-engine.ts';
 export { createPickingEngine } from './picking-engine.ts';
 
 // --- Module 12: RenderGraph ---
@@ -274,7 +274,7 @@ export function initializeL2(l1: L1Context): L2Context {
   const compositor = createCompositor(device, depthManager, blendPresets);
 
   // 10. PickingEngine — 依赖 device + L1.uploader
-  const pickingEngine = createPickingEngine(device, l1.uploader);
+  const pickingEngine = createPickingEngine(device, l1.uploader, l1.textureManager);
 
   // 11. RenderGraph — 依赖 device
   const renderGraph = createRenderGraph(device);

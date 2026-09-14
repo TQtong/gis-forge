@@ -6,36 +6,25 @@
 // ============================================================
 
 import type { PickResult } from '../../../core/src/types/viewport.ts';
-import type { Vec3f, Mat4f } from '../../../core/src/types/math-types.ts';
+import type { Vec3f, Vec3d, Mat4f, Mat4d } from '../../../core/src/types/math-types.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
+import { unprojectNormalized } from '../../../core/src/math/unproject.ts';
+import { hasGeometryDepth, REVERSED_DEPTH_CLEAR, SCENE_DEPTH_FORMAT } from '../../../core/src/math/depth.ts';
+import { intersectWGS84Segment } from '../../../core/src/geo/ellipsoid-segment.ts';
+import { ecefToGeodetic } from '../../../core/src/geo/ellipsoid.ts';
 import type { GPUUploader } from '../l1/uploader.ts';
-import type { TextureHandle } from '../l1/texture-manager.ts';
+import { createTextureManager, type TextureManager, type TextureHandle } from '../l1/texture-manager.ts';
+import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
 
 // ===================== 常量 =====================
 
 /** 拾取颜色附件格式：每像素一个 u32 颜色 ID。 */
 const PICKING_COLOR_FORMAT: GPUTextureFormat = 'rgba32uint';
 
-/** 深度拾取附件格式。 */
-const PICKING_DEPTH_FORMAT: GPUTextureFormat = 'depth32float';
-
 /** 默认初始拾取纹理尺寸（像素）；调用 `resizePickingTarget` 或首次渲染前会扩展。 */
 const DEFAULT_PICKING_SIZE = 1 as const;
 
-/** WGS84 平均球半径（米），用于简化射线-球求交。 */
-const WGS84_MEAN_RADIUS_M = 6371007.0;
-
-/** 反投影 / 射线计算的数值容差。 */
-const EPSILON = 1.0e-7;
-
-/** 每像素 rgba32uint 字节数。 */
-const BYTES_RGBA32UINT = 16 as const;
-
-/** depth32float 每像素字节数。 */
-const BYTES_DEPTH32 = 4 as const;
-
-/** WebGPU copy 行对齐（字节）。 */
-const BYTES_PER_ROW_ALIGN = 256 as const;
-
+/** Debug label shared by picking attachments and passes. */
 const PICKING_LABEL = 'gis-forge-picking';
 
 // ===================== 前向类型 =====================
@@ -57,7 +46,7 @@ export interface RenderGraph {
 export interface PickingEngine {
   /**
    * 将拾取 Pass 编码进给定 `encoder`（颜色 ID + 深度）。
-   * `RenderGraph` 中各 Pass 若实现 `encodePicking(encoder, colorView, depthView)` 则会被调用。
+   * `RenderGraph` 中各 Pass 若实现 `encodePicking(passEncoder, colorView, depthView)` 则会被调用。
    *
    * @param graph - 渲染图（最小接口）
    * @param encoder - 外部命令编码器
@@ -85,10 +74,10 @@ export interface PickingEngine {
   pickInRect(x1: number, y1: number, x2: number, y2: number): Promise<PickResult[]>;
 
   /**
-   * 世界空间射线检测（占位实现：无场景 BVH 时返回空数组）。
+   * 通用场景射线检测目前以 CONFIG_UNSUPPORTED_OPERATION 拒绝；本次不开放通用实体查询。
    *
    * @param origin - 射线起点（世界坐标，米）
-   * @param direction - 射线方向（未归一化时内部会归一化）
+   * @param direction - 射线方向；接口保留，目前不执行场景求交
    * @param maxDistance - 最大距离（米）
    */
   raycast(origin: Vec3f, direction: Vec3f, maxDistance: number): Promise<PickResult[]>;
@@ -102,6 +91,25 @@ export interface PickingEngine {
   readDepthAt(x: number, y: number): Promise<number>;
 
   /**
+   * Read a geometry position using the supplied submitted frame's inverse VP snapshot.
+   * @param x CSS pixel X.
+   * @param y CSS pixel Y.
+   * @param inverseVPMatrix Inverse matrix of the rendered frame; copied before awaiting the GPU.
+   * @returns Float64 position in that matrix's coordinate space, or null for background/outside.
+   * @example await engine.readWorldAt(400, 300, frame.inverseVP);
+   * @stability experimental
+   */
+  readWorldAt(x: number, y: number, inverseVPMatrix: Mat4f | Mat4d): Promise<Vec3d | null>;
+
+  /**
+   * Cancel pending readbacks and release owned attachments; idempotent.
+   * @returns Nothing; shared L1 services remain owned by the caller.
+   * @example engine.destroy();
+   * @stability experimental
+   */
+  destroy(): void;
+
+  /**
    * 屏幕坐标 + 深度反投影到世界坐标（列主序 `inverseVPMatrix`）。
    *
    * @param screenX - 屏幕 X（CSS 像素）
@@ -109,22 +117,22 @@ export interface PickingEngine {
    * @param depth - 归一化深度（Reversed-Z：1 近 0 远）
    * @param inverseVPMatrix - 视图投影逆矩阵（列主序 Mat4f）
    */
-  unprojectScreenToWorld(screenX: number, screenY: number, depth: number, inverseVPMatrix: Mat4f): Vec3f;
+  unprojectScreenToWorld(screenX: number, screenY: number, depth: number, inverseVPMatrix: Mat4f | Mat4d): Vec3f;
 
   /**
-   * 屏幕点转大地坐标：先构造视射线，再与 z=0 世界平面求交；失败时与 WGS84 平均球求交。
+   * 三维屏幕点转大地坐标：反向近 1 / 远 0 射线段与 WGS84 椭球求交，CPU 使用 Float64。
    *
    * @param screenX - 屏幕 X（CSS 像素）
    * @param screenY - 屏幕 Y（CSS 像素）
-   * @param vpMatrix - 视图投影矩阵（列主序）
+   * @param vpMatrix - 为兼容保留的视图投影矩阵参数；射线以逆矩阵为准
    * @param inverseVPMatrix - 视图投影逆矩阵（列主序）
    * @returns `[lon, lat, alt]` 度/米，或 null
    */
   screenToGeodetic(
     screenX: number,
     screenY: number,
-    vpMatrix: Mat4f,
-    inverseVPMatrix: Mat4f
+    vpMatrix: Mat4f | Mat4d,
+    inverseVPMatrix: Mat4f | Mat4d
   ): [number, number, number] | null;
 
   /**
@@ -154,618 +162,272 @@ export interface PickingEngine {
 
 }
 
-// ===================== 数学辅助 =====================
-
-/**
- * 列主序 4×4 与 vec4 相乘：out = M * v。
- *
- * @param out - 输出 Vec4（长度 4 Float32）
- * @param m - 列主序 Mat4f
- * @param v - 齐次向量
- */
-function mulMat4Vec4(out: Float32Array, m: Mat4f, v: Readonly<Float32Array>): void {
-  const x = v[0];
-  const y = v[1];
-  const z = v[2];
-  const w = v[3];
-  out[0] = m[0] * x + m[4] * y + m[8] * z + m[12] * w;
-  out[1] = m[1] * x + m[5] * y + m[9] * z + m[13] * w;
-  out[2] = m[2] * x + m[6] * y + m[10] * z + m[14] * w;
-  out[3] = m[3] * x + m[7] * y + m[11] * z + m[15] * w;
-}
-
-/**
- * 分配 Vec3f 输出。
- *
- * @param x - X
- * @param y - Y
- * @param z - Z
- * @returns Vec3f
- */
-function vec3(x: number, y: number, z: number): Vec3f {
-  return new Float32Array([x, y, z]);
-}
-
-/**
- * 向量长度。
- *
- * @param v - 3D 向量
- */
-function len3(v: Vec3f): number {
-  return Math.hypot(v[0], v[1], v[2]);
-}
-
-/**
- * 归一化 3D 向量（原地若 out 与 v 相同需拷贝）。
- *
- * @param v - 输入
- * @returns 新 Vec3f
- */
-function normalize3(v: Vec3f): Vec3f {
-  const l = len3(v);
-  if (l < EPSILON) {
-    return new Float32Array([0, 0, 1]);
-  }
-  return new Float32Array([v[0] / l, v[1] / l, v[2] / l]);
-}
-
-/**
- * 射线与以原点为中心、半径 R 的球求交（最近正根）。
- *
- * @param origin - 射线起点
- * @param dir - 单位方向
- * @param radius - 球半径
- * @returns 最近 t 或 null
- */
-function raySphereNearestT(origin: Vec3f, dir: Vec3f, radius: number): number | null {
-  const ox = origin[0];
-  const oy = origin[1];
-  const oz = origin[2];
-  const dx = dir[0];
-  const dy = dir[1];
-  const dz = dir[2];
-  const b = 2 * (ox * dx + oy * dy + oz * dz);
-  const c = ox * ox + oy * oy + oz * oz - radius * radius;
-  const disc = b * b - 4 * c;
-  if (disc < 0) {
-    return null;
-  }
-  const s = Math.sqrt(disc);
-  const t0 = (-b - s) * 0.5;
-  const t1 = (-b + s) * 0.5;
-  const candidates = [t0, t1].filter((t) => t > EPSILON);
-  if (candidates.length === 0) {
-    return null;
-  }
-  return Math.min(...candidates);
-}
-
-/**
- * ECEF 笛卡尔坐标转近似经纬高（度、度、米）。
- *
- * @param x - ECEF X（米）
- * @param y - ECEF Y（米）
- * @param z - ECEF Z（米）
- */
-function ecefToLonLatHeight(x: number, y: number, z: number): [number, number, number] {
-  const lon = (Math.atan2(y, x) * 180) / Math.PI;
-  const p = Math.hypot(x, y);
-  const lat = (Math.atan2(z, p) * 180) / Math.PI;
-  const h = Math.hypot(p, z) - WGS84_MEAN_RADIUS_M;
-  return [lon, lat, h];
-}
-
-// ===================== TextureHandle 包装 =====================
-
-/**
- * 将裸 `GPUTexture` 包装为 `TextureHandle` 供 GPUUploader 使用。
- *
- * @param tex - GPU 纹理
- * @param format - 格式
- * @param id - 调试 id
- */
-function toTextureHandle(tex: GPUTexture, format: GPUTextureFormat, id: string): TextureHandle {
-  const view = tex.createView({ label: `${id}-view` });
-  return Object.freeze({
-    id,
-    texture: tex,
-    view,
-    width: tex.width,
-    height: tex.height,
-    format,
-  });
-}
-
-// ===================== rgba32uint 回读 =====================
-
-/**
- * 将纹理子区域拷贝到 staging 并读取为紧凑 RGBA32UINT 像素（每像素 16 字节无行填充）。
- *
- * @param device - GPU 设备
- * @param texture - 源纹理
- * @param x - 原点 X
- * @param y - 原点 Y
- * @param width - 宽度
- * @param height - 高度
- * @param bytesPerPixel - 每像素字节
- */
-async function readTextureRegionRaw(
-  device: GPUDevice,
-  texture: GPUTexture,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  bytesPerPixel: number
-): Promise<ArrayBuffer> {
-  if (width <= 0 || height <= 0) {
-    throw new Error('[PickingEngine] readTextureRegionRaw: invalid dimensions');
-  }
-  const rawBytesPerRow = width * bytesPerPixel;
-  const alignedBytesPerRow =
-    Math.ceil(rawBytesPerRow / BYTES_PER_ROW_ALIGN) * BYTES_PER_ROW_ALIGN;
-  const totalSize = alignedBytesPerRow * height;
-
-  const stagingBuffer = device.createBuffer({
-    label: `${PICKING_LABEL}-readback-staging`,
-    size: totalSize,
-    usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-  });
-
-  const encoder = device.createCommandEncoder({ label: `${PICKING_LABEL}-readback-enc` });
-  encoder.copyTextureToBuffer(
-    { texture, origin: { x, y } },
-    { buffer: stagingBuffer, bytesPerRow: alignedBytesPerRow, rowsPerImage: height },
-    { width, height }
-  );
-  device.queue.submit([encoder.finish()]);
-
-  await stagingBuffer.mapAsync(GPUMapMode.READ);
-  const mapped = stagingBuffer.getMappedRange();
-  let result: ArrayBuffer;
-  if (alignedBytesPerRow === rawBytesPerRow) {
-    result = mapped.slice(0);
-  } else {
-    const compact = new Uint8Array(rawBytesPerRow * height);
-    const src = new Uint8Array(mapped);
-    for (let row = 0; row < height; row++) {
-      compact.set(
-        src.subarray(row * alignedBytesPerRow, row * alignedBytesPerRow + rawBytesPerRow),
-        row * rawBytesPerRow
-      );
-    }
-    result = compact.buffer;
-  }
-  stagingBuffer.unmap();
-  stagingBuffer.destroy();
-  return result;
-}
-
-/**
- * 带 `resizePickingTarget` 的拾取引擎实例（须与画布物理分辨率对齐）。
- */
+/** Picking surfaces use physical pixels; CSS dimensions default to the same values. */
 export type PickingEngineInstance = PickingEngine & {
   /**
-   * 调整拾取渲染目标尺寸（物理像素）。
-   *
-   * @param width - 宽度
-   * @param height - 高度
+   * Resize both attachments atomically; pending copies keep their own staging buffers.
+   * @param width Physical width, positive integer.
+   * @param height Physical height, positive integer.
+   * @param cssWidth Logical viewport width, defaults to physical width.
+   * @param cssHeight Logical viewport height, defaults to physical height.
+   * @example engine.resizePickingTarget(1600, 1200, 800, 600);
+   * @stability experimental
    */
-  resizePickingTarget(width: number, height: number): void;
+  resizePickingTarget(width: number, height: number, cssWidth?: number, cssHeight?: number): void;
 };
 
 /**
- * 创建 PickingEngine（返回实例含 `resizePickingTarget`，须与表面物理分辨率对齐）。
- *
- * @param device - WebGPU 设备
- * @param uploader - L1 上传器（深度回读）
- * @returns 拾取引擎实例
+ * Create a Color-ID/depth query engine using L1 managed textures and readbacks.
+ * @param device Device used by the uploader and texture manager.
+ * @param uploader Shared L1 uploader; copies are submitted before the first await.
+ * @param textureManager Optional shared L1 texture manager; omitted calls own a private manager.
+ * @returns Engine whose destroy must precede destruction of its shared L1 services.
+ * @example const picking = createPickingEngine(device, uploader, textures);
+ * @stability experimental
  */
-export function createPickingEngine(device: GPUDevice, uploader: GPUUploader): PickingEngineInstance {
-  if (!device) {
-    throw new Error('[PickingEngine] device is required');
+export function createPickingEngine(
+  device: GPUDevice, uploader: GPUUploader, textureManager?: TextureManager,
+): PickingEngineInstance {
+  if (!device || !uploader) {
+    throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Picking requires a GPU device and uploader.');
   }
-  if (!uploader) {
-    throw new Error('[PickingEngine] uploader is required');
-  }
-
-  /** 图层解析器表。 */
-  const resolvers = new Map<string, (colorId: number) => PickResult | null>();
-
-  /** 注册顺序，用于解析时优先匹配。 */
-  const registrationOrder: string[] = [];
-
-  let pickW: number = DEFAULT_PICKING_SIZE;
-  let pickH: number = DEFAULT_PICKING_SIZE;
-
-  let colorTex: GPUTexture | null = null;
-  let depthTex: GPUTexture | null = null;
-  let colorHandle: TextureHandle | null = null;
-  let depthHandle: TextureHandle | null = null;
+  const textures = textureManager ?? createTextureManager(device, createGPUMemoryTracker());
+  const controller = new AbortController();
+  const resolvers = new Map<string, (id: number) => PickResult | null>();
+  let color: TextureHandle | null = null, depth: TextureHandle | null = null;
+  let pickW = DEFAULT_PICKING_SIZE as number, pickH = DEFAULT_PICKING_SIZE as number;
+  let cssW = pickW, cssH = pickH, destroyed = false;
+  // Per-instance CPU scratch keeps ECEF intersection in Float64 without per-query temporaries.
+  const nearPoint = new Float64Array(3), farPoint = new Float64Array(3), hit = new Float64Array(3);
 
   /**
-   * 销毁当前拾取纹理句柄。
+   * Reject calls after teardown without issuing commands on stale attachments.
+   * @returns Nothing when the instance is alive.
+   * @example assertAlive();
    */
-  function destroyPickingSurfaces(): void {
-    if (colorTex) {
-      colorTex.destroy();
-      colorTex = null;
-    }
-    if (depthTex) {
-      depthTex.destroy();
-      depthTex = null;
-    }
-    colorHandle = null;
-    depthHandle = null;
+  function assertAlive(): void {
+    if (destroyed) throw new GeoForgeError(GeoForgeErrorCode.READBACK_CANCELLED, 'Picking engine has been destroyed.');
   }
 
   /**
-   * 分配或重建拾取纹理。
+   * Check logical coordinates without snapping an out-of-view query onto edge geometry.
+   * @param x CSS X.
+   * @param y CSS Y.
+   * @returns Whether the point lies inside the current logical viewport.
+   * @example inside(0, 0);
    */
-  function ensureSurfaces(width: number, height: number): void {
-    if (!Number.isFinite(width) || !Number.isFinite(height)) {
-      throw new Error('[PickingEngine] ensureSurfaces: dimensions must be finite');
-    }
-    const w = Math.max(1, Math.floor(width));
-    const h = Math.max(1, Math.floor(height));
-    if (colorTex && pickW === w && pickH === h) {
-      return;
-    }
-    destroyPickingSurfaces();
-    pickW = w;
-    pickH = h;
-
-    colorTex = device.createTexture({
-      label: `${PICKING_LABEL}-color`,
-      size: { width: w, height: h },
-      format: PICKING_COLOR_FORMAT,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    depthTex = device.createTexture({
-      label: `${PICKING_LABEL}-depth`,
-      size: { width: w, height: h },
-      format: PICKING_DEPTH_FORMAT,
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.COPY_SRC |
-        GPUTextureUsage.TEXTURE_BINDING,
-    });
-
-    colorHandle = toTextureHandle(colorTex, PICKING_COLOR_FORMAT, `${PICKING_LABEL}-color-handle`);
-    depthHandle = toTextureHandle(depthTex, PICKING_DEPTH_FORMAT, `${PICKING_LABEL}-depth-handle`);
-  }
-
-  ensureSurfaces(DEFAULT_PICKING_SIZE, DEFAULT_PICKING_SIZE);
-
-  /**
-   * 将 CSS 像素坐标映射到拾取纹理整数坐标。
-   *
-   * @param screenX - CSS X
-   * @param screenY - CSS Y
-   */
-  function mapScreenToTexel(screenX: number, screenY: number): { tx: number; ty: number } {
-    if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) {
-      throw new Error('[PickingEngine] mapScreenToTexel: coordinates must be finite');
-    }
-    const tx = Math.min(pickW - 1, Math.max(0, Math.floor(screenX)));
-    const ty = Math.min(pickH - 1, Math.max(0, Math.floor(screenY)));
-    return { tx, ty };
+  function inside(x: number, y: number): boolean {
+    return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < cssW && y < cssH;
   }
 
   /**
-   * 从 `rgba32uint` 缓冲区读取第一个像素的 u32 ID（小端，取 R 通道）。
-   *
-   * @param buf - 像素缓冲区
+   * Resolve IDs in registration order; resolver failures propagate with their layer context.
+   * @param id GPU color ID; zero is background.
+   * @returns The first resolved feature, or null.
+   * @example resolve(7);
    */
-  function readColorIdFromRgba32UintPixel(buf: ArrayBuffer): number {
-    const u32 = new Uint32Array(buf, 0, Math.min(4, buf.byteLength / 4));
-    return u32[0] >>> 0;
-  }
-
-  /**
-   * 使用已注册解析器解析颜色 ID。
-   *
-   * @param colorId - GPU 颜色 ID
-   */
-  function resolveColorId(colorId: number): PickResult | null {
-    if (colorId === 0) {
-      return null;
-    }
-    for (let i = 0; i < registrationOrder.length; i++) {
-      const lid = registrationOrder[i];
-      const fn = resolvers.get(lid);
-      if (!fn) {
-        continue;
-      }
+  function resolve(id: number): PickResult | null {
+    if (id === 0) return null;
+    for (const [layerId, resolver] of resolvers) {
       try {
-        const r = fn(colorId);
-        if (r) {
-          return r;
-        }
-      } catch (err) {
-        console.error(`[PickingEngine] resolver error layer=${lid}`, err);
+        const result = resolver(id);
+        if (result) return result;
+      } catch (cause) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Picking resolver failed.', { layerId, id },
+          cause instanceof Error ? cause : undefined);
       }
     }
     return null;
   }
 
+  /**
+   * Decode a physical color rectangle from the actual returned bytes.
+   * @param x Physical X.
+   * @param y Physical Y.
+   * @param width Positive physical width.
+   * @param height Positive physical height.
+   * @returns Compact R-channel IDs; the copy is submitted synchronously on entry.
+   * @example await readIds(0, 0, 2, 2);
+   */
+  async function readIds(x: number, y: number, width: number, height: number): Promise<Uint32Array> {
+    const bytes = await uploader.readbackTexture(color!, x, y, width, height, controller.signal);
+    const rgba = new Uint32Array(bytes), ids = new Uint32Array(width*height);
+    for (let i = 0; i < ids.length; i++) ids[i] = rgba[i*4];
+    return ids;
+  }
+
+  /**
+   * Read a depth pixel without delaying its copy until a later rendered frame.
+   * @param x Physical X.
+   * @param y Physical Y.
+   * @returns Raw reversed depth; malformed data is an error, never a fake background.
+   * @example await readDepth(4, 8);
+   */
+  async function readDepth(x: number, y: number): Promise<number> {
+    const bytes = await uploader.readbackTexture(depth!, x, y, 1, 1, controller.signal);
+    const value = new Float32Array(bytes)[0];
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Invalid reversed depth readback.', { value });
+    }
+    return value;
+  }
+
   const engine: PickingEngineInstance = {
-    renderPickingFrame(graph: RenderGraph, encoder: GPUCommandEncoder): void {
-      if (!graph || !graph.passes) {
-        throw new Error('[PickingEngine] renderPickingFrame: invalid graph');
+    renderPickingFrame(graph, encoder): void {
+      assertAlive();
+      if (!graph?.passes || !encoder) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Picking requires a graph and encoder.');
       }
-      if (!encoder) {
-        throw new Error('[PickingEngine] renderPickingFrame: encoder required');
-      }
-      if (!colorTex || !depthTex) {
-        throw new Error('[PickingEngine] renderPickingFrame: internal surfaces missing');
-      }
-
-      const colorView = colorTex.createView({ label: `${PICKING_LABEL}-rtv` });
-      const depthView = depthTex.createView({ label: `${PICKING_LABEL}-dsv` });
-
-      const pass = encoder.beginRenderPass({
-        label: `${PICKING_LABEL}-pass`,
-        colorAttachments: [
-          {
-            view: colorView,
-            clearValue: { r: 0, g: 0, b: 0, a: 0 },
-            loadOp: 'clear',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: depthView,
-          depthClearValue: 0.0,
-          depthLoadOp: 'clear',
-          depthStoreOp: 'store',
-        },
+      const pass = encoder.beginRenderPass({label: PICKING_LABEL,
+        colorAttachments: [{view: color!.view, clearValue: {r:0,g:0,b:0,a:0}, loadOp:'clear', storeOp:'store'}],
+        depthStencilAttachment: {view:depth!.view, depthClearValue:REVERSED_DEPTH_CLEAR, depthLoadOp:'clear', depthStoreOp:'store'},
       });
-
-      for (const [_id, p] of graph.passes) {
-        if (p === null || p === undefined) {
-          continue;
-        }
-        if (typeof p !== 'object') {
-          continue;
-        }
-        const ext = p as {
-          encodePicking?: (
-            passEncoder: GPURenderPassEncoder,
-            colorAttachment: GPUTextureView,
-            depthStencilAttachment: GPUTextureView
-          ) => void;
-        };
-        if (typeof ext.encodePicking === 'function') {
-          try {
-            ext.encodePicking(pass, colorView, depthView);
-          } catch (e) {
-            console.error('[PickingEngine] encodePicking failed', e);
-          }
-        }
-      }
-
-      pass.end();
-    },
-
-    async pickAt(x: number, y: number): Promise<PickResult | null> {
-      if (!colorTex) {
-        throw new Error('[PickingEngine] pickAt: color texture missing');
-      }
-      const { tx, ty } = mapScreenToTexel(x, y);
-      await device.queue.onSubmittedWorkDone().catch(() => undefined);
-
-      const buf = await readTextureRegionRaw(device, colorTex, tx, ty, 1, 1, BYTES_RGBA32UINT);
-      const id = readColorIdFromRgba32UintPixel(buf);
-      return resolveColorId(id);
-    },
-
-    async pickInRect(x1: number, y1: number, x2: number, y2: number): Promise<PickResult[]> {
-      const xa = Math.min(x1, x2);
-      const xb = Math.max(x1, x2);
-      const ya = Math.min(y1, y2);
-      const yb = Math.max(y1, y2);
-      const sx0 = Math.max(0, Math.floor(xa));
-      const sy0 = Math.max(0, Math.floor(ya));
-      const sx1 = Math.min(pickW - 1, Math.floor(xb));
-      const sy1 = Math.min(pickH - 1, Math.floor(yb));
-      const rw = sx1 - sx0 + 1;
-      const rh = sy1 - sy0 + 1;
-      if (rw <= 0 || rh <= 0 || !colorTex) {
-        return [];
-      }
-
-      const buf = await readTextureRegionRaw(
-        device,
-        colorTex,
-        sx0,
-        sy0,
-        rw,
-        rh,
-        BYTES_RGBA32UINT
-      );
-
-      const u32 = new Uint32Array(buf.byteLength / 4);
-      const out: PickResult[] = [];
-      const seen = new Set<number>();
-
-      for (let py = 0; py < rh; py++) {
-        for (let px = 0; px < rw; px++) {
-          const base = (py * rw + px) * 4;
-          const id = u32[base] >>> 0;
-          if (id === 0 || seen.has(id)) {
-            continue;
-          }
-          seen.add(id);
-          const pr = resolveColorId(id);
-          if (pr) {
-            out.push(pr);
-          }
-        }
-      }
-      return out;
-    },
-
-    async raycast(origin: Vec3f, direction: Vec3f, maxDistance: number): Promise<PickResult[]> {
-      if (!origin || origin.length < 3 || !direction || direction.length < 3) {
-        throw new Error('[PickingEngine] raycast: invalid origin or direction');
-      }
-      if (!Number.isFinite(maxDistance) || maxDistance <= 0) {
-        return [];
-      }
-      normalize3(direction);
-      return [];
-    },
-
-    async readDepthAt(x: number, y: number): Promise<number> {
-      if (!depthTex || !depthHandle) {
-        throw new Error('[PickingEngine] readDepthAt: depth surface missing');
-      }
-      const { tx, ty } = mapScreenToTexel(x, y);
-      await device.queue.onSubmittedWorkDone().catch(() => undefined);
-
+      // A failed callback invalidates this encoding operation; never report partial results as a successful frame.
       try {
-        const buf = await uploader.readbackTexture(depthHandle, tx, ty, 1, 1);
-        const f = new Float32Array(buf, 0, 1);
-        const d = f[0];
-        if (!Number.isFinite(d)) {
-          return 0;
+        for (const [id, candidate] of graph.passes) {
+          if (!candidate || typeof candidate !== 'object') continue;
+          const entry = candidate as { encodePicking?: (pass: GPURenderPassEncoder, color: GPUTextureView, depth: GPUTextureView) => void };
+          if (typeof entry.encodePicking !== 'function') continue;
+          try { entry.encodePicking(pass, color!.view, depth!.view); }
+          catch (cause) {
+            throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Picking pass encoding failed.', { passId:id },
+              cause instanceof Error ? cause : undefined);
+          }
         }
-        return d;
-      } catch (e) {
-        console.error('[PickingEngine] readDepthAt readback failed', e);
-        return 0;
-      }
+      } finally { pass.end(); }
     },
 
-    unprojectScreenToWorld(
-      screenX: number,
-      screenY: number,
-      depth: number,
-      inverseVPMatrix: Mat4f
-    ): Vec3f {
-      if (!inverseVPMatrix || inverseVPMatrix.length < 16) {
-        throw new Error('[PickingEngine] unprojectScreenToWorld: invalid inverseVPMatrix');
-      }
-      if (!Number.isFinite(depth)) {
-        throw new Error('[PickingEngine] unprojectScreenToWorld: depth must be finite');
-      }
-      const d = Math.min(1, Math.max(0, depth));
-      const ndcX = (2 * screenX) / pickW - 1;
-      const ndcY = 1 - (2 * screenY) / pickH;
-      const clip = new Float32Array(4);
-      const v = new Float32Array([ndcX, ndcY, d, 1]);
-      mulMat4Vec4(clip, inverseVPMatrix, v);
-      if (Math.abs(clip[3]) < EPSILON) {
-        return vec3(clip[0], clip[1], clip[2]);
-      }
-      return vec3(clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]);
+    async pickAt(x, y): Promise<PickResult | null> {
+      assertAlive();
+      if (!inside(x,y)) return null;
+      const ids = await readIds(Math.floor(x*pickW/cssW),Math.floor(y*pickH/cssH),1,1);
+      return resolve(ids[0]);
     },
 
-    screenToGeodetic(
-      screenX: number,
-      screenY: number,
-      _vpMatrix: Mat4f,
-      inverseVPMatrix: Mat4f
-    ): [number, number, number] | null {
-      if (!_vpMatrix || _vpMatrix.length < 16 || !inverseVPMatrix || inverseVPMatrix.length < 16) {
-        throw new Error('[PickingEngine] screenToGeodetic: invalid matrices');
+    async pickInRect(x1,y1,x2,y2): Promise<PickResult[]> {
+      assertAlive();
+      if (![x1,y1,x2,y2].every(Number.isFinite)) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Picking rectangle must be finite.');
       }
-
-      const ndcX = (2 * screenX) / pickW - 1;
-      const ndcY = 1 - (2 * screenY) / pickH;
-
-      const pNear = new Float32Array(4);
-      const pFar = new Float32Array(4);
-      mulMat4Vec4(pNear, inverseVPMatrix, new Float32Array([ndcX, ndcY, 0, 1]));
-      mulMat4Vec4(pFar, inverseVPMatrix, new Float32Array([ndcX, ndcY, 1, 1]));
-      if (Math.abs(pNear[3]) < EPSILON || Math.abs(pFar[3]) < EPSILON) {
-        return null;
+      const x = Math.max(0,Math.floor(Math.min(x1,x2)*pickW/cssW));
+      const y = Math.max(0,Math.floor(Math.min(y1,y2)*pickH/cssH));
+      const right = Math.min(pickW-1,Math.floor(Math.max(x1,x2)*pickW/cssW));
+      const bottom = Math.min(pickH-1,Math.floor(Math.max(y1,y2)*pickH/cssH));
+      if (right < x || bottom < y) return [];
+      const ids = await readIds(x,y,right-x+1,bottom-y+1);
+      const results: PickResult[] = [], seen = new Set<number>();
+      for (const id of ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const result = resolve(id);
+        if (result) results.push(result);
       }
-      const o = vec3(pNear[0] / pNear[3], pNear[1] / pNear[3], pNear[2] / pNear[3]);
-      const pF = vec3(pFar[0] / pFar[3], pFar[1] / pFar[3], pFar[2] / pFar[3]);
-      const dir = new Float32Array([pF[0] - o[0], pF[1] - o[1], pF[2] - o[2]]);
-      const dirN = normalize3(dir);
-
-      if (Math.abs(dirN[2]) > EPSILON) {
-        const tPlane = -o[2] / dirN[2];
-        if (tPlane > 0) {
-          const x = o[0] + dirN[0] * tPlane;
-          const y = o[1] + dirN[1] * tPlane;
-          const z = o[2] + dirN[2] * tPlane;
-          return ecefToLonLatHeight(x, y, z);
-        }
-      }
-
-      const tS = raySphereNearestT(o, dirN, WGS84_MEAN_RADIUS_M);
-      if (tS !== null) {
-        const x = o[0] + dirN[0] * tS;
-        const y = o[1] + dirN[1] * tS;
-        const z = o[2] + dirN[2] * tS;
-        return ecefToLonLatHeight(x, y, z);
-      }
-
-      return null;
+      return results;
     },
 
-    async pickRegion(x: number, y: number, width: number, height: number): Promise<Uint32Array> {
-      if (!colorTex) {
-        throw new Error('[PickingEngine] pickRegion: color texture missing');
-      }
-      if (width <= 0 || height <= 0) {
-        throw new Error('[PickingEngine] pickRegion: width/height must be positive');
-      }
-      const x0 = Math.max(0, Math.floor(x));
-      const y0 = Math.max(0, Math.floor(y));
-      const rw = Math.min(pickW - x0, Math.floor(width));
-      const rh = Math.min(pickH - y0, Math.floor(height));
-      if (rw <= 0 || rh <= 0) {
-        return new Uint32Array(0);
-      }
-
-      const buf = await readTextureRegionRaw(device, colorTex, x0, y0, rw, rh, BYTES_RGBA32UINT);
-      const u32 = new Uint32Array(buf.byteLength / 4);
-      const ids = new Uint32Array(rw * rh);
-      for (let row = 0; row < rh; row++) {
-        for (let col = 0; col < rw; col++) {
-          const srcIdx = (row * rw + col) * 4;
-          ids[row * rw + col] = u32[srcIdx] >>> 0;
-        }
-      }
-      return ids;
+    async raycast(_origin, _direction, _maxDistance): Promise<PickResult[]> {
+      assertAlive();
+      throw new GeoForgeError(GeoForgeErrorCode.UNSUPPORTED_OPERATION,
+        'General scene raycasting requires a scene geometry provider.', { operation:'PickingEngine.raycast' });
     },
 
-    registerLayer(layerId: string, resolver: (colorId: number) => PickResult | null): void {
-      if (!layerId || typeof layerId !== 'string') {
-        throw new Error('[PickingEngine] registerLayer: layerId must be a non-empty string');
+    async readDepthAt(x,y): Promise<number> {
+      assertAlive();
+      if (!inside(x,y)) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Depth coordinate is outside the viewport.', { x,y });
       }
-      if (typeof resolver !== 'function') {
-        throw new Error('[PickingEngine] registerLayer: resolver must be a function');
-      }
-      if (!resolvers.has(layerId)) {
-        registrationOrder.push(layerId);
-      }
-      resolvers.set(layerId, resolver);
+      return readDepth(Math.floor(x*pickW/cssW),Math.floor(y*pickH/cssH));
     },
 
-    unregisterLayer(layerId: string): void {
-      resolvers.delete(layerId);
-      const idx = registrationOrder.indexOf(layerId);
-      if (idx >= 0) {
-        registrationOrder.splice(idx, 1);
-      }
+    async readWorldAt(x,y,inverseVPMatrix): Promise<Vec3d | null> {
+      assertAlive();
+      if (!inside(x,y)) return null;
+      // Capture the matrix and physical pixel center before another frame/resize can change either.
+      const inverse = new Float64Array(inverseVPMatrix);
+      const px = Math.floor(x*pickW/cssW), py = Math.floor(y*pickH/cssH);
+      const nx = 2*(px+0.5)/pickW-1, ny = 1-2*(py+0.5)/pickH;
+      const position = new Float64Array(3);
+      unprojectNormalized(position,nx,ny,1,inverse);
+      const value = await readDepth(px,py);
+      return hasGeometryDepth(value) ? unprojectNormalized(position,nx,ny,value,inverse) : null;
     },
 
-    resizePickingTarget(width: number, height: number): void {
-      if (!Number.isFinite(width) || !Number.isFinite(height)) {
-        throw new Error('[PickingEngine] resizePickingTarget: dimensions must be finite');
+    unprojectScreenToWorld(x,y,value,inverseVPMatrix): Vec3f {
+      assertAlive();
+      // Keep the established Float32 output type while the homogeneous calculation uses JS doubles.
+      return unprojectNormalized(new Float32Array(3),2*x/cssW-1,1-2*y/cssH,value,inverseVPMatrix);
+    },
+
+    screenToGeodetic(x,y,_vpMatrix,inverseVPMatrix): [number,number,number] | null {
+      assertAlive();
+      if (!inside(x,y)) return null;
+      try {
+        unprojectNormalized(nearPoint,2*x/cssW-1,1-2*y/cssH,1,inverseVPMatrix);
+        unprojectNormalized(farPoint,2*x/cssW-1,1-2*y/cssH,0,inverseVPMatrix);
+      } catch (cause) {
+        if (cause instanceof GeoForgeError && cause.code === GeoForgeErrorCode.INVALID_PROJECTION) return null;
+        throw cause;
       }
-      if (width <= 0 || height <= 0) {
-        throw new Error('[PickingEngine] resizePickingTarget: dimensions must be positive');
+      if (!intersectWGS84Segment(hit,nearPoint,farPoint)) return null;
+      ecefToGeodetic(hit,hit[0],hit[1],hit[2]);
+      return [hit[0]*180/Math.PI,hit[1]*180/Math.PI,hit[2]];
+    },
+
+    async pickRegion(x,y,width,height): Promise<Uint32Array> {
+      assertAlive();
+      if (![x,y,width,height].every(Number.isInteger) || width <= 0 || height <= 0) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Picking region requires integer coordinates and positive dimensions.');
       }
-      ensureSurfaces(width, height);
+      const left=Math.max(0,x), top=Math.max(0,y);
+      const right=Math.min(pickW,x+width), bottom=Math.min(pickH,y+height);
+      if (right <= left || bottom <= top) return new Uint32Array(0);
+      return readIds(left,top,right-left,bottom-top);
+    },
+
+    registerLayer(layerId,resolver): void {
+      assertAlive();
+      if (typeof layerId !== 'string' || !layerId || typeof resolver !== 'function') {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Picking registration requires a layer ID and resolver.');
+      }
+      resolvers.set(layerId,resolver);
+    },
+    unregisterLayer(layerId): void { assertAlive(); resolvers.delete(layerId); },
+
+    resizePickingTarget(width,height,cssWidth=width,cssHeight=height): void {
+      assertAlive();
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0
+        || !Number.isFinite(cssWidth) || !Number.isFinite(cssHeight) || cssWidth <= 0 || cssHeight <= 0) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Picking viewport dimensions are invalid.');
+      }
+      if (width > device.limits.maxTextureDimension2D || height > device.limits.maxTextureDimension2D) {
+        throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_SIZE_EXCEEDED, 'Picking viewport exceeds the device limit.', { width,height });
+      }
+      if (!color || width !== pickW || height !== pickH) {
+        // Allocate the replacement pair first so an allocation failure preserves both old attachments.
+        const nextColor = textures.create({label:PICKING_LABEL+'-color',size:[width,height],format:PICKING_COLOR_FORMAT,
+          usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC|GPUTextureUsage.TEXTURE_BINDING});
+        let nextDepth: TextureHandle;
+        try {
+          nextDepth = textures.create({label:PICKING_LABEL+'-depth',size:[width,height],format:SCENE_DEPTH_FORMAT,
+            usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC|GPUTextureUsage.TEXTURE_BINDING});
+        } catch (cause) { textures.release(nextColor); throw cause; }
+        if (color) textures.release(color);
+        if (depth) textures.release(depth);
+        color=nextColor; depth=nextDepth; pickW=width; pickH=height;
+      }
+      cssW=cssWidth; cssH=cssHeight;
+    },
+
+    destroy(): void {
+      if (destroyed) return;
+      destroyed=true;
+      controller.abort();
+      if (color) textures.release(color);
+      if (depth) textures.release(depth);
+      color=null; depth=null; resolvers.clear();
+      if (!textureManager) textures.destroyAll();
     },
   };
-
+  engine.resizePickingTarget(DEFAULT_PICKING_SIZE,DEFAULT_PICKING_SIZE);
   return engine;
 }

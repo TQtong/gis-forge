@@ -244,6 +244,7 @@ const FORMAT_BYTES_PER_PIXEL: Record<string, number> = {
   'r32float': 4,
   'rg32float': 8,
   'rgba32float': 16,
+  'rgba32uint': 16,
   'depth32float': 4,
   'depth24plus': 4,
   'depth24plus-stencil8': 4,
@@ -924,6 +925,7 @@ export function createGPUUploader(
 
     let staging: BufferHandle | undefined;
     let released = false;
+    let validationScopeOpen = false;
     /**
      * Release the lease once, including an abort during mapAsync.
      * @returns Nothing; repeated calls leave the pool unchanged.
@@ -936,6 +938,10 @@ export function createGPUUploader(
       bufferPool.destroy(staging);
     };
     try {
+      // GPU validation errors do not necessarily reject mapAsync: an invalid copy can map zeros.
+      // Keep the scope synchronous through submit so concurrent readbacks cannot capture each other's commands.
+      gpuDevice.pushErrorScope('validation');
+      validationScopeOpen = true;
       // L1 BufferPool 持有并计量资源；异步调用各自拥有独立 lease，不能互相覆盖。
       staging = bufferPool.acquire(totalSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, 'texture-readback');
       signal?.addEventListener('abort', cleanup, { once: true });
@@ -947,6 +953,15 @@ export function createGPUUploader(
       );
       // 提交发生在首次 await 之前，调用者可将 CPU 帧快照绑定到这个读取点。
       gpuDevice.queue.submit([encoder.finish()]);
+      const validation = gpuDevice.popErrorScope();
+      validationScopeOpen = false;
+      const error = await validation;
+      if (error) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, error.message, context);
+      }
+      if (signal?.aborted) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_CANCELLED, 'GPU texture readback cancelled.', context);
+      }
       await staging.buffer.mapAsync(GPUMapMode.READ);
       if (signal?.aborted) {
         throw new GeoForgeError(GeoForgeErrorCode.READBACK_CANCELLED, 'GPU texture readback cancelled.', context);
@@ -970,6 +985,8 @@ export function createGPUUploader(
     } finally {
       signal?.removeEventListener('abort', cleanup);
       cleanup();
+      // Balance the stack even if allocation/encoding throws before the normal pop.
+      if (validationScopeOpen) await gpuDevice.popErrorScope();
     }
   }
 
