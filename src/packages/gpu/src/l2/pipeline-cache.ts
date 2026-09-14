@@ -9,6 +9,7 @@
 import type { ShaderAssembler, ShaderVariantKey } from './shader-assembler.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
 import { snapshotPipelineInputLayouts, type PipelineInputLayouts } from './pipeline-layouts.ts';
+import { snapshotPipelineColorTargets } from './pipeline-targets.ts';
 
 /** 开发构建时由打包器注入；未定义时按 false 处理，避免 `if (__DEV__)` 引用未声明全局量。 */
 declare const __DEV__: boolean | undefined;
@@ -97,17 +98,20 @@ export interface PipelineDescriptor extends PipelineInputLayouts {
   /** 是否写入深度缓冲。 */
   readonly depthWriteEnabled: boolean;
 
-  /** 颜色附件混合状态；undefined 表示不混合（替换）。 */
+  /** Legacy single-target blend; ignored when colorTargets is supplied. */
   readonly blendState?: GPUBlendState;
 
   /** MSAA 采样数（1 或 4 等）。 */
   readonly sampleCount: number;
 
-  /** 颜色附件格式。 */
+  /** Legacy single-target format; ignored when colorTargets is supplied. */
   readonly colorFormat: GPUTextureFormat;
 
-  /** 深度附件格式（通常为 `depth32float`）。 */
-  readonly depthFormat: GPUTextureFormat;
+  /** Ordered native targets with independent blending/masks; undefined uses legacy fields, [] is depth-only. */
+  readonly colorTargets?: readonly (GPUColorTargetState | null)[];
+
+  /** Depth attachment format, usually depth32float; null omits depth state and requires depthWriteEnabled=false. */
+  readonly depthFormat: GPUTextureFormat | null;
 }
 
 /**
@@ -322,6 +326,7 @@ function serializePipelineDescriptor(descriptor: PipelineDescriptor): string {
       depthFormat: descriptor.depthFormat,
       vertexBuffers: descriptor.vertexBuffers,
       bindGroupLayouts: descriptor.bindGroupLayouts,
+      colorTargets: descriptor.colorTargets,
     };
     return JSON.stringify(payload);
   } catch (err) {
@@ -363,8 +368,11 @@ function validatePipelineDescriptor(descriptor: PipelineDescriptor): void {
   if (typeof descriptor.colorFormat !== 'string' || descriptor.colorFormat.length === 0) {
     throw new TypeError('PipelineDescriptor.colorFormat must be a non-empty string.');
   }
-  if (typeof descriptor.depthFormat !== 'string' || descriptor.depthFormat.length === 0) {
-    throw new TypeError('PipelineDescriptor.depthFormat must be a non-empty string.');
+  if (descriptor.depthFormat !== null && (typeof descriptor.depthFormat !== 'string' || descriptor.depthFormat.length === 0)) {
+    throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Pipeline depthFormat must be non-empty or explicitly null.');
+  }
+  if (descriptor.depthFormat === null && descriptor.depthWriteEnabled !== false) {
+    throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'A pipeline without a depth attachment cannot write depth.');
   }
 }
 
@@ -377,6 +385,7 @@ function validatePipelineDescriptor(descriptor: PipelineDescriptor): void {
 function snapshotPipelineDescriptor(descriptor: PipelineDescriptor): PipelineDescriptor {
   validatePipelineDescriptor(descriptor);
   return { ...descriptor, ...snapshotPipelineInputLayouts(descriptor),
+    colorTargets: snapshotPipelineColorTargets(descriptor.colorTargets),
     shaderVariant: { ...descriptor.shaderVariant, features: [...descriptor.shaderVariant.features] },
     blendState: descriptor.blendState ? { color: { ...descriptor.blendState.color }, alpha: { ...descriptor.blendState.alpha } } : undefined };
 }
@@ -519,7 +528,7 @@ function parsePipelineDescriptorFromSerializedKey(serialized: string): PipelineD
   if (typeof colorFormat !== 'string' || colorFormat.length === 0) {
     return null;
   }
-  if (typeof depthFormat !== 'string' || depthFormat.length === 0) {
+  if (depthFormat !== null && (typeof depthFormat !== 'string' || depthFormat.length === 0)) {
     return null;
   }
   const blendStateRaw = root['blendState'];
@@ -546,7 +555,8 @@ function parsePipelineDescriptorFromSerializedKey(serialized: string): PipelineD
     blendState,
     sampleCount,
     colorFormat: colorFormat as GPUTextureFormat,
-    depthFormat: depthFormat as GPUTextureFormat,
+    depthFormat: depthFormat as GPUTextureFormat | null,
+    colorTargets: root['colorTargets'] as PipelineDescriptor['colorTargets'],
     vertexBuffers: root['vertexBuffers'] as PipelineInputLayouts['vertexBuffers'],
     bindGroupLayouts: root['bindGroupLayouts'] as PipelineInputLayouts['bindGroupLayouts'],
   };
@@ -868,13 +878,13 @@ export function createPipelineCache(
         fragment: {
           module: fragmentModule,
           entryPoint: FRAGMENT_ENTRY_POINT,
-          targets: [colorTarget],
+          targets: descriptor.colorTargets ?? [colorTarget],
         },
         primitive: {
           topology: descriptor.topology,
           cullMode: descriptor.cullMode,
         },
-        depthStencil: {
+        depthStencil: descriptor.depthFormat === null ? undefined : {
           format: descriptor.depthFormat,
           depthWriteEnabled: descriptor.depthWriteEnabled,
           depthCompare: descriptor.depthCompare,
@@ -1017,13 +1027,13 @@ export function createPipelineCache(
       fragment: {
         module: fragmentModule,
         entryPoint: FRAGMENT_ENTRY_POINT,
-        targets: [colorTarget],
+        targets: descriptor.colorTargets ?? [colorTarget],
       },
       primitive: {
         topology: descriptor.topology,
         cullMode: descriptor.cullMode,
       },
-      depthStencil: {
+      depthStencil: descriptor.depthFormat === null ? undefined : {
         format: descriptor.depthFormat,
         depthWriteEnabled: descriptor.depthWriteEnabled,
         depthCompare: descriptor.depthCompare,

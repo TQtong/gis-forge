@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Native MRT and HDR pipeline targets</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import {createPipelineCache,createShaderAssembler,createUniformLayoutBuilder,createGPUMemoryTracker,
+  createBufferPool,createTextureManager,createGPUUploader} from '/src/packages/gpu/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const adapter=await navigator.gpu.requestAdapter();check(adapter,'No WebGPU adapter');
+const adapterInfo={vendor:adapter.info.vendor,architecture:adapter.info.architecture,
+  fallback:adapter.info.isFallbackAdapter??adapter.isFallbackAdapter??false};
+check(!adapterInfo.fallback,'Native GPU required');
+const device=await adapter.requestDevice(),gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+const tracker=createGPUMemoryTracker(),pool=createBufferPool(device,tracker),textures=createTextureManager(device,tracker);
+const uploader=createGPUUploader(device,pool,textures),assembler=createShaderAssembler(createUniformLayoutBuilder());
+const vertex='{{PROJECTION_MODULE}}\n{{GEOMETRY_MODULE}}\n@vertex fn vs_main(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return processVertex(i);}';
+assembler.registerModule({type:'projection',id:'targets-project',wgslCode:'fn projectPosition(p:vec3<f32>)->vec4<f32>{return vec4<f32>(p,1.0);}'});
+assembler.registerModule({type:'geometry',id:'targets-triangle',wgslCode:'fn processVertex(i:u32)->vec4<f32>{let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));return projectPosition(vec3<f32>(uv*2.0-1.0,0.6));}'});
+assembler.registerModule({type:'style',id:'targets-values',wgslCode:'fn computeColor()->vec4<f32>{return vec4<f32>(0.25,0.5,0.75,1.0);}'});
+assembler.registerModule({type:'style',id:'targets-display',wgslCode:'@group(3) @binding(0) var hdr: texture_2d<f32>;\nfn computeColor(p:vec4<f32>)->vec4<f32>{return vec4<f32>(textureLoad(hdr,vec2<i32>(p.xy),0).rgb*0.125,1.0);}'});
+const fragments={
+  mrt:'struct Output{@location(0) albedo:vec4<f32>,@location(1) normal:vec4<f32>,@location(2) velocity:vec2<f32>,@location(3) hdr:vec4<f32>}\n@fragment fn fs_main()->Output{return Output(computeColor(),vec4<f32>(-0.6,0.8,0.0,1.0),vec2<f32>(0.125,-0.25),vec4<f32>(4.0,2.0,0.5,1.0));}',
+  sparse:'struct Output{@location(0) albedo:vec4<f32>,@location(2) velocity:vec2<f32>}\n@fragment fn fs_main()->Output{return Output(computeColor(),vec2<f32>(0.125,-0.25));}',
+  depth:'@fragment fn fs_main(){}',
+  display:'@fragment fn fs_main(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return computeColor(p);}',
+  legacy:'@fragment fn fs_main()->@location(0) vec4<f32>{return computeColor();}',
+};
+for(const [name,fragment] of Object.entries(fragments))assembler.registerRenderTemplate({id:'targets-'+name,vertexCode:vertex,fragmentCode:'{{STYLE_MODULE}}\n'+fragment});
+const base={shaderVariant:{template:'targets-mrt',projection:'targets-project',geometry:'targets-triangle',style:'targets-values',features:[]},
+  topology:'triangle-list',cullMode:'none',depthCompare:'greater',depthWriteEnabled:true,depthFormat:'depth32float',
+  colorFormat:'rgba8unorm',sampleCount:1,vertexBuffers:[],bindGroupLayouts:[]};
+const descriptors={
+  mrt:{...base,colorTargets:[{format:'rgba8unorm'},{format:'rgba16float'},{format:'rg16float'},{format:'rgba16float'}]},
+  blended:{...base,colorTargets:[{format:'rgba8unorm',writeMask:9},
+    {format:'rgba16float',blend:{color:{srcFactor:'one',dstFactor:'one',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one',operation:'add'}}},
+    {format:'rg16float',writeMask:0},{format:'rgba16float'}]},
+  sparse:{...base,shaderVariant:{...base.shaderVariant,template:'targets-sparse'},colorTargets:[{format:'rgba8unorm'},null,{format:'rg16float'}],depthFormat:null,depthWriteEnabled:false},
+  depth:{...base,shaderVariant:{...base.shaderVariant,template:'targets-depth'},colorTargets:[]},
+  display:{...base,shaderVariant:{...base.shaderVariant,template:'targets-display',style:'targets-display'},depthFormat:null,depthWriteEnabled:false,
+    bindGroupLayouts:[{entries:[]},{entries:[]},{entries:[]},{entries:[{binding:0,visibility:2,texture:{sampleType:'float'}}]}]},
+  legacy:{...base,shaderVariant:{...base.shaderVariant,template:'targets-legacy'}},
+};
+const create=format=>textures.create({size:[4,4],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC});
+const albedo=create('rgba8unorm'),normal=create('rgba16float'),velocity=create('rg16float'),hdr=create('rgba16float'),depth=create('depth32float'),display=create('rgba8unorm');
+const cache=createPipelineCache(device,assembler);
+const attachment=(handle,clearValue=[0,0,0,0])=>({view:handle.view,clearValue,loadOp:'clear',storeOp:'store'});
+const depthAttachment=()=>({view:depth.view,depthClearValue:0,depthLoadOp:'clear',depthStoreOp:'store'});
+
+/** Decode IEEE binary16 for independent numeric assertions, preserving signed values and HDR range. */
+function half(bits){const sign=bits&0x8000?-1:1,exponent=(bits>>10)&31,mantissa=bits&1023;
+  return sign*(exponent===0?mantissa*2**-24:exponent===31?(mantissa?NaN:Infinity):(1+mantissa/1024)*2**(exponent-15));}
+
+/** Read every pixel; empty or truncated buffers are failures rather than vacuous passing loops. */
+async function pixels(handle,expected,tolerance){
+  const buffer=await uploader.readbackTexture(handle,0,0,4,4);
+  const values=handle.format==='depth32float'?Array.from(new Float32Array(buffer)):
+    handle.format.includes('16float')?Array.from(new Uint16Array(buffer),half):Array.from(new Uint8Array(buffer));
+  check(values.length===16*expected.length,'Unexpected readback length for '+handle.format);
+  for(let i=0;i<values.length;i++)check(Number.isFinite(values[i])&&Math.abs(values[i]-expected[i%expected.length])<=tolerance,
+    handle.format+' pixel '+i+': '+values[i]+' expected '+expected[i%expected.length]);
+  return{format:handle.format,pixelCount:16,first:values.slice(0,expected.length)};
+}
+
+/** Encode one actual pipeline with the specified attachment layout, then await GPU completion. */
+async function draw(pipeline,colors,withDepth=true,binding=null){
+  const encoder=device.createCommandEncoder(),pass=encoder.beginRenderPass({colorAttachments:colors,
+    depthStencilAttachment:withDepth?depthAttachment():undefined});
+  pass.setPipeline(pipeline);if(binding)pass.setBindGroup(3,binding);pass.draw(3);pass.end();device.queue.submit([encoder.finish()]);
+  await device.queue.onSubmittedWorkDone();
+}
+
+/** Validate all MRT contents and finite reversed depth. */
+async function mrtPixels(){return{albedo:await pixels(albedo,[64,128,191,255],1),normal:await pixels(normal,[-.6,.8,0,1],.002),
+  velocity:await pixels(velocity,[.125,-.25],0),hdr:await pixels(hdr,[4,2,.5,1],0),depth:await pixels(depth,[.6],1e-7)};}
+
+window.probePipelineTargets=async()=>{
+  const storageKey='gis-forge:pipeline-warmup-stats',previous=localStorage.getItem(storageKey),cases=[];
+  let restored;
+  try{
+    const pipelines={};for(const [name,descriptor] of Object.entries(descriptors))pipelines[name]=await cache.getOrCreateAsync(descriptor);
+    await draw(pipelines.mrt,[albedo,normal,velocity,hdr].map(value=>attachment(value)));
+    cases.push({name:'mrt',pixels:await mrtPixels()});
+    await draw(pipelines.blended,[attachment(albedo,[.125,.25,.5,.75]),attachment(normal,[1,2,3,0]),attachment(velocity,[.5,-.5,0,0]),attachment(hdr)]);
+    cases.push({name:'independent-blend-mask',pixels:{albedo:await pixels(albedo,[64,64,128,255],1),normal:await pixels(normal,[.4,2.8,3,1],.005),
+      velocity:await pixels(velocity,[.5,-.5],0),hdr:await pixels(hdr,[4,2,.5,1],0)}});
+    const binding=device.createBindGroup({layout:pipelines.display.getBindGroupLayout(3),entries:[{binding:0,resource:hdr.view}]});
+    await draw(pipelines.display,[attachment(display)],false,binding);
+    cases.push({name:'hdr-sampled-without-depth',pixels:await pixels(display,[128,64,16,255],1)});
+    await draw(pipelines.sparse,[attachment(albedo),null,attachment(velocity)],false);
+    cases.push({name:'null-attachment-location',pixels:{albedo:await pixels(albedo,[64,128,191,255],1),velocity:await pixels(velocity,[.125,-.25],0)}});
+    await draw(pipelines.depth,[]);cases.push({name:'depth-only',pixels:await pixels(depth,[.6],1e-7)});
+    // Exercise the existing synchronous API with the same extended output state as native async compilation.
+    cache.clear();const synchronous=cache.getOrCreate(descriptors.mrt);
+    await draw(synchronous,[albedo,normal,velocity,hdr].map(value=>attachment(value)));
+    cases.push({name:'synchronous-mrt',pixels:await mrtPixels()});
+    await draw(await cache.getOrCreateAsync(descriptors.legacy),[attachment(albedo)]);
+    cases.push({name:'legacy-single-target',pixels:await pixels(albedo,[64,128,191,255],1)});
+
+    for(const descriptor of Object.values(descriptors))await cache.getOrCreateAsync(descriptor);
+    cache.saveSessionStats();const stored=cache.loadSessionStats().map(value=>JSON.parse(value));
+    check(stored.length===6&&stored.some(value=>value.depthFormat===null)&&stored.some(value=>value.colorTargets?.length===0),'Persisted output state missing');
+    restored=createPipelineCache(device,assembler);await restored.autoWarmup();
+    for(const descriptor of Object.values(descriptors))check(restored.has(descriptor),'Warmup lost output identity');
+    await draw(await restored.getOrCreateAsync(descriptors.mrt),[albedo,normal,velocity,hdr].map(value=>attachment(value)));
+    cases.push({name:'restored-mrt',pixels:await mrtPixels()});
+
+    const invalid={...descriptors.mrt,colorTargets:Array.from({length:device.limits.maxColorAttachments+1},()=>({format:'rgba8unorm'}))};
+    const error=await cache.getOrCreateAsync(invalid).then(()=>null,error=>error);
+    check(error?.code==='GPU_SHADER_COMPILE'&&error.cause?.name==='GPUPipelineError','Native attachment-limit failure not propagated');
+    check(!cache.has(invalid)&&cache.compilationQueue===0,'Failed MRT poisoned the cache');
+    cases.push({name:'native-limit-error',code:error.code,causeName:error.cause.name,maxColorAttachments:device.limits.maxColorAttachments});
+    const stats={...cache.stats},restoredStats={...restored.stats};
+    await device.queue.onSubmittedWorkDone();
+    return{adapter:adapterInfo,cases,stats,restoredStats,persisted:stored,gpuErrors,managedBytesBeforeDestroy:tracker.totalBytes};
+  }finally{
+    if(previous===null)localStorage.removeItem(storageKey);else localStorage.setItem(storageKey,previous);
+    cache.clear();restored?.clear();pool.destroyAll();textures.destroyAll();device.destroy();await device.lost;
+    check(tracker.totalBytes===0,'Pipeline output test leaked managed resources');check(gpuErrors.length===0,'Native GPU validation failed');
+    window.pipelineTargetsAfter={bytes:tracker.totalBytes,gpuErrors};
+  }
+};
+window.pipelineTargetsReady=true;
+</script></body></html>

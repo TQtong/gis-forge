@@ -78,6 +78,8 @@
 
 S1 已开始：七个常驻缓冲和基础白纹理已完成 [L1 托管与验证](./validation/s1-managed-resources.md)；瓦片纹理、曲面网格、淘汰和失败回滚也已完成 [缓存迁移与验证](../bug-fixes/2026-09-14-globe-cache-resources.md)。[极区资源迁移](../bug-fixes/2026-09-14-globe-polar-resources.md) 已覆盖两极创建、URL 替换、取消、超时和实际绘制。[主表面与极区的 ShaderAssembler 接线](../bug-fixes/2026-09-14-globe-shader-assembly.md) 已完成，纹理使用 group(3)。[天空与基础大气模块化](../bug-fixes/2026-09-14-globe-environment-shader-assembly.md) 已接通同一设备代次的 ShaderAssembler，14 组原生像素检查通过；七个地球场景和四个极区截图与既有基线完全一致。[异步管线缓存生命周期](../bug-fixes/2026-09-14-pipeline-cache-async-lifecycle.md) 已修复同 key 请求去重、clear 取消及旧代次回写，渲染/计算原生编译与重试像素验证通过。[Globe 异步初始化](../bug-fixes/2026-09-14-globe-async-pipelines.md) 已完成：三条生产管线全部编译成功后才 ready，失败与 remove 均清理当前代次；布局快照及持久预热恢复已有原生验证。默认启动现仅分配五个常驻缓冲和一张白纹理，未使用的地形原型不再初始化。HDR/MRT、帧上下文、EP5、设备恢复和完整特效图仍未完成。
 
+S1 的 [多颜色附件与无深度管线](./validation/s1-pipeline-targets.md) 已通过缓存、预热和真实 GPU 数值验收；主地球离屏图、帧数据与完整效果尚未接通，不计为 S1 阶段完成。
+
 ## 6. 文档维护与验收
 
 - README 能访问全部八篇专题，每篇有返回入口，内部链接指向存在的文件。

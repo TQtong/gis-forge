@@ -54,6 +54,8 @@ S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 
 
 单层表面颜色进入 L2 Compositor 时明确声明 straight/premultiplied alpha，默认采用预乘表示，合成输出统一为预乘线性 RGBA。云颜色中的 A 是透射率，须使用体积合成规则，不能直接当作这里的覆盖 alpha。S0 已修复的 L2 合成器及实际像素验证见 [合成器记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)，完整 Globe HDR 链仍待 S1 接入。
 
+L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对应片元输出 location，每个目标独立声明 format、blend、writeMask；显式 null 保留空位置，空数组用于仅深度通道。省略时继续使用必填的旧 colorFormat 和可选 blendState；提供数组时这两个旧字段不影响原生目标。`depthFormat: null` 表示无深度附件，要求 depthWriteEnabled=false。输入快照、缓存与预热恢复、HDR 和带符号附件的原生数值已通过 [专项验收](./validation/s1-pipeline-targets.md)；Globe 主场景 MRT/HDR 仍需接线。
+
 ### 3.2 帧上下文
 
 共享 `GlobeEffectsFrameContext` 定义在 L0，L5 只重导出或扩展，不复制 CameraState 和 Viewport。

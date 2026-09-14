@@ -1,0 +1,471 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "mrt",
+      "pixels": {
+        "albedo": {
+          "format": "rgba8unorm",
+          "pixelCount": 16,
+          "first": [
+            64,
+            128,
+            191,
+            255
+          ]
+        },
+        "normal": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            -0.599609375,
+            0.7998046875,
+            0,
+            1
+          ]
+        },
+        "velocity": {
+          "format": "rg16float",
+          "pixelCount": 16,
+          "first": [
+            0.125,
+            -0.25
+          ]
+        },
+        "hdr": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            4,
+            2,
+            0.5,
+            1
+          ]
+        },
+        "depth": {
+          "format": "depth32float",
+          "pixelCount": 16,
+          "first": [
+            0.6000000238418579
+          ]
+        }
+      }
+    },
+    {
+      "name": "independent-blend-mask",
+      "pixels": {
+        "albedo": {
+          "format": "rgba8unorm",
+          "pixelCount": 16,
+          "first": [
+            64,
+            64,
+            128,
+            255
+          ]
+        },
+        "normal": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            0.39990234375,
+            2.798828125,
+            3,
+            1
+          ]
+        },
+        "velocity": {
+          "format": "rg16float",
+          "pixelCount": 16,
+          "first": [
+            0.5,
+            -0.5
+          ]
+        },
+        "hdr": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            4,
+            2,
+            0.5,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "name": "hdr-sampled-without-depth",
+      "pixels": {
+        "format": "rgba8unorm",
+        "pixelCount": 16,
+        "first": [
+          128,
+          64,
+          16,
+          255
+        ]
+      }
+    },
+    {
+      "name": "null-attachment-location",
+      "pixels": {
+        "albedo": {
+          "format": "rgba8unorm",
+          "pixelCount": 16,
+          "first": [
+            64,
+            128,
+            191,
+            255
+          ]
+        },
+        "velocity": {
+          "format": "rg16float",
+          "pixelCount": 16,
+          "first": [
+            0.125,
+            -0.25
+          ]
+        }
+      }
+    },
+    {
+      "name": "depth-only",
+      "pixels": {
+        "format": "depth32float",
+        "pixelCount": 16,
+        "first": [
+          0.6000000238418579
+        ]
+      }
+    },
+    {
+      "name": "synchronous-mrt",
+      "pixels": {
+        "albedo": {
+          "format": "rgba8unorm",
+          "pixelCount": 16,
+          "first": [
+            64,
+            128,
+            191,
+            255
+          ]
+        },
+        "normal": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            -0.599609375,
+            0.7998046875,
+            0,
+            1
+          ]
+        },
+        "velocity": {
+          "format": "rg16float",
+          "pixelCount": 16,
+          "first": [
+            0.125,
+            -0.25
+          ]
+        },
+        "hdr": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            4,
+            2,
+            0.5,
+            1
+          ]
+        },
+        "depth": {
+          "format": "depth32float",
+          "pixelCount": 16,
+          "first": [
+            0.6000000238418579
+          ]
+        }
+      }
+    },
+    {
+      "name": "legacy-single-target",
+      "pixels": {
+        "format": "rgba8unorm",
+        "pixelCount": 16,
+        "first": [
+          64,
+          128,
+          191,
+          255
+        ]
+      }
+    },
+    {
+      "name": "restored-mrt",
+      "pixels": {
+        "albedo": {
+          "format": "rgba8unorm",
+          "pixelCount": 16,
+          "first": [
+            64,
+            128,
+            191,
+            255
+          ]
+        },
+        "normal": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            -0.599609375,
+            0.7998046875,
+            0,
+            1
+          ]
+        },
+        "velocity": {
+          "format": "rg16float",
+          "pixelCount": 16,
+          "first": [
+            0.125,
+            -0.25
+          ]
+        },
+        "hdr": {
+          "format": "rgba16float",
+          "pixelCount": 16,
+          "first": [
+            4,
+            2,
+            0.5,
+            1
+          ]
+        },
+        "depth": {
+          "format": "depth32float",
+          "pixelCount": 16,
+          "first": [
+            0.6000000238418579
+          ]
+        }
+      }
+    },
+    {
+      "name": "native-limit-error",
+      "code": "GPU_SHADER_COMPILE",
+      "causeName": "GPUPipelineError",
+      "maxColorAttachments": 8
+    }
+  ],
+  "stats": {
+    "cacheSize": 6,
+    "cacheHits": 2,
+    "cacheMisses": 7,
+    "compilationTimeMs": 2.699999988079071,
+    "compilationQueue": 0
+  },
+  "restoredStats": {
+    "cacheSize": 6,
+    "cacheHits": 1,
+    "cacheMisses": 6,
+    "compilationTimeMs": 3.100000023841858,
+    "compilationQueue": 0
+  },
+  "persisted": [
+    {
+      "shaderVariant": {
+        "template": "targets-mrt",
+        "projection": "targets-project",
+        "geometry": "targets-triangle",
+        "style": "targets-values",
+        "features": []
+      },
+      "topology": "triangle-list",
+      "cullMode": "none",
+      "depthCompare": "greater",
+      "depthWriteEnabled": true,
+      "sampleCount": 1,
+      "colorFormat": "rgba8unorm",
+      "depthFormat": "depth32float",
+      "vertexBuffers": [],
+      "bindGroupLayouts": [],
+      "colorTargets": [
+        {
+          "format": "rgba8unorm"
+        },
+        {
+          "format": "rgba16float"
+        },
+        {
+          "format": "rg16float"
+        },
+        {
+          "format": "rgba16float"
+        }
+      ]
+    },
+    {
+      "shaderVariant": {
+        "template": "targets-legacy",
+        "projection": "targets-project",
+        "geometry": "targets-triangle",
+        "style": "targets-values",
+        "features": []
+      },
+      "topology": "triangle-list",
+      "cullMode": "none",
+      "depthCompare": "greater",
+      "depthWriteEnabled": true,
+      "sampleCount": 1,
+      "colorFormat": "rgba8unorm",
+      "depthFormat": "depth32float",
+      "vertexBuffers": [],
+      "bindGroupLayouts": []
+    },
+    {
+      "shaderVariant": {
+        "template": "targets-mrt",
+        "projection": "targets-project",
+        "geometry": "targets-triangle",
+        "style": "targets-values",
+        "features": []
+      },
+      "topology": "triangle-list",
+      "cullMode": "none",
+      "depthCompare": "greater",
+      "depthWriteEnabled": true,
+      "sampleCount": 1,
+      "colorFormat": "rgba8unorm",
+      "depthFormat": "depth32float",
+      "vertexBuffers": [],
+      "bindGroupLayouts": [],
+      "colorTargets": [
+        {
+          "format": "rgba8unorm",
+          "writeMask": 9
+        },
+        {
+          "format": "rgba16float",
+          "blend": {
+            "color": {
+              "operation": "add",
+              "srcFactor": "one",
+              "dstFactor": "one"
+            },
+            "alpha": {
+              "operation": "add",
+              "srcFactor": "one",
+              "dstFactor": "one"
+            }
+          }
+        },
+        {
+          "format": "rg16float",
+          "writeMask": 0
+        },
+        {
+          "format": "rgba16float"
+        }
+      ]
+    },
+    {
+      "shaderVariant": {
+        "template": "targets-sparse",
+        "projection": "targets-project",
+        "geometry": "targets-triangle",
+        "style": "targets-values",
+        "features": []
+      },
+      "topology": "triangle-list",
+      "cullMode": "none",
+      "depthCompare": "greater",
+      "depthWriteEnabled": false,
+      "sampleCount": 1,
+      "colorFormat": "rgba8unorm",
+      "depthFormat": null,
+      "vertexBuffers": [],
+      "bindGroupLayouts": [],
+      "colorTargets": [
+        {
+          "format": "rgba8unorm"
+        },
+        null,
+        {
+          "format": "rg16float"
+        }
+      ]
+    },
+    {
+      "shaderVariant": {
+        "template": "targets-depth",
+        "projection": "targets-project",
+        "geometry": "targets-triangle",
+        "style": "targets-values",
+        "features": []
+      },
+      "topology": "triangle-list",
+      "cullMode": "none",
+      "depthCompare": "greater",
+      "depthWriteEnabled": true,
+      "sampleCount": 1,
+      "colorFormat": "rgba8unorm",
+      "depthFormat": "depth32float",
+      "vertexBuffers": [],
+      "bindGroupLayouts": [],
+      "colorTargets": []
+    },
+    {
+      "shaderVariant": {
+        "template": "targets-display",
+        "projection": "targets-project",
+        "geometry": "targets-triangle",
+        "style": "targets-display",
+        "features": []
+      },
+      "topology": "triangle-list",
+      "cullMode": "none",
+      "depthCompare": "greater",
+      "depthWriteEnabled": false,
+      "sampleCount": 1,
+      "colorFormat": "rgba8unorm",
+      "depthFormat": null,
+      "vertexBuffers": [],
+      "bindGroupLayouts": [
+        {
+          "entries": []
+        },
+        {
+          "entries": []
+        },
+        {
+          "entries": []
+        },
+        {
+          "entries": [
+            {
+              "binding": 0,
+              "texture": {
+                "sampleType": "float"
+              },
+              "visibility": 2
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "gpuErrors": [],
+  "managedBytesBeforeDestroy": 512,
+  "after": {
+    "bytes": 0,
+    "gpuErrors": []
+  }
+}
