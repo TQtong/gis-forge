@@ -1,0 +1,663 @@
+{
+  "delta": 524288,
+  "before": [
+    {
+      "id": "buf_1",
+      "type": "buffer",
+      "size": 192,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:cameraUniforms",
+      "refCount": 1
+    },
+    {
+      "id": "buf_2",
+      "type": "buffer",
+      "size": 32,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileParams",
+      "refCount": 1
+    },
+    {
+      "id": "buf_3",
+      "type": "buffer",
+      "size": 96,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:skyUniforms",
+      "refCount": 1
+    },
+    {
+      "id": "buf_4",
+      "type": "buffer",
+      "size": 98304,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:atmoIndexBuffer",
+      "refCount": 1
+    },
+    {
+      "id": "buf_5",
+      "type": "buffer",
+      "size": 135200,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:atmoVertexBuffer",
+      "refCount": 1
+    },
+    {
+      "id": "tex_6",
+      "type": "texture",
+      "size": 4,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:fallbackTexture",
+      "refCount": 1
+    },
+    {
+      "id": "tex_7",
+      "type": "texture",
+      "size": 3686400,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:albedo",
+      "refCount": 1
+    },
+    {
+      "id": "tex_8",
+      "type": "texture",
+      "size": 7372800,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:normal",
+      "refCount": 1
+    },
+    {
+      "id": "tex_9",
+      "type": "texture",
+      "size": 3686400,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:velocity",
+      "refCount": 1
+    },
+    {
+      "id": "tex_10",
+      "type": "texture",
+      "size": 3686400,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:depth",
+      "refCount": 1
+    },
+    {
+      "id": "tex_11",
+      "type": "texture",
+      "size": 7372800,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:hdr",
+      "refCount": 1
+    },
+    {
+      "id": "query_12",
+      "type": "querySet",
+      "size": 4096,
+      "lastUsedFrame": 70,
+      "label": "RenderStats:timestamps",
+      "refCount": 1
+    },
+    {
+      "id": "buf_13",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:resolve",
+      "refCount": 1
+    },
+    {
+      "id": "buf_14",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:readback",
+      "refCount": 1
+    },
+    {
+      "id": "buf_15",
+      "type": "buffer",
+      "size": 99840,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:indexBuf:1:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_16",
+      "type": "buffer",
+      "size": 139360,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:vertBuf:1:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_17",
+      "type": "buffer",
+      "size": 32,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileParams:1:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_18",
+      "type": "buffer",
+      "size": 99840,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:indexBuf:1:0/0/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_19",
+      "type": "buffer",
+      "size": 139360,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:vertBuf:1:0/0/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_20",
+      "type": "buffer",
+      "size": 32,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileParams:1:0/0/0",
+      "refCount": 1
+    },
+    {
+      "id": "query_21",
+      "type": "querySet",
+      "size": 4096,
+      "lastUsedFrame": 72,
+      "label": "RenderStats:timestamps",
+      "refCount": 1
+    },
+    {
+      "id": "buf_22",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:resolve",
+      "refCount": 1
+    },
+    {
+      "id": "buf_23",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:readback",
+      "refCount": 1
+    },
+    {
+      "id": "query_24",
+      "type": "querySet",
+      "size": 4096,
+      "lastUsedFrame": 71,
+      "label": "RenderStats:timestamps",
+      "refCount": 1
+    },
+    {
+      "id": "buf_25",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:resolve",
+      "refCount": 1
+    },
+    {
+      "id": "buf_26",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:readback",
+      "refCount": 1
+    }
+  ],
+  "after": [
+    {
+      "id": "buf_1",
+      "type": "buffer",
+      "size": 192,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:cameraUniforms",
+      "refCount": 1
+    },
+    {
+      "id": "buf_2",
+      "type": "buffer",
+      "size": 32,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileParams",
+      "refCount": 1
+    },
+    {
+      "id": "buf_3",
+      "type": "buffer",
+      "size": 96,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:skyUniforms",
+      "refCount": 1
+    },
+    {
+      "id": "buf_4",
+      "type": "buffer",
+      "size": 98304,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:atmoIndexBuffer",
+      "refCount": 1
+    },
+    {
+      "id": "buf_5",
+      "type": "buffer",
+      "size": 135200,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:atmoVertexBuffer",
+      "refCount": 1
+    },
+    {
+      "id": "tex_6",
+      "type": "texture",
+      "size": 4,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:fallbackTexture",
+      "refCount": 1
+    },
+    {
+      "id": "tex_7",
+      "type": "texture",
+      "size": 3686400,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:albedo",
+      "refCount": 1
+    },
+    {
+      "id": "tex_8",
+      "type": "texture",
+      "size": 7372800,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:normal",
+      "refCount": 1
+    },
+    {
+      "id": "tex_9",
+      "type": "texture",
+      "size": 3686400,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:velocity",
+      "refCount": 1
+    },
+    {
+      "id": "tex_10",
+      "type": "texture",
+      "size": 3686400,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:depth",
+      "refCount": 1
+    },
+    {
+      "id": "tex_11",
+      "type": "texture",
+      "size": 7372800,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:frame:hdr",
+      "refCount": 1
+    },
+    {
+      "id": "query_12",
+      "type": "querySet",
+      "size": 4096,
+      "lastUsedFrame": 108,
+      "label": "RenderStats:timestamps",
+      "refCount": 1
+    },
+    {
+      "id": "buf_13",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:resolve",
+      "refCount": 1
+    },
+    {
+      "id": "buf_14",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:readback",
+      "refCount": 1
+    },
+    {
+      "id": "buf_15",
+      "type": "buffer",
+      "size": 99840,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:indexBuf:1:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_16",
+      "type": "buffer",
+      "size": 139360,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:vertBuf:1:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_17",
+      "type": "buffer",
+      "size": 32,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileParams:1:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_18",
+      "type": "buffer",
+      "size": 99840,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:indexBuf:1:0/0/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_19",
+      "type": "buffer",
+      "size": 139360,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:vertBuf:1:0/0/0",
+      "refCount": 1
+    },
+    {
+      "id": "buf_20",
+      "type": "buffer",
+      "size": 32,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileParams:1:0/0/0",
+      "refCount": 1
+    },
+    {
+      "id": "query_21",
+      "type": "querySet",
+      "size": 4096,
+      "lastUsedFrame": 107,
+      "label": "RenderStats:timestamps",
+      "refCount": 1
+    },
+    {
+      "id": "buf_22",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:resolve",
+      "refCount": 1
+    },
+    {
+      "id": "buf_23",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:readback",
+      "refCount": 1
+    },
+    {
+      "id": "query_24",
+      "type": "querySet",
+      "size": 4096,
+      "lastUsedFrame": 80,
+      "label": "RenderStats:timestamps",
+      "refCount": 1
+    },
+    {
+      "id": "buf_25",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:resolve",
+      "refCount": 1
+    },
+    {
+      "id": "buf_26",
+      "type": "buffer",
+      "size": 4096,
+      "lastUsedFrame": 0,
+      "label": "RenderStats:readback",
+      "refCount": 1
+    },
+    {
+      "id": "tex_66",
+      "type": "texture",
+      "size": 262144,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileTex:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "tex_67",
+      "type": "texture",
+      "size": 262144,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileTex:0/0/0",
+      "refCount": 1
+    }
+  ],
+  "delayedImageReads": 2,
+  "shadow": {
+    "results": [
+      {
+        "name": "empty",
+        "distance": 20,
+        "empty": true,
+        "visibility": 1
+      },
+      {
+        "name": "occluded-0",
+        "distance": 20,
+        "casterDistance": 15,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "occluded-1",
+        "distance": 45,
+        "casterDistance": 40,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "occluded-2",
+        "distance": 70,
+        "casterDistance": 65,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "occluded-3",
+        "distance": 95,
+        "casterDistance": 90,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "front-0",
+        "distance": 5,
+        "casterDistance": 10,
+        "visibility": 1
+      },
+      {
+        "name": "front-1",
+        "distance": 30,
+        "casterDistance": 35,
+        "visibility": 1
+      },
+      {
+        "name": "front-2",
+        "distance": 55,
+        "casterDistance": 60,
+        "visibility": 1
+      },
+      {
+        "name": "front-3",
+        "distance": 80,
+        "casterDistance": 85,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-0",
+        "distance": 20,
+        "casterDistance": 15,
+        "onlyLayer": 0,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-0",
+        "distance": 20,
+        "casterDistance": 15,
+        "onlyLayer": 1,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-1",
+        "distance": 45,
+        "casterDistance": 40,
+        "onlyLayer": 1,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-1",
+        "distance": 45,
+        "casterDistance": 40,
+        "onlyLayer": 2,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-2",
+        "distance": 70,
+        "casterDistance": 65,
+        "onlyLayer": 2,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-2",
+        "distance": 70,
+        "casterDistance": 65,
+        "onlyLayer": 3,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-3",
+        "distance": 95,
+        "casterDistance": 90,
+        "onlyLayer": 3,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-3",
+        "distance": 95,
+        "casterDistance": 90,
+        "onlyLayer": 0,
+        "visibility": 1
+      },
+      {
+        "name": "caster-outside-camera-slice",
+        "distance": 95,
+        "casterDistance": 10,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "self-with-depth-bias",
+        "distance": 10.001,
+        "casterDistance": 10,
+        "depthBias": 0.001,
+        "visibility": 1
+      },
+      {
+        "name": "self-with-normal-bias",
+        "distance": 10.001,
+        "casterDistance": 10,
+        "normalBias": 0.01,
+        "visibility": 1
+      },
+      {
+        "name": "outside-shadow-distance",
+        "distance": 150,
+        "casterDistance": 10,
+        "visibility": 1
+      },
+      {
+        "name": "orthographic-selected-layer",
+        "distance": 70,
+        "casterDistance": 60,
+        "orthographic": true,
+        "onlyLayer": 2,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "orthographic-unselected-layer",
+        "distance": 70,
+        "casterDistance": 60,
+        "orthographic": true,
+        "onlyLayer": 0,
+        "visibility": 1
+      },
+      {
+        "name": "large-cascade",
+        "distance": 70,
+        "casterDistance": 60,
+        "scale": 100000,
+        "onlyLayer": 2,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "sky",
+        "distance": 200,
+        "sky": true,
+        "visibility": 1
+      }
+    ],
+    "splits": [
+      25.75,
+      50.5,
+      75.25,
+      100
+    ],
+    "invalid": [
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW"
+    ],
+    "invalidUniforms": [
+      "CONFIG_INVALID_PROJECTION",
+      "CONFIG_INVALID_PROJECTION",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW"
+    ],
+    "stale": "GPU_RESOURCE_DESTROYED",
+    "resourceDelta": 557392
+  },
+  "errors": [],
+  "added": [
+    {
+      "id": "tex_66",
+      "type": "texture",
+      "size": 262144,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileTex:0/1/0",
+      "refCount": 1
+    },
+    {
+      "id": "tex_67",
+      "type": "texture",
+      "size": 262144,
+      "lastUsedFrame": 0,
+      "label": "Globe3D:tileTex:0/0/0",
+      "refCount": 1
+    }
+  ],
+  "removed": []
+}

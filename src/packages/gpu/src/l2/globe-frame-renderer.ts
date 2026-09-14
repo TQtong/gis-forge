@@ -8,6 +8,7 @@ import type { PipelineCache } from './pipeline-cache.ts';
 import { RenderGraphImpl, SWAPCHAIN_TEXTURE_NAME, type CompiledRenderGraph, type RenderGraphServices,
   type ResourceReference } from './render-graph.ts';
 import { createGlobeFramePipelineDescriptor, type GlobeFramePipelineKind } from './globe-deferred-shaders.ts';
+import { createRenderStats, type RenderStats } from './render-stats.ts';
 
 /** Borrowed G-buffer/HDR views; consumers must never release these handles. */
 export interface GlobeFrameTargets {
@@ -54,6 +55,8 @@ const BACKGROUND_LINEAR = [0.01 / 12.92, 0.01 / 12.92, 0.03 / 12.92, 1] as const
  * @example const frame = new GlobeFrameRenderer(device, services, cache, canvas, format, cameraBG, callbacks);
  */
 export class GlobeFrameRenderer {
+  /** Actual graph statistics, retained across target/chain replacements. @stability experimental */
+  readonly renderStats: RenderStats;
   /** Borrowed generation services; destruction only releases this owner's attachments. */
   private readonly device: GPUDevice;
   private readonly services: RenderGraphServices;
@@ -92,6 +95,7 @@ export class GlobeFrameRenderer {
     cameraGroup: GPUBindGroup, draws: GlobeFrameDrawCallbacks) {
     this.device = device; this.services = services; this.cache = cache;
     this.cameraGroup = cameraGroup; this.draws = draws;
+    this.renderStats = createRenderStats(device, { supportsTimestampQuery: device.features.has('timestamp-query') }, services);
     this.surface = { canvas, format, width: 1, height: 1, physicalWidth: 1, physicalHeight: 1,
       devicePixelRatio: 1, alphaMode: 'opaque', sampleCount: 1 };
   }
@@ -229,6 +233,7 @@ export class GlobeFrameRenderer {
   destroy(): void {
     if (!this.alive) return;
     this.alive = false; this.invalidateHistory();
+    this.renderStats.destroy();
     for (const set of this.owned) this.release(set);
     this.current = null; this.pipelines = null; this.binding = null;
   }
@@ -268,7 +273,7 @@ export class GlobeFrameRenderer {
   private buildGraph(targets: GlobeFrameTargets, camera: Readonly<CameraState>, viewport: Readonly<Viewport>,
     postProcesses: readonly GlobeFramePostProcess[]): CompiledRenderGraph {
     const pipelines = this.pipelines!;
-    const graph = new RenderGraphImpl(this.device, this.services);
+    const graph = new RenderGraphImpl(this.device, { ...this.services, renderStats: this.renderStats });
     graph.bindFrame(camera, viewport, 0, this.surface);
     const reference = (name: keyof GlobeFrameTargets, usage: 'read' | 'write'): ResourceReference => ({
       name, type: 'texture', usage, imported: true, format: FORMATS[name] });

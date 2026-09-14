@@ -74,6 +74,15 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:1280,height:720,deviceScaleFactor:1,mobile:false });
     await cdp.send('Page.navigate', { url: `${base}/tests/browser/globe-depth.html` });
     await waitFor('window.globeReady && globe._frameCount > 10');
+    // Resource deltas require a quiet owner: ready() does not finish imagery uploads.
+    // Reuse the fixed-capture gate so background tiles/timestamp flights cannot enter a probe's budget.
+    await evaluate('window.initialCapture=beginGlobeVisualCapture(globe)');
+    await waitFor('window.initialCapture.status === "ready"');
+    const initialCapture = await evaluate('window.initialCapture');
+    assert.equal(initialCapture.captureFrame,64);
+    assert(initialCapture.resources.tiles.every(tile=>tile.ready&&!tile.loading&&!tile.error));
+    assert.equal(await evaluate('globe._rafId'),0);
+    await evaluate('globe._gpuRefs.device.queue.onSubmittedWorkDone()');
     const depthManager=await evaluate('window.probeDepthManager()');
     await fs.writeFile(path.join(output,'depth-manager.json'),JSON.stringify(depthManager,null,2));
     assert.deepEqual(depthManager.errors,[]);
@@ -226,7 +235,7 @@ async function main() {
     assert.equal(teardown.trackedBytes,0);
     assert.equal(teardown.entries,0);
     assert.equal(await evaluate('document.querySelectorAll("canvas").length'), 0);
-    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,depthManager,shadows,picking,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
+    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,initialCapture,depthManager,shadows,picking,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
     console.log(`PASS: ${output}`);
   } finally {
     cdp.close();

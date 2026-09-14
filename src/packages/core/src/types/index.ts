@@ -78,3 +78,5 @@ export type {
   AnimationOptions,
   LogLevel,
 } from './events.ts';
+
+export type { FrameStats, RenderPassStats, GPUTimingStatus } from './render-stats.ts';

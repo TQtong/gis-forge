@@ -1,0 +1,82 @@
+{
+  "baseline": "6e9436411e32f289e0a8c4b5a80430e3d65aaa58",
+  "verifiedAt": "2026-09-14T17:08:31.882Z",
+  "scope": "Modified implementation and browser/unit test files; raw worktree bytes.",
+  "files": [
+    {
+      "file": "src/packages/core/src/index.ts",
+      "bytes": 5260,
+      "sha256": "c905aba10ab32587db679ae88cd576666c38b6f0f5e02f82bd8a42df2e6afc25"
+    },
+    {
+      "file": "src/packages/core/src/types/index.ts",
+      "bytes": 1865,
+      "sha256": "68dc4549328a3ede67d7a826607bb14b6b18fb02c1855fb8fc62708b45d819ee"
+    },
+    {
+      "file": "src/packages/core/src/types/render-stats.ts",
+      "bytes": 3804,
+      "sha256": "68b1afe6c9a4e783c9d550e741e4024b96409ea6491022716c19eadc499a38cb"
+    },
+    {
+      "file": "src/packages/gpu/src/l1/memory-tracker.ts",
+      "bytes": 16122,
+      "sha256": "2357404dc528216df8f777303000f4664daaca558c8dd9f2b83da4e6e77e74ea"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-frame-renderer.ts",
+      "bytes": 21184,
+      "sha256": "c69952c50bd90e3c71570331bd6da4af0773627b09f4acf67288801e571516b6"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/index.ts",
+      "bytes": 11677,
+      "sha256": "4bb6182a5958b608b0f80f8c012db65359009990dcca4e534cc4793139a0a61a"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/render-graph.ts",
+      "bytes": 45387,
+      "sha256": "508e648fd6be0f5a5c66d1afd25ce7748ddf334b56b17b68f0021b6707d453b9"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/render-stats.ts",
+      "bytes": 31596,
+      "sha256": "cfe6b42b9adb895e5d74904a5a4fee57c65751f6be2b941e22d40d8b26c387ce"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "bytes": 84467,
+      "sha256": "63c2d219f2808d0fdaf28b00026184aa6f103e0ecf79b11cb32b47b4c9db1bcf"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-types.ts",
+      "bytes": 27176,
+      "sha256": "756c27e59f50c9cd24a06dc44612d7ec526b36ff3c2d0bbe05a1eb38bd3eba6f"
+    },
+    {
+      "file": "tests/browser/globe-postprocess.html",
+      "bytes": 15335,
+      "sha256": "634c782aae8e232ed79b13c604815302df95586508a4b158f707bc3760e19f82"
+    },
+    {
+      "file": "tests/browser/render-statistics.html",
+      "bytes": 15964,
+      "sha256": "7ddc971e25717401d7133b260c7c68e5b23dda06bbf25248e1a817a49dc9ed86"
+    },
+    {
+      "file": "tests/browser/verify-globe-depth.cjs",
+      "bytes": 15972,
+      "sha256": "97a7d8d8f904c2e920213f53353d98e4f61e5fea00aa47cd8e65ef3ab783cdd8"
+    },
+    {
+      "file": "tests/browser/verify-render-statistics.cjs",
+      "bytes": 1970,
+      "sha256": "6f37787e595b1b66e8d3eb2b6ebbf96cb6c4530b5a273330d6b6d6bb722519ca"
+    },
+    {
+      "file": "tests/gpu/render-stats.test.ts",
+      "bytes": 4010,
+      "sha256": "372c0a7d17d198935f2278897aec7d57b936c7c25674957a132af026c14d81b5"
+    }
+  ]
+}

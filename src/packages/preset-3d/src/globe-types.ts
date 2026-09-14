@@ -231,8 +231,24 @@ export interface GlobeRendererStats {
     readonly tilesRendered: number;
     /** `tileCache` `Map` 当前 size */
     readonly tilesCached: number;
-    /** 天穹 + 瓦片 + 大气等 draw/dispatch 合计 */
+    /** Actual draw commands, including EP5 and observed bundles; dispatches are separate. */
     readonly drawCalls: number;
+    /** False if externally created opaque bundles prevent an exact count. */
+    readonly drawCallsComplete: boolean;
+    /** Draw commands encoded by active EP5 nodes, including their intermediate passes. */
+    readonly effectDrawCalls: number;
+    /** CPU encoding time for the successful graph submission, in milliseconds. */
+    readonly cpuEncodingTimeMs: number;
+    /** Measured native render/compute duration in milliseconds; null when unavailable. */
+    readonly gpuFrameTimeMs: number | null;
+    /** Explicit availability of the most recent frame's GPU sample. */
+    readonly gpuTimingStatus: import('../../core/src/types/render-stats.ts').GPUTimingStatus;
+    /** Unavailability or readback failure reason. */
+    readonly gpuTimingError: string | null;
+    /** Index of the last submitted frame, -1 before first submission. */
+    readonly frameIndex: number;
+    /** Independent per-node statistics, including all active EP5 subpasses. */
+    readonly passes: readonly import('../../core/src/types/render-stats.ts').RenderPassStats[];
     /** 上一帧 `_renderFrame`  wall time（毫秒） */
     readonly frameTimeMs: number;
 }

@@ -17,13 +17,16 @@ import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors
 import { isSceneDepthFormat, STENCIL_DEPTH_FORMAT } from '../../../core/src/math/depth.ts';
 import { createBufferPool, type BufferPool, type BufferHandle } from '../l1/buffer-pool.ts';
 import { createTextureManager, type TextureManager, type TextureHandle } from '../l1/texture-manager.ts';
-import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
+import { createGPUMemoryTracker, type GPUMemoryTracker } from '../l1/memory-tracker.ts';
 import type { PostEffectSubmission } from './screen-space-effect.ts';
+import type { RenderStats } from './render-stats.ts';
 
 /** Injected L1 ownership for transient graph attachments. @stability experimental */
 export interface RenderGraphServices {
   /** Buffer allocation/retirement service. */ bufferPool: BufferPool;
   /** Texture allocation/retirement service. */ textureManager: TextureManager;
+  /** Optional collector owned by the scene, reused across graph replacements. */ renderStats?: RenderStats;
+  /** Optional shared accounting for auxiliary query objects. */ memoryTracker?: GPUMemoryTracker;
 }
 
 /** 构建期开发模式；生产构建中 `false` 以 tree-shake 调试分支。 */
@@ -252,6 +255,8 @@ export interface RenderGraphFrameBinding {
 
   /** Imported L1 textures by logical name; the graph never releases them. Keep them alive until execute settles. */
   readonly textures?: ReadonlyMap<string, TextureHandle>;
+  /** Optional per-execution collector; otherwise use the injected graph collector. */
+  readonly renderStats?: RenderStats;
 }
 
 /**
@@ -1205,9 +1210,16 @@ function compileInternal(args: {
       return b;
     };
 
+    const collector = frame.renderStats ?? args.resources.renderStats;
+    let observedEncoder: GPUCommandEncoder;
+    try {
+      collector?.beginFrame(frameIndex);
+      observedEncoder = collector?.instrumentEncoder(encoder) ?? encoder;
+    } catch (error) { release(); throw error; }
+
     const passCtx: PassExecutionContext = {
       device,
-      encoder,
+      encoder: observedEncoder,
       trackSubmission: submission => submissions.push(submission),
       getTexture,
       getTextureView,
@@ -1223,12 +1235,17 @@ function compileInternal(args: {
         if (!node) {
           throw new Error(`CompiledRenderGraph: 内部错误，缺失 Pass "${pid}"`);
         }
-        node.execute(passCtx);
+        collector?.beginPass(pid);
+        try { node.execute(passCtx); } finally { collector?.endPass(); }
       }
 
+      // Timestamp resolve and copy belong to this same command buffer, before finish/submit.
+      if (collector) submissions.push(collector.encodeGPUTimers(encoder));
       const cb = encoder.finish({ label: 'RenderGraphCommandBuffer' });
       queue.submit([cb]);
+      collector?.endFrame();
     } catch (error) {
+      collector?.discardFrame();
       for (const submission of submissions) submission.discard();
       release(); throw error;
     }

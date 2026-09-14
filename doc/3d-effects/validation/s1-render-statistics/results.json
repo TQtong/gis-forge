@@ -1,0 +1,389 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false,
+    "timestamp": true
+  },
+  "cases": [
+    {
+      "name": "native-counts-and-timestamps",
+      "result": {
+        "frameIndex": 0,
+        "frameDurationMs": 2.100000023841858,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "drawCallCount": 9,
+        "drawCallsComplete": true,
+        "triangleCount": 0,
+        "instanceCount": 0,
+        "geometryCountsComplete": false,
+        "passCount": 2,
+        "textureUploadBytes": 0,
+        "bufferUploadBytes": 0,
+        "tileLoadsInFlight": 0,
+        "visibleTileCount": 0,
+        "visibleLabelCount": 0,
+        "visibleFeatureCount": 0,
+        "gpuDurationMs": 0.131072,
+        "passes": [
+          {
+            "id": "draws",
+            "cpuDurationMs": 1.199999988079071,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 9,
+            "indirectDrawCallCount": 2,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "compute",
+            "cpuDurationMs": 0.20000004768371582,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 0,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 2,
+            "renderPassCount": 0,
+            "computePassCount": 1,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      },
+      "pixel": [
+        51,
+        102,
+        153,
+        255
+      ],
+      "singleSubmission": true
+    },
+    {
+      "name": "steady-reuse",
+      "newBuffers": 0
+    },
+    {
+      "name": "opaque-bundle-unavailable",
+      "result": {
+        "frameIndex": 2,
+        "frameDurationMs": 0.2999999523162842,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "drawCallCount": 5,
+        "drawCallsComplete": false,
+        "triangleCount": 0,
+        "instanceCount": 0,
+        "geometryCountsComplete": false,
+        "passCount": 2,
+        "textureUploadBytes": 0,
+        "bufferUploadBytes": 0,
+        "tileLoadsInFlight": 0,
+        "visibleTileCount": 0,
+        "visibleLabelCount": 0,
+        "visibleFeatureCount": 0,
+        "gpuDurationMs": 0.131072,
+        "passes": [
+          {
+            "id": "draws",
+            "cpuDurationMs": 0.19999998807907104,
+            "gpuDurationMs": 0.131072,
+            "drawCallCount": 5,
+            "indirectDrawCallCount": 2,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 2,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "compute",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0,
+            "drawCallCount": 0,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 2,
+            "renderPassCount": 0,
+            "computePassCount": 1,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "name": "encoding-failure-discard",
+      "submittedFailedFrames": 0
+    },
+    {
+      "name": "three-inflight-and-backpressure",
+      "samples": [
+        {
+          "frameIndex": 5,
+          "frameDurationMs": 0.3999999761581421,
+          "gpuTimingStatus": "ready",
+          "gpuTimingError": null,
+          "drawCallCount": 9,
+          "drawCallsComplete": true,
+          "triangleCount": 0,
+          "instanceCount": 0,
+          "geometryCountsComplete": false,
+          "passCount": 2,
+          "textureUploadBytes": 0,
+          "bufferUploadBytes": 0,
+          "tileLoadsInFlight": 0,
+          "visibleTileCount": 0,
+          "visibleLabelCount": 0,
+          "visibleFeatureCount": 0,
+          "gpuDurationMs": 0.131072,
+          "passes": [
+            {
+              "id": "draws",
+              "cpuDurationMs": 0.19999998807907104,
+              "gpuDurationMs": 0.065536,
+              "drawCallCount": 9,
+              "indirectDrawCallCount": 2,
+              "dispatchCount": 0,
+              "renderPassCount": 1,
+              "computePassCount": 0,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "ready"
+            },
+            {
+              "id": "compute",
+              "cpuDurationMs": 0,
+              "gpuDurationMs": 0.065536,
+              "drawCallCount": 0,
+              "indirectDrawCallCount": 0,
+              "dispatchCount": 2,
+              "renderPassCount": 0,
+              "computePassCount": 1,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "ready"
+            }
+          ]
+        },
+        {
+          "frameIndex": 6,
+          "frameDurationMs": 0.5,
+          "gpuTimingStatus": "ready",
+          "gpuTimingError": null,
+          "drawCallCount": 9,
+          "drawCallsComplete": true,
+          "triangleCount": 0,
+          "instanceCount": 0,
+          "geometryCountsComplete": false,
+          "passCount": 2,
+          "textureUploadBytes": 0,
+          "bufferUploadBytes": 0,
+          "tileLoadsInFlight": 0,
+          "visibleTileCount": 0,
+          "visibleLabelCount": 0,
+          "visibleFeatureCount": 0,
+          "gpuDurationMs": 0.131072,
+          "passes": [
+            {
+              "id": "draws",
+              "cpuDurationMs": 0.30000001192092896,
+              "gpuDurationMs": 0.131072,
+              "drawCallCount": 9,
+              "indirectDrawCallCount": 2,
+              "dispatchCount": 0,
+              "renderPassCount": 1,
+              "computePassCount": 0,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "ready"
+            },
+            {
+              "id": "compute",
+              "cpuDurationMs": 0.10000002384185791,
+              "gpuDurationMs": 0,
+              "drawCallCount": 0,
+              "indirectDrawCallCount": 0,
+              "dispatchCount": 2,
+              "renderPassCount": 0,
+              "computePassCount": 1,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "ready"
+            }
+          ]
+        },
+        {
+          "frameIndex": 7,
+          "frameDurationMs": 0.19999998807907104,
+          "gpuTimingStatus": "ready",
+          "gpuTimingError": null,
+          "drawCallCount": 9,
+          "drawCallsComplete": true,
+          "triangleCount": 0,
+          "instanceCount": 0,
+          "geometryCountsComplete": false,
+          "passCount": 2,
+          "textureUploadBytes": 0,
+          "bufferUploadBytes": 0,
+          "tileLoadsInFlight": 0,
+          "visibleTileCount": 0,
+          "visibleLabelCount": 0,
+          "visibleFeatureCount": 0,
+          "gpuDurationMs": 0.131072,
+          "passes": [
+            {
+              "id": "draws",
+              "cpuDurationMs": 0.19999998807907104,
+              "gpuDurationMs": 0.131072,
+              "drawCallCount": 9,
+              "indirectDrawCallCount": 2,
+              "dispatchCount": 0,
+              "renderPassCount": 1,
+              "computePassCount": 0,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "ready"
+            },
+            {
+              "id": "compute",
+              "cpuDurationMs": 0,
+              "gpuDurationMs": 0,
+              "drawCallCount": 0,
+              "indirectDrawCallCount": 0,
+              "dispatchCount": 2,
+              "renderPassCount": 0,
+              "computePassCount": 1,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "ready"
+            }
+          ]
+        },
+        {
+          "frameIndex": 8,
+          "frameDurationMs": 0.2999999523162842,
+          "gpuTimingStatus": "busy",
+          "gpuTimingError": "All timestamp readbacks are in flight.",
+          "drawCallCount": 9,
+          "drawCallsComplete": true,
+          "triangleCount": 0,
+          "instanceCount": 0,
+          "geometryCountsComplete": false,
+          "passCount": 2,
+          "textureUploadBytes": 0,
+          "bufferUploadBytes": 0,
+          "tileLoadsInFlight": 0,
+          "visibleTileCount": 0,
+          "visibleLabelCount": 0,
+          "visibleFeatureCount": 0,
+          "passes": [
+            {
+              "id": "draws",
+              "cpuDurationMs": 0.10000002384185791,
+              "gpuDurationMs": null,
+              "drawCallCount": 9,
+              "indirectDrawCallCount": 2,
+              "dispatchCount": 0,
+              "renderPassCount": 1,
+              "computePassCount": 0,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "busy"
+            },
+            {
+              "id": "compute",
+              "cpuDurationMs": 0,
+              "gpuDurationMs": null,
+              "drawCallCount": 0,
+              "indirectDrawCallCount": 0,
+              "dispatchCount": 2,
+              "renderPassCount": 0,
+              "computePassCount": 1,
+              "untrackedBundleCount": 0,
+              "gpuTimingStatus": "busy"
+            }
+          ]
+        }
+      ],
+      "resourceBytes": 36988
+    },
+    {
+      "name": "readback-failure-recovery",
+      "error": "Error: injected-map",
+      "pixel": [
+        51,
+        102,
+        153,
+        255
+      ]
+    },
+    {
+      "name": "query-capacity",
+      "status": "incomplete",
+      "nativePasses": 258
+    },
+    {
+      "name": "external-timestamps",
+      "status": "incomplete"
+    },
+    {
+      "name": "history-generation",
+      "historyLength": 120,
+      "latestFrame": 139
+    },
+    {
+      "name": "allocation-rollback-and-retry",
+      "resourceBytes": 36988
+    },
+    {
+      "name": "legacy-boundary-timers",
+      "times": {
+        "outer": 0.065536,
+        "inner": 0.065536
+      }
+    },
+    {
+      "name": "destroy-pending-readback",
+      "remainingSceneBytes": 124,
+      "pixel": [
+        51,
+        102,
+        153,
+        255
+      ]
+    },
+    {
+      "name": "real-device-without-feature",
+      "result": {
+        "frameIndex": 0,
+        "frameDurationMs": 0.09999996423721313,
+        "gpuTimingStatus": "unavailable",
+        "gpuTimingError": "timestamp-query is not enabled.",
+        "drawCallCount": 0,
+        "drawCallsComplete": true,
+        "triangleCount": 0,
+        "instanceCount": 0,
+        "geometryCountsComplete": true,
+        "passCount": 1,
+        "textureUploadBytes": 0,
+        "bufferUploadBytes": 0,
+        "tileLoadsInFlight": 0,
+        "visibleTileCount": 0,
+        "visibleLabelCount": 0,
+        "visibleFeatureCount": 0,
+        "passes": [
+          {
+            "id": "empty-compute",
+            "cpuDurationMs": 0.09999996423721313,
+            "gpuDurationMs": null,
+            "drawCallCount": 0,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 0,
+            "computePassCount": 1,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "unavailable"
+          }
+        ]
+      }
+    }
+  ],
+  "errors": [],
+  "afterBytes": 0
+}

@@ -34,6 +34,8 @@ S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 
 
 [EP5 后处理接口](../../src/packages/extensions/src/custom-postprocess.ts) 已注入类型化资源服务，异步 setup、中间纹理和生产 HDR 接线已通过 [原生验收](./validation/s1-globe-postprocess.md)。旧 execute 四参数签名保持；完整共享帧上下文和可选 update 仍需接入。
 
+[生产渲染统计](./validation/s1-render-statistics.md) 已接入同一图的编码与提交点，包含扩展实际绘制和逐节点 CPU/GPU 时间。完整效果状态与预算汇总仍由后续接口接线完成。
+
 ## 3. 实现方案、接口与数据流
 
 ### 3.1 缓冲与颜色空间
@@ -98,6 +100,14 @@ Context 增加类型化资源、上传、着色器和管线服务，禁止新通
 生产宿主已提供 bufferPool、textureManager、uploader、shaderAssembler、pipelineCache 和 signal；资源作用域在移除后拒绝分配，允许幂等释放。setup 兼容同步返回和 Promise，全部就绪后才进入链。声明的 intermediateTextures 由宿主管理，通过 getIntermediateTexture(name) 借用当前视图。每个扩展经 order 排序后进入同一渲染图，HDR A/B 交替使用；注销、禁用或失败会更新有效链，编码失败时不提交该帧。完整接口和验证见 [生产 EP5 记录](./validation/s1-globe-postprocess.md)。
 
 WGSL 按投影、几何、样式和共享功能模块组织；compute 与 fullscreen pass 的组装也经过 ShaderAssembler。Uniform 对齐、矩阵布局与绑定组定义共享，管线异步编译与预热不放入每帧热路径。
+
+### 3.5 逐通道统计与计时资源
+
+RenderStats 观察实际原生 draw、间接绘制、bundle 执行和 compute dispatch；逻辑图节点与原生 pass 分别计数。CPU 回调区间和原生 timestampWrites 分别给出 CPU/GPU 耗时；GPU 帧值累计非重叠的 render/compute 区间，不包含 copy 和查询解析，也不表示实际显示帧率。GPU 能力缺失或样本未完成时必须返回明确状态，不能用 CPU 时间或固定零值替代。
+
+查询解析与复制使用图的同一个编码器，保持一次提交。读回资源通过 L1 分配，查询集进入共享资源计量；最多三组在途，每组 512 槽，忙碌时跳过计时并继续场景绘制。外部 timestampWrites 保持原有所有权，容量或所有权造成的部分计时标记 incomplete。映射失败保留已提交场景，报告原因并允许重试。
+
+CPU 历史最多 120 帧，仅在提交成功后发布；独立冻结快照不随异步读回变化。代次检查防止迟到结果修改已经复用的历史槽；取消、分配失败、销毁和设备丢失均回收所属资源。外部不透明 bundle 和缺少注解的几何计数分别标明不完整，不能作为已验证的完整预算数据。接口和真实验证见 [统计报告](./validation/s1-render-statistics.md)；对外完整效果状态仍按 [06](./06-api-and-controls.md) 定义。
 
 ## 4. 边界处理与资源生命周期
 

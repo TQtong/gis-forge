@@ -22,6 +22,8 @@
 
 现有时间接口使用 Date 对象，实施时复制输入/输出，避免调用者修改同一个 Date 后绕过历史失效通知。时间和时钟仍复用现有 API，不在 effects 配置内另建一套时钟。
 
+现有 `globe.renderer` 已提供真实 drawCalls、effectDrawCalls、逐通道 CPU/GPU 耗时和计时可用性，失败编码不会替换最后提交的统计；[原生验证](./validation/s1-render-statistics.md) 已通过。该入口是已有渲染统计的扩展，尚未提供下述完整 `getEffectsStats()` 的效果生命周期、请求/实际档位与预算汇总，专题状态继续为待实现。
+
 ## 3. 实现方案、接口与数据流
 
 ### 3.1 类型与方法

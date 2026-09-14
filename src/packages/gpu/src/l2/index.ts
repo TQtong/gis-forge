@@ -47,7 +47,7 @@ export type { StencilManager, StencilOptions } from './stencil-manager.ts';
 export { createStencilManager } from './stencil-manager.ts';
 
 // --- Module 6: RenderStats ---
-export type { FrameStats, RenderStats } from './render-stats.ts';
+export type { FrameStats, RenderStats, RenderPassStats, GPUTimingStatus, RenderStatsServices, RenderSceneCounts } from './render-stats.ts';
 export { createRenderStats } from './render-stats.ts';
 
 // --- Module 7: ShaderAssembler ---
@@ -279,7 +279,7 @@ export function initializeL2(l1: L1Context): L2Context {
   const computePassManager = createComputePassManager(device, pipelineCache);
 
   // 8. RenderStats — 依赖 device（timestamp query 能力）
-  const renderStats = createRenderStats(device, l1.deviceManager.capabilities);
+  const renderStats = createRenderStats(device, l1.deviceManager.capabilities, { bufferPool: l1.bufferPool, memoryTracker: l1.memoryTracker });
 
   // 9. Compositor — 依赖 device + DepthManager + BlendPresets
   const compositor = createCompositor(device, depthManager, blendPresets, {
@@ -290,7 +290,7 @@ export function initializeL2(l1: L1Context): L2Context {
   const pickingEngine = createPickingEngine(device, l1.uploader, l1.textureManager);
 
   // 11. RenderGraph — 依赖 device
-  const renderGraph = createRenderGraph(device, { bufferPool: l1.bufferPool, textureManager: l1.textureManager });
+  const renderGraph = createRenderGraph(device, { bufferPool: l1.bufferPool, textureManager: l1.textureManager, renderStats });
 
   // 12. FrameGraphBuilder — 依赖 RenderGraph + device
   const frameGraphBuilder = createFrameGraphBuilder(renderGraph, device);

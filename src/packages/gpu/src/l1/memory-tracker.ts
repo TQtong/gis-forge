@@ -16,7 +16,7 @@
 // ===================== 资源类型 =====================
 
 /** GPU 资源类型枚举，用于 enforceBudget 中的淘汰优先级 */
-export type GPUResourceType = 'buffer' | 'texture' | 'pipeline' | 'bindGroup';
+export type GPUResourceType = 'buffer' | 'texture' | 'pipeline' | 'bindGroup' | 'querySet';
 
 // ===================== GPUResourceEntry =====================
 
@@ -41,6 +41,7 @@ export interface GPUResourceEntry {
    * Buffer 为 GPUBufferDescriptor.size；
    * Texture 为 width × height × bytesPerPixel × mipLevels；
    * Pipeline/BindGroup 为估算值（通常较小，可设 0）。
+   * QuerySet 以查询结果的逻辑字节数估算；驱动内部查询堆的额外开销不可查询。
    * 范围 [0, +∞)。
    */
   readonly size: number;
@@ -175,6 +176,7 @@ const TYPE_EVICTION_WEIGHT: Readonly<Record<GPUResourceType, number>> = {
   buffer: 3,
   pipeline: 2,
   bindGroup: 1,
+  querySet: 1,
 };
 
 // ===================== 工厂函数 =====================

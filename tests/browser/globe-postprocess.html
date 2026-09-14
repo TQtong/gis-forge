@@ -89,6 +89,7 @@ window.probeGlobePostprocess=async()=>{
     const read=async(handle)=>{const bytes=await resources.uploader.readbackTexture(handle,Math.floor(handle.width/2),Math.floor(handle.height/2),1,1);
       check(bytes.byteLength===8,'Incomplete HDR readback');return Array.from(new Uint16Array(bytes),half);};
     await draw();await draw();const original=renderer.targets,base=await read(original.hdr),baseBytes=resources.memoryTracker.totalBytes;
+    const baseDraws=globe.renderer.drawCalls;
     check(chain.getStatus()[0].state==='initializing'&&!original.hdrB,'Pending setup entered graph');check(base[0]>0,'Real globe geometry missing');
     cases.push({name:'base-renders-during-setup',base,baseBytes});
     delayed.resolve();await waitFor(()=>chain.getStatus()[0].state==='ready','delayed setup');
@@ -98,7 +99,14 @@ window.probeGlobePostprocess=async()=>{
     check(renderer.targets.depth===original.depth&&renderer.targets.albedo===original.albedo,'Chain change reallocated G-buffer');
     const steady=await draw();check(steady.submits===1&&steady.encoders===1&&steady.creates===0,'EP5 introduced per-frame allocation or extra submit');
     check(records.get('multiply').resize===1,'Repeated resize on stable viewport');
-    cases.push({name:'ordered-hdr-and-intermediate',output,steady,depthPreserved:true});
+    if(device.features.has('timestamp-query'))await waitFor(()=>globe.renderer.gpuTimingStatus==='ready','production GPU timers');
+    const measured=globe.renderer;
+    check(measured.effectDrawCalls===3&&measured.drawCalls===baseDraws+3&&measured.drawCallsComplete,'Production EP5 draw calls were omitted');
+    check(measured.passes.find(pass=>pass.id==='globe-postprocess:multiply').drawCallCount===2&&
+      measured.passes.find(pass=>pass.id==='globe-postprocess:add').drawCallCount===1,'A logical effect was counted as one native draw');
+    check(measured.cpuEncodingTimeMs>=0&&measured.passes.every(pass=>pass.cpuDurationMs>=0),'CPU encoding samples are invalid');
+    check(device.features.has('timestamp-query')?Number.isFinite(measured.gpuFrameTimeMs):measured.gpuFrameTimeMs===null,'Production GPU availability is incorrect');
+    cases.push({name:'ordered-hdr-and-intermediate',output,steady,depthPreserved:true,statistics:measured});
     chain.setEnabled('add',false);await draw();const one=await read(renderer.targets.hdrB);for(let c=0;c<3;c++)near(one[c],base[c]*.5);
     const completionGate=gate(),workDone=device.queue.onSubmittedWorkDone.bind(device.queue);
     device.queue.onSubmittedWorkDone=()=>completionGate.promise;
@@ -111,9 +119,10 @@ window.probeGlobePostprocess=async()=>{
     chain.setEnabled('multiply',true);chain.setUniform('multiply','multiply',.25);check(chain.getUniform('multiply','multiply')===.25,'Uniform facade');await draw();
     const updated=await read(renderer.targets.hdrB);for(let c=0;c<3;c++)near(updated[c],base[c]*.25);
     cases.push({name:'enabled-routing-and-uniform',one,disabled,updated,retiredHdrBytes:256*256*8});
-    const broken=records.get('multiply');broken.fail=true;const executionBefore=broken.execute,submitBefore=submits;
+    const broken=records.get('multiply');broken.fail=true;const executionBefore=broken.execute,submitBefore=submits,successfulFrame=globe.renderer.frameIndex;
     for(let i=0;i<5;i++){let rejected=false;try{await draw();}catch(error){rejected=error.code==='EXT_RENDER_FAILED';}check(rejected,'Failed callback submitted a frame');}
     check(submits===submitBefore&&broken.execute===executionBefore+5,'Failure was not isolated before submission');
+    check(globe.renderer.frameIndex===successfulFrame,'Failed EP5 encoding published frame statistics');
     await draw();check(broken.execute===executionBefore+5&&chain.getStatus().find(s=>s.id==='multiply').state==='disabled','Sixth callback was executed');
     broken.fail=false;check(await chain.reenable('multiply'),'Cannot reenable');await draw();near((await read(renderer.targets.hdrB))[0],base[0]*.25);
     cases.push({name:'five-errors-disable-and-reenable',failedCallbacks:5,failedSubmissions:0});

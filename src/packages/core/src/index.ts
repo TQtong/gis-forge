@@ -39,6 +39,7 @@ export type {
   MapEventType, MapPointerEvent, FlyToOptions, AnimationOptions,
 } from './types/events.ts';
 export type { LogLevel } from './types/events.ts';
+export type { FrameStats, RenderPassStats, GPUTimingStatus } from './types/render-stats.ts';
 
 // --- 数学模块（命名空间导出，支持 tree-shaking） ---
 export * as vec2 from './math/vec2.ts';

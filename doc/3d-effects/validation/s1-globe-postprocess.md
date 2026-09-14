@@ -50,3 +50,5 @@ setup 接受原有同步返回值，也可返回 Promise；初始化期间基础
 `npm test` 通过：45 个文件 / 484 项；`npx tsc --noEmit`、`npm run build`、`npm run check:deps`（318 个 TS 文件）通过。`npm run check:bundle` 通过，现有门禁报告 JS gzip 199.71 KiB、CSS 5.39 KiB，预算仍为 350/15 KiB；[包体报告](./s1-globe-postprocess/bundle-report.json) 留存。保留既有大 chunk 提示，独立预设分包仍未生成。最终变更源文件的 [哈希清单](./s1-globe-postprocess/source-manifest.json) 可用于复核。
 
 此步完成 S1.2 的 L1 附件、MRT/HDR A/B、图接线与颜色验证，并推进 EP5 生命周期。L0 完整 GlobeEffectsFrameContext、EP5 update、独立时域历史、场景版本、设备恢复及完整效果统计仍待完成。现有 Globe renderer.drawCalls 只累计内置绘制；扩展实际 draw calls 与分通道耗时还须纳入完整统计，不能用通道数代替绘制次数。大气、天体、云、阴影、光学、中文面板、六预设和 S6 验收继续属于全部目标。
+
+2026-09-15 后续进展：上段描述的是此份 EP5 验收时的状态。扩展实际绘制和逐通道 CPU/GPU 时间现已通过 [渲染统计专项](./s1-render-statistics.md)，该报告保存更新后的生产断言与证据；完整效果状态、质量和预算汇总仍待实现。

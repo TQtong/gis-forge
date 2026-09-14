@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Native graph statistics</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import {createRenderStats,createRenderGraph,createPipelineCache,createShaderAssembler,createUniformLayoutBuilder,
+  createGPUMemoryTracker,createBufferPool,createTextureManager,createGPUUploader} from '/src/packages/gpu/src/index.ts';
+const check=(condition,message)=>{if(!condition)throw new Error(message);};
+const gate=()=>{let release;const promise=new Promise(resolve=>release=resolve);return{promise,release};};
+const camera={center:[0,0],zoom:0,pitch:0,bearing:0,altitude:1},viewport={width:4,height:4,physicalWidth:4,physicalHeight:4,pixelRatio:1};
+const adapter=await navigator.gpu.requestAdapter();check(adapter,'No native adapter');
+const info={vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter??false,
+  timestamp:adapter.features.has('timestamp-query')};
+check(!info.fallback&&info.timestamp,'This timing validation requires a native timestamp-capable adapter');
+const device=await adapter.requestDevice({requiredFeatures:['timestamp-query']}),errors=[];
+device.addEventListener('uncapturederror',event=>errors.push(event.error.message));
+let mapping='normal',held=[],submits=0,encoders=0,allocations=0;
+const nativeCreate=device.createBuffer.bind(device),nativeEncode=device.createCommandEncoder.bind(device),nativeSubmit=device.queue.submit.bind(device.queue);
+device.createBuffer=descriptor=>{
+  allocations++;const buffer=nativeCreate(descriptor);
+  if(descriptor.label==='RenderStats:readback'){
+    const map=buffer.mapAsync.bind(buffer);
+    buffer.mapAsync=(...args)=>{
+      if(mapping==='fail')return Promise.reject(new Error('injected-map'));
+      const result=map(...args);
+      if(mapping==='hold'){const wait=gate();held.push(wait);return result.then(()=>wait.promise);}
+      return result;
+    };
+  }
+  return buffer;
+};
+device.createCommandEncoder=descriptor=>{encoders++;return nativeEncode(descriptor);};
+device.queue.submit=commands=>{submits++;return nativeSubmit(commands);};
+const tracker=createGPUMemoryTracker(),pool=createBufferPool(device,tracker),textures=createTextureManager(device,tracker);
+const uploader=createGPUUploader(device,pool,textures),assembler=createShaderAssembler(createUniformLayoutBuilder());
+assembler.registerRenderTemplate({id:'stats-triangle',
+  vertexCode:'{{PROJECTION_MODULE}}\n{{GEOMETRY_MODULE}}\n@vertex fn vs_main(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return processVertex(i);}',
+  fragmentCode:'{{STYLE_MODULE}}\n@fragment fn fs_main()->@location(0) vec4<f32>{return computeColor();}'});
+assembler.registerModule({type:'projection',id:'stats-project',wgslCode:'fn projectPosition(p:vec3<f32>)->vec4<f32>{return vec4<f32>(p,1.0);}'});
+assembler.registerModule({type:'geometry',id:'stats-geometry',wgslCode:'fn processVertex(i:u32)->vec4<f32>{let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));return projectPosition(vec3<f32>(uv*2.0-1.0,0.5));}'});
+assembler.registerModule({type:'style',id:'stats-color',wgslCode:'fn computeColor()->vec4<f32>{return vec4<f32>(0.2,0.4,0.6,1.0);}'});
+const cache=createPipelineCache(device,assembler);
+const pipeline=await cache.getOrCreateAsync({shaderVariant:{template:'stats-triangle',projection:'stats-project',geometry:'stats-geometry',style:'stats-color',features:[]},
+  vertexBuffers:[],bindGroupLayouts:[],topology:'triangle-list',cullMode:'none',depthCompare:'always',depthWriteEnabled:false,
+  colorFormat:'rgba8unorm',depthFormat:null,sampleCount:1});
+const compute=await cache.getOrCreateComputeAsync('@group(0) @binding(0) var output:texture_storage_2d<rgba8unorm,write>;\n@compute @workgroup_size(1) fn cs_main(@builtin(global_invocation_id) i:vec3<u32>){if(all(i.xy<vec2<u32>(4u))){textureStore(output,vec2<i32>(i.xy),vec4<f32>(0.2,0.4,0.6,1.0));}}');
+const color=textures.create({size:[4,4],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
+const computeGroup=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries:[{binding:0,resource:color.view}]});
+const index=uploader.uploadBuffer(new Uint32Array([0,1,2]),GPUBufferUsage.INDEX);
+const indirect=uploader.uploadBuffer(new Uint32Array([3,1,0,0]),GPUBufferUsage.INDIRECT);
+const indexed=uploader.uploadBuffer(new Uint32Array([3,1,0,0,0]),GPUBufferUsage.INDIRECT);
+const dispatch=uploader.uploadBuffer(new Uint32Array([4,4,1]),GPUBufferUsage.INDIRECT);
+const stats=createRenderStats(device,{supportsTimestampQuery:true},{bufferPool:pool,memoryTracker:tracker});
+const observedDevice=stats.instrumentDevice(device);
+function bundle(owner){const encoder=owner.createRenderBundleEncoder({colorFormats:['rgba8unorm']});
+  encoder.setPipeline(pipeline);encoder.draw(3);encoder.draw(3);return encoder.finish();}
+const managed=bundle(observedDevice),opaque=bundle(device);
+let useOpaque=false,throwEncoding=false,overflow=false,external=null;
+const graph=createRenderGraph(device,{bufferPool:pool,textureManager:textures,renderStats:stats});
+graph.bindFrame(camera,viewport,0);
+graph.addPass({id:'draws',type:'render',dependencies:[],inputs:[],outputs:[],execute:context=>{
+  const descriptor={colorAttachments:[{view:color.view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]};
+  if(external)descriptor.timestampWrites={querySet:external,beginningOfPassWriteIndex:0,endOfPassWriteIndex:1};
+  const pass=context.encoder.beginRenderPass(descriptor);pass.setPipeline(pipeline);pass.setIndexBuffer(index.buffer,'uint32');
+  pass.draw(3);pass.drawIndexed(3,2);pass.drawIndirect(indirect.buffer,0);pass.drawIndexedIndirect(indexed.buffer,0);pass.draw(0);
+  // A generator catches accidental double consumption by the observer and native WebIDL.
+  pass.executeBundles((function*(){yield useOpaque?opaque:managed;yield useOpaque?opaque:managed;})());pass.end();
+}});
+graph.addPass({id:'compute',type:'compute',dependencies:['draws'],inputs:[],outputs:[],execute:context=>{
+  if(throwEncoding)throw new Error('injected-encoding');
+  if(overflow){for(let i=0;i<257;i++)context.encoder.beginComputePass().end();return;}
+  const pass=context.encoder.beginComputePass();pass.setPipeline(compute);pass.setBindGroup(0,computeGroup);
+  pass.dispatchWorkgroups(4,4);pass.dispatchWorkgroupsIndirect(dispatch.buffer,0);pass.end();
+}});
+const compiled=graph.compile();let frame=0;
+const run=(collector=stats)=>compiled.execute(device.queue,{camera,viewport,frameIndex:frame++,renderStats:collector});
+const pixels=async()=>{const data=new Uint8Array(await uploader.readbackTexture(color,0,0,4,4));
+  check(data.length===64,'Missing color readback');for(let i=0;i<data.length;i++)check(Math.abs(data[i]-[51,102,153,255][i%4])<=1,'Timing changed real pixels: '+JSON.stringify({pixel:Array.from(data.slice(0,4)),errors}));
+  return Array.from(data.slice(0,4));};
+
+window.probeRenderStatistics=async()=>{
+  const cases=[];
+  try{
+    const before={submits,encoders};const completion=run(),pending=stats.currentFrame;
+    check(pending.gpuTimingStatus==='pending'&&pending.gpuDurationMs===undefined,'GPU time was fabricated before readback');
+    await completion;const result=stats.currentFrame;
+    check(result.drawCallCount===9&&result.drawCallsComplete&&result.passCount===2,'Actual draw/bundle counts missing');
+    check(result.passes[0].drawCallCount===9&&result.passes[0].indirectDrawCallCount===2&&result.passes[1].dispatchCount===2,'Draw and dispatch counts were mixed');
+    check(result.gpuTimingStatus==='ready'&&Number.isFinite(result.gpuDurationMs)&&result.gpuDurationMs>=0,'Native GPU timing missing');
+    check(result.passes.every(pass=>pass.gpuTimingStatus==='ready'&&pass.gpuDurationMs>=0),'Per-node timestamp missing');
+    check(submits-before.submits===1&&encoders-before.encoders===1,'Statistics added a second graph submission');
+    check(pending.gpuTimingStatus==='pending'&&Object.isFrozen(pending.passes[0]),'GPU readback mutated a prior public snapshot');
+    cases.push({name:'native-counts-and-timestamps',result,pixel:await pixels(),singleSubmission:true});
+
+    const steadyBefore={submits,encoders,allocations};await run();
+    check(allocations===steadyBefore.allocations&&submits===steadyBefore.submits+1&&encoders===steadyBefore.encoders+1,'Steady timing allocated new GPU buffers');
+    cases.push({name:'steady-reuse',newBuffers:allocations-steadyBefore.allocations});
+
+    useOpaque=true;await run();const foreign=stats.currentFrame;useOpaque=false;
+    check(foreign.drawCallCount===5&&!foreign.drawCallsComplete&&foreign.passes[0].untrackedBundleCount===2,'Opaque bundles were presented as exact counts');
+    cases.push({name:'opaque-bundle-unavailable',result:foreign});
+
+    const snapshot=stats.getHistory(120),submitBefore=submits;throwEncoding=true;let failed=false;
+    try{await run();}catch(error){failed=error.message==='injected-encoding';}throwEncoding=false;
+    check(failed&&submits===submitBefore,'Failed encoding was submitted');
+    check(JSON.stringify(stats.getHistory(120))===JSON.stringify(snapshot),'Discarded frame corrupted history');
+    await run();cases.push({name:'encoding-failure-discard',submittedFailedFrames:0});
+
+    mapping='hold';held=[];const inflight=[run(),run(),run()];check(held.length===3,'Expected three native readbacks');
+    mapping='normal';await run();const busy=stats.currentFrame;
+    check(busy.gpuTimingStatus==='busy'&&busy.gpuDurationMs===undefined&&busy.drawCallCount===9,'In-flight exhaustion corrupted rendering or fabricated timing');
+    held.forEach(wait=>wait.release());await Promise.all(inflight);
+    const samples=stats.getHistory(4);check(samples.slice(0,3).every(sample=>sample.gpuTimingStatus==='ready'),'In-flight frames overwrote each other');
+    const queryEntries=[...tracker.entries.values()].filter(entry=>entry.type==='querySet');
+    check(queryEntries.length===3&&queryEntries.every(entry=>entry.size===512*8),'Query objects escaped resource accounting');
+    const resourcesAfterFlights=tracker.totalBytes;await run();check(tracker.totalBytes===resourcesAfterFlights,'Timing flights grew without bound');
+    cases.push({name:'three-inflight-and-backpressure',samples,resourceBytes:resourcesAfterFlights});
+
+    mapping='fail';await run();mapping='normal';const readError=stats.currentFrame;
+    check(readError.gpuTimingStatus==='error'&&readError.gpuTimingError.includes('injected-map'),'Mapping failure was hidden');
+    check(readError.drawCallCount===9,'Mapping failure erased successful draw counts');await run();
+    check(stats.currentFrame.gpuTimingStatus==='ready','Mapping failure prevented the next frame');
+    cases.push({name:'readback-failure-recovery',error:readError.gpuTimingError,pixel:await pixels()});
+
+    overflow=true;await run();overflow=false;const capacity=stats.currentFrame;
+    check(capacity.passCount===258&&capacity.gpuTimingStatus==='incomplete'&&capacity.gpuDurationMs===undefined,'Partial timestamp capacity was reported as complete');
+    cases.push({name:'query-capacity',status:capacity.gpuTimingStatus,nativePasses:capacity.passCount});
+
+    external=device.createQuerySet({type:'timestamp',count:2});await run();const owned=stats.currentFrame;
+    check(owned.gpuTimingStatus==='incomplete'&&owned.gpuDurationMs===undefined,'External timestamps were overwritten or ignored');
+    external.destroy();external=null;cases.push({name:'external-timestamps',status:owned.gpuTimingStatus});
+
+    mapping='hold';held=[];const old=run();mapping='normal';const frozen=stats.currentFrame;
+    for(let i=0;i<125;i++)await run();
+    const latest=stats.currentFrame;held[0].release();await old;
+    check(JSON.stringify(stats.currentFrame)===JSON.stringify(latest),'Late mapper patched a recycled history slot');
+    check(frozen.gpuTimingStatus==='pending','Old public snapshot was changed');
+    cases.push({name:'history-generation',historyLength:stats.getHistory(1000).length,latestFrame:latest.frameIndex});
+
+    const failedStats=createRenderStats(device,{supportsTimestampQuery:true},{bufferPool:pool,memoryTracker:tracker}),acquire=pool.acquire.bind(pool),beforeFailure=tracker.totalBytes;
+    pool.acquire=(size,usage,label)=>{if(label==='RenderStats:readback')throw new Error('injected-allocation');return acquire(size,usage,label);};
+    await run(failedStats);pool.acquire=acquire;
+    check(failedStats.currentFrame.gpuTimingStatus==='error'&&tracker.totalBytes===beforeFailure,'Partial query allocation leaked or prevented rendering');
+    await run(failedStats);check(failedStats.currentFrame.gpuTimingStatus==='ready','Allocation failure could not recover');failedStats.destroy();
+    check(tracker.totalBytes===beforeFailure,'Owned stats destruction damaged the shared pool');
+    cases.push({name:'allocation-rollback-and-retry',resourceBytes:beforeFailure});
+
+    const legacyStats=createRenderStats(device,{supportsTimestampQuery:true},{bufferPool:pool,memoryTracker:tracker});
+    legacyStats.beginFrame(0);const encoder=device.createCommandEncoder();
+    legacyStats.beginGPUTimer(encoder,'outer');legacyStats.beginGPUTimer(encoder,'inner');
+    const pass=encoder.beginComputePass();pass.setPipeline(compute);pass.setBindGroup(0,computeGroup);pass.dispatchWorkgroups(4,4);pass.end();
+    legacyStats.endGPUTimer(encoder,'inner');legacyStats.endGPUTimer(encoder,'outer');
+    device.queue.submit([encoder.finish()]);legacyStats.endFrame();
+    const times=await legacyStats.resolveGPUTimers();
+    check(Number.isFinite(times.outer)&&Number.isFinite(times.inner),'Legacy command-encoder timers are inoperative');
+    check(legacyStats.currentFrame.gpuDurationMs<=times.outer+0.000001,'Nested legacy intervals were double counted');
+    legacyStats.destroy();cases.push({name:'legacy-boundary-timers',times});
+
+    mapping='hold';held=[];const cancelled=run();stats.destroy();mapping='normal';held.forEach(wait=>wait.release());await cancelled;
+    check(tracker.totalBytes===color.width*color.height*4+index.size+indirect.size+indexed.size+dispatch.size,'Statistics teardown leaked or destroyed borrowed scene resources');
+    cases.push({name:'destroy-pending-readback',remainingSceneBytes:tracker.totalBytes,pixel:await pixels()});
+
+    // A second real device without the optional feature proves the fallback, not a mocked capability flag.
+    const basicAdapter=await navigator.gpu.requestAdapter();check(basicAdapter,'No adapter for optional-feature fallback');
+    const basic=await basicAdapter.requestDevice(),basicPool=createBufferPool(basic,tracker),basicStats=createRenderStats(basic,{supportsTimestampQuery:true},{bufferPool:basicPool,memoryTracker:tracker});
+    basic.addEventListener('uncapturederror',event=>errors.push(event.error.message));
+    basicStats.beginFrame(0);const raw=basic.createCommandEncoder(),observed=basicStats.instrumentEncoder(raw);
+    basicStats.beginPass('empty-compute');observed.beginComputePass().end();basicStats.endPass();
+    const lease=basicStats.encodeGPUTimers(raw);basic.queue.submit([raw.finish()]);basicStats.endFrame();await lease.submitted();
+    check(basicStats.currentFrame.gpuTimingStatus==='unavailable'&&basicStats.currentFrame.gpuDurationMs===undefined,'Unsupported device fabricated GPU timing');
+    cases.push({name:'real-device-without-feature',result:basicStats.currentFrame});
+    basicStats.destroy();basicPool.destroyAll();basic.destroy();await basic.lost;
+  }finally{
+    held.forEach(wait=>wait.release());mapping='normal';stats.destroy();external?.destroy();
+    await device.queue.onSubmittedWorkDone();cache.clear();pool.destroyAll();textures.destroyAll();device.destroy();await device.lost;
+  }
+  check(errors.length===0,'Native GPU errors: '+errors.join('\n'));check(tracker.totalBytes===0,'Resources leaked');
+  return{adapter:info,cases,errors,afterBytes:tracker.totalBytes};
+};
+window.renderStatisticsReady=true;
+</script></body></html>

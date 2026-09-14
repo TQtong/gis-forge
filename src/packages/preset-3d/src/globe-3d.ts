@@ -372,8 +372,8 @@ export class Globe3D {
     /** 上一帧 `renderGlobeTiles` 绘制的瓦片数 */
     private _statsTilesRendered = 0;
 
-    /** 上一帧 draw 调用次数（含天穹/大气） */
-    private _statsDrawCalls = 0;
+    /** 本次编码中的瓦片数；仅成功提交后发布到统计快照。 */
+    private _frameTilesRendered = 0;
 
     /** 上一帧 `_renderFrame` 耗时（毫秒） */
     private _statsFrameTimeMs = 0;
@@ -600,10 +600,20 @@ export class Globe3D {
      * console.log(`Tiles: ${stats.tilesRendered}, DrawCalls: ${stats.drawCalls}`);
      */
     get renderer(): GlobeRendererStats {
+        const frame = this._gpuRefs.frameRenderer?.renderStats.currentFrame;
         return {
             tilesRendered: this._statsTilesRendered,
             tilesCached: this._tileState.tileCache.size,
-            drawCalls: this._statsDrawCalls,
+            drawCalls: frame?.drawCallCount ?? 0,
+            drawCallsComplete: frame?.drawCallsComplete ?? true,
+            effectDrawCalls: frame?.passes.reduce((count, pass) => count +
+                (pass.id.startsWith('globe-postprocess:') ? pass.drawCallCount : 0), 0) ?? 0,
+            cpuEncodingTimeMs: frame?.frameDurationMs ?? 0,
+            gpuFrameTimeMs: frame?.gpuDurationMs ?? null,
+            gpuTimingStatus: frame?.gpuTimingStatus ?? 'unavailable',
+            gpuTimingError: frame?.gpuTimingError ?? null,
+            frameIndex: frame?.frameIndex ?? -1,
+            passes: frame?.passes ?? [],
             frameTimeMs: this._statsFrameTimeMs,
         };
     }
@@ -1740,7 +1750,9 @@ export class Globe3D {
             }
 
             // ── 请求 GPU 设备 ──
-            const device = await adapter.requestDevice();
+            const device = await adapter.requestDevice({
+                requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
+            });
             if (this._destroyed) { device.destroy(); return; }
             this._gpuRefs.device = device;
 
@@ -1785,15 +1797,14 @@ export class Globe3D {
                         const camera = this._frameGlobeCam!;
                         const result = renderGlobeTiles(device, pass, camera, this._frameGlobeTiles,
                             this._gpuRefs, this._tileState, this._imageryScheme, this._imageryOpacity, this._isDestroyed);
-                        this._statsTilesRendered = result.tilesRendered;
-                        this._statsDrawCalls += result.drawCalls;
-                        if (this._polarCapsEnabled) this._statsDrawCalls += renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
+                        this._frameTilesRendered = result.tilesRendered;
+                        if (this._polarCapsEnabled) renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
                     },
                     sky: pass => {
-                        if (this._skybox) { renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs); this._statsDrawCalls++; }
+                        if (this._skybox) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs);
                     },
                     atmosphere: pass => {
-                        if (this._atmosphere) { renderAtmosphere(device, pass, this._frameGlobeCam!, this._gpuRefs); this._statsDrawCalls++; }
+                        if (this._atmosphere) renderAtmosphere(device, pass, this._frameGlobeCam!, this._gpuRefs);
                     },
                 });
             this._gpuRefs.frameRenderer = frameRenderer;
@@ -1806,7 +1817,7 @@ export class Globe3D {
             const resources = this._gpuRefs.resources!;
             const assembler = this._gpuRefs.shaderAssembler!;
             this._postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
-                { device, format: 'rgba16float', depthFormat: 'depth32float' },
+                { device: this._gpuRefs.frameRenderer!.renderStats.instrumentDevice(device), format: 'rgba16float', depthFormat: 'depth32float' },
                 () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache));
 
             // ── 创建极地冰盖 GPU 资源（程序化 Natural Earth 纹理）──
@@ -1971,9 +1982,9 @@ export class Globe3D {
 
         this._frameGlobeCam = globeCam;
         this._frameGlobeTiles = tiles;
-        this._statsDrawCalls = 2; // Fullscreen lighting and display, plus callbacks below.
-        this._statsTilesRendered = 0;
+        this._frameTilesRendered = 0;
         const completion = frameRenderer.execute(camState, this._viewport, this._frameCount);
+        this._statsTilesRendered = this._frameTilesRendered;
         void completion.catch(error => {
             if (this._destroyed || this._gpuRefs.frameRenderer !== frameRenderer) return;
             this._lastGlobeCam = null;
