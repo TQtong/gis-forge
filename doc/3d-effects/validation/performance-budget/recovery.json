@@ -1,0 +1,105 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "three-native-rebuilds",
+      "generations": 4,
+      "events": [
+        "load",
+        "lost",
+        "restored",
+        "lost",
+        "restored",
+        "lost",
+        "restored"
+      ],
+      "exactHDRBytes": 392696,
+      "controlsPreserved": true,
+      "historyReset": true,
+      "picking": true
+    },
+    {
+      "name": "explicit-reregistration-resets-controls",
+      "nativeEffectDraws": 1
+    },
+    {
+      "name": "request-failure-retry",
+      "attempt": 2
+    },
+    {
+      "name": "late-EP5-rejection",
+      "destroyed": 1,
+      "errorsUnchanged": true
+    },
+    {
+      "name": "imagery-and-polar-in-flight-rebuild",
+      "requests": 9,
+      "oldRequests": 3,
+      "generations": 3,
+      "exactHDRBytes": 392696,
+      "oldBytes": 0,
+      "afterBytes": 0
+    },
+    {
+      "name": "loss-before-first-ready",
+      "generation": 2,
+      "oldBytes": 0
+    },
+    {
+      "name": "remove-during-native-request",
+      "lateDeviceDestroyed": true
+    },
+    {
+      "name": "exhaustion-and-manual-retry",
+      "failedAttempts": 4,
+      "recovered": true
+    },
+    {
+      "name": "remove-during-backoff",
+      "newDevices": 0
+    }
+  ],
+  "errors": [
+    {
+      "code": "GPU_DEVICE_LOST",
+      "message": "GPU resource generation could not be prepared."
+    },
+    {
+      "code": "GPU_DEVICE_LOST",
+      "message": "Device was destroyed."
+    },
+    {
+      "code": "GPU_DEVICE_LOST",
+      "message": "GPU resource generation could not be prepared."
+    },
+    {
+      "code": "GPU_DEVICE_LOST",
+      "message": "GPU resource generation could not be prepared."
+    },
+    {
+      "code": "GPU_DEVICE_LOST",
+      "message": "GPU resource generation could not be prepared."
+    },
+    {
+      "code": "GPU_DEVICE_LOST",
+      "message": "GPU resource generation could not be prepared."
+    },
+    {
+      "code": "GPU_DEVICE_LOST",
+      "message": "GPU resource generation could not be prepared."
+    }
+  ],
+  "gpuErrors": [],
+  "oldBytes": [
+    0,
+    0,
+    0
+  ],
+  "afterBytes": 0,
+  "pendingRAFs": 0
+}

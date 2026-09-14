@@ -13,7 +13,7 @@ declare const __DEV__: boolean | undefined;
 
 import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
-import type { CameraState, Viewport, GlobeEffectsFrameInput, DeviceRecoveryStatus } from '../../core/src/index.ts';
+import type { CameraState, Viewport, GlobeEffectsFrameInput, DeviceRecoveryStatus, GlobeEffectsStats, PerformanceSample } from '../../core/src/index.ts';
 import { createInternalBus } from '../../core/src/infra/internal-bus.ts';
 import { uniqueId } from '../../core/src/infra/id.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../preset-2d/src/map-2d.ts';
@@ -39,8 +39,9 @@ import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
 
 import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
-import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, type SimulationClock } from '../../runtime/src/index.ts';
-import { GlobeEffectsState } from '../../scene/src/index.ts';
+import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController,
+    type GlobePerformanceControls, type SimulationClock } from '../../runtime/src/index.ts';
+import { GlobeEffectsState, collectGlobeEffectsStats } from '../../scene/src/index.ts';
 import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain,
     type ExtensionRegistry, type PostProcessTarget } from '../../extensions/src/index.ts';
 import {
@@ -352,6 +353,10 @@ export class Globe3D {
 
     /** L4 owns the complete target; implemented environment passes consume its existing switches. */
     private readonly _effectsState: GlobeEffectsState;
+    /** Actual host budget policy, preserved across GPU generations. */
+    private readonly _performanceControl: GlobePerformanceController;
+    /** Reused settled-frame input; avoids allocating public snapshots each RAF. */
+    private readonly _performanceSample: PerformanceSample = { frameDurationMs: 0, drawCallCount: 0, triangleCount: 0 };
 
     /** Per-instance Sun/Moon/star solution; borrowed arrays survive ordinary frames and resize. */
     private readonly _celestial: GlobeCelestialState;
@@ -449,6 +454,11 @@ export class Globe3D {
         assertSupportedGlobeOptions(options);
         // Validate legacy environment inputs before mounting a canvas; undefined keeps the documented defaults.
         this._effectsState = new GlobeEffectsState({ atmosphere: { enabled: options.atmosphere }, sky: { enabled: options.skybox } });
+        this._performanceControl = new GlobePerformanceController({
+            canDisablePostprocess: () => this._postprocessing?.hasEnabledPasses ?? false,
+            setPostprocessBudgetEnabled: enabled => this._postprocessing?.setBudgetEnabled(enabled),
+        }, options.performanceBudget);
+        if (options.adaptivePerformance !== undefined) this._performanceControl.setAdaptiveEnabled(options.adaptivePerformance);
         // Validate time before mounting a canvas or starting asynchronous GPU initialization.
         this._clock = createSimulationClock(options.dateTime === undefined ? Date.now() : readSimulationDate(options.dateTime),
             options.clockMultiplier === undefined ? DEFAULT_CLOCK_MULTIPLIER : options.clockMultiplier);
@@ -621,6 +631,19 @@ export class Globe3D {
     get postprocessing(): PostProcessChain | null {
         this._ensureAlive();
         return this._postprocessing;
+    }
+
+    /** Actual budget limits, output scale and reversible adaptive controls. @stability experimental */
+    get performance(): GlobePerformanceControls { this._ensureAlive(); return this._performanceControl; }
+
+    /** Query current registered effect owners and the last submitted frame. @returns Independent actual statistics. @stability experimental @example globe.getEffectsStats(); */
+    getEffectsStats(): GlobeEffectsStats {
+        this._ensureAlive();
+        return collectGlobeEffectsStats({ device: this._deviceRecovery.status,
+            requestedQuality: this._effectsState.current.quality, effectiveQuality: null,
+            renderScale: this._performanceControl.renderScale, states: this._postprocessing?.getStatus() ?? [],
+            frame: this._gpuRefs.frameRenderer?.renderStats.currentFrame,
+            graphMemoryBytes: this._gpuRefs.frameRenderer?.effectsGpuMemoryBytes ?? 0 });
     }
 
     /** Actual base-device readiness and retry reason. @returns Independent immutable snapshot. @stability experimental @example globe.deviceStatus.state; */
@@ -1751,14 +1774,15 @@ export class Globe3D {
         const h = Math.max(this._container.clientHeight, MIN_CANVAS_DIM);
 
         // 设备像素比（钳制到上限）
-        const dpr = Math.min(window.devicePixelRatio || 1, maxPR);
+        const dpr = Math.min(window.devicePixelRatio || 1, maxPR) * this._performanceControl.renderScale;
 
         // 物理像素尺寸
-        const pw = Math.round(w * dpr);
-        const ph = Math.round(h * dpr);
+        const pw = Math.max(1, Math.round(w * dpr));
+        const ph = Math.max(1, Math.round(h * dpr));
 
         // 尺寸未变时复用上一帧 Viewport 对象，避免每帧分配
-        if (this._canvas.width === pw && this._canvas.height === ph) {
+        if (this._canvas.width === pw && this._canvas.height === ph && this._viewport?.width === w &&
+            this._viewport.height === h && this._viewport.pixelRatio === dpr) {
             return this._viewport;
         }
 
@@ -1958,6 +1982,9 @@ export class Globe3D {
         }
 
         const frameStart = performance.now();
+
+        if (frameRenderer.renderStats.readPerformanceSample(this._performanceSample))
+            this._performanceControl.evaluate(this._performanceSample);
 
         // ── 每帧刷新 Canvas 尺寸（容器可能因布局变化而改变大小） ──
         // 同时更新 viewport，保证投影矩阵 aspect 与实际渲染目标一致
@@ -2166,6 +2193,7 @@ export class Globe3D {
         let failure: unknown;
         // Every owner must receive teardown even if another owner fails; keep the original failure visible.
         const release = (action: () => void): void => { try { action(); } catch (error) { failure ??= error; } };
+        release(() => this._performanceControl.reset());
         release(() => { if (this._postprocessing && !this._destroyed) this._postProcessTargets = this._postprocessing.captureTargets(); });
         this._stopExtensionErrors();
         release(() => this._postprocessing?.destroy()); this._postprocessing = null;

@@ -94,6 +94,16 @@ type EffectsUpdate<T> = T extends readonly unknown[] ? T : T extends object
 /** Atomic partial update; undefined skips a field and only lutUrl accepts null. @stability experimental */
 export type GlobeEffectsUpdate = EffectsUpdate<GlobeEffectsOptions>;
 
+/** Resource-owner state, separate from the last submitted graph measurements. @stability experimental */
+export interface GlobeEffectsPassState {
+  /** Registered effect identity. */ readonly id: string;
+  /** Logical graph node whose measured commands belong to this effect. */ readonly nodeId: string;
+  /** Actual resource and execution state. */ readonly state: GlobeEffectsStatus;
+  /** True only when a requested effect is held off by its budget gate. */ readonly disabledByBudget: boolean;
+  /** Current failure, initialization or suspension explanation. */ readonly reason: string | null;
+  /** Live owned allocation bytes, including retirement; excludes borrowed scene attachments. */ readonly gpuMemoryBytes: number;
+}
+
 /** Actual pass state with canonical rendering measurements. @stability experimental */
 export interface GlobeEffectsPassStats extends RenderPassStats {
   /** Initialization/visibility/error state, independent of timestamp availability. */ readonly status: GlobeEffectsStatus;
@@ -102,6 +112,7 @@ export interface GlobeEffectsPassStats extends RenderPassStats {
 }
 /** Independent readonly snapshot of actual execution; never fabricate GPU timing. @stability experimental */
 export interface GlobeEffectsStats {
+  /** Actual surface edge scale relative to requested DPR, independent of effect sampling quality. */ readonly renderScale: number;
   /** Actual graph lifecycle; a requested configuration is not proof of readiness. */ readonly status: GlobeEffectsStatus;
   /** Requested sampling quality. */ readonly requestedQuality: GlobeEffectsQuality;
   /** Actual selected sampling quality; null while no effect configuration is active. */ readonly effectiveQuality: GlobeEffectsQuality | null;

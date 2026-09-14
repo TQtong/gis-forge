@@ -11,6 +11,10 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Performance budget contains invalid limits. */ INVALID_PERFORMANCE_BUDGET: 'CONFIG_INVALID_BUDGET',
+  /** Runtime performance quality name is unsupported. */ INVALID_PERFORMANCE_QUALITY: 'CONFIG_INVALID_QUALITY',
+  /** Performance measurement has invalid units or values. */ INVALID_PERFORMANCE_STATS: 'CONFIG_INVALID_STATS',
+  /** A registered performance capability could not be applied/restored. */ PERFORMANCE_ACTION_FAILED: 'RUNTIME_PERFORMANCE_ACTION',
   /** An effects target has an unknown field, invalid structure, enum or numeric range. */
   INVALID_EFFECTS_CONFIG: 'CONFIG_INVALID_EFFECTS',
   /** UTC timestamp, clock rate or scheduler interval is invalid. */

@@ -75,6 +75,8 @@
 
 按仓库要求注册 PerformanceManager 的超预算降级和恢复。自动降级先遵循已有策略调节实际渲染，不改变 `quality` 请求值；`effectiveQuality` 和 `disabledByBudget` 显示实际状态。性能目标参考既有 60 FPS、GPU 12 ms、JS 4 ms 预算，必须以真实设备报告为准，不能只用 CPU 编码耗时断言 GPU 达标。
 
+S1 已接通真实预算门与输出缩放；具体规则及验证由 [02](./02-rendering-pipeline.md) 维护。当前 EP5 未声明采样档位时报告 effectiveQuality=null，Surface 缩放以 renderScale 单独表达，不能将输出缩放冒充上表尚未实现的云采样档位。
+
 ### 3.3 六个场景预设
 
 预设是应用级协调操作：一次设置效果更新、时间、相机及示例开关，使用现有相机 API 和 `setDemoScene()`，不增加第二套引擎时钟。所有预设应用时先恢复基础配置，再应用下表覆盖，避免上一预设残留参数。

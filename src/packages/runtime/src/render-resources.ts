@@ -15,6 +15,7 @@ export interface RenderResourceServices {
 }
 /** Resource scope prevents late asynchronous callbacks from reviving removed scene content. */
 export interface RenderResourceScope {
+  /** Live L1 bytes owned by this scope, including pooled and retiring resources; excludes borrowed services. */ readonly gpuMemoryBytes: number;
   /** Borrowed services valid until dispose. */ readonly services: RenderResourceServices;
   /** Host-owned history; extensions receive its access view, never submission authority. */
   createTemporalHistory(specs: readonly TemporalHistoryTextureSpec[]): TemporalHistoryController;
@@ -58,13 +59,25 @@ function guardService<T extends object>(service: T, alive: () => boolean): T {
  */
 export function createRenderResourceScope(device: GPUDevice, tracker: GPUMemoryTracker,
   shaderAssembler: ShaderAssembler, pipelineCache: PipelineCache): RenderResourceScope {
-  const buffers = createBufferPool(device, tracker);
-  const textures = createTextureManager(device, tracker);
+  const ownedIds = new Set<string>();
+  // Track ownership at allocation, but read sizes from the authoritative shared tracker.
+  // In particular, TextureManager.stats.totalBytes includes other scopes and cannot be used here.
+  const track: GPUMemoryTracker['track'] = entry => { tracker.track(entry); ownedIds.add(entry.id); };
+  const untrack: GPUMemoryTracker['untrack'] = id => { tracker.untrack(id); ownedIds.delete(id); };
+  const scopedTracker = new Proxy(tracker, { get(target, key) {
+    if (key === 'track') return track;
+    if (key === 'untrack') return untrack;
+    return Reflect.get(target, key, target);
+  } });
+  const buffers = createBufferPool(device, scopedTracker);
+  const textures = createTextureManager(device, scopedTracker);
   const uploader = createGPUUploader(device, buffers, textures);
   const histories = new Set<TemporalHistoryController>();
   let alive = true;
   const isAlive = (): boolean => alive;
-  return { services: Object.freeze({ bufferPool: guardService(buffers, isAlive),
+  return { get gpuMemoryBytes(): number {
+      let bytes = 0; for (const id of ownedIds) bytes += tracker.entries.get(id)?.size ?? 0; return bytes;
+    }, services: Object.freeze({ bufferPool: guardService(buffers, isAlive),
     textureManager: guardService(textures, isAlive), uploader: guardService(uploader, isAlive),
     shaderAssembler: guardService(shaderAssembler, isAlive), pipelineCache: guardService(pipelineCache, isAlive) }),
     /** Create a lazy host owner. @param specs Complete channel group. @returns Scope-owned controller. @example scope.createTemporalHistory(specs); */

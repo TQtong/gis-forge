@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRenderStats } from '../../src/packages/gpu/src/l2/render-stats.ts';
 import type { BufferPool } from '../../src/packages/gpu/src/l1/buffer-pool.ts';
+import type { PerformanceSample } from '../../src/packages/core/src/types/performance.ts';
 
 /** CPU-only fixture; any accidental GPU allocation fails rather than pretending to render. */
 function fixture() {
@@ -10,6 +11,18 @@ function fixture() {
 }
 
 describe('render statistics publication', () => {
+  it('copies submitted measurements into the same envelope and clears unmeasured stale values', () => {
+    const stats = fixture(), out: PerformanceSample = { frameDurationMs: 99, drawCallCount: 99, triangleCount: 99,
+      gpuDurationMs: 99, cpuDurationMs: 99, tileLoadCount: 99 };
+    expect(stats.readPerformanceSample(out)).toBe(false);
+    stats.beginFrame(3); stats.recordDrawCall(7, 1);
+    stats.setSceneCounts({ tileLoadsInFlight: 100, visibleTileCount: 0, visibleLabelCount: 0, visibleFeatureCount: 0 });
+    stats.endFrame(); expect(stats.readPerformanceSample(out)).toBe(true);
+    expect(out).toMatchObject({ frameIndex: 3, drawCallCount: 1, triangleCount: 7, gpuTimingStatus: 'unavailable' });
+    expect(out.gpuDurationMs).toBeUndefined(); expect(out.cpuDurationMs).toBeUndefined(); expect(out.tileLoadCount).toBeUndefined();
+    stats.beginFrame(4); stats.recordDrawCall(999, 1); stats.discardFrame();
+    stats.readPerformanceSample(out); expect(out.frameIndex).toBe(3); expect(out.triangleCount).toBe(7); stats.destroy();
+  });
   it('publishes independent frozen snapshots and explicit unavailable GPU timing', async () => {
     const stats = fixture();
     expect(stats.currentFrame.frameIndex).toBe(-1);

@@ -41,3 +41,5 @@ export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInva
 export type { CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
   GlobeEffectsPassStats, GlobeEffectsStats } from '../../core/src/index.ts';
 export type { DeviceRecoveryStatus } from '../../core/src/index.ts';
+export type { PerformanceBudget, PerformanceDowngrade, GlobeEffectsPassState } from '../../core/src/index.ts';
+export type { GlobePerformanceControls } from '../../runtime/src/index.ts';

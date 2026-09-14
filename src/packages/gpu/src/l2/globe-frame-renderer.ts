@@ -120,6 +120,19 @@ export class GlobeFrameRenderer {
   /** Current borrowed attachment set, or null before the first valid physical viewport. @stability experimental */
   get targets(): GlobeFrameTargets | null { return this.current?.targets ?? null; }
 
+  /** Live additional HDR bytes, counting shared handles once across retiring graphs. @stability experimental */
+  get effectsGpuMemoryBytes(): number {
+    const seen = new Set<TextureHandle>(); let bytes = 0;
+    for (const set of this.owned) {
+      const handle = set.targets.hdrB;
+      if (!handle || seen.has(handle)) continue;
+      seen.add(handle);
+      // This owner creates only single-mip, single-layer rgba16float HDR B attachments.
+      bytes += this.services.memoryTracker?.entries.get(handle.id)?.size ?? handle.width * handle.height * 8;
+    }
+    return bytes;
+  }
+
   /**
    * Prepare a complete resolution atomically, preserving the previous set on allocation/compile failure.
    * @param camera Current shared camera snapshot.

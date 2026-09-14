@@ -18,6 +18,10 @@ export { createErrorRecovery } from './error-recovery.ts';
 export { DeviceRecovery, type DeviceRecoveryHooks } from './device-recovery.ts';
 export type { RenderResourceServices, RenderResourceScope } from './render-resources.ts';
 export { createRenderResourceScope } from './render-resources.ts';
+export { createPerformanceManager, PerformanceManagerError, PerformanceManagerErrorCode } from './performance-manager.ts';
+export type { PerformanceManager } from './performance-manager.ts';
+export { GlobePerformanceController } from './globe-performance.ts';
+export type { GlobePerformanceControls, GlobePerformanceHost } from './globe-performance.ts';
 export type { SimulationClock } from './simulation-clock.ts';
 export { createSimulationClock, readSimulationDate } from './simulation-clock.ts';
 

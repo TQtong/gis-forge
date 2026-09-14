@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Actual Globe performance budgets</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:257px;height:191px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createGlobeFramePipelineDescriptor} from '/src/packages/gpu/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const near=(a,b,tolerance=.002)=>check(Math.abs(a-b)<=tolerance,`${a} != ${b}`);
+const until=async(test,message)=>{const start=performance.now();while(!test()){check(performance.now()-start<15000,message);await new Promise(r=>setTimeout(r,10));}};
+const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
+const half=value=>{const sign=value&0x8000?-1:1,exp=(value>>10)&31,mant=value&1023;return sign*(exp===0?mant*2**-24:exp===31?(mant?NaN:Infinity):(1+mant/1024)*2**(exp-15));};
+const rows=new Map();let serial=0;
+/** Ten actual draws deliberately exceed the configured command budget; no synthetic frame samples are injected. */
+function factory(id,initialEnabled=true,options={}){return()=>{
+  const row={ctx:null,resize:0,valid:false,after:null,uniformBytes:0};rows.set(id,row);
+  let enabled=initialEnabled,ctx,uniform,pipeline,group;const values=new Float32Array([.25,0,0,1]);
+  return{id,name:id,order:0,get enabled(){return enabled;},set enabled(v){enabled=v;},
+    intermediateTextures:[{name:'scratch',format:'rgba16float'}],historyTextures:[{name:'color',format:'rgba16float',scale:.5}],
+    async setup(context){ctx=context;row.ctx=ctx;
+      uniform=ctx.bufferPool.acquire(16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST,'budget probe '+id);row.uniformBytes=uniform.size;
+      if(options.gate)await options.gate.promise;
+      if(options.fail)throw new Error('budget-probe-setup');
+      const base=createGlobeFramePipelineDescriptor('display','rgba16float'),style='budget-probe-'+serial++;
+      ctx.shaderAssembler.registerModule({type:'style',id:style,wgslCode:`
+        @group(1) @binding(0) var<uniform> color:vec4<f32>;
+        fn computeColor(input:FragmentInput)->vec4<f32>{return color;}`});
+      pipeline=await ctx.pipelineCache.getOrCreateAsync({...base,shaderVariant:{...base.shaderVariant,style,features:[]},
+        bindGroupLayouts:[{entries:[]},{entries:[{binding:0,visibility:2,buffer:{type:'uniform',minBindingSize:16}}]}]});
+      group=ctx.device.createBindGroup({layout:pipeline.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform.buffer,size:16}}]});
+      ctx.uploader.writeUniform(uniform,values);
+    },
+    onResize(){row.resize++;},update(){row.valid=ctx.temporalHistory.valid;},
+    execute(encoder,input,depth,output){
+      const targets=[ctx.getIntermediateTexture('scratch'),ctx.temporalHistory.current('color'),output];
+      for(let i=0;i<targets.length;i++){
+        const pass=encoder.beginRenderPass({colorAttachments:[{view:targets[i],loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]});
+        pass.setPipeline(pipeline);pass.setBindGroup(1,group);for(let j=0;j<(i===2?8:1);j++)pass.draw(3);pass.end();
+      }
+      row.after?.();
+    },
+    setEnabled(v){enabled=v;},setUniform(name,value){check(name==='value'&&typeof value==='number','Invalid probe uniform');values[0]=value;ctx.uploader.writeUniform(uniform,values);},
+    getUniform(name){return name==='value'?values[0]:undefined;},destroy(){if(uniform)ctx.bufferPool.release(uniform);}
+  };
+};}
+
+window.probeGlobePerformance=async()=>{
+  const container=document.getElementById('map'),cases=[],gpuErrors=[],errors=[],pending=new Map();
+  const nativeRAF=window.requestAnimationFrame,nativeCancel=window.cancelAnimationFrame;let rafId=0,globe;
+  window.requestAnimationFrame=cb=>{pending.set(++rafId,cb);return rafId;};window.cancelAnimationFrame=id=>pending.delete(id);
+  const make=budget=>new Globe3D({container,center:[116.3974,39.9093],altitude:20000000,clockMultiplier:0,
+    dateTime:new Date('2026-06-21T04:00:00Z'),atmosphere:false,skybox:false,polarCaps:false,maxPixelRatio:1,
+    imagery:{maximumLevel:0},performanceBudget:{maxJSTimeMs:1000,maxGPUTimeMs:1000,maxFrameTimeMs:1000,maxDrawCallsPerFrame:budget}});
+  const install=()=>{globe.on('error',e=>errors.push({code:e.code,cause:e.cause?.message}));
+    globe._gpuRefs.device.addEventListener('uncapturederror',e=>gpuErrors.push(e.error.message));};
+  const draw=async()=>{globe._renderFrame(.016);await globe._gpuRefs.device.queue.onSubmittedWorkDone();await globe._gpuRefs.frameRenderer.renderStats.resolveGPUTimers();};
+  const frames=async count=>{for(let i=0;i<count;i++)await draw();};
+  const state=id=>globe.postprocessing.getStatus().find(s=>s.id===id);
+  const output=async()=>{const refs=globe._gpuRefs,handle=refs.frameRenderer.targets.hdrB??refs.frameRenderer.targets.hdr;
+    const bytes=await refs.resources.uploader.readbackTexture(handle,Math.floor(handle.width/2),Math.floor(handle.height/2),1,1);return half(new Uint16Array(bytes)[0]);};
+  try{
+    const childCount=container.childElementCount;let invalid=false;try{make(0);}catch(error){invalid=error.code==='CONFIG_INVALID_BUDGET';}
+    check(invalid&&container.childElementCount===childCount,'Invalid budget mounted a canvas');
+    globe=make(5);const setup=gate();globe.extensions.registerPostProcess('marker',factory('marker',true,{gate:setup}));
+    globe.extensions.registerPostProcess('idle',factory('idle',false));
+    check(globe.getEffectsStats().status==='initializing','Unready device reported effect readiness');
+    await globe.ready();install();await until(()=>rows.get('marker')?.ctx&&state('idle')?.state==='disabled','Scopes were not initialized');
+    check(state('marker').state==='initializing'&&state('marker').gpuMemoryBytes===16,'Pending owner bytes were not isolated');
+    setup.resolve();await until(()=>state('marker').state==='ready','Marker setup timeout');
+    const adapter=await navigator.gpu.requestAdapter(),info={vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter??false};
+    await draw();near(await output(),.25);const before=globe.getEffectsStats(),expected=16+16+257*191*8*2+129*96*8*2;
+    check(before.effectDrawCalls===10&&before.effectsGpuMemoryBytes===expected,'Owned bytes or actual draw count mismatch '+JSON.stringify(before));
+    check(state('idle').gpuMemoryBytes===16&&before.effectiveQuality===null&&before.requestedQuality==='medium','False scope or quality claim');
+    check(before.gpuTimingStatus==='ready'&&before.gpuFrameTimeMs!==null,'Native GPU sample unavailable');
+    const refs=globe._gpuRefs;let submissions=0,textures=0;
+    const submit=refs.device.queue.submit.bind(refs.device.queue),create=refs.device.createTexture.bind(refs.device);
+    refs.device.queue.submit=commands=>{submissions++;return submit(commands);};refs.device.createTexture=descriptor=>{textures++;return create(descriptor);};
+    const sample={};check(refs.frameRenderer.renderStats.readPerformanceSample(sample)&&sample.frameIndex===before.frameIndex,'Settled feed missed actual submitted frame');
+    cases.push({name:'actual-state-and-isolated-bytes',expectedBytes:expected,stats:before,pendingBytes:16,sample});
+    // The first frame has not been evaluated yet. Thirty subsequent samples trigger exactly one action.
+    await frames(29);check(!globe.getEffectsStats().disabledByBudget&&rows.get('marker').resize===1,'Premature downgrade or steady resize');
+    check(submissions===29&&textures===0,'Steady frames added submissions or texture allocations');
+    await draw();const disabled=globe.getEffectsStats();
+    check(disabled.disabledByBudget&&disabled.effectDrawCalls===0&&disabled.effectsGpuMemoryBytes===32,'Budget did not stop and retire the actual pass');
+    check(!refs.frameRenderer.targets.hdrB&&globe.postprocessing.captureTargets().find(t=>t.id==='marker').enabled,'Budget overwrote target or retained HDR B');
+    check(globe.renderer.drawCalls<=5&&Math.abs(await output()-.25)>.01,'Base output was not restored');
+    check(before.effectDrawCalls===10&&before.effectsGpuMemoryBytes===expected,'An old snapshot mutated');
+    cases.push({name:'thirty-sample-real-downgrade',stats:disabled,baseDraws:globe.renderer.drawCalls,steadySubmissions:29,steadyTextureAllocations:0});
+    await frames(59);check(globe.getEffectsStats().disabledByBudget,'Premature recovery');await draw();
+    check(!globe.getEffectsStats().disabledByBudget&&!rows.get('marker').valid&&rows.get('marker').resize===2,'History was not recreated on recovery');
+    near(await output(),.25);check(globe.getEffectsStats().effectsGpuMemoryBytes===expected,'Recovery allocation mismatch');
+    cases.push({name:'sixty-sample-reverse-recovery',stats:globe.getEffectsStats(),historyValid:rows.get('marker').valid});
+    await frames(30);check(globe.getEffectsStats().disabledByBudget,'Second downgrade missing');
+    globe.postprocessing.setEnabled('marker',false);globe.performance.setAdaptiveEnabled(false);await draw();
+    check(state('marker').state==='disabled'&&!state('marker').disabledByBudget&&globe.getEffectsStats().effectDrawCalls===0,'Restore lost new user target');
+    cases.push({name:'latest-user-target-preserved',enabled:globe.postprocessing.captureTargets().find(t=>t.id==='marker').enabled});
+    const failure={fail:true};globe.extensions.registerPostProcess('bad',factory('bad',false,failure));
+    await until(()=>state('bad')?.state==='error','Setup error hidden');check(state('bad').gpuMemoryBytes===0&&globe.getEffectsStats().status==='error','Failed scope leaked or claimed ready');
+    failure.fail=false;await globe.postprocessing.reenable('bad');check(state('bad').state==='disabled'&&state('bad').gpuMemoryBytes===16,'Retry failed');
+    globe.extensions.unregister('postProcess','bad');
+    cases.push({name:'failed-owner-zero-bytes-and-retry',failedBytes:0,retriedBytes:16});
+    globe.postprocessing.setEnabled('marker',true);await draw();const last=globe.getEffectsStats().frameIndex,count=submissions;
+    rows.get('marker').after=()=>globe.postprocessing.setBudgetEnabled(false);
+    let rejected=false;try{await draw();}catch(error){rejected=error.code==='EXT_RENDER_FAILED';}
+    check(rejected&&submissions===count&&globe.getEffectsStats().frameIndex===last,'Mid-frame gate submitted obsolete work');
+    rows.get('marker').after=null;globe.postprocessing.setBudgetEnabled(true);await draw();check(!rows.get('marker').valid,'Discarded gate preserved history');
+    cases.push({name:'mid-frame-gate-discards-entire-submission',rejected:true,extraSubmissions:0});
+    const firstOwner=refs.resources;globe.remove();check(firstOwner.memoryTracker.totalBytes===0,'First Globe leaked');
+
+    globe=make(1);globe.extensions.registerPostProcess('marker',factory('marker'));await globe.ready();install();await until(()=>state('marker').state==='ready','Second setup');
+    await draw();await frames(30);check(globe.performance.renderScale===1&&globe.getEffectsStats().disabledByBudget,'Postprocess was not first');
+    await frames(30);check(globe.performance.renderScale===.75,'First scale missing');
+    let targets=globe._gpuRefs.frameRenderer.targets;check(targets.depth.width===193&&targets.depth.height===143,'Wrong three-quarter physical extent');
+    await frames(30);check(globe.performance.renderScale===.5,'Second scale missing');
+    targets=globe._gpuRefs.frameRenderer.targets;check(targets.depth.width===129&&targets.depth.height===96,'Wrong half physical extent');
+    check(globe._viewport.width===257&&globe._viewport.height===191,'Budget changed CSS extent');
+    const hit=await globe.pickGlobe(128,95);check(hit&&Math.abs(hit[0]-116.3974)<1&&Math.abs(hit[1]-39.9093)<1,'Scaled picking missed center');
+    cases.push({name:'physical-resolution-and-picking',scale:.5,size:[129,96],css:[257,191],hit,actions:globe.performance.activeDowngrades});
+    const oldResources=globe._gpuRefs.resources,oldContext=rows.get('marker').ctx,generation=globe.deviceStatus.generation;
+    globe._gpuRefs.device.destroy();await until(()=>globe.deviceStatus.state==='ready'&&globe.deviceStatus.generation>generation,'Recovery timed out');
+    await until(()=>state('marker').state==='ready','Recovered effect setup');install();await draw();
+    check(oldResources.memoryTracker.totalBytes===0&&globe.performance.renderScale===1&&!globe.getEffectsStats().disabledByBudget,'Recovery retained stale budget/resources');
+    check(!rows.get('marker').valid&&globe._gpuRefs.frameRenderer.targets.depth.width===257,'Recovery history or dimensions stale');
+    let fenced=false;try{oldContext.bufferPool.acquire(16,GPUBufferUsage.UNIFORM,'late');}catch(error){fenced=error.code==='GPU_RESOURCE_DESTROYED';}check(fenced,'Old owner revived');
+    cases.push({name:'device-generation-restores-targets',oldBytes:0,scale:1,oldContextFenced:fenced});
+    globe.performance.setAdaptiveEnabled(false);await draw();const finalOwner=globe._gpuRefs.resources,finalStats=globe.getEffectsStats();
+    globe.remove();check(finalOwner.memoryTracker.totalBytes===0&&pending.size===0,'Final resources or RAF leaked');
+    check(gpuErrors.length===0,'Native GPU errors '+gpuErrors.join('\n'));
+    check(errors.length===2&&errors.some(e=>e.cause==='budget-probe-setup')&&errors.some(e=>e.code==='EXT_RENDER_FAILED'),'Unexpected API errors '+JSON.stringify(errors));
+    return{adapter:info,cases,finalStats,gpuErrors,errors,afterBytes:finalOwner.memoryTracker.totalBytes,pendingRAFs:pending.size};
+  }finally{globe?.remove();window.requestAnimationFrame=nativeRAF;window.cancelAnimationFrame=nativeCancel;}
+};
+window.globePerformanceReady=true;
+</script></body></html>

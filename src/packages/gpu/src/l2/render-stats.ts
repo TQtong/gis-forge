@@ -1,5 +1,6 @@
 /** L2 frame statistics and native timestamp queries, owned by the actual graph submitter. */
 import type { FrameStats, RenderPassStats, GPUTimingStatus } from '../../../core/src/types/render-stats.ts';
+import type { PerformanceSample } from '../../../core/src/types/performance.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
 import { uniqueId } from '../../../core/src/infra/id.ts';
 import type { GPUCapabilities } from '../l1/device.ts';
@@ -33,6 +34,7 @@ export interface RenderStats {
   /** Discard an unsubmitted frame without replacing the last successful snapshot. @returns No value. @example stats.discardFrame(); */ discardFrame(): void;
   /** Latest successful frame; independent frozen snapshot. */ readonly currentFrame: FrameStats;
   /** Latest known draw count without allocating a snapshot. */ readonly drawCallCount: number;
+  /** Copy the newest settled submitted measurement without allocating a snapshot. @param out Reused sample. @returns False when no settled frame exists. @example stats.readPerformanceSample(sample); */ readPerformanceSample(out: PerformanceSample): boolean;
   /** Mean CPU encoding duration over at most sixty frames. */ readonly averageFrameTime: number;
   /** Legacy reciprocal of CPU duration; this is not the displayed presentation rate. */ readonly fps: number;
   /** Historical frozen snapshots in chronological order. @param count Maximum frames. @returns Independent snapshots. @example stats.getHistory(60); */ getHistory(count: number): FrameStats[];
@@ -367,6 +369,20 @@ export function createRenderStats(device: GPUDevice, capabilities: RenderStatsCa
       open = null; activePass = null; legacy.length = 0;
     },
     get currentFrame(): FrameStats { return last ? snapshot(last) : empty; },
+    readPerformanceSample(out): boolean {
+      for (let i = 0; i < recorded; i++) {
+        const data = frames[(writing - 1 - i + HISTORY) % HISTORY]!.data;
+        if (data.gpuTimingStatus === 'pending') continue;
+        out.frameIndex = data.frameIndex; out.frameDurationMs = data.frameDurationMs;
+        out.gpuDurationMs = data.gpuTimingStatus === 'ready' ? data.gpuDurationMs : undefined;
+        out.gpuTimingStatus = data.gpuTimingStatus; out.drawCallCount = data.drawCallCount;
+        out.triangleCount = data.triangleCount; out.drawCallsComplete = data.drawCallsComplete;
+        out.geometryCountsComplete = data.geometryCountsComplete;
+        // In-flight requests are not newly started requests. Neither full CPU work nor loads is measured here.
+        out.cpuDurationMs = undefined; out.tileLoadCount = undefined; return true;
+      }
+      return false;
+    },
     get drawCallCount(): number { return last?.data.drawCallCount ?? 0; },
     get averageFrameTime(): number {
       const count = Math.min(recorded, AVERAGE); let sum = 0;

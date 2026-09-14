@@ -12,6 +12,8 @@ export type { LayerSpec, LayerContext, LayerManager } from './layer-manager.ts';
 export { createLayerManager, createDefaultLayer } from './layer-manager.ts';
 export type { RenderResourceServices, RenderResourceScope } from '../../runtime/src/index.ts';
 export { GlobeEffectsState, createDefaultGlobeEffectsOptions } from './globe-effects-state.ts';
+export { collectGlobeEffectsStats } from './globe-effects-stats.ts';
+export type { GlobeEffectsStatsInput } from './globe-effects-stats.ts';
 
 // --- Module 3: SourceManager ---
 export type { SourceSpec, Source, SourceManager } from './source-manager.ts';

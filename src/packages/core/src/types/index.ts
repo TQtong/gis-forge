@@ -83,7 +83,8 @@ export type { FrameStats, RenderPassStats, GPUTimingStatus } from './render-stat
 
 export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from './globe-effects-frame.ts';
 export type { CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
-  GlobeEffectsPassStats, GlobeEffectsStats } from './globe-effects.ts';
+  GlobeEffectsPassState, GlobeEffectsPassStats, GlobeEffectsStats } from './globe-effects.ts';
 export type { DeviceRecoveryStatus } from './device-recovery.ts';
 export type { PostEffectSubmission } from './render-submission.ts';
 export type { TemporalHistoryFormat, TemporalHistoryTextureSpec, TemporalHistoryInvalidation, TemporalHistoryAccess, TemporalHistoryController } from './temporal-history.ts';
+export type { PerformanceBudget, QualityLevel, PerformanceSample, PerformanceAction, PerformanceStep, PerformanceDowngrade } from './performance.ts';

@@ -5,6 +5,7 @@ import type { RenderResourceScope } from '../../scene/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import type { TemporalHistoryController } from '../../core/src/types/temporal-history.ts';
 import type { PostEffectSubmission } from '../../core/src/types/render-submission.ts';
+import type { GlobeEffectsPassState } from '../../core/src/types/globe-effects.ts';
 
 /** CPU controls captured for the same registered factory across device replacement. */
 export interface PostProcessTarget {
@@ -25,9 +26,7 @@ export interface PostProcessEncoder {
     trackSubmission?: (submission: PostEffectSubmission) => void): void;
 }
 /** Read-only lifecycle summary; GPU resources stay private. */
-export interface PostProcessStatus {
-  /** Registered id. */ readonly id: string;
-  /** Actual initialization/execution state. */ readonly state: 'initializing' | 'ready' | 'disabled' | 'error';
+export interface PostProcessStatus extends GlobeEffectsPassState {
   /** Last callback error, or null. */ readonly error: Error | null;
 }
 /** One registered pass and its isolated device-generation resources. */
@@ -63,6 +62,8 @@ export class PostProcessChain {
   private active: readonly PostProcessEncoder[] = [];
   private readonly unlisten: (() => void)[];
   private alive = true;
+  /** Independent budget gate never overwrites a user's pass.enabled target. */
+  private budgetEnabled = true;
   private revision = 0;
   private readonly registry: ExtensionRegistry;
   private readonly lifecycle: ExtensionLifecycle;
@@ -95,6 +96,21 @@ export class PostProcessChain {
   /** Configuration/registry revision for temporal invalidation. @stability experimental */
   get version(): number { return this.revision; }
 
+  /** Whether a ready requested pass can actually be suspended. @stability internal */
+  get hasEnabledPasses(): boolean {
+    for (const entry of this.entries.values()) if (entry.ready && entry.pass?.enabled && !this.lifecycle.isDisabled(entry.key)) return true;
+    return false;
+  }
+
+  /** Suspend or restore the group without invoking user setters. @param enabled Budget permission. @returns No value. @stability internal @example chain.setBudgetEnabled(false); */
+  setBudgetEnabled(enabled: boolean): void {
+    this.assertAlive();
+    if (typeof enabled !== 'boolean') throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Budget gate must be boolean.');
+    if (this.budgetEnabled === enabled) return;
+    this.budgetEnabled = enabled; this.revision++;
+    if (!enabled) for (const entry of this.entries.values()) this.releaseSizedResources(entry);
+  }
+
   /**
    * Resize ready passes and return a stable, sorted list of active encoders.
    * @param width Physical output width; zero pauses.
@@ -107,7 +123,7 @@ export class PostProcessChain {
     this.assertAlive();
     if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0) throw new GeoForgeError(
       GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid postprocess viewport.', { width, height });
-    if (width === 0 || height === 0) {
+    if (!this.budgetEnabled || width === 0 || height === 0) {
       for (const entry of this.entries.values()) this.releaseHistory(entry);
       if (this.active.length) this.active = [];
       return this.active;
@@ -215,9 +231,17 @@ export class PostProcessChain {
 
   /** Return independent status snapshots. @returns States and actual failures. @stability experimental @example chain.getStatus(); */
   getStatus(): readonly PostProcessStatus[] {
-    return [...this.entries.values()].map(e => ({ id: e.id, error: e.error,
-      state: this.lifecycle.isDisabled(e.key) || (e.ready && !e.pass?.enabled) ? 'disabled'
-        : e.error ? 'error' : e.ready ? 'ready' : 'initializing' }));
+    return Object.freeze([...this.entries.values()].map(e => {
+      const failed = this.lifecycle.isDisabled(e.key);
+      const requested = e.ready && !!e.pass?.enabled;
+      const disabledByBudget = requested && !failed && !this.budgetEnabled;
+      return Object.freeze({ id: e.id, nodeId: `globe-postprocess:${e.id}`, error: e.error,
+        state: failed || (e.ready && (!requested || disabledByBudget)) ? 'disabled' as const
+          : e.error ? 'error' as const : e.ready ? 'ready' as const : 'initializing' as const,
+        disabledByBudget, gpuMemoryBytes: e.scope.gpuMemoryBytes,
+        reason: e.error?.message ?? (disabledByBudget ? 'Suspended by performance budget.' :
+          !e.ready ? 'Preparing effect resources.' : !requested ? 'Disabled by user.' : null) });
+    }));
   }
 
   /** Capture successful controls for resource recovery, without GPU references. @returns Immutable targets. @stability internal @example nextTargets = chain.captureTargets(); */
@@ -258,7 +282,7 @@ export class PostProcessChain {
       specs: [], intermediates: new Map(), history: null,
       ready: false, removed: false, destroyed: false, width: 0, height: 0, error: null, setup: Promise.resolve(),
       encoder: { id, execute: (encoder, color, depth, output, frame, trackSubmission) => {
-        if (entry.removed || !entry.ready || !entry.pass?.enabled) throw new GeoForgeError(
+        if (!this.budgetEnabled || entry.removed || !entry.ready || !entry.pass?.enabled) throw new GeoForgeError(
           GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess membership changed during frame encoding.', { id });
         const revision = this.revision;
         const ok = this.lifecycle.safeExecute(entry.key, () => {
@@ -349,6 +373,16 @@ export class PostProcessChain {
   private releaseHistory(entry: Entry): void {
     if (!entry.history || (entry.width === 0 && entry.height === 0)) return;
     entry.history.release(); entry.width = 0; entry.height = 0;
+  }
+
+  /** Retire resolution-dependent allocations after their last queued use. @param entry Resource owner. @returns No value. @example this.releaseSizedResources(entry); */
+  private releaseSizedResources(entry: Entry): void {
+    this.releaseHistory(entry); entry.width = 0; entry.height = 0;
+    if (!entry.intermediates.size) return;
+    const previous = entry.intermediates, manager = entry.scope.services.textureManager;
+    entry.intermediates = new Map();
+    const release = (): void => { for (const handle of previous.values()) manager.release(handle); };
+    void this.context.device.queue.onSubmittedWorkDone().then(release, release);
   }
 
   /**

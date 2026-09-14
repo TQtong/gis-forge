@@ -1,0 +1,1896 @@
+{
+  "date": "2026-09-15",
+  "parent": "0400d474782ff26c49073e5e947a7115123c5205",
+  "normalization": "Source text SHA-256 uses UTF-8 LF; built assets and evidence use raw bytes.",
+  "fixtureBase": "http://127.0.0.1:3011/artifacts/device-recovery-native.local/site",
+  "modeBase": "http://127.0.0.1:3011/",
+  "source": [
+    {
+      "path": "index.html",
+      "sha256": "adb3463d879b28bd6ede26b4422fd6b8d56ff3944e16fab9af41385160248ed5"
+    },
+    {
+      "path": "package.json",
+      "sha256": "bd129349b39d491d1afeefbf26c7e04e50c91fcdf3b92f03d0e6c2564a16c0da"
+    },
+    {
+      "path": "src/App.tsx",
+      "sha256": "e265a82850d4a2012acab865836ab3811924a80483c494d03dc3532d441f49f6"
+    },
+    {
+      "path": "src/components/layout/LeftPanel.tsx",
+      "sha256": "3d676095364b84ef1067fe6583ddb3de5aedb75e3af13b91b7370104f929ea97"
+    },
+    {
+      "path": "src/components/layout/MapViewport.tsx",
+      "sha256": "da60ad4e793b16ff811a318284c95e2a6c402d5599f89736547b2b7fe116492f"
+    },
+    {
+      "path": "src/components/layout/MobileTabBar.tsx",
+      "sha256": "c57d0b79296bc5b00eafccd467122bad62a49c359b0d0645b601380a21332e9d"
+    },
+    {
+      "path": "src/components/layout/RightPanel.tsx",
+      "sha256": "273ac5802f143281cd087da87fc558837a200f2f581f4ab043f3bec33f6218f6"
+    },
+    {
+      "path": "src/components/layout/StatusBar.tsx",
+      "sha256": "2f4d3e764e91e95628b6f6e599e619aed1494c9addcc16467c0a199367698e75"
+    },
+    {
+      "path": "src/components/layout/TopToolbar.tsx",
+      "sha256": "1eba5cc79bff5334caf1ad4c8b884a537bb90ebf1338d812379403a22f957884"
+    },
+    {
+      "path": "src/components/loading/InitLoading.tsx",
+      "sha256": "543b3f00ab22d0c54c65ce7980e3a800aa594ebd1b0349ad691b68c749e42edd"
+    },
+    {
+      "path": "src/components/loading/WebGPUError.tsx",
+      "sha256": "143a3758c078c4f370ed1342087d04fa1b7445987979ed8322ddf77eb4eaa267"
+    },
+    {
+      "path": "src/components/loading/index.ts",
+      "sha256": "d960c8176c15fb0a22dc845f805f06a29c4149d92850b1f9d32daed9a8e5d8fc"
+    },
+    {
+      "path": "src/components/toolbar/AnalysisMenu.tsx",
+      "sha256": "f5d321257470a274ccdcfac0c40f2ff13d424709d88c87bde4b7342505751f53"
+    },
+    {
+      "path": "src/components/toolbar/DrawToolMenu.tsx",
+      "sha256": "39efa26e30d621d0f1208d1c06fba302981d52e7df1024f21472c03f17b24b9a"
+    },
+    {
+      "path": "src/components/toolbar/ExportMenu.tsx",
+      "sha256": "4aee42eb3c596760fe6439c07d67da50f1b8f70bc75d0ee321dce81d146c0110"
+    },
+    {
+      "path": "src/components/toolbar/MeasureToolMenu.tsx",
+      "sha256": "d25990aee58221141edcd9cd57bd5838af5bc52ebb441dec8fa76b1f3ec03058"
+    },
+    {
+      "path": "src/components/toolbar/SearchBox.tsx",
+      "sha256": "fa1f29ecf99c29e72bd6e08e8060814f51baddd74d6a6c83cbe6cefdd80a32f8"
+    },
+    {
+      "path": "src/components/toolbar/SelectToolMenu.tsx",
+      "sha256": "b592b84d448589950e9e095f1cdf11a2319bf396711733eab6b638ba619fd591"
+    },
+    {
+      "path": "src/components/toolbar/ToolGroup.tsx",
+      "sha256": "85d3527a5d4203d602aa58dae37452d43bc1468c49ba18eda18b6dd405713bbb"
+    },
+    {
+      "path": "src/components/toolbar/ToolHintBar.tsx",
+      "sha256": "d139c9f9c0215072e86b71ee75cceea446e7aefffd712079c339f7db1d537d14"
+    },
+    {
+      "path": "src/components/toolbar/ViewModeSwitch.tsx",
+      "sha256": "48e823753c11855e29826f4534873e7296ebdf5a05ff44dcbac3913af4831f06"
+    },
+    {
+      "path": "src/index.css",
+      "sha256": "39099636cb5098d484be7dcc41e3e0310d37e525c0d77e541ed599a71e476297"
+    },
+    {
+      "path": "src/main.tsx",
+      "sha256": "8f4397b83356424b8da5b0a7e9beee74a943b98940463d2b4453acc20d1856e3"
+    },
+    {
+      "path": "src/packages/analysis/src/aggregation/index.ts",
+      "sha256": "4e43f87af7ad4fed8f61e8b2fb18d9519ddf653833eaf24e938464250311c177"
+    },
+    {
+      "path": "src/packages/analysis/src/boolean/index.ts",
+      "sha256": "7accf0eff8008ddb3abdbd79317e211d4cf7d645632b75ac94b13806268f18d9"
+    },
+    {
+      "path": "src/packages/analysis/src/boolean/martinez.ts",
+      "sha256": "32a3c919eff35b18e9e6a05918258055fef1f27ac5e14a4bd28892365fda3efb"
+    },
+    {
+      "path": "src/packages/analysis/src/buffer/index.ts",
+      "sha256": "0996dd486a4a0a2008b8d6f2ddb1d81f31cad3b94b4e3d8825eaf858a69c9926"
+    },
+    {
+      "path": "src/packages/analysis/src/classification/index.ts",
+      "sha256": "ee6a4c4bb22ca94f978d36bf495d0cf0223cf005341d8c00b125f85df2451043"
+    },
+    {
+      "path": "src/packages/analysis/src/grid/index.ts",
+      "sha256": "2cdddf25d34002dc29090bdc64c04f58b1cd9d31aa35140a9b56d19b8b115c9d"
+    },
+    {
+      "path": "src/packages/analysis/src/index.ts",
+      "sha256": "dbbf264e2b1a8b0df60cd6d74a394a72ef143fcf77620063868c8c735bdd30d0"
+    },
+    {
+      "path": "src/packages/analysis/src/interpolation/index.ts",
+      "sha256": "3b398fd9845adda8160b2f40719fac337b54b653aa40322f08fb634ed880fae2"
+    },
+    {
+      "path": "src/packages/analysis/src/interpolation/kriging.ts",
+      "sha256": "8c811bf966e0ab0abafbf19cacd1c9bd609d0c85b4abc4954807abfe13bcd467"
+    },
+    {
+      "path": "src/packages/analysis/src/interpolation/marching-cubes.ts",
+      "sha256": "9e49719cdf27ebe6f887a5a85deb40c67789ce60774cd1b619cb1938f63da9c9"
+    },
+    {
+      "path": "src/packages/analysis/src/interpolation/natural-neighbor.ts",
+      "sha256": "ec928c7aaa6f5804c74507472a7c21280426660a116abfcaf33a4099c8c71eed"
+    },
+    {
+      "path": "src/packages/analysis/src/raster/hydrology.ts",
+      "sha256": "24dbcccdcd102a1ec1c8324070fe1e24447c0999c6d938a2c53a04638b06f2ff"
+    },
+    {
+      "path": "src/packages/analysis/src/raster/index.ts",
+      "sha256": "6b93b233b94d3c7bd4a465a31940319f39ec3581929036d9a288b7d7a3fb4807"
+    },
+    {
+      "path": "src/packages/analysis/src/raster/map-algebra.ts",
+      "sha256": "bb23e47d71e8ff884eae5126a3d88a9ded9bd16e61f6c5af6b13a547f78dd01b"
+    },
+    {
+      "path": "src/packages/analysis/src/topology/index.ts",
+      "sha256": "f0cb24ef4251dad51900e8eeda6bf80b8a14100c797316964fb396ae25813907"
+    },
+    {
+      "path": "src/packages/analysis/src/transform/index.ts",
+      "sha256": "f3f1503a64de530b534e3345992b07ccb551e10b64bf1f2d3f1127dbaa799043"
+    },
+    {
+      "path": "src/packages/camera-25d/src/Camera25D.ts",
+      "sha256": "aaf3a3aa41004636113d6d703e01167dd1c244b6c322b27a296c95919d2208c4"
+    },
+    {
+      "path": "src/packages/camera-25d/src/index.ts",
+      "sha256": "4ae604d4d0d3cffd16a19a6b5d2b537e5e02378e1ec6d88f65fea67777ee4954"
+    },
+    {
+      "path": "src/packages/camera-25d/src/terrain-camera.ts",
+      "sha256": "3a47cf02eb15824e2ac49a3fdcaf47f75dfc277efffdfd568954cd4b418b90b6"
+    },
+    {
+      "path": "src/packages/camera-2d/src/Camera2D.ts",
+      "sha256": "97871d19e102dd9b2574a61971931cdfac716ead10868648244c2468a6427e13"
+    },
+    {
+      "path": "src/packages/camera-2d/src/index.ts",
+      "sha256": "dae0596188a643fa69d86b5bb150ade572cf58527a1ce1ea1f03d6c94831df7f"
+    },
+    {
+      "path": "src/packages/camera-3d/src/Camera3D.ts",
+      "sha256": "de5ff7f4ed8db72d9f9795fe5afb0b7ef2cef59734043232d1f8a46ebeef3a50"
+    },
+    {
+      "path": "src/packages/camera-3d/src/CameraAnchorConstraint.ts",
+      "sha256": "b6145065b75ba145739026c58d4ff0e6755a2eca6231762efe0799e35ac56db3"
+    },
+    {
+      "path": "src/packages/camera-3d/src/index.ts",
+      "sha256": "0b91a4f49a210d4aeda606b98791759392f59d09e5c11467266e41d2b3dbd29c"
+    },
+    {
+      "path": "src/packages/compat-hidpi/src/HiDPIAdapter.ts",
+      "sha256": "615c70e6384461547bcdd3563dc10db7d4de318589d994814a9aa50f29223b08"
+    },
+    {
+      "path": "src/packages/compat-hidpi/src/index.ts",
+      "sha256": "620f27c8b7ddabb16740b35d5ae7eb8557eb5efefa6351fa6ecd76b852b9ecbc"
+    },
+    {
+      "path": "src/packages/compat-mobile/src/MobileOptimizer.ts",
+      "sha256": "053630fcf649730ab1dba826de4c3e873caba114b44cbb83ae5093ea108ea59e"
+    },
+    {
+      "path": "src/packages/compat-mobile/src/index.ts",
+      "sha256": "ca4b956ea8414949b830ea7e4daa3cb5ab29a3af59b6f69c23702325f03cbc00"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/b-spline.ts",
+      "sha256": "2da29aa7e9150331f3ff9a4f0fee6bc14e92c443c223da7a0b931d9ce8063e81"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/bentley-ottmann.ts",
+      "sha256": "f703212e67f398f5c1a8660d3955667e583ad15e047914853597298b81aed7c3"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/clip.ts",
+      "sha256": "fd14fdf5a0bb92ff353295e2e4cf36354f56b310a78c65414c8ebff2c6575a90"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/closest-point-on-ellipsoid.ts",
+      "sha256": "b87768f8ddb6f2250c561fdacd4d5eb963df56c5ee2befbe0309941f77b9097c"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/cluster.ts",
+      "sha256": "0c90c2ed58079cabb7adaa6d72a2ae3fcaffdc341ef4845693124860157db016"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/constrained-delaunay.ts",
+      "sha256": "da0c5eebd80e2b8ebdc5ef050bfde06886d94cc01839f385a972a06b2cfd56ec"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/contain.ts",
+      "sha256": "35694a6eeb750335a712b19f346091d61b1057e6a7b59f98234f71525208989f"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/convex-hull.ts",
+      "sha256": "90c2f577f6729a940ae6e20b2aef0f714d8c045cdcb417efa7fa2b1a195bc2fc"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/curve-fit.ts",
+      "sha256": "65d65d759fb28db674c2ff5db335289ad5ce52111bfbe26a2cf9ec59ef936572"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/delaunay.ts",
+      "sha256": "d41160d761df9bee0139af6932a09ee3fc23f2342f3e5aeddcc98668d3de7a29"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/douglas-peucker-3d.ts",
+      "sha256": "3427112f0f66fbdb879e439e35372d63ac56bf53411c4c8f5ec9495b4cc121c4"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/earcut.ts",
+      "sha256": "646a627d0b7d71d41588504483150c3aa815a80b2c4187252037969933b3d8f8"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/greiner-hormann.ts",
+      "sha256": "5c2472fc45a32a9a01b8c741441f169b5ba649a6fa7dddaa86bf8fc8b3d0ed0c"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/index.ts",
+      "sha256": "6746ec5250318eed2395c80e025dd75b99c21588d09c3f80525227925d6ffa31"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/intersect.ts",
+      "sha256": "aecbfbca5f374c8a5c30f8e90aee3b052516318d9f566b06e718965efacf5ad3"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/monotone.ts",
+      "sha256": "ca46f0305cd2e351c9468e7232babb4dba123e6df8fb695d2d61c58260ddd1dd"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/polygon-clip.ts",
+      "sha256": "13b09eb7bbe944d84c8cb86eccf225169286a13e0045605ad06a13394a9c2227"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/simplify.ts",
+      "sha256": "552cf41e0ffe73e65bba78673139ef290fa600d8d65e460749d501d0be175fd4"
+    },
+    {
+      "path": "src/packages/core/src/algorithm/weiler-atherton.ts",
+      "sha256": "c402fbe283b9b9e3e4a98133ec257bc82752c4c8582a2fe878b3ff6048b004fe"
+    },
+    {
+      "path": "src/packages/core/src/geo/celestial-coefficients.ts",
+      "sha256": "1ae3b40fd319c32579a99fdc344ae8dd96d6e1060f6c62c272ffb0d7600127fb"
+    },
+    {
+      "path": "src/packages/core/src/geo/celestial-leap-seconds.ts",
+      "sha256": "d01bf3a00af7afc0a4cf5bdb8283c3a058040afb0f7b35f44c958428d7f25b37"
+    },
+    {
+      "path": "src/packages/core/src/geo/celestial-orbits.ts",
+      "sha256": "d7f98bd7e8bfc691f2c073de2a1878882c33b1d2d37a1a770933fe1d589dc59f"
+    },
+    {
+      "path": "src/packages/core/src/geo/celestial-time.ts",
+      "sha256": "071f8517427995958032fb6eab172612b49d1d50e12fca4c55909c542ff07fa2"
+    },
+    {
+      "path": "src/packages/core/src/geo/celestial.ts",
+      "sha256": "fdc1f3925e5b407e1f1f11314f935d57b8f68736c9524655e438ac70fbccd322"
+    },
+    {
+      "path": "src/packages/core/src/geo/ellipsoid-segment.ts",
+      "sha256": "f389f3e3030627ecb752e313731263266eab1da1ff700d99b80368d9124c6472"
+    },
+    {
+      "path": "src/packages/core/src/geo/ellipsoid.ts",
+      "sha256": "0a086567aecf918710d677b7a7f69c8f7ff52ef946f419678db6868bf8941591"
+    },
+    {
+      "path": "src/packages/core/src/geo/geodesic.ts",
+      "sha256": "8ca69e1ac12d0fb4daca31b5a23536d6db6e082c4c76360b506fa2cc8d8465e8"
+    },
+    {
+      "path": "src/packages/core/src/geo/geographic-tiling-scheme.ts",
+      "sha256": "f83a56acf6bad4486683d6f4d0ed52d238cd30ae5fc79b66b4bb4dfc040633f2"
+    },
+    {
+      "path": "src/packages/core/src/geo/globe-depth.ts",
+      "sha256": "ba49cbc780fd2da4b923b928945e3d70a91d74c34b47a45fb12aa88eb3669602"
+    },
+    {
+      "path": "src/packages/core/src/geo/index.ts",
+      "sha256": "19d538376e628ebb5c9e2e370d5c4ad5e3105070bc64253e76f448fc47acb11d"
+    },
+    {
+      "path": "src/packages/core/src/geo/karney.ts",
+      "sha256": "a1370d16ab6008f8ede7ea5862d505a63fae64d7d436f5da269192ed5d5cfd96"
+    },
+    {
+      "path": "src/packages/core/src/geo/measure.ts",
+      "sha256": "9e86c681969cbe9e97a113027ddcbaa4023759224959f879f5ae0e6d0c6790c4"
+    },
+    {
+      "path": "src/packages/core/src/geo/mercator.ts",
+      "sha256": "f5e1fd78896b57df92d05a679c07a3bdc4262b15d5d224e709499a72db4b62a1"
+    },
+    {
+      "path": "src/packages/core/src/geo/perspective-tile-cover.ts",
+      "sha256": "3619a7abc97d389de77ceacc3cb7d0a85fb91766c9e57f95aa6049e781ff07d0"
+    },
+    {
+      "path": "src/packages/core/src/geo/projection-math.ts",
+      "sha256": "972702a271935dcd105e369c39ebc99c474738182e5ea1818e2b3e68df1796a2"
+    },
+    {
+      "path": "src/packages/core/src/geo/terrain-elevation-range.ts",
+      "sha256": "adc5246d11b51e1b78aa48b86663ae53a15065517d2a2221221427a134aada52"
+    },
+    {
+      "path": "src/packages/core/src/geo/tile-source.ts",
+      "sha256": "9c61d03a1ff1e109140e470e7856035e077ebadaf4f586306d25270b6f5e31af"
+    },
+    {
+      "path": "src/packages/core/src/geo/tiling-scheme.ts",
+      "sha256": "6a2e784ffad88b28e53bd2287525060d50dbe705562fdfd5aa8c43cd53b0fc66"
+    },
+    {
+      "path": "src/packages/core/src/geo/web-mercator-tiling-scheme.ts",
+      "sha256": "9ac9f130febd5f9e92dfee22d27b2792258f2c08288ddeb5607aba17e6e87c59"
+    },
+    {
+      "path": "src/packages/core/src/index.ts",
+      "sha256": "57c2dc2cafecd8ad21d6a67d417e9b2eb6840314e3dc4d01b97d3deeb63fa8be"
+    },
+    {
+      "path": "src/packages/core/src/index/_entry.ts",
+      "sha256": "3de890a1f01fedb00b98578a2cda1e8392889e506edeb37393e0fa6e7ea41aa0"
+    },
+    {
+      "path": "src/packages/core/src/index/geohash.ts",
+      "sha256": "cfd79d01ae14d17bdbd1e7440a726879117a4b8a3d2479a742715561bd8a22ef"
+    },
+    {
+      "path": "src/packages/core/src/index/grid-index.ts",
+      "sha256": "70b5e9b73daa018658d5531966ca8609b5157ae0367017117db93f86730ef7e8"
+    },
+    {
+      "path": "src/packages/core/src/index/h3.ts",
+      "sha256": "33dc1b85751f7e7268ab9c7895db2b7673a46780324a3cb4a1932804e03de94a"
+    },
+    {
+      "path": "src/packages/core/src/index/kd-tree.ts",
+      "sha256": "c124bcc7419bf8a73cf27f94534195d79d13cea5a809f5d93a4fee2d4f39b9b3"
+    },
+    {
+      "path": "src/packages/core/src/index/octree.ts",
+      "sha256": "d509e8c72332d46e28fbff99527efb776f3a226aadc031a01dd5afafdc93df50"
+    },
+    {
+      "path": "src/packages/core/src/index/quadtree.ts",
+      "sha256": "dae0166d6fedcd6da66e6709d46613030b0dd3e558ddf73956034792db69b7e4"
+    },
+    {
+      "path": "src/packages/core/src/index/rtree.ts",
+      "sha256": "ad421741c8eb4d7dd909e498848216a5c62618c3ff7233b1672c120cc35bf62d"
+    },
+    {
+      "path": "src/packages/core/src/index/s2.ts",
+      "sha256": "75eec1e6536eb11fb1f912bf3b5efbc076f1a87d906766a9b7834522730c62af"
+    },
+    {
+      "path": "src/packages/core/src/index/spatial-hash.ts",
+      "sha256": "9ac1ce4aefdd1a8c030a06bc19555f9e6038d33b90be01fa93a582fa32cb549d"
+    },
+    {
+      "path": "src/packages/core/src/infra/config.ts",
+      "sha256": "108f632cbe66e850e90cff9898868e48357bce4f95e3f8dc89b539e3f7e3e214"
+    },
+    {
+      "path": "src/packages/core/src/infra/coordinate.ts",
+      "sha256": "e87bf2cc6755c9b67e550502710dcbdc255bfb1d9d9d22137c784f852afe9182"
+    },
+    {
+      "path": "src/packages/core/src/infra/errors.ts",
+      "sha256": "37721bb664a4d2b69c5fbeb0ab0d20d326a788d7c9c09d9ac2d9ff9320977666"
+    },
+    {
+      "path": "src/packages/core/src/infra/event.ts",
+      "sha256": "593bb5425aef4793cec73eed96e4fd5e12b2c47321b99883af71069cadbd921e"
+    },
+    {
+      "path": "src/packages/core/src/infra/id.ts",
+      "sha256": "51f2a235e999ffb17828e0cad5f1182f05a32d44ad89d9df9141b45ec3ab2429"
+    },
+    {
+      "path": "src/packages/core/src/infra/index.ts",
+      "sha256": "1ee170a0e8ad4eb9602ccef5ed373e563e399b7eceb35462307347313f2faf9a"
+    },
+    {
+      "path": "src/packages/core/src/infra/internal-bus.ts",
+      "sha256": "77dbd9049a898c54af2c11ba736bf3a0821a575bd81fd69c6396c4402c29c4a2"
+    },
+    {
+      "path": "src/packages/core/src/infra/logger.ts",
+      "sha256": "183a584ad8e76b10e70eb633c03ed8be5d2f05ad83485144d2033c38fc2bfca9"
+    },
+    {
+      "path": "src/packages/core/src/infra/object-pool.ts",
+      "sha256": "441fb1b7c09863ebe10273c03f09dbfde8a4864ccde281868ff3277b087ed8f4"
+    },
+    {
+      "path": "src/packages/core/src/infra/projection.ts",
+      "sha256": "17c9860233fccfac6b5b372487aac3f341279de94b3999edad5f0ff613eee561"
+    },
+    {
+      "path": "src/packages/core/src/math/bbox.ts",
+      "sha256": "9201cc183d9a9639bbe5eb8ff34018cbc80deb0851fe681f461b286ffbb90c66"
+    },
+    {
+      "path": "src/packages/core/src/math/csm.ts",
+      "sha256": "80257e0ca5879afa47b7fa82e2d248a6b0daadd0cdd8070fd708f198d899652c"
+    },
+    {
+      "path": "src/packages/core/src/math/depth.ts",
+      "sha256": "d3112d0e02ff018e4f2e68e5a94494270af7bc4a5b14b8f8ba50b10bc8454979"
+    },
+    {
+      "path": "src/packages/core/src/math/frustum.ts",
+      "sha256": "fae242554fd261f6e03bfb2ba300aef5007c978b8d4a7ae1b5f3bd72dc920b6e"
+    },
+    {
+      "path": "src/packages/core/src/math/index.ts",
+      "sha256": "6ef7fc3e22d9a7b331545f55b0168602ec32f90cec3b32307466da558305ce6f"
+    },
+    {
+      "path": "src/packages/core/src/math/interpolate.ts",
+      "sha256": "0fc30fc671cb90e01ca728b0cbca941b1c5dd79060e5748d9288c15a4f9e121d"
+    },
+    {
+      "path": "src/packages/core/src/math/mat3.ts",
+      "sha256": "c2d6cc4ed0f4a6af38622a7a2146339d0a56bcc4aed80434db3d309c7047cc0d"
+    },
+    {
+      "path": "src/packages/core/src/math/mat4.ts",
+      "sha256": "5720adca7c2177edbb2b93fcec866f75f71a8045ddc7fcc3a62fae47c6d82512"
+    },
+    {
+      "path": "src/packages/core/src/math/mat4d.ts",
+      "sha256": "14cb21c5f60b66ed9843d220eccca8f7fb29231e5f0cab2d62faa706ee4bacac"
+    },
+    {
+      "path": "src/packages/core/src/math/quat.ts",
+      "sha256": "5fb04142f3e83cee66ad1e1a5da9b3099cd1a8a1374d76e51948a941b2143e9c"
+    },
+    {
+      "path": "src/packages/core/src/math/trigonometry.ts",
+      "sha256": "69d527b55945ced4a65048a7044cbab5d81b1c9555ee3fe1c404271beb20730b"
+    },
+    {
+      "path": "src/packages/core/src/math/unproject.ts",
+      "sha256": "06ae317d585ca9bee36b8bea5f8ad017317528d32840a93dac339141fb87b9cc"
+    },
+    {
+      "path": "src/packages/core/src/math/vec2.ts",
+      "sha256": "8a95ace00b0c3a913534eb07d7e98e93cfa95042073ffba3916f36f2d9c353c5"
+    },
+    {
+      "path": "src/packages/core/src/math/vec2d.ts",
+      "sha256": "0645ce1d33471e71771612e8e4a2716becfaaec67e95dc3d593dc8da0b9d6530"
+    },
+    {
+      "path": "src/packages/core/src/math/vec3.ts",
+      "sha256": "248363f729a1ded196d8fbfe220e70c8762b2d2ee1d819751ab01f90224454df"
+    },
+    {
+      "path": "src/packages/core/src/math/vec3d.ts",
+      "sha256": "306cd948389740eb379df2aae03da76b189fbf5d451ca86d4c955a6ffc60074e"
+    },
+    {
+      "path": "src/packages/core/src/math/vec4.ts",
+      "sha256": "c7fbdd4d8c543db153347bc10157cde8e07213c18d7e7dd426a4f6467836a8f7"
+    },
+    {
+      "path": "src/packages/core/src/math/vec4d.ts",
+      "sha256": "321e3c4a325fb8a500a0f6663128e920e225e1935fa9c0cabadfd3288a1f4372"
+    },
+    {
+      "path": "src/packages/core/src/precision/index.ts",
+      "sha256": "8e2e6a1e5881e704cd41a3173955495615af31ffc6777bbd6882c6184aa9903e"
+    },
+    {
+      "path": "src/packages/core/src/precision/rtc.ts",
+      "sha256": "dd4950b744bec49ca20645d5a77495204f7fbb4fbfc49d2bcbc222d6bc3b8761"
+    },
+    {
+      "path": "src/packages/core/src/precision/split-double.ts",
+      "sha256": "1e2765772d0cfd780256fec789676ff5b90906d8202f6dbc8e4743945d8dfed8"
+    },
+    {
+      "path": "src/packages/core/src/types/device-recovery.ts",
+      "sha256": "a337014bc3cd861de491ca7ca5c20fbe6d84891dc20e585a052f6489d5e6e999"
+    },
+    {
+      "path": "src/packages/core/src/types/events.ts",
+      "sha256": "b0e6ba5f391296c3bd7123c17873a8e778afa2d94c2453feb689016040091fc1"
+    },
+    {
+      "path": "src/packages/core/src/types/feature.ts",
+      "sha256": "21431909ddd298f5532f97f363fb58ea36bf5b606f89d7375796924132c4571b"
+    },
+    {
+      "path": "src/packages/core/src/types/geometry.ts",
+      "sha256": "e0a86269a533c76e31ed2e3f0df18fe8fcf213849cc35c9cc54ab9fdb5797d9b"
+    },
+    {
+      "path": "src/packages/core/src/types/globe-effects-frame.ts",
+      "sha256": "8d9bc8c51da9854f3cfd89a9fb8fc2d111a4b9e375dc75a3480f42d167f9eaf6"
+    },
+    {
+      "path": "src/packages/core/src/types/globe-effects.ts",
+      "sha256": "40087bcefc5c86f2de19166648dbea630985124e5aa387d25b8ef01a62fd8b17"
+    },
+    {
+      "path": "src/packages/core/src/types/index.ts",
+      "sha256": "2faf2809a6fa88bcf9d4018c01c9a24b7efec1bf67f88d0e3ad9b5db2f083e82"
+    },
+    {
+      "path": "src/packages/core/src/types/math-types.ts",
+      "sha256": "e3af4a6b2322dbf92df6883cbfd691f77898e17a19f852b164d50bb095c0bf54"
+    },
+    {
+      "path": "src/packages/core/src/types/performance.ts",
+      "sha256": "c9983ec5436a2d43b3aeba998d7498c26a6fcf6c9fc20f375e06b28c76d06b80"
+    },
+    {
+      "path": "src/packages/core/src/types/render-stats.ts",
+      "sha256": "68b1afe6c9a4e783c9d550e741e4024b96409ea6491022716c19eadc499a38cb"
+    },
+    {
+      "path": "src/packages/core/src/types/render-submission.ts",
+      "sha256": "78f18236412fdffef9838b430f557858e230ecb16e374bd8cb6137c4a1027622"
+    },
+    {
+      "path": "src/packages/core/src/types/style-spec.ts",
+      "sha256": "3f93fb36638f148f8bd6ad87f93deb2fc862a5e760f0748d59c849e9968fa1e2"
+    },
+    {
+      "path": "src/packages/core/src/types/temporal-history.ts",
+      "sha256": "af71a5e0f8bceed69b9d591f978b4c0e11442f218217bddd32c719ee1c7cec72"
+    },
+    {
+      "path": "src/packages/core/src/types/tile.ts",
+      "sha256": "8834ca80a1580feeef56eb08c3e2261e7efe2d9564a6040a4a751339e11b498b"
+    },
+    {
+      "path": "src/packages/core/src/types/viewport.ts",
+      "sha256": "cff1f3905c8864884afbcd6b9304ae897fd0267472aa1feb710806c03a95f695"
+    },
+    {
+      "path": "src/packages/extensions/src/contracts.ts",
+      "sha256": "f042bd31ff6db5422daeb315ab095da048177113de2fcb2d626add6425748ce6"
+    },
+    {
+      "path": "src/packages/extensions/src/custom-interaction.ts",
+      "sha256": "e2de8bd2bd7f7504d4ade8bcac90365ff1c8414a1489234ebca213d3ca983dc6"
+    },
+    {
+      "path": "src/packages/extensions/src/custom-layer.ts",
+      "sha256": "d041a0571fafb7f49d1d37312693b1b5d7c28166dc43a65fbbc25f220560cdaa"
+    },
+    {
+      "path": "src/packages/extensions/src/custom-postprocess.ts",
+      "sha256": "0c1d3d46551b424be9cad8fb221dc7b738c07a70b521a738b8e37b7b63f27b00"
+    },
+    {
+      "path": "src/packages/extensions/src/custom-projection.ts",
+      "sha256": "4ef86dd3492fe02e8d79d4056d40f8c78e5dbafb36205d770fcdff405d28711d"
+    },
+    {
+      "path": "src/packages/extensions/src/custom-source.ts",
+      "sha256": "3a0710632cbe1772cdf387f6837cd45b5d2b177f98312940bf9a9d92a2c38bd3"
+    },
+    {
+      "path": "src/packages/extensions/src/index.ts",
+      "sha256": "41bdc89dfd5d9de5359633b8319a5d531e0c4286c4f48a76f73a781e84866991"
+    },
+    {
+      "path": "src/packages/extensions/src/interaction-manager.ts",
+      "sha256": "5a4e30b38f45d88d83648806de39bcac8647a5bf1155e9386e74125afc24905a"
+    },
+    {
+      "path": "src/packages/extensions/src/lifecycle.ts",
+      "sha256": "339bfd16f632cf301d29aa1af1df460d19bb65db9b9b3887caf653041697cb8a"
+    },
+    {
+      "path": "src/packages/extensions/src/noop-postprocess.ts",
+      "sha256": "ee56b2451f4a9183ed234e30af5e650c63954894aa0227ce22bf87b6d9bd5705"
+    },
+    {
+      "path": "src/packages/extensions/src/postprocess-chain.ts",
+      "sha256": "61aa2a8feabf7994f54f4adb3029524cda27cf9b81543ba51133ec715e59052a"
+    },
+    {
+      "path": "src/packages/extensions/src/registry.ts",
+      "sha256": "1f38f466f65939673cb3691959989179e0cf9f35e5df5cac479d06082cc22be2"
+    },
+    {
+      "path": "src/packages/extensions/src/shader-hook.ts",
+      "sha256": "56b245124cda4ab49ec3497c860b6e6d570cda5810fe4067f8ab66ccabc0c0f5"
+    },
+    {
+      "path": "src/packages/globe/src/GlobeRenderer.ts",
+      "sha256": "b44ee596f57bcb5f0b0a22f16ae805cfcb8c1106ad4bfed79197261ac114a15a"
+    },
+    {
+      "path": "src/packages/globe/src/atmosphere.ts",
+      "sha256": "90e0e583dcd43db99c321ce9389b2edad716e6169e1dc59b1efe60f3aec8158b"
+    },
+    {
+      "path": "src/packages/globe/src/globe-tile-mesh.ts",
+      "sha256": "75026824cd228b9c32fef42fbcbbbf93f493ed79e08ed572b0f969d8a453c7a9"
+    },
+    {
+      "path": "src/packages/globe/src/index.ts",
+      "sha256": "f8fdd140f859470c62cc2b7b77902a95015fc253f5fe7779b0ed85411983f71e"
+    },
+    {
+      "path": "src/packages/globe/src/lod-geomorph.ts",
+      "sha256": "797670aa875102e15a1e93fd49e2a53e96cce643739ab59b5c52c7440b69141e"
+    },
+    {
+      "path": "src/packages/globe/src/skybox.ts",
+      "sha256": "a80c56b07675f5a3a64a3874bbd53f7ac479f10172c0ac7767cd2d2909a18fdb"
+    },
+    {
+      "path": "src/packages/globe/src/sun.ts",
+      "sha256": "c1effd9cdee6e08c234995d617a9f72ae4b5ff901e2d5c1544bd5bb3257170ed"
+    },
+    {
+      "path": "src/packages/gpu/src/index.ts",
+      "sha256": "72071ce46a8b27dd6ea6d34b4ef71789efc127c3071b4825df5d2f0dc5e92bc0"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/bind-group-cache.ts",
+      "sha256": "5c28a649fd5558f58fdb6f487cec99b2726dc866544948de3977f20b50d5c670"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/buffer-pool.ts",
+      "sha256": "873f432915289795251cbda8c8db486c78f19716d1b6fa5c84e59b9bc4e17d97"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/device.ts",
+      "sha256": "ed5b6579565775f950165704a81d6ef055f7d73a87f399832a765be7c28da00e"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/index.ts",
+      "sha256": "8722e97ff1f5a33242c1ad1c124cf3ff97d685b5edd50a522b401f85852b5fd8"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/indirect-draw.ts",
+      "sha256": "9f116641b6207287612d1aa649601905cda27de639271fa7cd4b45afae821aed"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/memory-tracker.ts",
+      "sha256": "49f72b80b70d9751176998613687f4d1bed90d575b479f53bc7b7997c4d53d1a"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/surface.ts",
+      "sha256": "b1cdf1fa881af24f06507171721a58b6e01d34e5ad04e60cbe6014195915ed98"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/texture-manager.ts",
+      "sha256": "7cc1766ad342175950cd4bd4df30b4ca1f686a0308bc21ad595af5acc627964c"
+    },
+    {
+      "path": "src/packages/gpu/src/l1/uploader.ts",
+      "sha256": "ac8d3b59fa894dac0b5ab288cc5ea744b9b1fd6330e609ec4edffc34b16036a8"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/blend-presets.ts",
+      "sha256": "f46195937531ab7d2bfad3adaeafe066bb1feb9b4c11ba1eaf320893a5bb1859"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/compositor.ts",
+      "sha256": "e6be62837d6786214b5e449b1343cd33a8b687a3c97efde0293e638502c17c68"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/compute-pass.ts",
+      "sha256": "eaf274e9349f7f8b1a1a953d4cf828d27747549659e9d67f9469620b5060c8e5"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/csm-cascades.ts",
+      "sha256": "039ec969944494d990fca119df031552734005fbc040d109ea76df42d651cea9"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/depth-manager.ts",
+      "sha256": "e4ab64af9ed9e7def84c995f16a1db8588417419a7c80dce0109daa778eb4125"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/devtools.ts",
+      "sha256": "7f27457ad6a811af1359bdebf73c4ebe9b1c9913594cc0dd6ea2822cab960908"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/edl-effect.ts",
+      "sha256": "d36de8651821266cea9ee591ced54ffc8edf246dcbf491f7d28166d794a649ad"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/fog-config.ts",
+      "sha256": "6eaa747d71a369d055bb8918604220b9646169d1cc82b20dfd37682e064cb044"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/frame-graph-builder.ts",
+      "sha256": "b1f9399d2d328c3b14bbe89c9a061e00b08b369dd32b6727014fe4ea52299cca"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-deferred-shaders.ts",
+      "sha256": "a372f6f671d478b5a94bf12076d76bdf81b57cde9ee353ce238bb95e609ddc7d"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-environment-shaders.ts",
+      "sha256": "b9208a217db56ec9dcf9c25463e9570f0636eb9eee4486e0b7b3f41d793d6a9a"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-frame-renderer.ts",
+      "sha256": "3090d4f5c16881d4820c7359d6bc27806eb3030b53736ba10c077218ab5f4852"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-frame-state.ts",
+      "sha256": "d4c78cbd2f21765e76bd5feeafb8696bd37ee25cb1c13fda78211c79b9d20f16"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-pipeline-descriptors.ts",
+      "sha256": "0702689e07d3c87e4d4715b2d31415a2f39deb5c6640c346a1726ef4831473ff"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-surface-shaders.ts",
+      "sha256": "6f67c1d8632d6d3d5b245daffab12ecfe049764ba6d1fd46a2902895609ce796"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/index.ts",
+      "sha256": "20e30e0cb243ce2a1aeb052deff2143ea67aafbe7418fab04ce2942ba774e084"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/picking-engine.ts",
+      "sha256": "824fcf7ea390b70776a9cbe89ab225d59b076105862d04c07c5e9b7af1d095e1"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/pipeline-cache.ts",
+      "sha256": "207c7de4ce6fca452e65f9b237a392e7f6fa049094e9aea773c6c6db1956a3e5"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/pipeline-layouts.ts",
+      "sha256": "c9f0ac3827359ec9aac78ddf201eb8a655707ae1b07fb8f64d98eca51e1ab1c0"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/pipeline-targets.ts",
+      "sha256": "b687b9f2b6e56a97064a3435551121410e7d568dcd22c58f1667c160ef76c741"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/post-effects.ts",
+      "sha256": "b802ffeb8f23cbb41d797cef5a052934b238c6694d4bfc9fa101b69526badc17"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/render-graph.ts",
+      "sha256": "508e648fd6be0f5a5c66d1afd25ce7748ddf334b56b17b68f0021b6707d453b9"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/render-stats.ts",
+      "sha256": "f227ca15f5aace33ec39597f26af3d27afdb4747ccaae4b615586c2666b129c1"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/screen-space-effect.ts",
+      "sha256": "cf20c6fc0e606a8cd632cc20d2bb1791407f3c918924cd17e7a65970a6c521a1"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/shader-assembler.ts",
+      "sha256": "704799145f4b8a9fc13038d7eedd24d7900c9761f56b39831f18e444031dadfc"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/shader-types.ts",
+      "sha256": "67e47ddbb3d2b0fce1d90d351e26b709ed2752313aa0f12f856bdcfe33017596"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/shadow-map-pass.ts",
+      "sha256": "421e7806b40b832c1cde117d0a86cdc139e6c9be77a20e53cb04b25548bf442c"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/sky-renderer.ts",
+      "sha256": "1f6df3a56df35f9e096b5d4a7c4500e12ca6dd87f9fdb6a37fcb674eface4e77"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/ssao-effect.ts",
+      "sha256": "b032994447d580300b1ed4cbf6fed5d84eda9db88e8b5cd274512b0ee499f537"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/stencil-manager.ts",
+      "sha256": "5df83380589213286dfbeac1af967ef1b4986c337e36bfb559e7129210c7c069"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/temporal-history.ts",
+      "sha256": "90b88e8d632c59eef320c0fd51fac1e2725ea7831a0e77f0809d9252d6986f25"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/uniform-layout.ts",
+      "sha256": "5ae420cf11592532e2bb4ccf58864434420c9641e78798cd60bb8a9d6609a6d0"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/wgsl-templates.ts",
+      "sha256": "4d07dff6869a8d816cd4bba3b652ab7a8da28937147ef9570f46843152411862"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/compose-header.wgsl",
+      "sha256": "090dbcd0dd512ea0fd389589d2136d511cd2ee9df78d63bc29837cae47db1699"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/csm.wgsl",
+      "sha256": "8b014c20afa82346463abc9a87a38d83817bf4d4a2241b011137e33c8c36f062"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/depth-unification.wgsl",
+      "sha256": "daf9e36644330863072ecc945394d3650902132bcee02d12786a1bfe21848dcb"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/edl.wgsl",
+      "sha256": "f1dedb276441d216139f2e694e9f68df22c359fd8043649cfd73a7ac92a7a1ca"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/fullscreen-vertex.wgsl",
+      "sha256": "7e897389d25eaaf2ec0599ed524e0c74e9032370c370f2a2adcbb8e943eaf36f"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/oit-header.wgsl",
+      "sha256": "65fb7b9a7ed41890c4de762702b48fefaea7c56339022ece74e8a8753503c10a"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/oit-resolve.wgsl",
+      "sha256": "8a9980ff741bbbf3bc5091bf2d95d54d80fe133f6f09c7576f201e8c0e3eb922"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compositor/ssao.wgsl",
+      "sha256": "e06aecccaf90238f5de36e3b6fd7e77b80b8577cfb91f351c3fc095a72dab490"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compute/depth-sort.wgsl",
+      "sha256": "027bb9749cbc332f85a5ef62080de0ac85f29b9160d99072c74ceddfb2f5556d"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compute/frustum-cull.wgsl",
+      "sha256": "4216ad4a09e271e8d03fc78e189fd2927e6fe5fc2af81268c67bb6492b6c0a85"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compute/label-collision.wgsl",
+      "sha256": "537dc4589377197c6e00e8800fdd0763f2a7de9758bb7a4fe12679fd9939e698"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compute/spatial-hash.wgsl",
+      "sha256": "a0561420e4745f1acaa1c67ef50a1aa001ffabf24cb59a3e7796809153b672de"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/compute/terrain-tessellation.wgsl",
+      "sha256": "b4bf9f47959e1a84a1dd3dc43b39ac65806c6f0664ebc80f80bcc58ad230a843"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/depth/linearize-depth.wgsl",
+      "sha256": "0c085e6a8020b34ba9376db56f048e23c2954c21088ffe0af1f74a62a3fabf68"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/depth/log-depth-fragment.wgsl",
+      "sha256": "9fa3db36e1ff9a21b511c887da7cba091961cc24e5c2c725a76339f6ad5cb256"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/depth/log-depth-vertex.wgsl",
+      "sha256": "d3936591a31b5cfdfde409b5de65f7acba000a82dda1cd6a0f5c7317845214fe"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/feature/globe-color-space.wgsl",
+      "sha256": "b732ce05c92ea96254148d6f0959c1f5ef556fefab5397a3f8fe6cfd705f3517"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/feature/log-depth.wgsl",
+      "sha256": "e394a277e2c283e0f9e068dbe2e13a186efd39b6d3786344338e1d752d8bb3e8"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/feature/msdf-text.wgsl",
+      "sha256": "77eb29baf274f92f68bf613a8236de641876927a7d7664afc39fc2878298c251"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/feature/sdf-line.wgsl",
+      "sha256": "be2dbdfe91ffd108d2edccb90a9ca07361491c2c2a064ac3a27d7601019f205e"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/feature/split-double.wgsl",
+      "sha256": "034670299fc706d38e8f23314e3391cc489a03e0b020f50420d75428629ad9b0"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/fog.wgsl",
+      "sha256": "8272638e714ec8f1bd4e9b52f5e4fd82f9931b906801b489dcc655324c1de35d"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/globe-atmosphere.wgsl",
+      "sha256": "685b087b0ae40a4897aecd879479cae8c5da5cf7f88f9d34c295005aa969d6a5"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/globe-fullscreen.wgsl",
+      "sha256": "5ef22b6ac0e2ad02e1c9b4e415180ae7b440072b430c8f22ca25337defd51f14"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/globe-gbuffer.wgsl",
+      "sha256": "843118fafd4749372ff1000fcf5ce87d417a6b1bea55ea82289e8292dd678f8e"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/globe-sky.wgsl",
+      "sha256": "465321f475e95d3add00603be58e2e5138ed798a9130618cfc64055692dd1597"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/globe-surface.wgsl",
+      "sha256": "72a344d28719e7784de8da24ef60eb97cb6614cfc44e94de6383e317c8fee7c6"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/line.wgsl",
+      "sha256": "c726690565784e03dfd7f2c02c51530a070bfc98a3601d2417a391e505cda5c3"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/point.wgsl",
+      "sha256": "e9f017c796605fd605050dd10a169fb09b50dcc08b9abd67eb2470a5b9c7c7f0"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/geometry/polygon.wgsl",
+      "sha256": "7d50be6fa4d5d003e4951fb8fb08c6906a5e8c723175c98022614709bd3daf90"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/mipmap-gen.wgsl",
+      "sha256": "8a13370610d70c26fcd959b4f4f7fa4a446903500c30f19c186215f2a80a6691"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/projection/globe-rtc.wgsl",
+      "sha256": "1dd53ba2be7cf9da6510b733b4ad801c5b55d4926c782c7ff1837ce8d111e875"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/projection/globe-screen.wgsl",
+      "sha256": "564455653965afd13020aca5a84e2b313f57f84505c0b1eb0a2fce615978d4d0"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/projection/globe-sky.wgsl",
+      "sha256": "a7b370a70216a14161888e8121e8bb4815af6a3124171238a378fe6484b88534"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/projection/globe.wgsl",
+      "sha256": "efcc9bca5125e62d9d527b1bf7594d73544a733a59f60053c86fa2cd04d9ce89"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/projection/mercator.wgsl",
+      "sha256": "8abefdcd83a273411c79bc72f791b57606f65bc11bc3b506d6a246d24eab211f"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/projection/ortho.wgsl",
+      "sha256": "4439ae65db834010f068d141341647e73e8747413b899154bf7a1086c258a1ca"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/sky.wgsl",
+      "sha256": "38de92ddacb0f211c9449d9d44a00ff3d7f9dba32be8f9fb0c02bf5ca698537c"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/fill-gradient.wgsl",
+      "sha256": "3f2ca60e48cd3e731ee1eff44fc8f789d4e9c9ac8b8182af09ba4829be39e0e9"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/fill-solid.wgsl",
+      "sha256": "563456440098b5f5c6acad949ef34b082a896e1588913f24438ffa1f2210e9ce"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/globe-albedo.wgsl",
+      "sha256": "9af5afc1cad1cd6891296bbfc788ac33b9a897ec08d68baa8254ae82820e1100"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/globe-atmosphere-shell.wgsl",
+      "sha256": "110038bfc19df44f419ca0b6b3c552943c09f7645e8c11d8cfc30b25f548bf5b"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/globe-display.wgsl",
+      "sha256": "7f117f82c132fdbf33fbc2ab8daa2cb018d4cedcb7df4b25fe556f074e34c77d"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/globe-lighting.wgsl",
+      "sha256": "ac318c350c3806495b66fd3d28c1696bc2b17738acc39d47f60996887be19963"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/globe-raster.wgsl",
+      "sha256": "67af5f3967e03ef25712a5e8c19ec7895decb7472cad6d3d7b2a4d3bd24e0a94"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/globe-sky-gradient.wgsl",
+      "sha256": "fe4a420746fdb6177df42d7707a5d123fb095ccf5c7755be459d2e6e7ba36497"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/style/stroke.wgsl",
+      "sha256": "5443298c3d14f8a9bc091d2ba08725b5383204b79fad262c06c3193a1866884f"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/depth-sort-template.wgsl",
+      "sha256": "b9f7d1bc0df523423bcfc439cb94ee14ee0c65b6970e5401ff68166e112085ba"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/fragment-template.wgsl",
+      "sha256": "4ef8c3001af98c26a96c75435a08639d5bb4a3c8110c5c72e0e3dbfdb262d6f5"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/frustum-cull-template.wgsl",
+      "sha256": "694a28ddd8e5954cb8fdd689544bc3e1e860edf5764b1e63b00e942e5688b24c"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-atmosphere-fragment.wgsl",
+      "sha256": "8a459a14c2df66ea93dcefa04d91f54f2bba07359ca7e8600381ecf2906da454"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-atmosphere-vertex.wgsl",
+      "sha256": "8e42fe2757a502d46c3e42ac332ae55a357aa22c0349701d81d6865cb3474f1f"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-fullscreen-fragment.wgsl",
+      "sha256": "99dd2a96897f44e1475f804e89fe8a5f322a0678c610303a948185cb80c45557"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-fullscreen-vertex.wgsl",
+      "sha256": "897e1882c8f05aa0164a0c35d64c95a41e21879c4a36b73d7fbfd8eae195a1dd"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-gbuffer-fragment.wgsl",
+      "sha256": "c432a13ce8797a9f224b0e49d73840d97d86d4af180b3d7b11973d6c30ade853"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-gbuffer-vertex.wgsl",
+      "sha256": "a6208c1e8735b360fcfe2116242a68aa0f23f800d9eea0288352e074af90150d"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-motion-uniforms.wgsl",
+      "sha256": "0864d3c9ac1b3417c6d7713c860e9396dc6f81b0933d867247ea0a8ad61535a0"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-sky-fragment.wgsl",
+      "sha256": "9dfaf5f8b2a0dc0d1cf9ad1a7488033a053ce17befc6765011c615867aded313"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-sky-uniforms.wgsl",
+      "sha256": "686296e18c3fde95ce4d2de3ad73dacebc7effe19476bc8e17aa914dd50d803c"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-sky-vertex.wgsl",
+      "sha256": "8e5a1e3fb7d57125ee665c5b850eb073eb186397cfe94d0d380892a51b548532"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-surface-fragment.wgsl",
+      "sha256": "51fb9935b0d1da18b54b42c02367cd779837b5c8d1626380e819003b3030f7c9"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-surface-uniforms.wgsl",
+      "sha256": "20b1c3920cf0d677baa81fb99d92daa5bdb0571823544883be3ad242627277a2"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/globe-surface-vertex.wgsl",
+      "sha256": "20861eaa157d145aab95cfaed54b56e515cb69c266e0421d6cc911540985ca38"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/templates/vertex-template.wgsl",
+      "sha256": "05ab8f76fdd119578aa19c88e3adabd57efed96287e83fcdaae7d065e0a22e7e"
+    },
+    {
+      "path": "src/packages/gpu/src/wgsl/tile-25d.wgsl",
+      "sha256": "d6af63be0727fa9ca166cc14658ec15215d30021e81f8c1b971a05f58ce7d20d"
+    },
+    {
+      "path": "src/packages/interaction-draw/src/DrawTool.ts",
+      "sha256": "5b30bf471cdae2bdfcb52df1fb98ba8ecf1e98f2e7fcab9ec5bb85283a7f8394"
+    },
+    {
+      "path": "src/packages/interaction-draw/src/index.ts",
+      "sha256": "d1f4cbccbf34d8a9e416095cdb51d2e32e91eb305872ade9cdac3d95ecfc4ce6"
+    },
+    {
+      "path": "src/packages/interaction-edit/src/EditTool.ts",
+      "sha256": "89d1e936e0c637dd6f11907aa1d2f028ca55542e75ab872eed0429ed348962ec"
+    },
+    {
+      "path": "src/packages/interaction-edit/src/index.ts",
+      "sha256": "6b1891d191d985a69038461249308aad0ffe0ae33fccce8c77bcc8384b2a3ff1"
+    },
+    {
+      "path": "src/packages/interaction-measure/src/MeasureTool.ts",
+      "sha256": "74cc73a099da4497c158c930ae27c31244130983ed598e21262c12d3f3f8259e"
+    },
+    {
+      "path": "src/packages/interaction-measure/src/index.ts",
+      "sha256": "bcb10da475cd54f3475ac4fb24881703b590c756ba8c8103e75a3639ef8a3795"
+    },
+    {
+      "path": "src/packages/interaction-select/src/SelectTool.ts",
+      "sha256": "8aad611d940fc32f0c5c64d50786a3e7225fd197d10ce688829f1d10cc2b9296"
+    },
+    {
+      "path": "src/packages/interaction-select/src/index.ts",
+      "sha256": "72c0b0d45359682172ce57f4d4a05cd096fc769875209a5cdbe5ced82ace20fc"
+    },
+    {
+      "path": "src/packages/interaction-split/src/SplitTool.ts",
+      "sha256": "c390cd134688773551f0a816e68eb9d7a6b0f8afab6004a9f44a7a040266aa01"
+    },
+    {
+      "path": "src/packages/interaction-split/src/index.ts",
+      "sha256": "82c40bdc48977ee04dc21834e1271104e7eb7ec0bc552436a5ac894cc3e2834e"
+    },
+    {
+      "path": "src/packages/layer-3dtiles/src/Tiles3DLayer.ts",
+      "sha256": "254ac42290362580fb15eced84602063c09f97fc2fb3e720f79cf5bd8e61a059"
+    },
+    {
+      "path": "src/packages/layer-3dtiles/src/gltf-parser.ts",
+      "sha256": "32d8619ce303f5a81ddc47d61d1b16e336ba8274fc0f418d93ded4124faccb26"
+    },
+    {
+      "path": "src/packages/layer-3dtiles/src/index.ts",
+      "sha256": "b5fc60bb46b6627956ac6524a556068b9f5b5a9be02ee1615b262eb0f84c9069"
+    },
+    {
+      "path": "src/packages/layer-3dtiles/src/tileset-traversal.ts",
+      "sha256": "18633a1b7a19c396c8cb4aee035c9b643db4ab5dcf05755f1f199033fcb23368"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/CesiumTerrainLayer.ts",
+      "sha256": "55845d6f620bdd41224cd5b05a1a3a0ac520a959b18d16b6408073b8bc05dff1"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/TerrainElevationLayer.ts",
+      "sha256": "333f5e791d2eeb20a81c9d3a6d12b598f5f7eea44cf329902ce40ba6fdefa8b6"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/cesium-terrain-provider.ts",
+      "sha256": "326fc51641423f0e1507d1e375653c650690021d9abd2800668fcc3b5cf8c95b"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/geographic-tile-scheduler.ts",
+      "sha256": "5a80dd2b1e372aa9a26c7b6e806d7cf0866ba1553fc4c01485e0dc3cdf6bce57"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/index.ts",
+      "sha256": "42195a761cc6d8782e0b745e3dc5ab8cd7bae0fd9aaa7a8b373c2a1e22b5e8de"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/mercator.ts",
+      "sha256": "158553cca97c3768a3646f1285712439775b065bcd072653c6790ee4c9c56f1e"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/quantized-mesh-decoder.ts",
+      "sha256": "d0c97bdf6c8790f8bd2aaa1f2a9902bc8cb186964749c4a45b913ccc7d5edc62"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/quantized-mesh-sampler.ts",
+      "sha256": "592616e0ad350c51d977315edc49174a115d578bd6d6d75952df43a506b786d4"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/terrain-lru-cache.ts",
+      "sha256": "f7f2ccb59e27c6286b95e9aa99df5a240eb7df44fa3a5a441d7f9d0464d30c99"
+    },
+    {
+      "path": "src/packages/layer-cesium-terrain/src/types.ts",
+      "sha256": "874abe002a127e196e73e1a774dcb6f16a6842b388ad9936d50769a6ddf420f6"
+    },
+    {
+      "path": "src/packages/layer-extrusion/src/ExtrusionLayer.ts",
+      "sha256": "f2f0b74c394e223b171b917a201a0fa3e24bbeed089f1dde151a0c6b5860411b"
+    },
+    {
+      "path": "src/packages/layer-extrusion/src/index.ts",
+      "sha256": "7ce273343545302284100644a0506c17a6b74e92c62016737df8e0013758893d"
+    },
+    {
+      "path": "src/packages/layer-flatgeobuf/src/FlatGeobufLayer.ts",
+      "sha256": "3839469da2cb691429a07ebb087851e8d18dac9ca2737ec874242827dd659e0f"
+    },
+    {
+      "path": "src/packages/layer-flatgeobuf/src/index.ts",
+      "sha256": "d06b69ae26eaa9f336aa01e09a4475b0a5c769c55f2f77558d2c220acfb6d154"
+    },
+    {
+      "path": "src/packages/layer-geojson/src/GeoJSONLayer.ts",
+      "sha256": "7cbfc333d2bbb5c499b57ea919ae565f88939cd1451a00a6ce6ad43ec0b31f97"
+    },
+    {
+      "path": "src/packages/layer-geojson/src/geojson-vt.ts",
+      "sha256": "83c06a79c0c09ef7b656e03926c85857d3e34fb1066257c829c9183844406635"
+    },
+    {
+      "path": "src/packages/layer-geojson/src/index.ts",
+      "sha256": "520b0427146c5b82179105721b9d9693710ad9e87748229264f45fd957bcf427"
+    },
+    {
+      "path": "src/packages/layer-heatmap/src/HeatmapLayer.ts",
+      "sha256": "7957f3a5b7c04cb8d5c41124e484ba214a2023ac7bccbf0f2eb9d0ce252475e0"
+    },
+    {
+      "path": "src/packages/layer-heatmap/src/index.ts",
+      "sha256": "75caf652534e970bb3695f3acdfb6371e7e150e713b4c859f102ce484b938f9b"
+    },
+    {
+      "path": "src/packages/layer-marker/src/MarkerLayer.ts",
+      "sha256": "78e9e9cbd2ab49bc270721e5fe1c4a5515536c234ee6cd62890d14b0219075cb"
+    },
+    {
+      "path": "src/packages/layer-marker/src/index.ts",
+      "sha256": "6d0f72cce33c1dc812052e7f47e965928d9192d02ad12139d7014b3076d5f1f0"
+    },
+    {
+      "path": "src/packages/layer-pointcloud/src/PointCloudLayer.ts",
+      "sha256": "e1ac84dc954805d50f4714a1b6d993eed1f645abcf2cd2368bcbf94d03b3d4f6"
+    },
+    {
+      "path": "src/packages/layer-pointcloud/src/index.ts",
+      "sha256": "883f706d311fc72677d33b6d0bfdad07c2a8bbfe07efdb57264a154d5cd3d20c"
+    },
+    {
+      "path": "src/packages/layer-terrain-drape/src/TerrainDrapeLayer.ts",
+      "sha256": "6594974fb92d7cb371145bde11573e0bc6c4478f25bd547d565c203fe22b6997"
+    },
+    {
+      "path": "src/packages/layer-terrain-drape/src/index.ts",
+      "sha256": "99508c94d8771e26d8af502f9294d16fa2fea03c3f8e17ff1a1ffa90b2595a1f"
+    },
+    {
+      "path": "src/packages/layer-terrain-drape/src/shared-grid-mesh.ts",
+      "sha256": "51e44e76062bb99dbc581f993e8f70a15b8dc6a6e51485e1939e40f9e2ed3351"
+    },
+    {
+      "path": "src/packages/layer-terrain-drape/src/terrain-drape-scheduler.ts",
+      "sha256": "1cbcde36ec8bb52ac384c5a3149ff3b6b1a95498d74b3e835930dd2e4bc0eb4d"
+    },
+    {
+      "path": "src/packages/layer-terrain-drape/src/terrain-drape-shader.wgsl.ts",
+      "sha256": "97159933b60b5035e4e18c1f90a8a31486a109b251360423b3a242421aa7d4df"
+    },
+    {
+      "path": "src/packages/layer-terrain-drape/src/terrain-drape-tile-cache.ts",
+      "sha256": "67ffa4345efaa5ad87227ca68a1b48d30deb686694170265bec7ad890d9d27bd"
+    },
+    {
+      "path": "src/packages/layer-terrain-drape/src/types.ts",
+      "sha256": "2b4a106991d666c3fb7d5ea7232e6ca57aab7df5f061f8fbbb8c60dee3536b18"
+    },
+    {
+      "path": "src/packages/layer-terrain/src/TerrainLayer.ts",
+      "sha256": "c71a809b6b1be52424a784b2789f8ef85838b6a8edf19e55fe1abcdc9b1d8c6c"
+    },
+    {
+      "path": "src/packages/layer-terrain/src/index.ts",
+      "sha256": "85eb89a143121145a322628b8e86ba4df8b458f550427bc3b72bba88547155e8"
+    },
+    {
+      "path": "src/packages/layer-terrain/src/terrain-mesh-builder.ts",
+      "sha256": "4512b2161a0107e8334156cf05241749bbbad6a64619384aea0c2fc9a70204ed"
+    },
+    {
+      "path": "src/packages/layer-tile-raster/src/RasterTileLayer.ts",
+      "sha256": "7c0e7d82b20fc2c1e0ee3486bbbb3cb8b35095929e8aed8e1bdfee62c0e720fa"
+    },
+    {
+      "path": "src/packages/layer-tile-raster/src/index.ts",
+      "sha256": "5dc45d1c352f7aa8a332be8665cb21b946221a9448f881f88e0c55845836b06c"
+    },
+    {
+      "path": "src/packages/layer-tile-raster/src/raster-terrain-surface.ts",
+      "sha256": "c52e0449c3b2e1075d2c72b856fce289b18666b52295a75d3e8626364ce1ac11"
+    },
+    {
+      "path": "src/packages/layer-tile-vector/src/VectorTileLayer.ts",
+      "sha256": "5873bfd818db3df00c8ad35f1b6c358bda0b9fda14bb44a78f9f61fd71812f21"
+    },
+    {
+      "path": "src/packages/layer-tile-vector/src/index.ts",
+      "sha256": "fa29128f1fc0f8ca42b15342ceb20d6b2cfc003f4f8c9caa4a880191e17e71e4"
+    },
+    {
+      "path": "src/packages/layer-tile-vector/src/mvt-decoder.ts",
+      "sha256": "10b01061d9fecddbbe6ea1329b8c1c8630018f712ecb9dd088cc2e52223b7501"
+    },
+    {
+      "path": "src/packages/layer-trajectory/src/TrajectoryLayer.ts",
+      "sha256": "3a7e142f8f3f1888ecbaec8c27c36907249c2f5fb1a141f72588c337912dfeca"
+    },
+    {
+      "path": "src/packages/layer-trajectory/src/index.ts",
+      "sha256": "5f3e751cf78b041f9937abb51363b857e0fd99ec939a7c4e4010b342c6359025"
+    },
+    {
+      "path": "src/packages/layer-video/src/VideoLayer.ts",
+      "sha256": "bcbe7accb5470b1ba7bf747f2055def0cd2ada220a5761ff19ee148a80a6dfd2"
+    },
+    {
+      "path": "src/packages/layer-video/src/index.ts",
+      "sha256": "5c59cb8611c4601a949f449f18128ad1182876e0be8348b601359076511ee92e"
+    },
+    {
+      "path": "src/packages/layer-wind/src/WindLayer.ts",
+      "sha256": "61fda41e5fdb5c0975aa79218a0f1d677c518d2b5706081e1771a9abf489c231"
+    },
+    {
+      "path": "src/packages/layer-wind/src/index.ts",
+      "sha256": "e43b3e1fb875df0978d5eb9826b8e8d4fa1845dd86cc664b34fa6097aff308ea"
+    },
+    {
+      "path": "src/packages/postprocess-bloom/src/BloomPass.ts",
+      "sha256": "c231458aef0f077ae4cb649fcaae6d7ea86e5ee98abdb2bb2c3512072b548e92"
+    },
+    {
+      "path": "src/packages/postprocess-bloom/src/index.ts",
+      "sha256": "26157fec3cc1e6fb57d10b97c45b62d394fafcf46b55bdfbbea3cbd7801b5be0"
+    },
+    {
+      "path": "src/packages/postprocess-dof/src/DOFPass.ts",
+      "sha256": "3d6e80875d6150361dc6f49433475d5572ec4974aa0ac27cbc7eb6ed89ff62c6"
+    },
+    {
+      "path": "src/packages/postprocess-dof/src/index.ts",
+      "sha256": "cd475ae03c3c7171d94001e24fe88122e9631db031559ab0597f1a71f6e3150d"
+    },
+    {
+      "path": "src/packages/postprocess-fog/src/FogPass.ts",
+      "sha256": "5812a562dbc70d1f31a770a29116231cd4af8e745a1eaaae948f1acae07bb25b"
+    },
+    {
+      "path": "src/packages/postprocess-fog/src/index.ts",
+      "sha256": "b3651300b1472ed266fbe2a3153af9a02d6b73232df9bf906b2fa429b9b4e5ce"
+    },
+    {
+      "path": "src/packages/postprocess-outline/src/OutlinePass.ts",
+      "sha256": "be807b732583d1805507e632bd8bc48bf7cf39f236a18fb711334a3d54bb021e"
+    },
+    {
+      "path": "src/packages/postprocess-outline/src/index.ts",
+      "sha256": "f0a4066edb0975ce9f661a0bedd9cb168a2d8fbf10dc69ccb33fce3c2ff55aad"
+    },
+    {
+      "path": "src/packages/postprocess-shadow/src/ShadowPass.ts",
+      "sha256": "8c31842141bf2b35147bfbbfc83eecab0dbf8b6f7e4f2219ff939a9418990c39"
+    },
+    {
+      "path": "src/packages/postprocess-shadow/src/index.ts",
+      "sha256": "9c065ecb71771800c656d50a965baeffbb3a5c27174d7228fa1ab191c7d3977d"
+    },
+    {
+      "path": "src/packages/postprocess-ssao/src/SSAOPass.ts",
+      "sha256": "8f9057ca9af96e9b56d3f190ecbc94d93e29a618b339aa573a883a18d92941f5"
+    },
+    {
+      "path": "src/packages/postprocess-ssao/src/index.ts",
+      "sha256": "c98acc0b573d1bbb1ba4f351acf7a08c076052c9206af777ba997f826cded9f5"
+    },
+    {
+      "path": "src/packages/preset-25d/src/Map25D.ts",
+      "sha256": "5eb1b7b49af7e4d3d265eb299973e9a6bcafa1c7cf02ffb2cbd4ad9fb6360ee1"
+    },
+    {
+      "path": "src/packages/preset-25d/src/index.ts",
+      "sha256": "f3c41a0c8ccc7a765da224ded0e798990262f3c53bdae3b845354589d2d1d0ed"
+    },
+    {
+      "path": "src/packages/preset-25d/src/map-25d.ts",
+      "sha256": "7b25341500bda3e3be25dec97330ae82f1469a37d2c6a29982038354c3c2fb2d"
+    },
+    {
+      "path": "src/packages/preset-2d/src/Map2D.ts",
+      "sha256": "fd96907947524d4d644b8f742c2f65851fab941eca4e340756198ec523c6725b"
+    },
+    {
+      "path": "src/packages/preset-2d/src/controls.ts",
+      "sha256": "7230b9d70fa52a9edcf39491b608903ba3f9cc13fcc3ebad6866203e50b7fdb9"
+    },
+    {
+      "path": "src/packages/preset-2d/src/controls/AttributionControl.ts",
+      "sha256": "71c764c97917454b8e8c074898acfda8e296702d172583acae647344597c2aa2"
+    },
+    {
+      "path": "src/packages/preset-2d/src/controls/FullscreenControl.ts",
+      "sha256": "c97830b9240d6da223a56f05d6ab7272a8cfc1fa992a408d8d71c7dceaae6073"
+    },
+    {
+      "path": "src/packages/preset-2d/src/controls/GeolocateControl.ts",
+      "sha256": "a0e86250d0356927858c007c5b13e797f193fa3f059109d3625d1f6d09c42059"
+    },
+    {
+      "path": "src/packages/preset-2d/src/controls/NavigationControl.ts",
+      "sha256": "e3aa7e86ea73c134001aaa3ce2dced4d5c3594325a7b0c808b33620d203fab55"
+    },
+    {
+      "path": "src/packages/preset-2d/src/controls/ScaleControl.ts",
+      "sha256": "df50a2bb0910599f2c1b91bdb111e10005345adf60e716daa590f77228e16d15"
+    },
+    {
+      "path": "src/packages/preset-2d/src/controls/index.ts",
+      "sha256": "94ce3c873ad9a03ed453aad03368666b7c486f4bd46b470edb1d6c963a748557"
+    },
+    {
+      "path": "src/packages/preset-2d/src/index.ts",
+      "sha256": "93c6e61351329a00dc07a52516527380373861b9e12f2653053e75053a79328b"
+    },
+    {
+      "path": "src/packages/preset-2d/src/init.ts",
+      "sha256": "c6be89579c0abc58264d29889f1d96e7c696d1ee11db5d81bd956fc5eb26e306"
+    },
+    {
+      "path": "src/packages/preset-2d/src/map-2d.ts",
+      "sha256": "925662aaf59f5cabfefbeba3aadfe71d32b6090a4aa4124f2188fa1fe4fd19f5"
+    },
+    {
+      "path": "src/packages/preset-3d/src/Globe3D.ts",
+      "sha256": "bf17e9f698422e5aa5dfd74c14a4f8a54e49e24105429a651e3937959751bd85"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "7ff215652969f7670edfcb1b8d4fb041081c18b72a598ff3e6f264f7253ec860"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-atmosphere.ts",
+      "sha256": "07cae92ff04a9f3db8373e21ca0c168523394b2fe8d7c22c0bac9bbef326b453"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-buffers.ts",
+      "sha256": "8a599c24c59d891d7bf26e9eec196132d9fc566d66e22d6c7b45f5ea652b6bad"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-camera.ts",
+      "sha256": "c070f0b308c68423663a7c75dc9f264a1288031c1f36b4a510cb85436c755703"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-constants.ts",
+      "sha256": "ac268f16e301328281ea0ddcf34298e9a9bfc30b8cfd78abef2b40d773d97a3a"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-gpu.ts",
+      "sha256": "8b7784bdd95a1e5532bbf4ab902bde837d15b4b73ffe1562ba7c74ef8113ff1b"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-interaction.ts",
+      "sha256": "0fdade9eeb25ef9350a75008af674a579d31273886e1cb720ea1ddda72fb386b"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-polar-cap.ts",
+      "sha256": "e4a943ddea8c0c992da209f68c843d2b33f2feea1f22e21368a10cfdc0332fef"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-render.ts",
+      "sha256": "0d4f32e254a44a346dcfc3c6b72635595673f2088caebdd1c868c7b4f4471ea9"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-shaders.ts",
+      "sha256": "48180ad51449acaa8938dbe003b83a0b0b907ab9ea99cbf0c358d7eda7520b33"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-terrain.ts",
+      "sha256": "2b999c2a027affaf5308ed9bcc8928b3c5da4429f0f2e604c37e8923af36cea1"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-tiles.ts",
+      "sha256": "82c3c3743004edf69879b00660163a1671a43cde8c81d17d46a762b0ac8f7451"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-types.ts",
+      "sha256": "ec68fcbf313bb33374351e11ecefa4fae9c8518747ece1acefc4d52b040dd9f1"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-utils.ts",
+      "sha256": "a9956c73cb10d1b50c3900e37eea66afe3ad4babb0e6c45e2f83fb6623ffd2e5"
+    },
+    {
+      "path": "src/packages/preset-3d/src/index.ts",
+      "sha256": "a3ac914d8d92a9a1b22adfeaa51bbae98b150c58c987e317194bb4d0dbdd5ddd"
+    },
+    {
+      "path": "src/packages/preset-full/src/MapFull.ts",
+      "sha256": "6a0a98f8742192d89b2b9cbc3b3366e453806db7782f92c9583d97da40e719d6"
+    },
+    {
+      "path": "src/packages/preset-full/src/index.ts",
+      "sha256": "b3c86f4abf3fe678a985128593756f98c09536b996d6cd25a91f8cc113829c32"
+    },
+    {
+      "path": "src/packages/preset-full/src/map-full.ts",
+      "sha256": "b1351915501050d50bcf072f7313157db634ea80214215aca2b747b16b8bd72f"
+    },
+    {
+      "path": "src/packages/runtime/src/camera-3d.ts",
+      "sha256": "8683490ba58f9d4e3f51e05cc468ea7079671b334d2c62a1382152a601582230"
+    },
+    {
+      "path": "src/packages/runtime/src/camera-controller.ts",
+      "sha256": "3aa3e8f73bfba7f9dcabb69a7b8da5899d053546234393b43c505dddecb0fe2b"
+    },
+    {
+      "path": "src/packages/runtime/src/device-recovery.ts",
+      "sha256": "736b40e6cf25f8143d6aa21e2485d16d5250978fd763b2e9c31d741d57de7308"
+    },
+    {
+      "path": "src/packages/runtime/src/error-recovery.ts",
+      "sha256": "0c8435aaea724a2aa1008e31b68f7926cf789ad1618af19e406e969c7f0fac9c"
+    },
+    {
+      "path": "src/packages/runtime/src/frame-scheduler.ts",
+      "sha256": "bd02b2d011132d9a2ee0d447e55e31874c2f907dba8ab18547e013f649d285d1"
+    },
+    {
+      "path": "src/packages/runtime/src/globe-performance.ts",
+      "sha256": "13ae021bfc446aee721b2a52bc207d28738da886830477de49d4a683f573e26c"
+    },
+    {
+      "path": "src/packages/runtime/src/index.ts",
+      "sha256": "754f47fcad2ff04b8b042cc9ea1ec0eac856c9b09a2784ae75c4a191afac0daf"
+    },
+    {
+      "path": "src/packages/runtime/src/memory-budget.ts",
+      "sha256": "3d951a9ef1f7c8772bf1a7a46a28ebe50dd4a63b22821bd955b207923aa4bd38"
+    },
+    {
+      "path": "src/packages/runtime/src/performance-manager.ts",
+      "sha256": "4d3d396d982658e27089ad6abc5c2a4a9b3c2ba78b20b95b4df3bc6d01625fa7"
+    },
+    {
+      "path": "src/packages/runtime/src/render-resources.ts",
+      "sha256": "315654d2d8c48f109f379096439787c58dc0d2095d436698571782c36574c7eb"
+    },
+    {
+      "path": "src/packages/runtime/src/request-scheduler.ts",
+      "sha256": "3c5006eb16eb5baf52bcfa79b2e95c0b4f512320bb1eafae12a1472a9714b964"
+    },
+    {
+      "path": "src/packages/runtime/src/resource-manager.ts",
+      "sha256": "edab6e98a1e134bc493f3098aebebbef4f58c0b9b401caf128ba5014a14fff19"
+    },
+    {
+      "path": "src/packages/runtime/src/simulation-clock.ts",
+      "sha256": "25164e6f16740b73b721c893601b9c4171a0caa3d474298a2593d52ee8a79412"
+    },
+    {
+      "path": "src/packages/runtime/src/tile-scheduler.ts",
+      "sha256": "9c1511d1851a5ae6f966d10efe7347b87d482c0ab2d0e8b6427fd1d880eddcd1"
+    },
+    {
+      "path": "src/packages/runtime/src/view-morph.ts",
+      "sha256": "e26e98123e25b9f8fd56657197d7271f7dd9a7b96435e3940174b87d9e030cb2"
+    },
+    {
+      "path": "src/packages/runtime/src/worker-entry.ts",
+      "sha256": "988aae0e711967a741604f896c093fc1b3276789b8fed632b80dcbe1c313e6bb"
+    },
+    {
+      "path": "src/packages/runtime/src/worker-pool.ts",
+      "sha256": "b1d452cde8ac7ae2b81abd5199bd8c97cfa279dab05acad82697c308868f3bd0"
+    },
+    {
+      "path": "src/packages/scene/src/a11y.ts",
+      "sha256": "a5a23470e514dab7ccc9e63cbd9e832752cb68ec0ba1fc1b5a3171244a348e9f"
+    },
+    {
+      "path": "src/packages/scene/src/animation.ts",
+      "sha256": "b08e6586cf9bc90d7350692c02085a485d1d6eb5a1200b27e923c51e90d84241"
+    },
+    {
+      "path": "src/packages/scene/src/antimeridian.ts",
+      "sha256": "80869fada7af6f95905a5d35a59fe9cfa3efb21949afe5b90d1af70062a39f18"
+    },
+    {
+      "path": "src/packages/scene/src/feature-state.ts",
+      "sha256": "391dca192b845da5b4172e9576a6547e512c614e4b6df41d3adc3c1e1b747907"
+    },
+    {
+      "path": "src/packages/scene/src/globe-effects-state.ts",
+      "sha256": "e8464ceb55ff4f5e5fdd1325e64b926a1d38ef99d6957f8ac9a463b4861c2999"
+    },
+    {
+      "path": "src/packages/scene/src/globe-effects-stats.ts",
+      "sha256": "bb0aa8ad7e1e55061abde9188a8ab3cec7013e765b9558d82d3c855108c951f1"
+    },
+    {
+      "path": "src/packages/scene/src/glyph-manager.ts",
+      "sha256": "2980016dbf5c5fbb961d43e6d4f6ac118b997f591cd1d8854c4636bd83664543"
+    },
+    {
+      "path": "src/packages/scene/src/index.ts",
+      "sha256": "4857304d498bb77d69b77d8b94fe744b6094b9f82015ebe434a2228e7f7d8e62"
+    },
+    {
+      "path": "src/packages/scene/src/label-manager.ts",
+      "sha256": "77a65a019b3b831f74fb6462f3c367cfc3f3f29784bdfcb5fb7f61f7f141c673"
+    },
+    {
+      "path": "src/packages/scene/src/layer-manager.ts",
+      "sha256": "0f0a079678ff04235b17e753e845d6dffa2dba2ff054b9180df8c2e8da437e1c"
+    },
+    {
+      "path": "src/packages/scene/src/layer-plugin.ts",
+      "sha256": "1ad422e670b9f2a3aed752985fa640b6f59f4bb16699b6cc98d3f4f76bd6edbd"
+    },
+    {
+      "path": "src/packages/scene/src/scene-graph.ts",
+      "sha256": "1806fbeb66e2835ac6570232fbf9d5d2abe5d4032a87808d0c8eb923ad1ef6bb"
+    },
+    {
+      "path": "src/packages/scene/src/source-manager.ts",
+      "sha256": "01aa5a38a2a1ccb45730818897951268234a5784345048368d6d02ed250420dd"
+    },
+    {
+      "path": "src/packages/scene/src/spatial-query.ts",
+      "sha256": "54bf0367a8cef66f1765ec589a7f41f6a9996bd4b35321cb1fec3f01c81171e1"
+    },
+    {
+      "path": "src/packages/scene/src/style-engine.ts",
+      "sha256": "90a8a5ac600498db08d71d204a1bca7fc6b9a34dd6d1984662a26c8eb5fc0737"
+    },
+    {
+      "path": "src/packages/scene/src/terrain-surface.ts",
+      "sha256": "2b8a93480bf9dba551d43f280cb2f7a677fe5275544072c878b34e60ccf5298b"
+    },
+    {
+      "path": "src/packages/source-cog/src/COGSource.ts",
+      "sha256": "54006bbe3df00de779626899491560c69fba6a964f0fdfd8a5747c81ea6f63f6"
+    },
+    {
+      "path": "src/packages/source-cog/src/index.ts",
+      "sha256": "265e263ee2aa3a5fa6ee1357e1ab6f0232435d010153c02264b52a048dc96b9d"
+    },
+    {
+      "path": "src/packages/source-pmtiles/src/PMTilesSource.ts",
+      "sha256": "6f6782c98f7e85f43d5ad8ce622c1368239fafa358e0886bd34fa72af7e3606d"
+    },
+    {
+      "path": "src/packages/source-pmtiles/src/index.ts",
+      "sha256": "15374e663c6ec5ec2d6747e6d88f72e5600f80dfed774940d979ab963f1144bc"
+    },
+    {
+      "path": "src/packages/source-realtime/src/RealtimeSource.ts",
+      "sha256": "f639e1ff79cff300ba38f70d84d2054bf04cd5327f027ae904de942b690cb146"
+    },
+    {
+      "path": "src/packages/source-realtime/src/index.ts",
+      "sha256": "950abe9b8a369f2eb8c38b74f5f6308445bdff254f782eb38892e7571c78d7d8"
+    },
+    {
+      "path": "src/packages/source-wfs/src/WFSSource.ts",
+      "sha256": "d59f3e6614103afc410ae492b1071dbbd461b24468686479177cd7eba7dfaa22"
+    },
+    {
+      "path": "src/packages/source-wfs/src/index.ts",
+      "sha256": "6357e86f21b02d1095feaa93271f8ef4e41540b26730b14692343427ba87ad55"
+    },
+    {
+      "path": "src/packages/source-wms/src/WMSSource.ts",
+      "sha256": "7e54723bec85d51c7f5952392230f9a21d5b3b49603f86846f2e92bf9c46ed0d"
+    },
+    {
+      "path": "src/packages/source-wms/src/index.ts",
+      "sha256": "cfa93d8f4b5a722a115cf75e729e36ae4d8cd3f3c343716bef893698cd8f29f8"
+    },
+    {
+      "path": "src/packages/source-wmts/src/WMTSSource.ts",
+      "sha256": "afb21f56a6b4f7e758adc525563bb502ab0e07bf449f63e39caa8d5f9b5f1d04"
+    },
+    {
+      "path": "src/packages/source-wmts/src/index.ts",
+      "sha256": "fd827d2a4b80afc3581d779a0ae757aaceb04293d39a67929b49b9d8770d865c"
+    },
+    {
+      "path": "src/packages/view-morph/src/ViewMorph.ts",
+      "sha256": "adac8bf42ebe092e815ef364215755ae6ee339a43b324104137bfc5d00acb2ef"
+    },
+    {
+      "path": "src/packages/view-morph/src/index.ts",
+      "sha256": "22b1063b4808d5ed0dcf76fb455159894fada2bb1b7d256d5f6491519994babb"
+    },
+    {
+      "path": "src/types.ts",
+      "sha256": "19b9bc034a110651d68bc651eb4a02b3e265bbb6f17d6974c11115a3d1f7cf61"
+    },
+    {
+      "path": "src/vite-env.d.ts",
+      "sha256": "c8263686cf3d9cf427e9dc9a576cca30ae8fd312a8806b9f1fd8b2a59eb9565e"
+    },
+    {
+      "path": "tests/browser/build-globe-recovery-fixtures.cjs",
+      "sha256": "cff41b7c84b740cff2d2d122ceab8dcb0f37758c3108b63e8fc2062a0d12e2e7"
+    },
+    {
+      "path": "tests/browser/cdp-connection.cjs",
+      "sha256": "fc62b1075bc8acd090f9141860e51e039523fde2836e7bbddf702e6b02d5ee0f"
+    },
+    {
+      "path": "tests/browser/globe-clock.html",
+      "sha256": "826e5f90e6afee1c7d4a7d802cd8869e759d0cd7a484615459d386f14635a1f0"
+    },
+    {
+      "path": "tests/browser/globe-device-recovery.html",
+      "sha256": "cdac6afb972d3246cbb74219a64436ed9aaf49f87b7277c5a4f9215564f36d0e"
+    },
+    {
+      "path": "tests/browser/globe-performance.html",
+      "sha256": "93e14728da71ef42a0318732f731ffe94bd827ffff140df2d5e98187fd3a2103"
+    },
+    {
+      "path": "tests/browser/globe-postprocess.html",
+      "sha256": "0094a827173624bd96add3c15af9defaec33990ba057986292f1c112e0b535ca"
+    },
+    {
+      "path": "tests/browser/globe-temporal-history.html",
+      "sha256": "bc9a15ea585f91add9f696882b1ab278fad44d81c2ed47fe783a43485f8e1ca9"
+    },
+    {
+      "path": "tests/browser/verify-globe-clock.cjs",
+      "sha256": "8b27c26235239d36997cadce6a077c044128585966fd7d672504436fa7d67e6d"
+    },
+    {
+      "path": "tests/browser/verify-globe-device-recovery.cjs",
+      "sha256": "cdb2e882e0abe92546a6a924475028afebaeef5569c657fe3032fcb72d5ba92e"
+    },
+    {
+      "path": "tests/browser/verify-globe-performance.cjs",
+      "sha256": "3b5acd76ddc1c635b09e68d51742cb0ef502e772a08f98ed417451b7da659266"
+    },
+    {
+      "path": "tests/browser/verify-globe-postprocess.cjs",
+      "sha256": "d4664d90d5dc3e23b1bb8a54046cc7e8018e0cc0fb663eb0bf517c562bccb58a"
+    },
+    {
+      "path": "tests/browser/verify-globe-temporal-history.cjs",
+      "sha256": "eafb5da8c8b2ff117f43fc74ab2c03a2081d6a3f54cfac3fe1572c81c0fe90be"
+    },
+    {
+      "path": "tests/browser/verify-planar-depth.cjs",
+      "sha256": "aaceb9464c93dfea3eb05ecf5072de04adab8b3f0ef8b0c758fca11b2ca42b69"
+    },
+    {
+      "path": "tests/gpu/render-stats.test.ts",
+      "sha256": "293cb82100d1de685337fb235bceed2cfbb2b2ae6bb65eef954b94c52133e515"
+    },
+    {
+      "path": "tests/gpu/temporal-history.test.ts",
+      "sha256": "7dd955bdc8cf45240630eff29426e035774a9a674340a1a66c82bfbb9f91d21f"
+    },
+    {
+      "path": "tests/runtime/performance-manager.test.ts",
+      "sha256": "690e685ce91a4dbaf4cabc7da31694b4db98e3313ba608f271af4970e589f488"
+    },
+    {
+      "path": "tests/scene/globe-effects-stats.test.ts",
+      "sha256": "af32fe3bf09304f52d35156524209a97fd01e067b2146c447bfd1649d0740708"
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "05d903fbf31be755495fa76725ef0d2d24d2eea168e563bdf00548bdf81152c7"
+    },
+    {
+      "path": "vite.config.ts",
+      "sha256": "1ba8ea4fa3cc2e7a6316110aa15a20c3f85e2abd0ddd231258f8997b98037bfa"
+    }
+  ],
+  "builtFiles": [
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-clock-DF_466fI.js",
+      "bytes": 7120,
+      "sha256": "e3220651645d979d268a53d8a7cf1cb8966e68f548b848e8fda74d1120d88998"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-device-recovery-BJ_cz4Ps.js",
+      "bytes": 10644,
+      "sha256": "880c82f925dee3313ed46d3d5f3820dc54fc6b85fbb28f09f86c4f02d8962816"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-performance-Dk_TB2xI.js",
+      "bytes": 10126,
+      "sha256": "b3b857fe8e79d4e2f76ac6e3f8e8f795e6fc84603f3272ae751beae3197fab72"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-postprocess-P1h20ZyF.js",
+      "bytes": 25501,
+      "sha256": "fd943f3b0227a9d896723ce83df9ab03b40c7dc18efbaaacb9ea016e7dc364f0"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-temporal-history-CLtdvfKw.js",
+      "bytes": 12673,
+      "sha256": "70c4a1682c39eb011a5b1fee73cbe0ca649f0fac5d11905ab19f64a07093fb97"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/src-kccyeAWx.js",
+      "bytes": 372521,
+      "sha256": "694078f4d23807e1acf33db2dd83449ed5d4f90ef27a850ffa5a7bc1587f8581"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-clock.html",
+      "bytes": 457,
+      "sha256": "36eb77ddc414dcd36bd74fd1084a91a60bffadfe31cd46362cd7110d83551fe5"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-device-recovery.html",
+      "bytes": 467,
+      "sha256": "dae4e64979d2b0603c76b1f010416652b14e1c42fef8b80cd6613161661528a3"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-performance.html",
+      "bytes": 473,
+      "sha256": "7ff90f2fc11da5c3de8bdedd823540c1ce0d1ef37180e83d9e216fed6e5fffdc"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-postprocess.html",
+      "bytes": 419,
+      "sha256": "f8dc9252bc489a862d13ed8aac58568a412a000df78ef98c4541b9a945e19ce3"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-temporal-history.html",
+      "bytes": 482,
+      "sha256": "687a02ec1ddaa5db730735143bd6e20daa2d1a14178cc5d418984a7e238fb9d6"
+    }
+  ],
+  "evidence": [
+    {
+      "path": "app-after-50.png",
+      "bytes": 935710,
+      "sha256": "73ae45b1b09e5873242df174cf72e2fe3c9ac2e50eb5499decead11a63bb09d7"
+    },
+    {
+      "path": "bundle.json",
+      "bytes": 1734,
+      "sha256": "bacedf63b29dba7c10dec5d839c5f7cc0266379871a9d16833d0787bf03e4db8"
+    },
+    {
+      "path": "clock.json",
+      "bytes": 2973,
+      "sha256": "982fa5029a6ca2e374475245ba4ec6a93a45dd22acef82edcb435e8ae1734d32"
+    },
+    {
+      "path": "history.json",
+      "bytes": 4362,
+      "sha256": "76e970cd42479d3f0c66e070395b3220983bb119f1344c819411f04e5e14eb16"
+    },
+    {
+      "path": "mode-switches.json",
+      "bytes": 40733,
+      "sha256": "c9ad17c743f9b0f87c5cce673e044efdd309bf7e342715e69418fd8954a17935"
+    },
+    {
+      "path": "performance.json",
+      "bytes": 7775,
+      "sha256": "9472ffdd90948cfbbcd4435b1f0aaa7fa878c6666fb11316df53bb8814ba496d"
+    },
+    {
+      "path": "postprocess.json",
+      "bytes": 18072,
+      "sha256": "a31d41e64dab903f31e32af5d8a5f222958c7332c592d05d2e4f3383e7363294"
+    },
+    {
+      "path": "recovery.json",
+      "bytes": 2219,
+      "sha256": "0d7198fe1f015294c0b531c55569cf7752d7c1dcdf5efb25b96f0a86f02cbcc0"
+    }
+  ]
+}

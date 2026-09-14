@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：实施中；MRT/HDR、共享帧上下文、EP5、独立历史与设备恢复已接通，完整效果状态和预算汇总仍待实现
+> 实施状态：S1 基础已验收；完整特效算法继续按 S2—S4 实施
 >
 > 对应阶段：S1；依赖 S0 独立验收
 
@@ -28,13 +28,13 @@
 
 [Globe3D](../../src/packages/preset-3d/src/globe-3d.ts) 已通过 [生产离屏图](./validation/s1-globe-frame-graph.md) 写入真实 albedo、法线、速度、反向深度和 HDR，再输出到 swapchain。持续附件与独立历史由 L2 协调、L1 分配，完整效果服务仍需接入；不能因基础 HDR 路径完成而提前宣布完整后处理可用。
 
-S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 所有权句柄；相机、天空、极区参数及大气数据上传经过 GPUUploader，销毁通过所属服务统一释放。[原生验证](./validation/s1-managed-resources.md) 已覆盖显存计量、尺寸变化和部分初始化失败。后续 [瓦片缓存迁移](../bug-fixes/2026-09-14-globe-cache-resources.md) 已把影像与网格接入同一服务，覆盖失败回滚、同 key 过期结果、提交后淘汰及销毁。[极区迁移](../bug-fixes/2026-09-14-globe-polar-resources.md) 也已完成四个缓冲、两张纹理及可取消 URL 替换，渲染复用 RTE 数组；原生失败注入、真实超时、十次显隐和七场景回归已通过。[主表面模块化](../bug-fixes/2026-09-14-globe-shader-assembly.md) 已接通可注册渲染模板、RTC 投影、几何和影像样式，纹理绑定统一为 group(3)；模块替换与 Hook 已通过真实像素验证。[天空与基础大气模块化](../bug-fixes/2026-09-14-globe-environment-shader-assembly.md) 已接入该服务，保留原有射线插值、RTC 顶点、颜色和不写深度的背景约定；14 组原生像素及 11 张固定截图回归通过。[异步管线缓存生命周期](../bug-fixes/2026-09-14-pipeline-cache-async-lifecycle.md) 已修复同 key 请求去重、clear 取消及旧代次回写，渲染/计算原生编译与重试像素验证通过。[Globe 异步初始化与输入布局](../bug-fixes/2026-09-14-globe-async-pipelines.md) 已接通原生缓存，最初验证三条前向管线的成功、部分完成、三个失败位置及 remove；后续生产离屏图已扩展为五条管线全部成功后才发布并 ready，覆盖五个失败位置的八个初始化场景，证据见本节开头的生产离屏图记录。默认启动不再编译或分配未使用的地形原型，现有常驻资源为五缓冲加一白纹理。基础离屏主场景已在本次接线中完成，独立历史和设备恢复现已接入，完整特效图仍需继续，不以局部改造代替 S1 退出条件。
+S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 所有权句柄；相机、天空、极区参数及大气数据上传经过 GPUUploader，销毁通过所属服务统一释放。[原生验证](./validation/s1-managed-resources.md) 已覆盖显存计量、尺寸变化和部分初始化失败。后续 [瓦片缓存迁移](../bug-fixes/2026-09-14-globe-cache-resources.md) 已把影像与网格接入同一服务，覆盖失败回滚、同 key 过期结果、提交后淘汰及销毁。[极区迁移](../bug-fixes/2026-09-14-globe-polar-resources.md) 也已完成四个缓冲、两张纹理及可取消 URL 替换，渲染复用 RTE 数组；原生失败注入、真实超时、十次显隐和七场景回归已通过。[主表面模块化](../bug-fixes/2026-09-14-globe-shader-assembly.md) 已接通可注册渲染模板、RTC 投影、几何和影像样式，纹理绑定统一为 group(3)；模块替换与 Hook 已通过真实像素验证。[天空与基础大气模块化](../bug-fixes/2026-09-14-globe-environment-shader-assembly.md) 已接入该服务，保留原有射线插值、RTC 顶点、颜色和不写深度的背景约定；14 组原生像素及 11 张固定截图回归通过。[异步管线缓存生命周期](../bug-fixes/2026-09-14-pipeline-cache-async-lifecycle.md) 已修复同 key 请求去重、clear 取消及旧代次回写，渲染/计算原生编译与重试像素验证通过。[Globe 异步初始化与输入布局](../bug-fixes/2026-09-14-globe-async-pipelines.md) 已接通原生缓存，最初验证三条前向管线的成功、部分完成、三个失败位置及 remove；后续生产离屏图已扩展为五条管线全部成功后才发布并 ready，覆盖五个失败位置的八个初始化场景，证据见本节开头的生产离屏图记录。默认启动不再编译或分配未使用的地形原型，现有常驻资源为五缓冲加一白纹理。基础离屏主场景已在本次接线中完成，独立历史和设备恢复现已接入，完整特效图仍需继续，S1 基础已按完整退出条件验收，物理效果按 S2—S4 接入。
 
 [RenderGraph](../../src/packages/gpu/src/l2/render-graph.ts) 和 [FrameGraphBuilder](../../src/packages/gpu/src/l2/frame-graph-builder.ts) 已存在，但不能假定其资源描述、逐帧绑定和复用方式已经满足体积与时域需求。改造时扩展同一渲染图体系，不建立第二个独立提交循环。
 
 [EP5 后处理接口](../../src/packages/extensions/src/custom-postprocess.ts) 已注入类型化资源服务，异步 setup、中间纹理和生产 HDR 接线已通过 [原生验收](./validation/s1-globe-postprocess.md)。旧 execute 四参数签名保持；[共享帧上下文与可选 update](./validation/s1-frame-context.md) 已接入同一生产图并通过真实附件采样验证。
 
-[生产渲染统计](./validation/s1-render-statistics.md) 已接入同一图的编码与提交点，包含扩展实际绘制和逐节点 CPU/GPU 时间。完整效果状态与预算汇总仍由后续接口接线完成。
+[生产渲染统计](./validation/s1-render-statistics.md) 已接入同一图的编码与提交点，包含扩展实际绘制和逐节点 CPU/GPU 时间。[实际所有者状态与预算](./validation/s1-performance-budget.md) 现已通过同一生产链验证，不将尚未接入的效果配置视为真实通道。
 
 ## 3. 实现方案、接口与数据流
 
@@ -117,7 +117,15 @@ RenderStats 观察实际原生 draw、间接绘制、bundle 执行和 compute di
 
 查询解析与复制使用图的同一个编码器，保持一次提交。读回资源通过 L1 分配，查询集进入共享资源计量；最多三组在途，每组 512 槽，忙碌时跳过计时并继续场景绘制。外部 timestampWrites 保持原有所有权，容量或所有权造成的部分计时标记 incomplete。映射失败保留已提交场景，报告原因并允许重试。
 
-CPU 历史最多 120 帧，仅在提交成功后发布；独立冻结快照不随异步读回变化。代次检查防止迟到结果修改已经复用的历史槽；取消、分配失败、销毁和设备丢失均回收所属资源。外部不透明 bundle 和缺少注解的几何计数分别标明不完整，不能作为已验证的完整预算数据。接口和真实验证见 [统计报告](./validation/s1-render-statistics.md)；对外完整效果状态仍按 [06](./06-api-and-controls.md) 定义。
+CPU 历史最多 120 帧，仅在提交成功后发布；独立冻结快照不随异步读回变化。代次检查防止迟到结果修改已经复用的历史槽；取消、分配失败、销毁和设备丢失均回收所属资源。外部不透明 bundle 和缺少注解的几何计数分别标明不完整，不能作为已验证的完整预算数据。接口和真实验证见 [统计报告](./validation/s1-render-statistics.md)；对外效果状态按 [06](./06-api-and-controls.md) 定义。
+
+`readPerformanceSample(out)` 已接入生产帧循环，读取最新计时已结算的已提交样本，复用输出，不在热路径创建冻结快照。L3 按提交帧号去重；CPU 编码与 GPU 时间独立判断，不以二者相减估算 JS。未测量的新瓦片请求保持缺省，不能填写在途数量。恢复需要对应触发指标的有效数据；不完整计数可证明超限，不能证明达标。
+
+`PerformanceBudget` 由 L0 唯一定义：targetFPS 默认 60，maxFrameTimeMs 默认 1000/60，maxGPUTimeMs 默认 12，maxJSTimeMs 默认 4，maxDrawCallsPerFrame 默认 200，maxTrianglesPerFrame 默认 2000000，maxTileLoadsPerFrame 默认 6。时间单位为毫秒；CPU/帧编码不表示显示周期。所有限额须为有限正数，未知字段拒绝；仅修改 targetFPS 且省略 maxFrameTimeMs 时派生后者。未提供某类实际测量时不伪造其数值。对外构造和控制入口由 [06](./06-api-and-controls.md) 维护。
+
+实际可降级能力按既定顺序注册，当前为 EP5 预算门、Surface 边长 0.75、0.5；连续 30 个超限样本降级，连续 60 个有效达标样本反序恢复。预算门独立于用户目标，关闭时停通道并安全释放声明的中间纹理、历史和不再需要的 HDR B。设备重建先恢复旧预算，再重建新代次。后续新增能力须注册真实 apply/restore；未实现能力不产生假动作记录。
+
+作用域内存由所属资源 id 与共享 L1 tracker 的实际条目统计，包括池内与在途资源；共享 HDR B 在当前和退休图之间按句柄去重。基本 G-buffer、共享管线和查询集不重复计入单个效果。真实字节数、绘制与降级验证见 [S1.4 验收](./validation/s1-performance-budget.md)。
 
 ### 3.6 独立时域历史资源
 
@@ -154,7 +162,7 @@ S0 的现有 SSAO/EDL 消费者已使用同样的提交约定：`execute` 返回
 - [x] 已完成：L0 共享帧契约、L1 托管附件、L2 渲染图接线及公开导出；见 [共享帧验收](./validation/s1-frame-context.md)。
 - [x] 已完成：MRT 几何、HDR A/B、可采样深度和独立历史管理；见 [历史资源验收](./validation/s1-temporal-history.md)。
 - [x] 已完成：类型化 EP5 Context 与可选 update，保持旧 execute 签名；原生验证覆盖连续失败和更新期间注销。
-- [ ] 待实现：模式切换、Resize、设备丢失、编译失败及取消闭环。
-- [ ] 待实现：颜色空间、资源读写依赖、统计与预算验证。
+- [x] 已完成：模式切换、Resize、设备丢失、编译失败及取消闭环；本次 50 次实际应用切换见 [专项验收](./validation/s1-performance-budget.md)。
+- [x] 已完成：颜色空间、资源读写依赖、统计与预算验证；当前基础与实际 EP5 已通过，新增物理通道须延续这些约定。
 
 验收至少包括：已知线性颜色的输入/输出检查、无几何天空帧、不同尺寸的附件一致性、全部效果关闭、单 pass 关闭重连、GPU 编译错误隔离、销毁时仍有加载请求、同一帧没有纹理读写别名。真实 GPU 的命令和统计证据归入 [08](./08-implementation-and-validation.md)。

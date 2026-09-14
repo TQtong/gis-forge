@@ -16,6 +16,10 @@ import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUpload
  * 所有字段均为可选侧写默认值；`container` 为唯一必填。
  */
 export interface Globe3DOptions {
+    /** Independent CPU/GPU and command-count budgets; defaults to the runtime budget. @stability experimental */
+    readonly performanceBudget?: Partial<import('../../core/src/index.ts').PerformanceBudget>;
+    /** Enable actual adaptive rendering, default true; false keeps requested resolution and effects. @stability experimental */
+    readonly adaptivePerformance?: boolean;
     /**
      * 挂载目标：CSS 选择器字符串或已有 `HTMLElement`。
      * 引擎在容器内创建铺满的 `HTMLCanvasElement`。
