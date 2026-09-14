@@ -30,6 +30,7 @@ import {
     touchesPole,
     tileKeyAuto,
 } from '../../core/src/geo/tiling-scheme.ts';
+import { writeReversedFrustumPlanes } from '../../core/src/math/frustum.ts';
 import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
 
 // ════════════════════════════════════════════════════════════════
@@ -1534,11 +1535,8 @@ export function isTileVisible_Horizon(
  * 每个平面 [a, b, c, d]，满足 ax+by+cz+d >= 0 表示在视锥内。
  *
  * ⚠ **WebGPU/D3D 约定**（depth ∈ [0,1]）：Reversed-Z far plane = row2、near plane = row3-row2。
- * OpenGL 约定（depth ∈ [-1,1]）near = row3 + row2 在这里是错的——会让所有 z>0
- * 子瓦片被错误地 near-cull，最后只剩 sky 渲染。
- *
- * 项目的 `mat4.perspective` 输出 WebGPU 风格 ([0,1] NDC)，详见
- * `core/src/math/mat4.ts` line 237 注释。
+ * 近远裁剪依据 0 <= clip.z <= clip.w，不能套用 OpenGL 的 [-1,1] 区间。
+ * 平面提取与归一化统一使用 L0 的有限反向投影契约。
  *
  * ⚠ **零分配**：写入模块级 `_frustumPlanes` 缓冲（6 × Float32Array(4)）。
  *
@@ -1548,31 +1546,7 @@ export function isTileVisible_Horizon(
  * @param vp - VP 矩阵（Float32Array[16]，column-major）
  */
 function extractFrustumPlanes(vp: Float32Array): Float32Array[] {
-    // column-major 索引：mCR = vp[C*4 + R]
-    const m00 = vp[0],  m01 = vp[1],  m02 = vp[2],  m03 = vp[3];
-    const m10 = vp[4],  m11 = vp[5],  m12 = vp[6],  m13 = vp[7];
-    const m20 = vp[8],  m21 = vp[9],  m22 = vp[10], m23 = vp[11];
-    const m30 = vp[12], m31 = vp[13], m32 = vp[14], m33 = vp[15];
-
-    // "math row r" 是 [m0r, m1r, m2r, m3r]——计算 c.r = (row r) · p
-    // Left:   c.x + c.w >= 0  →  (row 0) + (row 3)
-    _normalizePlaneInto(_frustumPlanes[0],
-        m00 + m03, m10 + m13, m20 + m23, m30 + m33);
-    // Right:  -c.x + c.w >= 0  →  (row 3) - (row 0)
-    _normalizePlaneInto(_frustumPlanes[1],
-        m03 - m00, m13 - m10, m23 - m20, m33 - m30);
-    // Bottom: c.y + c.w >= 0  →  (row 1) + (row 3)
-    _normalizePlaneInto(_frustumPlanes[2],
-        m01 + m03, m11 + m13, m21 + m23, m31 + m33);
-    // Top:    -c.y + c.w >= 0  →  (row 3) - (row 1)
-    _normalizePlaneInto(_frustumPlanes[3],
-        m03 - m01, m13 - m11, m23 - m21, m33 - m31);
-    // Reversed near: z <= w; reversed far: z >= 0 (WebGPU clip interval).
-    _normalizePlaneInto(_frustumPlanes[4],
-        m03 - m02, m13 - m12, m23 - m22, m33 - m32);
-    _normalizePlaneInto(_frustumPlanes[5], m02, m12, m22, m32);
-
-    return _frustumPlanes;
+    return writeReversedFrustumPlanes(_frustumPlanes, vp);
 }
 
 /** 模块级常驻 frustum plane 缓冲——零分配复用 */
@@ -1580,19 +1554,6 @@ const _frustumPlanes: Float32Array[] = [
     new Float32Array(4), new Float32Array(4), new Float32Array(4),
     new Float32Array(4), new Float32Array(4), new Float32Array(4),
 ];
-
-/**
- * 把 (a,b,c,d) 归一化（让 (a,b,c) 为单位向量）后写入指定缓冲。
- * 零分配版本，替代旧的 `normalizePlane` (返回新 Float32Array)。
- */
-function _normalizePlaneInto(out: Float32Array, a: number, b: number, c: number, d: number): void {
-    const len = Math.sqrt(a * a + b * b + c * c);
-    const invLen = len > 1e-10 ? 1.0 / len : 0;
-    out[0] = a * invLen;
-    out[1] = b * invLen;
-    out[2] = c * invLen;
-    out[3] = d * invLen;
-}
 
 /**
  * 瓦片包围球是否与视锥体相交。

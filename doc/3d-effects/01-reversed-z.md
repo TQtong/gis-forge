@@ -76,6 +76,8 @@
 
 DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保留兼容入口；其纹理经 L1 托管，并提供 `releaseDepthTexture` / `destroy`。CPU/WGSL 重建显式处理近远端点，真实 GPU 与多采样结果见 [DepthManager 修复记录](../bug-fixes/2026-09-14-depth-manager-contract.md)。合成器等其他旧消费者尚需继续统一，不能据此提前关闭 S0。
 
+有限视锥提取已统一到 L0 `writeReversedFrustumPlanes`，Globe 使用同一函数；修正物理近远顺序、有效小法线归一化和输出复用，见 [视锥修复记录](../bug-fixes/2026-09-14-reversed-frustum.md)。
+
 ## 4. 边界处理与资源生命周期
 
 - 处理零尺寸视口、非有限矩阵、齐次 `w` 接近零、射线未命中地球和相机近端交叉三角形；未命中返回空结果，不生成 NaN 坐标。

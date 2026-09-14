@@ -1,136 +1,105 @@
-// ============================================================
-// math/frustum.ts — 视锥体（View Frustum）6 平面提取 + 相交测试
-// 每个平面用 Vec4f [a, b, c, d] 表示，满足 ax + by + cz + d = 0
-// 法线 [a, b, c] 指向视锥体内部
-// 用于 CPU 端粗粒度剔除（瓦片、图层 AABB、球体）
-// ============================================================
-
+// Finite WebGPU Reversed-Z frustum: left/right/bottom/top/physical near/physical far.
 import type { BBox2D, BBox3D } from './bbox.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../infra/errors.ts';
 
-/** Float32 四维向量（用于表示平面方程 [a,b,c,d]） */
+/** Float32 plane [a,b,c,d], inward unit normal. */
 export type Vec4f = Float32Array;
-
-/** Float32 三维向量 */
+/** Float32 point. */
 export type Vec3f = Float32Array;
-
-/** Float32 4x4 矩阵（列主序） */
+/** Column-major Float32 matrix. */
 export type Mat4f = Float32Array;
-
-/** 视锥体 6 个裁剪平面的索引常量 */
-const PLANE_LEFT = 0;
-const PLANE_RIGHT = 1;
-const PLANE_BOTTOM = 2;
-const PLANE_TOP = 3;
-const PLANE_NEAR = 4;
-const PLANE_FAR = 5;
-
-/** 视锥体由 6 个平面组成，每个平面是 Vec4f [a, b, c, d] */
+/** Six normalized planes in left/right/bottom/top/near/far order. */
 export type Frustum = Vec4f[];
+/** Number of clipping planes of a finite projection. */
+const PLANE_COUNT = 6;
 
 /**
- * 将平面方程归一化（使法线 [a,b,c] 成为单位向量）。
- * 归一化后 d 分量的绝对值等于原点到平面的距离。
- * 这使得后续的距离判断结果为真实的欧几里得距离。
- *
- * @param plane - 平面 [a, b, c, d]（就地修改）
- * @returns plane 引用
- *
- * @example
- * const p = new Float32Array([2, 0, 0, 10]);
- * normalizePlane(p); // p = [1, 0, 0, 5]
+ * Validate or write normalized plane coefficients without allocating a temporary vector.
+ * @param out Four-element destination.
+ * @param a X normal coefficient.
+ * @param b Y normal coefficient.
+ * @param c Z normal coefficient.
+ * @param d Plane offset.
+ * @param write False for validation; true for the already-validated commit pass.
+ * @example normalizeInto(plane, 0, 0, -2, -4, true);
+ */
+function normalizeInto(out: Vec4f, a: number, b: number, c: number, d: number, write: boolean): void {
+    // hypot avoids overflow/underflow when the homogeneous matrix is uniformly scaled.
+    const length = Math.hypot(a, b, c);
+    const nx = a / length, ny = b / length, nz = c / length, offset = d / length;
+    if (!(length > 0) || !Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz) ||
+        !Number.isFinite(Math.fround(offset))) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION,
+            'Finite frustum plane must have a nonzero normal and representable coefficients.', { a, b, c, d });
+    }
+    if (write) { out[0] = nx; out[1] = ny; out[2] = nz; out[3] = offset; }
+}
+
+/**
+ * Normalize a finite nonzero plane in place; no epsilon may discard a small valid normal.
+ * @param plane Four-element Float32 plane; unchanged on failure.
+ * @returns The same plane.
+ * @example normalizePlane(new Float32Array([0, 0, 1e-10, 1]));
+ * @stability stable
  */
 export function normalizePlane(plane: Vec4f): Vec4f {
-    // 法线长度
-    const len = Math.sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
-    if (len > 1e-8) {
-        // 整体除以法线长度（包括 d 分量）
-        const invLen = 1.0 / len;
-        plane[0] *= invLen;
-        plane[1] *= invLen;
-        plane[2] *= invLen;
-        plane[3] *= invLen;
-    }
+    if (!plane || plane.length < 4) throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION,
+        'Plane destination needs four coefficients.', {});
+    normalizeInto(plane, plane[0], plane[1], plane[2], plane[3], true);
     return plane;
 }
 
 /**
- * 从 4x4 视图-投影矩阵（VP）中提取 6 个视锥体裁剪平面。
- * 使用 Gribb/Hartmann 方法：将 VP 矩阵的行组合得到各平面方程。
- * 所有平面自动归一化。
- *
- * 平面顺序：[left, right, bottom, top, near, far]
- * 法线方向指向视锥体内部。
- *
- * VP 矩阵为列主序，按行访问时索引映射：
- *   row0 = [m[0], m[4], m[8],  m[12]]
- *   row1 = [m[1], m[5], m[9],  m[13]]
- *   row2 = [m[2], m[6], m[10], m[14]]
- *   row3 = [m[3], m[7], m[11], m[15]]
- *
- * @param vp - 4x4 视图-投影矩阵（列主序）
- * @returns 6 个归一化平面的数组 [left, right, bottom, top, near, far]
- *
- * @example
- * const planes = extractPlanes(vpMatrix);
- * // planes[0] = left plane, planes[5] = far plane
+ * Write the six physical planes of a finite reversed view-projection matrix, without allocations.
+ * @param out Six distinct four-element Float32 destinations, disjoint from vp.
+ * @param vp Column-major Float32/Float64 finite Reversed-Z matrix.
+ * @returns out; invalid inputs leave every destination unchanged.
+ * @example writeReversedFrustumPlanes(cachedPlanes, camera.vpMatrix);
+ * @stability stable
  */
-export function extractPlanes(vp: Mat4f): Frustum {
-    // 分配 6 个平面（每帧调用一次，可接受分配开销）
-    const planes: Frustum = [];
-    for (let i = 0; i < 6; i++) {
-        planes.push(new Float32Array(4));
+export function writeReversedFrustumPlanes(out: Frustum, vp: Float32Array | Float64Array): Frustum {
+    if (!vp || vp.length < 16 || !out || out.length !== PLANE_COUNT) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Frustum needs a matrix and six plane destinations.', {});
     }
+    for (let i = 0; i < 16; i++) if (!Number.isFinite(vp[i])) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Frustum matrix must be finite.', { index: i });
+    }
+    for (let i = 0; i < PLANE_COUNT; i++) {
+        const plane = out[i];
+        if (!(plane instanceof Float32Array) || plane.length < 4) throw new GeoForgeError(
+            GeoForgeErrorCode.INVALID_PROJECTION, 'Each frustum plane requires four Float32 coefficients.', { index: i });
+        // Prevent an output write from changing coefficients that later planes still need.
+        if (plane.buffer === vp.buffer && plane.byteOffset < vp.byteOffset + 16 * vp.BYTES_PER_ELEMENT &&
+            plane.byteOffset + 16 > vp.byteOffset) throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION,
+                'Frustum destinations must not overlap the source matrix.', { index: i });
+        for (let j = 0; j < i; j++) if (plane.buffer === out[j].buffer &&
+            plane.byteOffset < out[j].byteOffset + 16 && plane.byteOffset + 16 > out[j].byteOffset) {
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Frustum destinations must not overlap.', { index: i });
+        }
+    }
+    // Validate every normalized plane first; only the second pass publishes the complete frustum.
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < PLANE_COUNT; i++) {
+        const row = i < 2 ? 0 : i < 4 ? 1 : 2;
+        const sign = i < 4 ? (i % 2 === 0 ? 1 : -1) : (i === 4 ? -1 : 1);
+        const base = i === 5 ? 0 : 1;
+        // Near is w-z>=0; far is z>=0. The side half-spaces are unchanged by depth reversal.
+        normalizeInto(out[i], base * vp[3] + sign * vp[row], base * vp[7] + sign * vp[row + 4],
+            base * vp[11] + sign * vp[row + 8], base * vp[15] + sign * vp[row + 12], pass === 1);
+    }
+    return out;
+}
 
-    // 提取矩阵行（列主序中按步长 4 跳跃读取）
-    // row3 对应齐次裁剪空间的 w 分量
-    const r3x = vp[3], r3y = vp[7], r3z = vp[11], r3w = vp[15];
-    const r0x = vp[0], r0y = vp[4], r0z = vp[8], r0w = vp[12];
-    const r1x = vp[1], r1y = vp[5], r1z = vp[9], r1w = vp[13];
-    const r2x = vp[2], r2y = vp[6], r2z = vp[10], r2w = vp[14];
-
-    // Left: row3 + row0（-w < x 的边界）
-    planes[PLANE_LEFT][0] = r3x + r0x;
-    planes[PLANE_LEFT][1] = r3y + r0y;
-    planes[PLANE_LEFT][2] = r3z + r0z;
-    planes[PLANE_LEFT][3] = r3w + r0w;
-    normalizePlane(planes[PLANE_LEFT]);
-
-    // Right: row3 - row0（x < w 的边界）
-    planes[PLANE_RIGHT][0] = r3x - r0x;
-    planes[PLANE_RIGHT][1] = r3y - r0y;
-    planes[PLANE_RIGHT][2] = r3z - r0z;
-    planes[PLANE_RIGHT][3] = r3w - r0w;
-    normalizePlane(planes[PLANE_RIGHT]);
-
-    // Bottom: row3 + row1（-w < y 的边界）
-    planes[PLANE_BOTTOM][0] = r3x + r1x;
-    planes[PLANE_BOTTOM][1] = r3y + r1y;
-    planes[PLANE_BOTTOM][2] = r3z + r1z;
-    planes[PLANE_BOTTOM][3] = r3w + r1w;
-    normalizePlane(planes[PLANE_BOTTOM]);
-
-    // Top: row3 - row1（y < w 的边界）
-    planes[PLANE_TOP][0] = r3x - r1x;
-    planes[PLANE_TOP][1] = r3y - r1y;
-    planes[PLANE_TOP][2] = r3z - r1z;
-    planes[PLANE_TOP][3] = r3w - r1w;
-    normalizePlane(planes[PLANE_TOP]);
-
-    // Near: row2（WebGPU NDC z ∈ [0,1]，所以近平面 = row2 而非 row3+row2）
-    planes[PLANE_NEAR][0] = r2x;
-    planes[PLANE_NEAR][1] = r2y;
-    planes[PLANE_NEAR][2] = r2z;
-    planes[PLANE_NEAR][3] = r2w;
-    normalizePlane(planes[PLANE_NEAR]);
-
-    // Far: row3 - row2（z < w → z < 1 映射）
-    planes[PLANE_FAR][0] = r3x - r2x;
-    planes[PLANE_FAR][1] = r3y - r2y;
-    planes[PLANE_FAR][2] = r3z - r2z;
-    planes[PLANE_FAR][3] = r3w - r2w;
-    normalizePlane(planes[PLANE_FAR]);
-
-    return planes;
+/**
+ * Extract finite reversed frustum planes; retain the original allocating convenience entry.
+ * @param vp Column-major finite Reversed-Z matrix.
+ * @param out Optional cached destinations; hot paths should use writeReversedFrustumPlanes.
+ * @returns Planes in left/right/bottom/top/near/far order.
+ * @example const planes = extractPlanes(vpMatrix);
+ * @stability stable
+ */
+export function extractPlanes(vp: Mat4f | Float64Array, out?: Frustum): Frustum {
+    const planes = out ?? Array.from({ length: PLANE_COUNT }, () => new Float32Array(4));
+    return writeReversedFrustumPlanes(planes, vp);
 }
 
 /**
