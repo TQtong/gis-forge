@@ -28,6 +28,7 @@ export {
 } from './ellipsoid.ts';
 
 export type { Vec2d, Vec3d } from './ellipsoid.ts';
+export { computeGlobeClipPlanes } from './globe-depth.ts';
 
 // ============================================================
 // mercator — Web Mercator (EPSG:3857) 投影数学

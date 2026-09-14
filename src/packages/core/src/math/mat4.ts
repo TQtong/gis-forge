@@ -8,6 +8,8 @@
 //   | m[3]  m[7]  m[11]  m[15] |     | c0r3 c1r3 c2r3 c3r3 |
 // ============================================================
 
+import { writePerspectiveReversedZ } from './depth.ts';
+
 /** Float32 4x4 矩阵，列主序，长度为 16 的 Float32Array */
 export type Mat4f = Float32Array;
 
@@ -261,21 +263,7 @@ export function perspective(out: Mat4f, fovY: number, aspect: number, near: numb
  * mat4.perspectiveReversedZ(proj, Math.PI / 4, 16 / 9, 0.1, 10000);
  */
 export function perspectiveReversedZ(out: Mat4f, fovY: number, aspect: number, near: number, far: number): Mat4f {
-    const f = 1.0 / Math.tan(fovY * 0.5);
-    // 列 0, 1 与标准透视相同
-    out[0] = f / aspect; out[1] = 0; out[2] = 0; out[3] = 0;
-    out[4] = 0; out[5] = f; out[6] = 0; out[7] = 0;
-    // 列 2：Reversed-Z 翻转深度映射
-    // 标准：z_ndc = far/(near-far) * z_eye + near*far/(near-far)
-    // 翻转：z_ndc = near/(far-near) * z_eye + near*far/(far-near)
-    out[8] = 0; out[9] = 0;
-    out[10] = near / (far - near);
-    out[11] = -1;
-    // 列 3
-    out[12] = 0; out[13] = 0;
-    out[14] = (near * far) / (far - near);
-    out[15] = 0;
-    return out;
+    return writePerspectiveReversedZ(out, fovY, aspect, near, far);
 }
 
 /**

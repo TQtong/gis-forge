@@ -12,6 +12,8 @@
 
 import type { TextureHandle } from '../l1/texture-manager.ts';
 import { uniqueId } from '../../../core/src/infra/id.ts';
+import { assertReversedZ, assertClipDistances, REVERSED_DEPTH_CLEAR,
+  REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../../core/src/math/depth.ts';
 import logDepthVertexWgsl from '../wgsl/depth/log-depth-vertex.wgsl?raw';
 import logDepthFragmentWgsl from '../wgsl/depth/log-depth-fragment.wgsl?raw';
 import linearizeDepthWgsl from '../wgsl/depth/linearize-depth.wgsl?raw';
@@ -40,8 +42,8 @@ const EPS = 1.0e-6;
  * 供 FrameGraph、Compositor 与管线状态读取。
  */
 export interface DepthConfig {
-  /** 是否使用 Reversed-Z（GIS-Forge 默认真；为 false 时回退传统 Z）。 */
-  readonly useReversedZ: boolean;
+  /** Reversed-Z is mandatory; ordinary depth cannot be requested. */
+  readonly useReversedZ: true;
 
   /** 是否启用对数深度（大场景 3D 建议开启，减轻 Z-fighting）。 */
   readonly useLogarithmicDepth: boolean;
@@ -179,15 +181,7 @@ function assertTextureDimensions(device: GPUDevice, width: number, height: numbe
  * assertClipPlanes(0.1, 1e7);
  */
 function assertClipPlanes(near: number, far: number): void {
-  if (!Number.isFinite(near) || !Number.isFinite(far)) {
-    throw new Error('DepthManager: near and far must be finite.');
-  }
-  if (near <= 0 || far <= 0) {
-    throw new Error('DepthManager: near and far must be positive.');
-  }
-  if (!(near < far - EPS)) {
-    throw new Error('DepthManager: near must be strictly less than far.');
-  }
+  assertClipDistances(near, far);
 }
 
 /**
@@ -228,7 +222,7 @@ function createDepthManagerImpl(
   device: GPUDevice,
   options: {
     readonly antialias: boolean;
-    readonly reversedZ: boolean;
+    readonly reversedZ: true;
     readonly useLogarithmicDepth: boolean;
     readonly initialNear: number;
     readonly initialFar: number;
@@ -239,14 +233,14 @@ function createDepthManagerImpl(
   const useReversedZ = options.reversedZ;
   const useLogarithmicDepth = options.useLogarithmicDepth;
   const sampleCount = resolveSampleCount(device, options.antialias);
-  const depthFormat: GPUTextureFormat = 'depth32float';
+  const depthFormat: GPUTextureFormat = SCENE_DEPTH_FORMAT;
 
   const logDepthVertexCode = buildLogDepthVertexWgsl();
   const logDepthFragmentCode = buildLogDepthFragmentWgsl();
   const linearizeDepthCode = buildLinearizeDepthWgsl();
 
-  const depthCompare: GPUCompareFunction = useReversedZ ? 'greater' : 'less';
-  const clearDepthValue = useReversedZ ? 0.0 : 1.0;
+  const depthCompare: GPUCompareFunction = REVERSED_DEPTH_COMPARE;
+  const clearDepthValue = REVERSED_DEPTH_CLEAR;
 
   const buildConfig = (): DepthConfig => ({
     useReversedZ,
@@ -334,7 +328,7 @@ function createDepthManagerImpl(
  * 创建 {@link DepthManager}，封装 Reversed-Z 与对数深度 WGSL 及 depth32float 附件创建。
  *
  * @param device - 已请求的 `GPUDevice`
- * @param config - `antialias` 控制深度附件 sampleCount（与颜色 MSAA 对齐）；`reversedZ` 为 false 时使用传统深度比较与清除值
+ * @param config - `antialias` matches color samples; `reversedZ` must be true.
  * @returns 配置完成的 DepthManager 实例
  *
  * @example
@@ -347,8 +341,9 @@ function createDepthManagerImpl(
  */
 export function createDepthManager(
   device: GPUDevice,
-  config: { antialias: boolean; reversedZ: boolean }
+  config: { antialias: boolean; reversedZ: true }
 ): DepthManager {
+  assertReversedZ(config.reversedZ);
   if (!device) {
     throw new Error('DepthManager: device is required.');
   }

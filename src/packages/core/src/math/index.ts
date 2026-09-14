@@ -13,6 +13,8 @@ export * as vec4d from './vec4d.ts';
 export * as mat3 from './mat3.ts';
 export * as mat4 from './mat4.ts';
 export * as mat4d from './mat4d.ts';
+export { assertReversedZ, assertClipDistances, hasGeometryDepth, linearizeReversedDepth,
+    REVERSED_DEPTH_CLEAR, REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from './depth.ts';
 export * as quat from './quat.ts';
 export * as bbox from './bbox.ts';
 export * as frustum from './frustum.ts';

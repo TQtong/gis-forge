@@ -6,6 +6,7 @@
 // ============================================================
 
 import type { LogLevel } from './logger.ts';
+import { assertReversedZ } from '../math/depth.ts';
 
 // ======================== 常量定义 ========================
 
@@ -135,9 +136,9 @@ export interface EngineConfig {
      * 是否启用 Reversed-Z 深度缓冲。
      * Reversed-Z 将近平面映射到 1.0、远平面映射到 0.0，
      * 大幅改善远处物体的深度精度。GIS-Forge 强制启用。
-     * 默认值：true（不建议关闭）。
+     * 固定为 true；JavaScript 调用传入 false 会抛出结构化配置错误。
      */
-    readonly reversedZ: boolean;
+    readonly reversedZ: true;
 
     /**
      * 渲染分辨率缩放因子。
@@ -215,7 +216,9 @@ export function mergeConfig(
     overrides: Partial<EngineConfig>,
 ): EngineConfig {
     // 合并所有字段——overrides 中的非 undefined 值覆盖 base
-    const merged = { ...base, ...overrides };
+    assertReversedZ(base.reversedZ);
+    if (overrides.reversedZ !== undefined) { assertReversedZ(overrides.reversedZ); }
+    const merged = { ...base, ...overrides, reversedZ: true as const };
 
     // ---- 范围校验和修正 ----
 

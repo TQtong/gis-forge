@@ -11,6 +11,10 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Scene rendering cannot disable reversed depth. */
+  REVERSED_Z_REQUIRED: 'CONFIG_REVERSED_Z_REQUIRED',
+  /** Projection inputs or depth values cannot produce a valid matrix/position. */
+  INVALID_PROJECTION: 'CONFIG_INVALID_PROJECTION',
   /** WebGPU 设备丢失（上下文需重建） */
   DEVICE_LOST: 'GPU_DEVICE_LOST',
   /** WGSL 或管线编译失败 */

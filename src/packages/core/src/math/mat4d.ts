@@ -8,6 +8,8 @@
 //   | m[3]  m[7]  m[11]  m[15] |     | c0r3 c1r3 c2r3 c3r3 |
 // ============================================================
 
+import { writePerspectiveReversedZ } from './depth.ts';
+
 /** Float64 4x4 矩阵，列主序，长度为 16 的 Float64Array */
 export type Mat4d = Float64Array;
 
@@ -277,6 +279,21 @@ export function perspective(out: Mat4d, fovY: number, aspect: number, near: numb
     out[14] = (near * far) / (near - far);
     out[15] = 0;
     return out;
+}
+
+/**
+ * Build a finite reversed perspective for high precision ECEF cameras.
+ * @param out - Column-major Float64 matrix; untouched on invalid inputs.
+ * @param fovY - Vertical field of view in radians, in (0, pi).
+ * @param aspect - Positive viewport width/height ratio.
+ * @param near - Positive near distance, mapped to one.
+ * @param far - Finite far distance greater than near, mapped to zero.
+ * @returns The destination matrix.
+ * @example perspectiveReversedZ(new Float64Array(16), Math.PI / 4, 1, 1, 1e7);
+ * @stability stable
+ */
+export function perspectiveReversedZ(out: Mat4d, fovY: number, aspect: number, near: number, far: number): Mat4d {
+    return writePerspectiveReversedZ(out, fovY, aspect, near, far);
 }
 
 /**
