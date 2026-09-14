@@ -1,0 +1,196 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "base-renders-during-setup",
+      "base": [
+        0.97119140625,
+        0.97119140625,
+        0.97119140625,
+        1
+      ],
+      "baseBytes": 2320372
+    },
+    {
+      "name": "ordered-hdr-and-intermediate",
+      "output": [
+        0.58544921875,
+        0.58544921875,
+        0.58544921875,
+        1
+      ],
+      "steady": {
+        "submits": 1,
+        "encoders": 1,
+        "creates": 0
+      },
+      "depthPreserved": true,
+      "statistics": {
+        "tilesRendered": 1,
+        "tilesCached": 0,
+        "drawCalls": 6,
+        "drawCallsComplete": true,
+        "effectDrawCalls": 3,
+        "cpuEncodingTimeMs": 0.699999988079071,
+        "gpuFrameTimeMs": 0.393216,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "frameIndex": 3,
+        "passes": [
+          {
+            "id": "globe-geometry",
+            "cpuDurationMs": 0.30000001192092896,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-lighting",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:multiply",
+            "cpuDurationMs": 0.09999996423721313,
+            "gpuDurationMs": 0.131072,
+            "drawCallCount": 2,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 2,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:add",
+            "cpuDurationMs": 0.10000002384185791,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-display",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ],
+        "frameTimeMs": 1.2999999523162842
+      }
+    },
+    {
+      "name": "enabled-routing-and-uniform",
+      "one": [
+        0.485595703125,
+        0.485595703125,
+        0.485595703125,
+        1
+      ],
+      "disabled": [
+        0.97119140625,
+        0.97119140625,
+        0.97119140625,
+        1
+      ],
+      "updated": [
+        0.2427978515625,
+        0.2427978515625,
+        0.2427978515625,
+        1
+      ],
+      "retiredHdrBytes": 524288
+    },
+    {
+      "name": "five-errors-disable-and-reenable",
+      "failedCallbacks": 5,
+      "failedSubmissions": 0
+    },
+    {
+      "name": "odd-resize-and-setup-failure",
+      "size": [
+        257,
+        191
+      ],
+      "resized": [
+        0.2425537109375,
+        0.2425537109375,
+        0.2425537109375,
+        1
+      ],
+      "partialDestroy": 1,
+      "retryReady": true
+    },
+    {
+      "name": "scope-cancellation-and-reentrant-remove",
+      "allocationFenced": true,
+      "lateDestroy": 1,
+      "readyDestroy": 1
+    },
+    {
+      "name": "destroy",
+      "afterBytes": 0,
+      "reportedErrors": [
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-EP5-encoding",
+          "code": "EXT_RENDER_FAILED"
+        },
+        {
+          "message": "Globe postprocess callback failed.",
+          "cause": "injected-setup",
+          "code": "EXT_RENDER_FAILED"
+        }
+      ]
+    }
+  ],
+  "gpuErrors": [],
+  "afterBytes": 0
+}

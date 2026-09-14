@@ -1,0 +1,86 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "linear-albedo-coverage-hdr-display",
+      "albedo": [
+        55,
+        13,
+        4,
+        128
+      ],
+      "hdr": [
+        0.108642578125,
+        0.025970458984375,
+        0.00902557373046875,
+        1
+      ],
+      "display": [
+        93,
+        45,
+        24,
+        255
+      ],
+      "counts": {
+        "creates": 0,
+        "submits": 1,
+        "encoders": 1
+      }
+    },
+    {
+      "name": "double-origin-motion",
+      "velocity": [
+        0.125,
+        -0.25
+      ],
+      "staticMaximum": 0
+    },
+    {
+      "name": "encoding-failure-history-reset",
+      "submitted": 0
+    },
+    {
+      "name": "gpu-completion-failure",
+      "code": "GPU_SUBMISSION_FAILED",
+      "cause": "injected-completion"
+    },
+    {
+      "name": "atomic-resize-and-zero-size",
+      "oldTargetsPreserved": true
+    },
+    {
+      "name": "in-flight-resize-retirement",
+      "width": 7,
+      "height": 3,
+      "counts": {
+        "creates": 0,
+        "submits": 1,
+        "encoders": 1
+      }
+    },
+    {
+      "name": "real-globe-production-picking-resize-dispose",
+      "hit": [
+        116.77456602434381,
+        39.61698948883607,
+        -3879.6913200551644
+      ],
+      "velocity": [
+        -0.000002205371856689453,
+        -0.0000019073486328125
+      ],
+      "cameraCutValid": 0,
+      "hiddenFrameDelta": 0,
+      "resumeValid": 0,
+      "productionBytes": 2779108,
+      "afterBytes": 0
+    }
+  ],
+  "gpuErrors": [],
+  "afterBytes": 0
+}

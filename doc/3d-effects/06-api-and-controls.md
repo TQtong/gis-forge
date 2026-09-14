@@ -20,7 +20,7 @@
 
 [App](../../src/App.tsx) 当前在 effect 内创建引擎，模式切换重建实例；[RightPanel](../../src/components/layout/RightPanel.tsx) 目前只有属性、样式和图例空状态。接入需要持有当前实例引用、处理 ready/teardown 竞态和参数保存，不能让每次滑块变化触发引擎销毁重建。
 
-现有时间接口使用 Date 对象，实施时复制输入/输出，避免调用者修改同一个 Date 后绕过历史失效通知。时间和时钟仍复用现有 API，不在 effects 配置内另建一套时钟。
+现有日期 API 已改为复制输入值和查询结果，内部使用 L3 时间戳时钟；日期跳转通知历史失效，连续推进与暂停不重置历史。Globe3DOptions 已接通 dateTime、clockMultiplier，getClockMultiplier 查询实际倍率；非法输入原子拒绝，推进溢出暂停并报告 error。验证见 [时钟记录](../bug-fixes/2026-09-15-globe-simulation-clock.md)。时间和时钟仍复用现有 API，不在 effects 配置内另建一套时钟；应用预设取值遵守 [07](./07-presets-and-assets.md)。
 
 现有 `globe.renderer` 已提供真实 drawCalls、effectDrawCalls、逐通道 CPU/GPU 耗时和计时可用性，失败编码不会替换最后提交的统计；[原生验证](./validation/s1-render-statistics.md) 已通过。该入口是已有渲染统计的扩展，尚未提供下述完整 `getEffectsStats()` 的效果生命周期、请求/实际档位与预算汇总，专题状态继续为待实现。
 
@@ -96,6 +96,7 @@
 | `fog` / `setFogEnabled()` | 实现闭环后映射到 `fog.enabled` |
 | `shadows` / `setShadowsEnabled()` | 实现闭环后映射到 `shadows.enabled`；子阴影选择保留 |
 | `setDateTime()` / `getDateTime()` | 复用 UTC 时间语义，复制 Date，日期跳变通知历史失效 |
+| `setClockMultiplier()` / `getClockMultiplier()` | 设置/查询有限非负倍率；零暂停，非法输入保持原状态，时间溢出通过 error 事件反馈 |
 | `setClockMultiplier()` | 0 暂停，非负倍率；不另设冲突的 effects 时钟 |
 | `antialias` | 保留 MSAA 原含义，不将 TAA 冒充 MSAA；尚未实现的 true 继续显式报错 |
 | `reversedZ` | 固定 true，false 按 01 拒绝；此项是强制约束收敛，不保留普通深度兼容模式 |

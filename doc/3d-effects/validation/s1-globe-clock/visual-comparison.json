@@ -1,0 +1,54 @@
+{
+  "baseline": "835b1eb",
+  "comparison": [
+    {
+      "scene": "space",
+      "baseline": "doc/3d-effects/validation/s1-render-statistics/space.png",
+      "baselineSHA256": "4005d57d51c5bd53d65e733fe75a712b63596ad0314e53c9416b6b8994723e1c",
+      "currentSHA256": "4005d57d51c5bd53d65e733fe75a712b63596ad0314e53c9416b6b8994723e1c",
+      "identical": true
+    },
+    {
+      "scene": "orbit",
+      "baseline": "doc/3d-effects/validation/s1-render-statistics/orbit.png",
+      "baselineSHA256": "1b46b308e4f4e050eb231ca3c142f9cce6c159af3c60ae0c4ad3fd1d7d8e4163",
+      "currentSHA256": "1b46b308e4f4e050eb231ca3c142f9cce6c159af3c60ae0c4ad3fd1d7d8e4163",
+      "identical": true
+    },
+    {
+      "scene": "low",
+      "baseline": "doc/3d-effects/validation/s1-render-statistics/low.png",
+      "baselineSHA256": "2c7b22924d79be3d9e893934fb8e7df49fd5c5377a00a06bf4c4f026454ddbd5",
+      "currentSHA256": "2c7b22924d79be3d9e893934fb8e7df49fd5c5377a00a06bf4c4f026454ddbd5",
+      "identical": true
+    },
+    {
+      "scene": "tilted",
+      "baseline": "doc/3d-effects/validation/s1-render-statistics/tilted.png",
+      "baselineSHA256": "82877ae909fd12d7621691ce4ee069714931a828fabf666b4fa41bdc0dc15f71",
+      "currentSHA256": "82877ae909fd12d7621691ce4ee069714931a828fabf666b4fa41bdc0dc15f71",
+      "identical": true
+    },
+    {
+      "scene": "dateline",
+      "baseline": "doc/3d-effects/validation/s1-render-statistics/dateline.png",
+      "baselineSHA256": "854073003e82cff65cbc23747b222de8334de47d8d9948b827616189f8ffd1e0",
+      "currentSHA256": "854073003e82cff65cbc23747b222de8334de47d8d9948b827616189f8ffd1e0",
+      "identical": true
+    },
+    {
+      "scene": "north",
+      "baseline": "doc/3d-effects/validation/s1-render-statistics/north.png",
+      "baselineSHA256": "06e0edce50b590a8bffe31017489cc8cbc19f180f7fcbcb78eb262a33c1f4532",
+      "currentSHA256": "06e0edce50b590a8bffe31017489cc8cbc19f180f7fcbcb78eb262a33c1f4532",
+      "identical": true
+    },
+    {
+      "scene": "south",
+      "baseline": "doc/3d-effects/validation/s1-render-statistics/south.png",
+      "baselineSHA256": "2fd752214c1a0b4b39b21827449bad5ad20d7ae61b63896f28c39074407d08d0",
+      "currentSHA256": "2fd752214c1a0b4b39b21827449bad5ad20d7ae61b63896f28c39074407d08d0",
+      "identical": true
+    }
+  ]
+}

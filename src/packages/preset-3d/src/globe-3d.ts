@@ -37,7 +37,7 @@ import { createTileSource, Geographic, WebMercator } from '../../core/src/geo/in
 
 import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
-import { createRenderResourceScope } from '../../runtime/src/index.ts';
+import { createRenderResourceScope, createSimulationClock, readSimulationDate, type SimulationClock } from '../../runtime/src/index.ts';
 import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain,
     type ExtensionRegistry } from '../../extensions/src/index.ts';
 import {
@@ -338,11 +338,11 @@ export class Globe3D {
     /** 天穹 pass 是否执行 */
     private _skybox: boolean;
 
-    /** 仿真时间，影响太阳方向 uniform */
-    private _dateTime: Date;
+    /** Reused Date boundary for the legacy solar helper; the L3 timestamp is authoritative. */
+    private readonly _dateTime: Date;
 
-    /** 每帧推进时间的倍率 */
-    private _clockMultiplier: number;
+    /** Per-instance UTC simulation clock; continuous advancement allocates no Date. */
+    private readonly _clock: SimulationClock;
 
     /** `resize` 时 `devicePixelRatio` 上限 */
     private readonly _maxPixelRatio: number;
@@ -431,6 +431,10 @@ export class Globe3D {
      */
     constructor(options: Globe3DOptions) {
         assertSupportedGlobeOptions(options);
+        // Validate time before mounting a canvas or starting asynchronous GPU initialization.
+        this._clock = createSimulationClock(options.dateTime === undefined ? Date.now() : readSimulationDate(options.dateTime),
+            options.clockMultiplier === undefined ? DEFAULT_CLOCK_MULTIPLIER : options.clockMultiplier);
+        this._dateTime = new Date(this._clock.timeMs);
 
         // ── 解析容器 DOM ──
         this._container = this._resolveContainer(options.container);
@@ -467,8 +471,6 @@ export class Globe3D {
         // ── 渲染选项 ──
         this._atmosphere = options.atmosphere !== false;
         this._skybox = options.skybox !== false;
-        this._dateTime = new Date();
-        this._clockMultiplier = DEFAULT_CLOCK_MULTIPLIER;
 
         // ── 极地冰盖选项 ──
         // 默认关闭：瓦片网格已延伸到 ±90°（UV clamp 拉伸边缘像素），无需独立极地纹理。
@@ -1324,40 +1326,53 @@ export class Globe3D {
      * 设置仿真日期时间（影响太阳位置和阴影方向）。
      *
      * @param date - 目标时间
+     * @stability experimental
      *
      * @example
      * globe.setDateTime(new Date('2025-06-21T12:00:00Z'));
      */
     public setDateTime(date: Date): void {
         this._ensureAlive();
-        this._dateTime = date;
+        if (this._clock.setTime(readSimulationDate(date))) this._gpuRefs.frameRenderer?.invalidateHistory();
     }
 
     /**
      * 获取当前仿真日期时间。
      *
      * @returns 仿真时间
+     * @stability experimental
      *
      * @example
      * const dt = globe.getDateTime();
      */
     public getDateTime(): Date {
         this._ensureAlive();
-        return this._dateTime;
+        return new Date(this._clock.timeMs);
     }
 
     /**
      * 设置时钟倍速（加速/减速仿真时间流逝）。
      *
      * @param multiplier - 倍速值（>= 0），1.0 = 实时
+     * @stability experimental
      *
      * @example
      * globe.setClockMultiplier(60); // 1分钟=1秒
      */
     public setClockMultiplier(multiplier: number): void {
         this._ensureAlive();
-        this._validatePositive(multiplier, 'clockMultiplier');
-        this._clockMultiplier = multiplier;
+        this._clock.setMultiplier(multiplier);
+    }
+
+    /**
+     * Read the actual simulation rate; zero means paused.
+     * @returns Nonnegative clock multiplier.
+     * @stability experimental
+     * @example globe.getClockMultiplier();
+     */
+    public getClockMultiplier(): number {
+        this._ensureAlive();
+        return this._clock.multiplier;
     }
 
     // ════════════════════════════════════════════════════════════
@@ -1881,9 +1896,14 @@ export class Globe3D {
                 this._lastFrameTime = now;
 
                 // 推进仿真时钟
-                this._dateTime = new Date(
-                    this._dateTime.getTime() + dt * 1000 * this._clockMultiplier,
-                );
+                try { this._clock.advance(dt); }
+                catch (error) {
+                    // A finite but extreme rate can overflow Date's range. Pause once and keep the last valid scene.
+                    this._clock.setMultiplier(0);
+                    this._gpuRefs.frameRenderer?.invalidateHistory();
+                    this._emit('error', error instanceof Error ? error : new CoreError(CoreErrorCode.INVALID_SIMULATION_TIME,
+                        'Simulation time advancement failed.'));
+                }
 
                 // 渲染一帧
                 this._renderFrame(dt);
@@ -1978,6 +1998,7 @@ export class Globe3D {
         }
 
         // ── 更新相机 uniforms ──
+        this._dateTime.setTime(this._clock.timeMs);
         updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._dateTime);
 
         this._frameGlobeCam = globeCam;

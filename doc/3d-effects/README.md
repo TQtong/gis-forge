@@ -86,6 +86,7 @@
 | S1 生产 MRT/HDR | [几何缓冲、线性颜色、运动向量、拾取与生命周期](./validation/s1-globe-frame-graph.md) | 每帧一个编码器、一次提交；五条基础管线编译成功后 ready |
 | S1 生产 EP5 | [异步 setup、类型化资源、中间纹理、HDR A/B、错误隔离和移除](./validation/s1-globe-postprocess.md) | S1.2 已验收；七张基础场景截图与 MRT 基线一致 |
 | S1 渲染统计 | [实际绘制、逐通道 CPU/GPU 时间、在途读回与失败取消](./validation/s1-render-statistics.md) | 已接入生产 Globe；完整效果生命周期、质量和预算汇总仍待接入 |
+| S1 时间基础 | [UTC 时钟、日期隔离、连续推进和历史失效](../bug-fixes/2026-09-15-globe-simulation-clock.md) | 已通过生产 RAF、真实 G-buffer 和错误反馈验证；完整帧上下文仍待接入 |
 
 S1 仍需完成共享帧数据、EP5 update、独立历史、场景版本、设备恢复及完整效果状态与预算汇总。S2—S6 的完整效果、应用接入及综合验收继续按阶段实施。
 

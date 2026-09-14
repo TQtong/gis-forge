@@ -66,6 +66,10 @@ export interface Globe3DOptions {
     readonly shadows?: boolean;
     /** `false` 不渲染天穹全屏背景；默认 `true` */
     readonly skybox?: boolean;
+    /** Initial UTC simulation time; defaults to construction time. The Date value is copied. */
+    readonly dateTime?: Date;
+    /** Initial nonnegative clock rate; defaults to 1. Zero pauses simulation. */
+    readonly clockMultiplier?: number;
 
     /**
      * 极地冰盖（Polar Cap）配置。

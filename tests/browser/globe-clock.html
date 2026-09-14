@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Globe simulation clock</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:256px;height:256px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const initial=Date.UTC(2026,5,21,4),container=document.getElementById('map');
+const gpuErrors=[],apiErrors=[];
+const originalRequest=GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice=async function(...args){const device=await originalRequest.apply(this,args);
+  device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));return device;};
+
+/** Exercise the production RAF callback with deterministic timestamps; GPU work remains native. */
+window.probeGlobeClock=async()=>{
+  const cases=[],nativeRAF=window.requestAnimationFrame,nativeCancel=window.cancelAnimationFrame,pending=new Map();
+  let nextId=0,globe;
+  window.requestAnimationFrame=callback=>{const id=++nextId;pending.set(id,callback);return id;};
+  window.cancelAnimationFrame=id=>pending.delete(id);
+  try {
+    for(const options of [{dateTime:new Date(NaN)},{dateTime:'2026-01-01'},{clockMultiplier:NaN},
+      {clockMultiplier:-1},{clockMultiplier:Infinity},{clockMultiplier:null}]){
+      let code;try{new Globe3D({container,...options});}catch(error){code=error.code;}
+      check(code==='CONFIG_INVALID_SIMULATION_TIME'&&container.querySelectorAll('canvas').length===0,'Invalid constructor time mounted a canvas');
+    }
+    cases.push({name:'constructor-validation',rejected:6});
+    const input=new Date(initial);
+    globe=new Globe3D({container,center:[116.3974,39.9093],altitude:20000000,atmosphere:false,skybox:false,
+      polarCaps:{enabled:false},maxPixelRatio:1,dateTime:input,clockMultiplier:0});
+    globe.on('error',error=>apiErrors.push({code:error.code,message:error.message}));
+    input.setTime(0);await globe.ready();
+    const device=globe._gpuRefs.device,resources=globe._gpuRefs.resources,renderer=globe._gpuRefs.frameRenderer;
+    const tick=async(seconds=1/60)=>{
+      check(pending.size===1,'Expected one scheduled production RAF');
+      const [id,callback]=pending.entries().next().value;pending.delete(id);
+      callback(globe._lastFrameTime+seconds*1000);
+      await device.queue.onSubmittedWorkDone();await renderer.renderStats.resolveGPUTimers();
+    };
+    const valid=async()=>{const buffer=await resources.uploader.readbackTexture(renderer.targets.normal,128,128,1,1);
+      check(buffer.byteLength===8,'Incomplete normal readback');const encoded=new Uint16Array(buffer)[3];
+      check(encoded===0||encoded===0x3c00,'History validity was neither zero nor one');return encoded===0x3c00?1:0;};
+    await tick();await tick();check(globe.getDateTime().getTime()===initial&&globe.getClockMultiplier()===0,'Initial Date or paused rate ignored');
+    check(await valid()===1,'Stable geometry history unavailable');
+    check(await globe.pickGlobe(128,128),'Clock fixture has no real geometry');
+    const firstDate=globe.getDateTime();firstDate.setTime(0);
+    check(globe.getDateTime().getTime()===initial,'Date getter leaked internal state');
+    cases.push({name:'copied-options-and-paused-rendering',timeMs:globe.getDateTime().getTime(),valid:await valid()});
+
+    const changed=new Date(initial+86400000);globe.setDateTime(changed);changed.setTime(0);
+    await tick();const cut=await valid();check(cut===0,'Date jump kept the previous temporal history');
+    check(globe.getDateTime().getTime()===initial+86400000,'Date setter kept a mutable reference');
+    await tick();check(await valid()===1,'History did not resume');
+    globe.setDateTime(globe.getDateTime());await tick();check(await valid()===1,'Identical Date invalidated history');
+    cases.push({name:'date-jump-history',cut,stable:1,timeMs:globe.getDateTime().getTime()});
+
+    const before=globe.getDateTime().getTime();
+    for(const value of [new Date(NaN),null,{},'2026-01-01']){
+      let code;try{globe.setDateTime(value);}catch(error){code=error.code;}
+      check(code==='CONFIG_INVALID_SIMULATION_TIME','Invalid Date did not reject');
+    }
+    for(const value of [-1,NaN,Infinity,null]){
+      let code;try{globe.setClockMultiplier(value);}catch(error){code=error.code;}
+      check(code==='CONFIG_INVALID_SIMULATION_TIME','Invalid rate did not reject');
+    }
+    await tick();check(globe.getDateTime().getTime()===before&&globe.getClockMultiplier()===0&&await valid()===1,'Invalid update partially changed time or history');
+    cases.push({name:'atomic-invalid-updates',rejected:8,timeMs:before});
+
+    const dateScratch=globe._dateTime;globe.setClockMultiplier(60);await tick(0.05);
+    check(Math.abs(globe.getDateTime().getTime()-(before+3000))<=1,'Actual RAF did not apply the rate');
+    check(globe._dateTime===dateScratch&&await valid()===1,'Ordinary clock advancement replaced Date or invalidated history');
+    globe.setClockMultiplier(0);const paused=globe.getDateTime().getTime();await tick(0.1);
+    check(globe.getDateTime().getTime()===paused,'Pause did not hold UTC time');
+    cases.push({name:'production-raf-rate-and-reuse',timeMs:paused,expected:before+3000,reusedDate:true});
+
+    globe.setClockMultiplier(Number.MAX_VALUE);await tick(0.1);
+    check(globe.getClockMultiplier()===0&&globe.getDateTime().getTime()===paused,'Overflow poisoned the clock or failed to pause');
+    check(apiErrors.length===1&&apiErrors[0].code==='CONFIG_INVALID_SIMULATION_TIME'&&await valid()===0,'Overflow was hidden or retained temporal history');
+    await tick(0.1);check(apiErrors.length===1&&await valid()===1,'Overflow repeated or prevented recovery');
+    cases.push({name:'overflow-pause-and-feedback',errors:apiErrors.slice(),timeMs:paused});
+
+    const adapter=await navigator.gpu.requestAdapter();const info={vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter??false};
+    const count=globe._frameCount;globe.remove();
+    check(pending.size===0&&resources.memoryTracker.totalBytes===0,'Clock teardown left RAF or GPU resources alive');
+    let rejected=0;for(const action of [()=>globe.getDateTime(),()=>globe.setDateTime(new Date()),()=>globe.getClockMultiplier(),()=>globe.setClockMultiplier(1)]){
+      try{action();}catch{rejected++;}}
+    check(rejected===4,'Destroyed Globe accepted clock access');
+    cases.push({name:'teardown',frames:count,pendingRAF:pending.size,rejected,afterBytes:resources.memoryTracker.totalBytes});
+    check(gpuErrors.length===0,'Native GPU errors: '+gpuErrors.join('\n'));
+    return{adapter:info,cases,gpuErrors,apiErrors,afterBytes:resources.memoryTracker.totalBytes};
+  }finally{globe?.remove();window.requestAnimationFrame=nativeRAF;window.cancelAnimationFrame=nativeCancel;GPUAdapter.prototype.requestDevice=originalRequest;}
+};
+window.globeClockReady=true;
+</script></body></html>

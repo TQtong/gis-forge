@@ -74,6 +74,8 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 当前基础路径已使用 192 字节相机 Uniform：0—95 字节保留既有当前 VP、相机位置/高度、太阳方向；96—159 字节为 previousVP；160—171 字节为 currentOrigin−previousOrigin；172—175 字节为 historyValid；176—183 字节为物理视口；184—191 字节为 padding。差值在 CPU Float64 中计算后转为 GPU float，前帧数据仅在提交成功后推进。首帧、显式相机跳转、Resize、隐藏恢复和失败使历史失效；旧投影 w 非正或 UV 越界时输出零速度并清除法线 A。该布局是现有主场景的输入 ABI，尚不是上表完整 L0 帧上下文的实现。
 
+时间基础已接入 L3 SimulationClock：保存 UTC 毫秒、非负倍率和显式跳转版本，连续推进不分配 Date；日期跳转已连接生产历史失效，见 [时钟原生验收](../bug-fixes/2026-09-15-globe-simulation-clock.md)。完整上下文仍需把这些数据与天体、附件和场景版本一起提供给 EP5。
+
 上下文是帧级借用对象，不能由扩展跨帧持有 GPU view。只为确需异步读回的任务保存小型 CPU 快照。热路径复用对象和 TypedArray，禁止每帧重新创建大数组。
 
 ### 3.3 通道依赖

@@ -1,0 +1,47 @@
+{
+  "baseline": "835b1ebcc9afec90d9d0192eed4ff6423b5e5faf",
+  "verifiedAt": "2026-09-14T17:25:46.391Z",
+  "scope": "Clock source and regression inputs; raw worktree bytes.",
+  "files": [
+    {
+      "file": "src/packages/core/src/infra/errors.ts",
+      "bytes": 14182,
+      "sha256": "d1d2732831cf1502971df209a5a47bce38158bc6e5115bebee337e539ec5500d"
+    },
+    {
+      "file": "src/packages/runtime/src/index.ts",
+      "bytes": 6242,
+      "sha256": "36a80ca650ccc31cc288c20002e9673a92f2f13eb9de3afe6a9ff654c324a415"
+    },
+    {
+      "file": "src/packages/runtime/src/simulation-clock.ts",
+      "bytes": 5132,
+      "sha256": "25164e6f16740b73b721c893601b9c4171a0caa3d474298a2593d52ee8a79412"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "bytes": 85803,
+      "sha256": "e9756472ef95ab8083a83098a9652225561913dab37fb383e9c68470f53a95d9"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-types.ts",
+      "bytes": 27424,
+      "sha256": "d534db79a49ad016d0a6a34ac19eabfef9e2b2a12f70cae67c74a3be21ffa191"
+    },
+    {
+      "file": "tests/runtime/simulation-clock.test.ts",
+      "bytes": 2745,
+      "sha256": "2b3bbe4d50fd3ac321b22dfcbfe8b33033e5eb6405a74ec11b17963864597c66"
+    },
+    {
+      "file": "tests/browser/globe-clock.html",
+      "bytes": 6969,
+      "sha256": "c6c3e85083c1f492ec91359255267732f2fd88365b9af2758dbb493eb2657f3d"
+    },
+    {
+      "file": "tests/browser/verify-globe-clock.cjs",
+      "bytes": 2202,
+      "sha256": "a45a64a04395168bdaf2af2998ab77d0ee148ad10c12fe0057793ac6d7e33e3f"
+    }
+  ]
+}

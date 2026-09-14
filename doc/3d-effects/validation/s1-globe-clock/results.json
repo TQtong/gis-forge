@@ -1,0 +1,61 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "constructor-validation",
+      "rejected": 6
+    },
+    {
+      "name": "copied-options-and-paused-rendering",
+      "timeMs": 1782014400000,
+      "valid": 1
+    },
+    {
+      "name": "date-jump-history",
+      "cut": 0,
+      "stable": 1,
+      "timeMs": 1782100800000
+    },
+    {
+      "name": "atomic-invalid-updates",
+      "rejected": 8,
+      "timeMs": 1782100800000
+    },
+    {
+      "name": "production-raf-rate-and-reuse",
+      "timeMs": 1782100803000,
+      "expected": 1782100803000,
+      "reusedDate": true
+    },
+    {
+      "name": "overflow-pause-and-feedback",
+      "errors": [
+        {
+          "code": "CONFIG_INVALID_SIMULATION_TIME",
+          "message": "Simulation time must be within the finite JavaScript Date range."
+        }
+      ],
+      "timeMs": 1782100803000
+    },
+    {
+      "name": "teardown",
+      "frames": 10,
+      "pendingRAF": 0,
+      "rejected": 4,
+      "afterBytes": 0
+    }
+  ],
+  "gpuErrors": [],
+  "apiErrors": [
+    {
+      "code": "CONFIG_INVALID_SIMULATION_TIME",
+      "message": "Simulation time must be within the finite JavaScript Date range."
+    }
+  ],
+  "afterBytes": 0
+}

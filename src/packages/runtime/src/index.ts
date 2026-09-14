@@ -17,6 +17,8 @@ export type { ErrorCategory, ErrorEvent, RetryPolicy, ErrorRecovery } from './er
 export { createErrorRecovery } from './error-recovery.ts';
 export type { RenderResourceServices, RenderResourceScope } from './render-resources.ts';
 export { createRenderResourceScope } from './render-resources.ts';
+export type { SimulationClock } from './simulation-clock.ts';
+export { createSimulationClock, readSimulationDate } from './simulation-clock.ts';
 
 export type { RequestConfig, RequestPriority, ScheduledRequest, RequestScheduler } from './request-scheduler.ts';
 export { createRequestScheduler } from './request-scheduler.ts';
