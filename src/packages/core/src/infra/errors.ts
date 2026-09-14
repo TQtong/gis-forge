@@ -11,6 +11,10 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Depth attachment policy contains an invalid option or missing device. */
+  INVALID_DEPTH_CONFIG: 'CONFIG_INVALID_DEPTH',
+  /** A managed texture or its default view could not be created. */
+  TEXTURE_CREATE_FAILED: 'GPU_TEXTURE_CREATE',
   /** Shadow quality, bias, or attachment configuration is invalid. */
   INVALID_SHADOW_CONFIG: 'CONFIG_INVALID_SHADOW',
   /** A GPU service or pass was used after its resources were released. */

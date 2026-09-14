@@ -66,6 +66,14 @@ describe('finite reversed projection and reconstruction', () => {
     expect(linearizeReversedDepth(0, 2, 10, true)).toBe(10);
   });
 
+  it('retains exact endpoints when subtraction or the clip ratio loses precision', () => {
+    for (const orthographic of [false, true]) {
+      expect(linearizeReversedDepth(1, 1e-8, 1e30, orthographic)).toBe(1e-8);
+      expect(linearizeReversedDepth(0, 1e-300, 1e300, orthographic)).toBe(1e300);
+    }
+    expect(linearizeReversedDepth(0.5, 1e20, 1e30, true)).toBe(5.0000000005e29);
+  });
+
   it.each([NaN, Infinity, -0.1, 1.1])('rejects invalid raw depth %s', depth => {
     expect(() => linearizeReversedDepth(depth, 1, 1000)).toThrow();
   });

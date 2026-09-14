@@ -11,6 +11,7 @@ import { mat4, mat4d } from '/src/packages/core/src/math/index.ts';
 import { createPickingEngine } from '/src/packages/gpu/src/l2/picking-engine.ts';
 import { geodeticToECEF } from '/src/packages/core/src/geo/ellipsoid.ts';
 import { probeShadowDepth } from './shadow-depth.js';
+import { probeDepthManager } from './depth-manager.js';
 
 window.gpuErrors = [];
 // Observe every real device before initialization; no GPU commands are mocked.
@@ -30,6 +31,7 @@ globe.setDateTime(new Date('2026-06-21T04:00:00Z'));
 globe.setClockMultiplier(0);
 await globe.ready();
 window.probeShadowDepth=()=>probeShadowDepth(globe);
+window.probeDepthManager=()=>probeDepthManager(globe);
 const adapter = await navigator.gpu.requestAdapter();
 window.adapterInfo = adapter ? { ...adapter.info.toJSON?.(), vendor: adapter.info.vendor,
   architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description,

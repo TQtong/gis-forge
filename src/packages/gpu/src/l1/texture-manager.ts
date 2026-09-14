@@ -407,35 +407,44 @@ function getImageDimensions(
  * @param height - 高度（像素）
  * @param format - 纹理格式
  * @param mipLevelCount - Mip 级别数量
+ * @param depthOrArrayLayers - 3D 深度或 2D 数组层数
+ * @param dimension - 3D 纹理随 mip 缩小深度，2D 数组层数不变
+ * @param sampleCount - 每像素样本数
  * @returns 估算字节数
  */
 function estimateTextureBytes(
   width: number,
   height: number,
   format: GPUTextureFormat,
-  mipLevelCount: number = 1
+  mipLevelCount: number = 1,
+  depthOrArrayLayers: number = 1,
+  dimension: GPUTextureDimension = '2d',
+  sampleCount: number = 1,
 ): number {
-  // 根据格式估算每像素字节数
+  // Depth must be classified before color; 'depth32float' is not a four-channel color.
   let bytesPerPixel = BYTES_PER_PIXEL_RGBA8;
-  if (format.includes('32float')) {
-    bytesPerPixel = format.startsWith('r') ? 4 : format.startsWith('rg') ? 8 : 16;
-  } else if (format.includes('16float') || format.includes('16sint') || format.includes('16uint')) {
-    bytesPerPixel = format.startsWith('r') ? 2 : format.startsWith('rg') ? 4 : 8;
-  } else if (format.includes('depth32float')) {
-    bytesPerPixel = 4;
-  } else if (format.includes('depth24')) {
-    bytesPerPixel = 4;
+  if (format === 'depth32float-stencil8') bytesPerPixel = 8;
+  else if (format === 'depth16unorm') bytesPerPixel = 2;
+  else if (format === 'stencil8') bytesPerPixel = 1;
+  else if (!format.startsWith('depth')) {
+    const components = /^(rgba|rg|r)(8|16|32)(?:unorm|snorm|uint|sint|float)/.exec(format);
+    if (components) {
+      const channels = components[1] === 'rgba' ? 4 : components[1] === 'rg' ? 2 : 1;
+      bytesPerPixel = channels * Number(components[2]) / 8;
+    }
   }
 
   // 累加各 mip 级别的面积
   let totalBytes = 0;
   let mipW = width;
   let mipH = height;
+  let mipD = depthOrArrayLayers;
   for (let level = 0; level < mipLevelCount; level++) {
-    totalBytes += mipW * mipH * bytesPerPixel;
+    totalBytes += mipW * mipH * mipD * bytesPerPixel * sampleCount;
     // 每级 mip 尺寸减半，最小为 1
     mipW = Math.max(1, mipW >> 1);
     mipH = Math.max(1, mipH >> 1);
+    if (dimension === '3d') mipD = Math.max(1, mipD >> 1);
   }
 
   return totalBytes;
@@ -897,51 +906,72 @@ export function createTextureManager(
       (desc as Record<string, unknown>).label = label;
     }
 
-    const texture = gpuDevice.createTexture(desc);
-    const view = texture.createView({
-      label: label ? `${label}-view` : `gis-forge-tex-${id}-view`,
-    });
-
     // 提取尺寸信息——GPUExtent3DStrict 可能是 dict 或 iterable
     let width = 1;
     let height = 1;
+    let depthOrArrayLayers = 1;
     const size = descriptor.size;
-    if (typeof size === 'object' && 'width' in (size as GPUExtent3DDict)) {
+    if (size && typeof size === 'object' && 'width' in (size as GPUExtent3DDict)) {
       const dict = size as GPUExtent3DDict;
       width = dict.width;
       height = dict.height ?? 1;
-    } else if (Array.isArray(size)) {
-      width = (size as number[])[0] ?? 1;
-      height = (size as number[])[1] ?? 1;
+      depthOrArrayLayers = dict.depthOrArrayLayers ?? 1;
+    } else {
+      // Do not turn invalid empty/oversized sequences into valid default-sized textures.
+      if (!size || !(Symbol.iterator in Object(size))) {
+        throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_SIZE_EXCEEDED,
+          'Texture extent must be a width dictionary or a sequence of one to three dimensions.', {});
+      }
+      const extent = Array.from(size as Iterable<number>);
+      if (extent.length < 1 || extent.length > 3) {
+        throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_SIZE_EXCEEDED,
+          'Texture extent sequence must contain one to three dimensions.', { dimensions: extent.length });
+      }
+      width = extent[0];
+      height = extent[1] ?? 1;
+      depthOrArrayLayers = extent[2] ?? 1;
+      // Normalize one-shot iterables before passing the descriptor to WebGPU.
+      desc.size = { width, height, depthOrArrayLayers };
+    }
+    if (![width, height, depthOrArrayLayers].every(value => Number.isSafeInteger(value) && value > 0)) {
+      throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_SIZE_EXCEEDED,
+        'Texture dimensions must be positive integers.', { width, height, depthOrArrayLayers });
     }
     const format = descriptor.format;
 
-    const handle: TextureHandle = Object.freeze({
-      id,
-      texture,
-      view,
-      width,
-      height,
-      format,
-    });
-
-    // 注册到集合和 MemoryTracker
-    textures.set(id, handle);
-
-    const mipLevels = descriptor.mipLevelCount ?? 1;
-    const estimatedBytes = estimateTextureBytes(width, height, format, mipLevels);
-    memTracker.track({ id, type: 'texture', size: estimatedBytes, label });
-
-    return handle;
+    let texture: GPUTexture | undefined;
+    try {
+      texture = gpuDevice.createTexture(desc);
+      const view = texture.createView({ label: label ? `${label}-view` : `gis-forge-tex-${id}-view` });
+      const handle: TextureHandle = Object.freeze({
+        id,
+        texture,
+        view,
+        width,
+        height,
+        format,
+      });
+      // Publish only after both allocation and view creation have succeeded.
+      const estimatedBytes = estimateTextureBytes(width, height, format, descriptor.mipLevelCount ?? 1,
+        depthOrArrayLayers, descriptor.dimension ?? '2d', descriptor.sampleCount ?? 1);
+      memTracker.track({ id, type: 'texture', size: estimatedBytes, label });
+      textures.set(id, handle);
+      return handle;
+    } catch (cause) {
+      texture?.destroy();
+      memTracker.untrack(id);
+      throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_CREATE_FAILED,
+        'Managed texture or view creation failed.', { label, width, height, format },
+        cause instanceof Error ? cause : undefined);
+    }
   }
 
   /**
    * 释放纹理。
    */
   function release(handle: TextureHandle): void {
-    assertNotDestroyed();
-
-    if (!handle || !handle.id) return;
+    // Teardown may run after a parent destroyed L1; identity also protects foreign resources.
+    if (destroyed || !handle || textures.get(handle.id) !== handle) return;
 
     // 从集合中移除
     textures.delete(handle.id);

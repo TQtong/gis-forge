@@ -78,8 +78,6 @@ const FEAT_SPLIT_DOUBLE = 'splitDouble' as const;
 const FEAT_SDF_LINE = 'sdf_line' as const;
 const FEAT_MSDF_TEXT = 'msdf_text' as const;
 
-/** 对数深度：深度范围系数 C（经验值，与 CPU 侧 VP 远裁剪面配合调参） */
-const WGSL_LOG_DEPTH_C = 1.0e6;
 /** MSDF 距离场中等值线阈值（Green 论文常用 ~0.5） */
 const WGSL_MSDF_MEDIAN = 0.5;
 
@@ -216,7 +214,7 @@ function buildStyleModules(): Record<string, string> {
 }
 
 /**
- * 构建特性模块表：对数深度、双精度重建、SDF 线、MSDF 文字。
+ * 构建特性模块表：旧深度恒等兼容入口、双精度重建、SDF 线、MSDF 文字。
  *
  * @param _ — 无参数
  * @returns 特性名到 WGSL 片段的映射
@@ -225,11 +223,10 @@ function buildStyleModules(): Record<string, string> {
  * const f = featureModules['msdf_text'];
  */
 function buildFeatureModules(): Record<string, string> {
-  const logDepth = logDepthRaw.replace('{{LOG_DEPTH_C}}', String(WGSL_LOG_DEPTH_C));
   const msdfText = msdfTextRaw.replace(/\{\{MSDF_MEDIAN\}\}/g, String(WGSL_MSDF_MEDIAN));
 
   const out: Record<string, string> = {};
-  out[FEAT_LOG_DEPTH] = logDepth;
+  out[FEAT_LOG_DEPTH] = logDepthRaw;
   out[FEAT_SPLIT_DOUBLE] = splitDoubleWgsl;
   out[FEAT_SDF_LINE] = sdfLineWgsl;
   out[FEAT_MSDF_TEXT] = msdfText;

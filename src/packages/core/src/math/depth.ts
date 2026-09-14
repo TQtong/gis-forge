@@ -105,6 +105,9 @@ export function linearizeReversedDepth(depth: number, near: number, far: number,
     throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION,
       'Depth must be finite and inside [0,1].', { depth });
   }
-  // The division form avoids overflowing the near*far product.
-  return orthographic ? far - depth * (far - near) : near / (near / far + depth * (1 - near / far));
+  // Preserve exact endpoints when near/far underflows or far-near loses the near distance.
+  if (depth === 0) return far;
+  if (depth === 1) return near;
+  // Factored interpolation avoids near-end cancellation; division avoids the near*far product.
+  return orthographic ? near * depth + far * (1 - depth) : near / (near / far + depth * (1 - near / far));
 }

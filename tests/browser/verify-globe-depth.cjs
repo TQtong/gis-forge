@@ -74,6 +74,21 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:1280,height:720,deviceScaleFactor:1,mobile:false });
     await cdp.send('Page.navigate', { url: `${base}/tests/browser/globe-depth.html` });
     await waitFor('window.globeReady && globe._frameCount > 10');
+    const depthManager=await evaluate('window.probeDepthManager()');
+    await fs.writeFile(path.join(output,'depth-manager.json'),JSON.stringify(depthManager,null,2));
+    assert.deepEqual(depthManager.errors,[]);
+    assert.deepEqual(depthManager.bytes,{single:1024,msaa:4096});
+    assert.equal(depthManager.finalBytes,0);assert.equal(depthManager.finalEntries,0);
+    assert.equal(depthManager.sharedManagerSurvives,true);assert.equal(depthManager.msaaCopySource,false);
+    assert.deepEqual(depthManager.msaaSamples,[0.75,0.75,0.75,0.75]);
+    for(const entry of depthManager.clips) {
+      const expected=entry.w>0?entry.raw:0;
+      assert(Math.abs(entry.depth-expected)<=Math.max(expected*1e-5,1e-35),entry.name+': actual attachment depth');
+      for(const value of entry.fragment.slice(0,3))
+        assert(Math.abs(value-expected)<=Math.max(expected*1e-5,1e-35),entry.name+': clip and builtin fragment depth');
+    }
+    for(const entry of depthManager.reconstruction) for(let i=0;i<4;i++)
+      assert(Math.abs(entry.actual[i]-entry.expected[i])<=Math.max(Math.abs(entry.expected[i])*1e-5,1e-35),entry.name+': distance channel '+i);
     const shadows=await evaluate('window.probeShadowDepth()');
     for(const entry of shadows.results) {
       assert(Math.abs(entry.visibility-(entry.expected??1))<1e-6,entry.name+': reversed shadow visibility');
@@ -206,7 +221,7 @@ async function main() {
     assert.equal(teardown.trackedBytes,0);
     assert.equal(teardown.entries,0);
     assert.equal(await evaluate('document.querySelectorAll("canvas").length'), 0);
-    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,shadows,picking,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
+    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,depthManager,shadows,picking,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
     console.log(`PASS: ${output}`);
   } finally {
     cdp.close();

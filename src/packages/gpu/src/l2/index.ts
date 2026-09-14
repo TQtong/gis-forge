@@ -251,7 +251,7 @@ export function initializeL2(l1: L1Context): L2Context {
   const depthManager = createDepthManager(device, {
     antialias: false,
     reversedZ: true,
-  });
+  }, l1.textureManager);
 
   // 3. StencilManager — 依赖 device
   const stencilManager = createStencilManager(device);

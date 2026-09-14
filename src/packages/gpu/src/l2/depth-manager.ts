@@ -1,367 +1,169 @@
-// ============================================================
-// l2/depth-manager.ts — Reversed-Z 深度缓冲 + 对数深度 WGSL 片段
-// 层级：L2（渲染层）
-// 职责：统一 depth32float 附件创建、深度比较/清除约定、对数深度
-//       与线性化 WGSL 函数片段，供 ShaderAssembler 注入。
-//
-// 设计要点：
-// - GIS-Forge 默认 Reversed-Z：clear 0.0、depthCompare「greater」
-// - 深度纹理由本模块直接 device.createTexture（特殊格式，不经 TextureManager）
-// - 返回 TextureHandle 与 L1 类型对齐，便于 BindGroup / 调试标签一致
-// ============================================================
-
-import type { TextureHandle } from '../l1/texture-manager.ts';
-import { uniqueId } from '../../../core/src/infra/id.ts';
+// L2 owns depth policy; L1 owns every texture and its memory accounting.
+import { createTextureManager, type TextureHandle, type TextureManager } from '../l1/texture-manager.ts';
+import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
 import { assertReversedZ, assertClipDistances, REVERSED_DEPTH_CLEAR,
   REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../../core/src/math/depth.ts';
 import logDepthVertexWgsl from '../wgsl/depth/log-depth-vertex.wgsl?raw';
 import logDepthFragmentWgsl from '../wgsl/depth/log-depth-fragment.wgsl?raw';
 import linearizeDepthWgsl from '../wgsl/depth/linearize-depth.wgsl?raw';
 
-// ===================== 常量 =====================
-
-/** 默认近裁剪面（米/世界单位），用于初始化与非法参数回退。 */
+/** Initial near distance; the active camera must publish its actual clips before consumption. */
 const DEFAULT_NEAR_PLANE = 0.1;
+/** Finite initial far distance in world units. */
+const DEFAULT_FAR_PLANE = 1e7;
+/** WGSL may flush smaller f32 values to zero; near must remain a positive normal number. */
+const MINIMUM_NORMAL_F32 = 2 ** -126;
 
-/** 默认远裁剪面（米/世界单位）。 */
-const DEFAULT_FAR_PLANE = 1.0e7;
-
-/** MSAA 开启时的采样数（与 Surface / Color 附件对齐）。 */
-const SAMPLE_COUNT_MSAA = 4 as const;
-
-/** 非 MSAA 时的采样数。 */
-const SAMPLE_COUNT_SINGLE = 1 as const;
-
-/** 浮点比较容差，用于判断 near/far 是否有效。 */
-const EPS = 1.0e-6;
-
-// ===================== 类型 =====================
-
-/**
- * 深度缓冲与裁剪面配置快照。
- * 供 FrameGraph、Compositor 与管线状态读取。
- */
+/** Immutable finite Reversed-Z configuration. */
 export interface DepthConfig {
-  /** Reversed-Z is mandatory; ordinary depth cannot be requested. */
+  /** Mandatory: near maps to one and far to zero. */
   readonly useReversedZ: true;
-
-  /** 是否启用对数深度（大场景 3D 建议开启，减轻 Z-fighting）。 */
-  readonly useLogarithmicDepth: boolean;
-
-  /** 近裁剪面距离（视图空间正数，与投影矩阵一致）。 */
+  /** @deprecated Logarithmic depth is disabled; retained as a false-valued compatibility field. */
+  readonly useLogarithmicDepth: false;
+  /** Positive near distance in the same units as the camera. */
   readonly nearPlane: number;
-
-  /** 远裁剪面距离（视图空间正数，必须大于 nearPlane）。 */
+  /** Finite far distance greater than nearPlane. */
   readonly farPlane: number;
-
-  /** 深度附件格式；GIS-Forge 固定为 depth32float。 */
-  readonly depthFormat: GPUTextureFormat;
+  /** Scene attachment format, always depth32float. */
+  readonly depthFormat: typeof SCENE_DEPTH_FORMAT;
 }
 
-/**
- * Reversed-Z / 对数深度管理器。
- * 创建 depth 纹理并提供 WGSL 注入片段与深度状态常量。
- */
+/** Finite reversed depth policy, shader helpers and managed attachment ownership. */
 export interface DepthManager {
-  /** 当前裁剪面与选项的快照（随 updateClipPlanes 更新）。 */
+  /** Frozen snapshot, replaced only after a valid clip-distance change. */
   readonly config: DepthConfig;
-
+  /** Strict opaque comparison; equal-depth overlays explicitly choose their own policy. */
+  readonly depthCompare: typeof REVERSED_DEPTH_COMPARE;
+  /** Background clear value. */
+  readonly clearDepthValue: typeof REVERSED_DEPTH_CLEAR;
+  /** @deprecated Identity vertex compatibility helper; no logarithmic distortion. */
+  readonly logDepthVertexCode: string;
+  /** @deprecated Clip-to-NDC compatibility helper; also contains a distinct builtin-position helper. */
+  readonly logDepthFragmentCode: string;
+  /** Finite perspective/orthographic distance and geometry-presence helpers for ShaderAssembler. */
+  readonly linearizeDepthCode: string;
   /**
-   * 创建与当前 MSAA 设置匹配的 depth32float 纹理。
-   *
-   * @param width - 附件宽度（像素）
-   * @param height - 附件高度（像素）
-   * @returns 封装后的 TextureHandle（含默认 depth 视图）
+   * Allocate a managed scene depth attachment using this manager's fixed sample count.
+   * @param width Positive physical pixel width within device limits.
+   * @param height Positive physical pixel height within device limits.
+   * @returns Owned L1 handle; single-sample textures support depth readback.
+   * @example const target = depth.createDepthTexture(1280, 720);
+   * @stability stable
    */
   createDepthTexture(width: number, height: number): TextureHandle;
-
-  /** 深度比较函数：Reversed-Z 为「greater」，否则为「less」。 */
-  readonly depthCompare: GPUCompareFunction;
-
-  /** Pass 清除深度值：Reversed-Z 为 0.0，否则为 1.0。 */
-  readonly clearDepthValue: number;
-
-  /** 顶点阶段对数深度 WGSL 片段（含 struct 与入口函数）。 */
-  readonly logDepthVertexCode: string;
-
-  /** 片段阶段对数深度辅助 WGSL 片段（可选深度修正/导出）。 */
-  readonly logDepthFragmentCode: string;
-
-  /** 将采样深度还原为线性视空间距离的 WGSL 片段。 */
-  readonly linearizeDepthCode: string;
-
   /**
-   * 更新近/远裁剪面并刷新内部配置与 WGSL 中依赖的数值。
-   *
-   * @param near - 新的近裁剪面
-   * @param far - 新的远裁剪面
+   * Release one owned attachment; repeated release and foreign handles are harmless.
+   * @param handle Owned handle, after its commands have been submitted.
+   * @example depth.releaseDepthTexture(target);
+   * @stability stable
+   */
+  releaseDepthTexture(handle: TextureHandle): void;
+  /**
+   * Atomically replace the clips. Invalid input leaves the previous snapshot intact.
+   * @param near Positive finite near distance representable in WGSL f32.
+   * @param far Finite far distance, distinct from near at WGSL precision.
+   * @example depth.updateClipPlanes(1, 1e8);
+   * @stability stable
    */
   updateClipPlanes(near: number, far: number): void;
-}
-
-// ===================== WGSL 片段生成 =====================
-
-/**
- * 构建顶点阶段对数深度 WGSL 源码（依赖 GeoForgeLogDepthParams）。
- * 使用 view 空间前向距离 z_abs = max(-z_view, near) 与 log(C*z+1) 归一化。
- *
- * @returns 完整可编译的 WGSL 辅助代码字符串
- *
- * @example
- * const wgsl = buildLogDepthVertexWgsl();
- * const module = device.createShaderModule({ code: mainShader + wgsl });
- */
-function buildLogDepthVertexWgsl(): string {
-  return logDepthVertexWgsl;
+  /**
+   * Release all owned attachments; an injected shared L1 manager remains usable.
+   * @example depth.destroy();
+   * @stability stable
+   */
+  destroy(): void;
 }
 
 /**
- * 构建片段阶段对数深度 WGSL（占位/调试用：从插值位置读归一化深度）。
- *
- * @returns WGSL 源码字符串
- *
- * @example
- * const fragAux = buildLogDepthFragmentWgsl();
- */
-function buildLogDepthFragmentWgsl(): string {
-  return logDepthFragmentWgsl;
-}
-
-/**
- * 构建线性化深度 WGSL：将 Reversed-Z 非线性深度转为视空间正距离。
- *
- * @returns WGSL 源码字符串
- *
- * @example
- * const linearWgsl = buildLinearizeDepthWgsl();
- */
-function buildLinearizeDepthWgsl(): string {
-  return linearizeDepthWgsl;
-}
-
-// ===================== 内部实现 =====================
-
-/**
- * 校验纹理尺寸是否可用于 device 限制。
- *
- * @param device - WebGPU 设备
- * @param width - 宽度
- * @param height - 高度
- * @throws Error 当尺寸非法或超出限制时
- *
- * @example
- * assertTextureDimensions(device, 1024, 768);
- */
-function assertTextureDimensions(device: GPUDevice, width: number, height: number): void {
-  if (!Number.isFinite(width) || !Number.isFinite(height)) {
-    throw new Error('DepthManager: width/height must be finite numbers.');
-  }
-  if (!Number.isInteger(width) || !Number.isInteger(height)) {
-    throw new Error('DepthManager: width/height must be integers (physical pixels).');
-  }
-  if (width <= 0 || height <= 0) {
-    throw new Error('DepthManager: width/height must be positive.');
-  }
-  const limit = device.limits.maxTextureDimension2D;
-  if (width > limit || height > limit) {
-    throw new Error(
-      `DepthManager: dimensions ${width}x${height} exceed maxTextureDimension2D (${limit}).`
-    );
-  }
-}
-
-/**
- * 校验近远裁剪面。
- *
- * @param near - 近裁剪面
- * @param far - 远裁剪面
- * @throws Error 当 near/far 非法或 near >= far 时
- *
- * @example
- * assertClipPlanes(0.1, 1e7);
- */
-function assertClipPlanes(near: number, far: number): void {
-  assertClipDistances(near, far);
-}
-
-/**
- * 解析 MSAA 采样数：与颜色附件一致使用 1 或 4。
- * 若设备不支持 4x，`createTexture` 将抛错，上层可捕获并回退为 1。
- *
- * @param _device - 保留参数以便未来读取设备扩展限制（当前类型定义未暴露 maxSampleCount）
- * @param antialias - 是否请求 MSAA
- * @returns 1 或 4
- *
- * @example
- * const samples = resolveSampleCount(device, true);
- */
-function resolveSampleCount(_device: GPUDevice, antialias: boolean): 1 | 4 {
-  if (!antialias) {
-    return SAMPLE_COUNT_SINGLE;
-  }
-  return SAMPLE_COUNT_MSAA;
-}
-
-/**
- * 构造 DepthManager 运行时实例（内部由 {@link createDepthManager} 调用）。
- *
- * @param device - WebGPU 设备
- * @param options - 初始反 Z、对数深度、裁剪面与 MSAA
- * @returns 满足 {@link DepthManager} 的实例
- *
- * @example
- * const dm = createDepthManagerImpl(device, {
- *   antialias: true,
- *   reversedZ: true,
- *   useLogarithmicDepth: false,
- *   initialNear: 0.1,
- *   initialFar: 1e6,
- * });
- */
-function createDepthManagerImpl(
-  device: GPUDevice,
-  options: {
-    readonly antialias: boolean;
-    readonly reversedZ: true;
-    readonly useLogarithmicDepth: boolean;
-    readonly initialNear: number;
-    readonly initialFar: number;
-  }
-): DepthManager {
-  let nearPlane = options.initialNear;
-  let farPlane = options.initialFar;
-  const useReversedZ = options.reversedZ;
-  const useLogarithmicDepth = options.useLogarithmicDepth;
-  const sampleCount = resolveSampleCount(device, options.antialias);
-  const depthFormat: GPUTextureFormat = SCENE_DEPTH_FORMAT;
-
-  const logDepthVertexCode = buildLogDepthVertexWgsl();
-  const logDepthFragmentCode = buildLogDepthFragmentWgsl();
-  const linearizeDepthCode = buildLinearizeDepthWgsl();
-
-  const depthCompare: GPUCompareFunction = REVERSED_DEPTH_COMPARE;
-  const clearDepthValue = REVERSED_DEPTH_CLEAR;
-
-  const buildConfig = (): DepthConfig => ({
-    useReversedZ,
-    useLogarithmicDepth,
-    nearPlane,
-    farPlane,
-    depthFormat,
-  });
-
-  return {
-    get config(): DepthConfig {
-      return buildConfig();
-    },
-
-    depthCompare,
-    clearDepthValue,
-    logDepthVertexCode,
-    logDepthFragmentCode,
-    linearizeDepthCode,
-
-    createDepthTexture(width: number, height: number): TextureHandle {
-      // 先校验尺寸，避免在 GPU 驱动层得到晦涩错误
-      assertTextureDimensions(device, width, height);
-
-      const label = `GIS-Forge.depth.${uniqueId('depth')}`;
-      let texture: GPUTexture;
-      try {
-        // depth32float 仅用于深度附件；保留 TEXTURE_BINDING 以便后续拷贝/调试采样
-        texture = device.createTexture({
-          label,
-          size: { width, height, depthOrArrayLayers: 1 },
-          format: depthFormat,
-          sampleCount,
-          dimension: '2d',
-          mipLevelCount: 1,
-          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(`DepthManager.createDepthTexture: createTexture failed — ${message}`);
-      }
-
-      let view: GPUTextureView;
-      try {
-        // depth-only 视图与 Framebuffer 绑定一致，避免误绑 stencil 面
-        view = texture.createView({
-          label: `${label}.view`,
-          aspect: 'depth-only',
-          baseMipLevel: 0,
-          mipLevelCount: 1,
-          baseArrayLayer: 0,
-          arrayLayerCount: 1,
-          dimension: '2d',
-        });
-      } catch (err) {
-        texture.destroy();
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(`DepthManager.createDepthTexture: createView failed — ${message}`);
-      }
-
-      const id = uniqueId('tex');
-
-      return {
-        id,
-        texture,
-        view,
-        width,
-        height,
-        format: depthFormat,
-      };
-    },
-
-    updateClipPlanes(near: number, far: number): void {
-      // 校验失败时保持原 near/far，不静默修改，避免相机与投影矩阵漂移
-      assertClipPlanes(near, far);
-      nearPlane = near;
-      farPlane = far;
-    },
-  };
-}
-
-// ===================== 工厂 =====================
-
-/**
- * 创建 {@link DepthManager}，封装 Reversed-Z 与对数深度 WGSL 及 depth32float 附件创建。
- *
- * @param device - 已请求的 `GPUDevice`
- * @param config - `antialias` matches color samples; `reversedZ` must be true.
- * @returns 配置完成的 DepthManager 实例
- *
- * @example
- * const depth = createDepthManager(device, { antialias: true, reversedZ: true });
- * depth.updateClipPlanes(0.25, 1e7);
- * const handle = depth.createDepthTexture(1920, 1080);
- * // passEncoder.setPipeline(...); depthCompare === depth.depthCompare
- * // renderPassDescriptor.depthStencilAttachment.depthClearValue = depth.clearDepthValue;
- * handle.texture.destroy();
+ * Create the finite reverse-depth policy and lazy managed texture owner.
+ * @param device WebGPU device; allocation failures propagate as structured errors.
+ * @param config MSAA must match color attachments; reversedZ is mandatory.
+ * @param textureManager Optional engine L1 service; otherwise a private L1 owner is created lazily.
+ * @returns Depth manager; call destroy before discarding its device or context.
+ * @example const depth = createDepthManager(device, { antialias: false, reversedZ: true }, l1.textureManager);
+ * @stability stable
  */
 export function createDepthManager(
   device: GPUDevice,
-  config: { antialias: boolean; reversedZ: true }
+  config: { antialias: boolean; reversedZ: true },
+  textureManager?: TextureManager,
 ): DepthManager {
-  assertReversedZ(config.reversedZ);
-  if (!device) {
-    throw new Error('DepthManager: device is required.');
+  assertReversedZ(config?.reversedZ);
+  if (!device || typeof config.antialias !== 'boolean') {
+    throw new GeoForgeError(GeoForgeErrorCode.INVALID_DEPTH_CONFIG,
+      'DepthManager requires a GPU device and an explicit boolean antialias option.', {});
   }
 
-  const initialNear = DEFAULT_NEAR_PLANE;
-  const initialFar = DEFAULT_FAR_PLANE;
+  const sampleCount = config.antialias ? 4 : 1;
+  const owned = new Set<TextureHandle>();
+  let textures = textureManager;
+  let destroyed = false;
+  let snapshot: DepthConfig = Object.freeze({ useReversedZ: true, useLogarithmicDepth: false,
+    nearPlane: DEFAULT_NEAR_PLANE, farPlane: DEFAULT_FAR_PLANE, depthFormat: SCENE_DEPTH_FORMAT });
 
-  try {
-    assertClipPlanes(initialNear, initialFar);
-  } catch {
-    throw new Error('DepthManager: internal default clip planes are invalid.');
+  /**
+   * Reject work after teardown before accessing a released GPU service.
+   * @example assertLive();
+   */
+  function assertLive(): void {
+    if (destroyed) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+      'DepthManager has been destroyed.', {});
   }
 
-  return createDepthManagerImpl(device, {
-    antialias: config.antialias,
-    reversedZ: config.reversedZ,
-    useLogarithmicDepth: false,
-    initialNear,
-    initialFar,
-  });
+  return {
+    get config(): DepthConfig { return snapshot; },
+    depthCompare: REVERSED_DEPTH_COMPARE,
+    clearDepthValue: REVERSED_DEPTH_CLEAR,
+    logDepthVertexCode: logDepthVertexWgsl,
+    logDepthFragmentCode: logDepthFragmentWgsl,
+    linearizeDepthCode: linearizeDepthWgsl,
+
+    createDepthTexture(width: number, height: number): TextureHandle {
+      assertLive();
+      const limit = device.limits.maxTextureDimension2D;
+      if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+          width <= 0 || height <= 0 || width > limit || height > limit) {
+        throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_SIZE_EXCEEDED,
+          'Depth attachment dimensions must be positive integers within device limits.', { width, height, limit });
+      }
+      // The fallback preserves the two-argument factory without creating untracked L2 resources.
+      textures ??= createTextureManager(device, createGPUMemoryTracker());
+      const handle = textures.create({ size: { width, height }, format: SCENE_DEPTH_FORMAT,
+        sampleCount, dimension: '2d', mipLevelCount: 1,
+        // Multisampled depth is sampled in shaders, never copied into readback buffers.
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
+          (sampleCount === 1 ? GPUTextureUsage.COPY_SRC : 0),
+      }, 'gis-forge-scene-depth');
+      owned.add(handle);
+      return handle;
+    },
+
+    releaseDepthTexture(handle: TextureHandle): void {
+      // Identity protects shared resources from foreign, forged or already released handles.
+      if (!owned.delete(handle)) return;
+      textures!.release(handle);
+    },
+
+    updateClipPlanes(near: number, far: number): void {
+      assertLive();
+      assertClipDistances(near, far);
+      const near32 = Math.fround(near), far32 = Math.fround(far);
+      // CPU values can overflow, collapse or flush in WGSL; validate before publishing.
+      if (!Number.isFinite(far32) || near32 < MINIMUM_NORMAL_F32 || far32 <= near32) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION,
+          'Depth clip distances must remain positive, finite and distinct in WGSL f32.', { near, far });
+      }
+      if (snapshot.nearPlane === near && snapshot.farPlane === far) return;
+      snapshot = Object.freeze({ ...snapshot, nearPlane: near, farPlane: far });
+    },
+
+    destroy(): void {
+      if (destroyed) return;
+      destroyed = true;
+      for (const handle of owned) textures!.release(handle);
+      owned.clear();
+      if (!textureManager) textures?.destroyAll();
+    },
+  };
 }
