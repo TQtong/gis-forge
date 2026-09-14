@@ -12,7 +12,7 @@ GPUAdapter.prototype.requestDevice=async function(...args){
 GPUDevice.prototype.destroy=function(){const record=devices.get(this);if(record)record.destroyCalls++;return destroyDevice.call(this);};
 const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
 const make=()=>{const container=document.createElement('div');container.style.cssText='width:128px;height:128px';document.body.append(container);
-  return{container,globe:new Globe3D({container,imagery:{url:'/NaturalEarthII/{z}/{x}/{y}.jpg',scheme:'geographic',maximumLevel:0}})};};
+  return{container,globe:new Globe3D({container,imagery:{url:'/NaturalEarthII/{z}/{x}/{y}.jpg',scheme:'geographic',tmsFlipY:true,maximumLevel:0}})};};
 
 window.probeLifecycle=async()=>{
   const result={};

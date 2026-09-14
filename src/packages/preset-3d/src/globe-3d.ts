@@ -33,7 +33,7 @@ import type {
     GlobeCamera,
 } from '../../globe/src/index.ts';
 import { tileKeyAuto, type TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
-import { Geographic, WebMercator } from '../../core/src/geo/index.ts';
+import { createTileSource, Geographic, WebMercator } from '../../core/src/geo/index.ts';
 
 import { _ecefTmp } from './globe-buffers.ts';
 import {
@@ -106,6 +106,19 @@ function normalizeImageryOpacity(value: number | undefined): number {
     return Number.isFinite(value) ? Math.max(0, Math.min(1, value!)) : 1;
 }
 
+/**
+ * Validate the optional URL row convention before mutating imagery state.
+ * @param value - Public flag; omitted means north-origin XYZ rows.
+ * @returns The resolved boolean.
+ * @example normalizeImageryTmsFlipY(true); // true
+ */
+function normalizeImageryTmsFlipY(value: boolean | undefined): boolean {
+    if (value !== undefined && typeof value !== 'boolean') {
+        throw new CoreError(CoreErrorCode.INVALID_LAYER_SPEC, 'imagery.tmsFlipY must be a boolean.', {value});
+    }
+    return value ?? false;
+}
+
 /** Fail explicitly for facade capabilities that do not yet have a render path. */
 export function throwUnsupportedGlobeFeature(api: string, feature: string): never {
     throw new GeoForgeError(
@@ -150,12 +163,7 @@ export function assertSupportedGlobeOptions(options: Globe3DOptions): void {
             'imagery-subdomains',
         );
     }
-    if (options.imagery?.tmsFlipY === true) {
-        throwUnsupportedGlobeFeature(
-            'Globe3D constructor option "imagery.tmsFlipY"',
-            'tms-y-flip',
-        );
-    }
+    normalizeImageryTmsFlipY(options.imagery?.tmsFlipY);
 }
 
 export type { EntitySpec, Globe3DOptions, GlobeRendererStats } from './globe-types.ts';
@@ -201,9 +209,9 @@ export class Globe3D {
         tileCache: new Map(),
         tileLRU: [],
         meshCache: new Map(),
-        // 默认 tileUrlTemplate = ''（imageryEnabled=false），用户没显式提供
+        // 默认 tileSource = null（imageryEnabled=false），用户没显式提供
         // imagery.url 时不发起任何网络请求——纯色地球 / 离线场景适用。
-        tileUrlTemplate: '',
+        tileSource: null,
         imageryEnabled: false,
         requestGeneration: 0,
         pendingDestroyTextures: [],
@@ -461,10 +469,15 @@ export class Globe3D {
         // 仅当用户显式提供 imagery.url 时才启用瓦片加载；否则保持纯色地球（fallback 白纹理 + lighting）。
         // 这避免了"用户什么都没设置就给 OSM 发请求 → CORS 失败 → 重试洪水 → CPU 100%"的问题。
         if (options.imagery?.url) {
-            this._tileState.tileUrlTemplate = options.imagery.url;
+            this._tileState.tileSource = createTileSource({
+                urlTemplate: options.imagery.url,
+                scheme: options.imagery.scheme === 'geographic' ? Geographic : WebMercator,
+                tmsFlipY: normalizeImageryTmsFlipY(options.imagery.tmsFlipY),
+                maxZoom: normalizeImageryMaximumLevel(options.imagery.maximumLevel),
+            });
             this._tileState.imageryEnabled = true;
         } else {
-            this._tileState.tileUrlTemplate = '';
+            this._tileState.tileSource = null;
             this._tileState.imageryEnabled = false;
         }
         this._imageryScheme = options.imagery?.scheme === 'geographic' ? Geographic : WebMercator;
@@ -933,9 +946,12 @@ export class Globe3D {
         id?: string;
         scheme?: 'webmercator' | 'geographic';
         maximumLevel?: number;
+        /** Flip URL rows for south-origin TMS; defaults to false. Explicit {-y} is always flipped once. */
+        tmsFlipY?: boolean;
     }): string {
         this._ensureAlive();
 
+        const tmsFlipY = normalizeImageryTmsFlipY(options.tmsFlipY);
         if (options.type !== undefined && options.type !== 'xyz') {
             return throwUnsupportedGlobeFeature(
                 'Globe3D.addImageryLayer option "type"',
@@ -960,11 +976,15 @@ export class Globe3D {
             type: options.type ?? 'xyz',
             scheme: options.scheme ?? 'webmercator',
             maximumLevel: normalizeImageryMaximumLevel(options.maximumLevel),
+            tmsFlipY,
             alpha: normalizeImageryOpacity(options.alpha),
         });
 
         // 切换瓦片 URL 模板为最新添加的图层 + 启用影像加载
-        this._tileState.tileUrlTemplate = options.url;
+        this._tileState.tileSource = createTileSource({
+            urlTemplate: options.url, scheme: options.scheme === 'geographic' ? Geographic : WebMercator,
+            tmsFlipY, maxZoom: normalizeImageryMaximumLevel(options.maximumLevel),
+        });
         this._tileState.imageryEnabled = true;
         this._imageryScheme = options.scheme === 'geographic' ? Geographic : WebMercator;
         this._imageryMaximumLevel = normalizeImageryMaximumLevel(options.maximumLevel);
@@ -1001,13 +1021,16 @@ export class Globe3D {
         // 回退到最后一个图层；如果没有图层，关闭瓦片加载（不再用 OSM 默认）
         if (this._imageryLayers.size > 0) {
             const last = Array.from(this._imageryLayers.values()).pop()!;
-            this._tileState.tileUrlTemplate = last.url;
+            this._tileState.tileSource = createTileSource({
+                urlTemplate: last.url, scheme: last.scheme === 'geographic' ? Geographic : WebMercator,
+                tmsFlipY: last.tmsFlipY, maxZoom: last.maximumLevel,
+            });
             this._tileState.imageryEnabled = true;
             this._imageryScheme = last.scheme === 'geographic' ? Geographic : WebMercator;
             this._imageryMaximumLevel = last.maximumLevel;
             this._imageryOpacity = last.alpha;
         } else {
-            this._tileState.tileUrlTemplate = '';
+            this._tileState.tileSource = null;
             this._tileState.imageryEnabled = false;
             this._imageryOpacity = 1;
         }

@@ -1,0 +1,369 @@
+{
+  "report": [
+    {
+      "frame": 92,
+      "position": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 1000,
+        "bearing": -1.8072806547110107e-11,
+        "pitch": -29.99999999998169,
+        "roll": 0
+      },
+      "renderer": {
+        "tilesRendered": 4,
+        "tilesCached": 6,
+        "drawCalls": 6,
+        "frameTimeMs": 1.4000000357627869
+      },
+      "tiles": [
+        {
+          "key": "0/1/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "0/0/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/7/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/5/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        }
+      ],
+      "cpu": [
+        116.39740000000415,
+        39.9249030980956,
+        0
+      ],
+      "gpu": [
+        116.39742230994004,
+        39.93514506005462,
+        -658.1809758562595
+      ],
+      "depth": 0.014868808910250664,
+      "errors": []
+    },
+    {
+      "frame": 359,
+      "position": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 1000,
+        "bearing": -1.8072806547110107e-11,
+        "pitch": -29.99999999998169,
+        "roll": 0
+      },
+      "renderer": {
+        "tilesRendered": 4,
+        "tilesCached": 6,
+        "drawCalls": 6,
+        "frameTimeMs": 0.800000011920929
+      },
+      "tiles": [
+        {
+          "key": "0/1/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "0/0/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/7/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/5/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        }
+      ],
+      "cpu": [
+        116.39740000000415,
+        39.9249030980956,
+        0
+      ],
+      "gpu": [
+        116.39742230994004,
+        39.93514506005462,
+        -658.1809758562595
+      ],
+      "depth": 0.014868808910250664,
+      "errors": []
+    },
+    {
+      "frame": 869,
+      "position": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 1000,
+        "bearing": -1.8072806547110107e-11,
+        "pitch": -29.99999999998169,
+        "roll": 0
+      },
+      "renderer": {
+        "tilesRendered": 4,
+        "tilesCached": 6,
+        "drawCalls": 6,
+        "frameTimeMs": 0.6000000238418579
+      },
+      "tiles": [
+        {
+          "key": "0/1/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "0/0/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/7/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/5/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        }
+      ],
+      "cpu": [
+        116.39740000000415,
+        39.9249030980956,
+        0
+      ],
+      "gpu": [
+        116.39742230994004,
+        39.93514506005462,
+        -658.1809758562595
+      ],
+      "depth": 0.014868808910250664,
+      "errors": []
+    },
+    {
+      "frame": 2531,
+      "position": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 1000,
+        "bearing": -1.8072806547110107e-11,
+        "pitch": -29.99999999998169,
+        "roll": 0
+      },
+      "renderer": {
+        "tilesRendered": 4,
+        "tilesCached": 6,
+        "drawCalls": 6,
+        "frameTimeMs": 0.699999988079071
+      },
+      "tiles": [
+        {
+          "key": "0/1/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "0/0/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/6/0",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/7/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        },
+        {
+          "key": "2/5/1",
+          "ready": true,
+          "loading": false,
+          "error": false,
+          "texture": {
+            "width": 256,
+            "height": 256
+          }
+        }
+      ],
+      "cpu": [
+        116.39740000000415,
+        39.9249030980956,
+        0
+      ],
+      "gpu": [
+        116.39742230994004,
+        39.93514506005462,
+        -658.1809758562595
+      ],
+      "depth": 0.014868808910250664,
+      "errors": []
+    }
+  ],
+  "errors": []
+}

@@ -81,6 +81,7 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
             url: '/NaturalEarthII/{z}/{x}/{y}.jpg',
             type: 'xyz',
             scheme: 'geographic',
+            tmsFlipY: true,
             maximumLevel: 2,
         },
         enableRotate: true,

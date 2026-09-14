@@ -141,8 +141,12 @@ async function main() {
       ['low',116.3974,39.9093,1000,-90], ['tilted',116.3974,39.9093,1000,-30],
       ['dateline',179.999,0,2000000,-90], ['north',0,89.99,2000000,-90], ['south',0,-89.99,2000000,-90],
     ]) {
-      await evaluate(`globe.setCameraPosition(${JSON.stringify({lon,lat,alt,bearing:0,pitch,roll:0})}); window.startFrame=globe._frameCount`);
-      await waitFor('globe._frameCount - window.startFrame >= 64');
+      await evaluate(`globe.setCameraPosition(${JSON.stringify({lon,lat,alt,bearing:0,pitch,roll:0})}); window.globeVisual=beginGlobeVisualCapture(globe)`);
+      await waitFor('window.globeVisual.status === "ready"');
+      const capture=await evaluate('window.globeVisual');
+      assert.equal(capture.captureFrame,64);
+      assert.equal(capture.resources.source.tmsFlipY,true);
+      assert(capture.resources.tiles.every(tile=>tile.ready&&!tile.loading&&!tile.error));
       const sample = await evaluate(`(() => {
         const width=globe._viewport.width,height=globe._viewport.height;
         const hit=globe.screenToCartographic(width/2,height/2);
@@ -161,10 +165,11 @@ async function main() {
       assert(Math.abs(gpuRoundTrip[0]-640.5)<0.1 && Math.abs(gpuRoundTrip[1]-360.5)<0.1,'GPU pick reconstructs the sampled pixel center');
       const screenshot = await cdp.send('Page.captureScreenshot', { format:'png' });
       await fs.writeFile(path.join(output, `${name}.png`), Buffer.from(screenshot.data,'base64'));
-      results.push({ name, ...sample });
+      results.push({ name, capture, ...sample });
       console.log(`${name}: round trip within 0.1px, geometry ${sample.attachment.geometryFraction}`);
     }
     // Exercise actual mouse handlers, then re-check the same renderer after Resize.
+    await evaluate('globe._startFrameLoop()');
     await cdp.send('Input.dispatchMouseEvent', { type:'mouseMoved',x:640,y:360 });
     await cdp.send('Input.dispatchMouseEvent', { type:'mouseWheel',x:640,y:360,deltaX:0,deltaY:-120 });
     await cdp.send('Input.dispatchMouseEvent', { type:'mousePressed',x:640,y:360,button:'middle',buttons:4,clickCount:1 });

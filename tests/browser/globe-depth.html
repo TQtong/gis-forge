@@ -12,6 +12,9 @@ import { createPickingEngine } from '/src/packages/gpu/src/l2/picking-engine.ts'
 import { geodeticToECEF } from '/src/packages/core/src/geo/ellipsoid.ts';
 import { probeShadowDepth } from './shadow-depth.js';
 import { probeDepthManager } from './depth-manager.js';
+import { beginGlobeVisualCapture } from './globe-visual.js';
+
+window.beginGlobeVisualCapture=beginGlobeVisualCapture;
 
 window.gpuErrors = [];
 // Observe every real device before initialization; no GPU commands are mocked.
@@ -24,7 +27,7 @@ GPUAdapter.prototype.requestDevice = async function (...args) {
 const globe = new Globe3D({
   container: document.getElementById('map'), center: [116.3974,39.9093], altitude: 20000000,
   bearing: 0, pitch: -90, maxPixelRatio: 1,
-  imagery: { url: '/NaturalEarthII/{z}/{x}/{y}.jpg', scheme: 'geographic', maximumLevel: 2 },
+  imagery: { url: '/NaturalEarthII/{z}/{x}/{y}.jpg', scheme: 'geographic', tmsFlipY: true, maximumLevel: 2 },
 });
 window.globe = globe;
 globe.setDateTime(new Date('2026-06-21T04:00:00Z'));

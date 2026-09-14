@@ -12,6 +12,7 @@ import {
     tessellateGlobeTile,
 } from '../../globe/src/index.ts';
 import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
+import { tileUrl } from '../../core/src/geo/index.ts';
 import {
     MAX_CONCURRENT_TILE_FETCHES,
     MAX_MESH_CACHE_SIZE,
@@ -92,7 +93,7 @@ export function loadTileTexture(
     isDestroyed: () => boolean,
 ): void {
     // ⚠ imageryEnabled === false 时直接 return：避免 CORS 失败、网络洪水、CPU 占用
-    if (!tileState.imageryEnabled || !tileState.tileUrlTemplate) {
+    if (!tileState.imageryEnabled || !tileState.tileSource?.urlTemplate) {
         return;
     }
 
@@ -131,10 +132,8 @@ export function loadTileTexture(
         evictTileCache(tileState);
     }
 
-    const url = tileState.tileUrlTemplate
-        .replace('{z}', String(z))
-        .replace('{x}', String(x))
-        .replace('{y}', String(y));
+    // 缓存及几何仍使用北向起算的内部坐标；仅在请求边界按数据源转换 TMS 行号。
+    const url = tileUrl(tileState.tileSource, z, x, y);
     const requestGeneration = tileState.requestGeneration;
 
     scheduleTileFetch(() => {

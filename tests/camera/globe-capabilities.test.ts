@@ -41,7 +41,6 @@ describe('Globe3D capability contract', () => {
     [{ baseColor: [0, 0, 0, 1] }, 'custom-base-color'],
     [{ imagery: { type: 'wmts' } }, 'imagery-wmts'],
     [{ imagery: { subdomains: ['a'] } }, 'imagery-subdomains'],
-    [{ imagery: { tmsFlipY: true } }, 'tms-y-flip'],
   ] as const)('rejects unsupported constructor options %o', (extra, feature) => {
     expect(() => assertSupportedGlobeOptions({
       container: '#globe',
@@ -50,5 +49,14 @@ describe('Globe3D capability contract', () => {
       code: 'FEATURE_NOT_IMPLEMENTED',
       context: expect.objectContaining({ feature }),
     }));
+  });
+
+  it.each([true, false, undefined])('accepts the implemented TMS flag %s', tmsFlipY => {
+    expect(() => assertSupportedGlobeOptions({container:'#globe',imagery:{tmsFlipY}})).not.toThrow();
+  });
+
+  it.each([null, 'true', 1, NaN])('rejects non-boolean TMS flags %s before initialization', value => {
+    expect(() => assertSupportedGlobeOptions({container:'#globe',imagery:{tmsFlipY:value as boolean}}))
+      .toThrowError(expect.objectContaining({code:'CONFIG_INVALID_LAYER'}));
   });
 });

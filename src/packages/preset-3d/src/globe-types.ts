@@ -8,6 +8,7 @@
  */
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
+import type { TileSource } from '../../core/src/geo/index.ts';
 import type { BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker } from '../../gpu/src/index.ts';
 
 /**
@@ -43,7 +44,7 @@ export interface Globe3DOptions {
      * 影像底图（XYZ/WMTS 类瓦片）。
      */
     readonly imagery?: {
-        /** `{z}/{x}/{y}` 模板 URL */
+        /** `{z}/{x}/{y}` 模板 URL；`{-y}` 显式使用从南向北的 TMS 行号 */
         readonly url?: string;
         /** 方案标识；当前仅支持省略或 `xyz`，其它值会显式抛错 */
         readonly type?: string;
@@ -51,7 +52,7 @@ export interface Globe3DOptions {
         readonly scheme?: 'webmercator' | 'geographic';
         /** 子域轮询列表；当前不支持非空数组 */
         readonly subdomains?: string[];
-        /** TMS 风格 Y 轴翻转；当前仅支持 `false` 或省略 */
+        /** TMS 风格 Y 轴翻转；默认 false。true 时请求行号为 numY(z)-1-y，不翻转图像像素。 */
         readonly tmsFlipY?: boolean;
         /** 最大 zoom，防止请求不存在级别 */
         readonly maximumLevel?: number;
@@ -148,6 +149,8 @@ export interface ImageryLayerRecord {
     readonly scheme: 'webmercator' | 'geographic';
     /** 数据源最高原生层级 */
     readonly maximumLevel: number;
+    /** URL 的 {y} 是否按 TMS 从南向北编号；默认 false。 */
+    readonly tmsFlipY: boolean;
     /** 不透明度 [0,1] */
     alpha: number;
 }
@@ -434,11 +437,11 @@ export interface TileManagerState {
     /** 键 `"z/x/y"` → {@link CachedMesh}（索引缓冲常驻 GPU） */
     meshCache: Map<string, CachedMesh>;
     /**
-     * 当前影像图层使用的 `{z}/{x}/{y}` 模板。
-     * **空字符串 = 不加载任何瓦片**（默认）——所有可见瓦片用 fallback 白纹理渲染，
+     * 当前影像图层的不可变 L0 数据源，含网格与 URL 行号约定。
+     * **null = 不加载任何瓦片**（默认）——所有可见瓦片用 fallback 白纹理渲染，
      * 适合纯色地球 / 无网络环境 / 用户想自定义底图但还没设置时。
      */
-    tileUrlTemplate: string;
+    tileSource: TileSource | null;
     /** 是否启用瓦片影像加载。`false` 时 `loadTileTexture` 整个跳过，零网络/CPU 开销 */
     imageryEnabled: boolean;
     /** 切换/清空影像源时递增，使旧异步请求不能写回新缓存。 */
