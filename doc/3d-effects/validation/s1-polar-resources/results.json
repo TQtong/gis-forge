@@ -1,0 +1,269 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "result": {
+    "creation": [
+      {
+        "stage": "north-bind",
+        "error": {
+          "code": "GPU_RESOURCE_CREATE",
+          "cause": "Injected polar failure: north-bind"
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:polarCap:north:indexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:vertexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:texture",
+            "destroyCalls": 1
+          }
+        ],
+        "after": {
+          "bytes": 735140,
+          "count": 12
+        }
+      },
+      {
+        "stage": "south-bind",
+        "error": {
+          "code": "GPU_RESOURCE_CREATE",
+          "cause": "Injected polar failure: south-bind"
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:polarCap:north:indexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:vertexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:texture",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:south:indexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:south:vertexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:south:texture",
+            "destroyCalls": 1
+          }
+        ],
+        "after": {
+          "bytes": 735140,
+          "count": 12
+        }
+      },
+      {
+        "stage": "south-vertex",
+        "error": {
+          "code": "GPU_RESOURCE_CREATE",
+          "cause": "Injected polar failure: south-vertex"
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:polarCap:north:indexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:vertexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:texture",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:south:indexBuffer",
+            "destroyCalls": 1
+          }
+        ],
+        "after": {
+          "bytes": 735140,
+          "count": 12
+        }
+      },
+      {
+        "stage": "index-write",
+        "error": {
+          "code": "GPU_RESOURCE_CREATE",
+          "cause": "Injected polar failure: index-write"
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:polarCap:north:indexBuffer",
+            "destroyCalls": 1
+          }
+        ],
+        "after": {
+          "bytes": 735140,
+          "count": 12
+        }
+      },
+      {
+        "stage": "texture-write",
+        "error": {
+          "code": "GPU_RESOURCE_CREATE",
+          "cause": "Injected polar failure: texture-write"
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:polarCap:north:indexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:vertexBuffer",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:polarCap:north:texture",
+            "destroyCalls": 1
+          }
+        ],
+        "after": {
+          "bytes": 735140,
+          "count": 12
+        }
+      }
+    ],
+    "normal": {
+      "proceduralBytes": 33610304,
+      "managedHandles": [
+        {
+          "id": "buf_31",
+          "type": "buffer",
+          "size": 11520,
+          "lastUsedFrame": 0,
+          "label": "Globe3D:polarCap:north:indexBuffer",
+          "refCount": 1
+        },
+        {
+          "id": "buf_34",
+          "type": "buffer",
+          "size": 11520,
+          "lastUsedFrame": 0,
+          "label": "Globe3D:polarCap:south:indexBuffer",
+          "refCount": 1
+        },
+        {
+          "id": "buf_32",
+          "type": "buffer",
+          "size": 16416,
+          "lastUsedFrame": 0,
+          "label": "Globe3D:polarCap:north:vertexBuffer",
+          "refCount": 1
+        },
+        {
+          "id": "buf_35",
+          "type": "buffer",
+          "size": 16416,
+          "lastUsedFrame": 0,
+          "label": "Globe3D:polarCap:south:vertexBuffer",
+          "refCount": 1
+        },
+        {
+          "id": "tex_37",
+          "type": "texture",
+          "size": 262144,
+          "lastUsedFrame": 0,
+          "label": "Globe3D:polarCap:north:urlTexture",
+          "refCount": 1
+        },
+        {
+          "id": "tex_38",
+          "type": "texture",
+          "size": 262144,
+          "lastUsedFrame": 0,
+          "label": "Globe3D:polarCap:south:urlTexture",
+          "refCount": 1
+        }
+      ],
+      "frames": 10,
+      "toggles": 10
+    },
+    "urlFailures": [
+      {
+        "stage": "url-bind",
+        "error": {
+          "code": "DATA_TILE_LOAD",
+          "cause": "Injected polar failure: url-bind",
+          "message": "Polar texture could not be loaded."
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:polarCap:north:urlTexture",
+            "destroyCalls": 1
+          }
+        ],
+        "closedBitmaps": 1
+      },
+      {
+        "stage": "url-upload",
+        "error": {
+          "code": "DATA_TILE_LOAD",
+          "cause": "Injected polar failure: url-upload",
+          "message": "Polar texture could not be loaded."
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:polarCap:north:urlTexture",
+            "destroyCalls": 1
+          }
+        ],
+        "closedBitmaps": 1
+      },
+      {
+        "stage": "http",
+        "error": {
+          "code": "DATA_TILE_LOAD",
+          "cause": "Polar texture HTTP request failed.",
+          "message": "Polar texture could not be loaded."
+        },
+        "allocations": [],
+        "closedBitmaps": 0
+      },
+      {
+        "stage": "decode",
+        "error": {
+          "code": "DATA_TILE_LOAD",
+          "cause": "Injected polar failure: decode",
+          "message": "Polar texture could not be loaded."
+        },
+        "allocations": [],
+        "closedBitmaps": 0
+      }
+    ],
+    "timeout": {
+      "error": {
+        "code": "DATA_TILE_LOAD",
+        "cause": "Polar texture loading timed out.",
+        "message": "Polar texture could not be loaded."
+      },
+      "elapsedMs": 15024,
+      "bitmapCloseCalls": 1
+    },
+    "cancellation": {
+      "oldBitmapCloseCalls": 1,
+      "replacementProtected": true,
+      "removedBitmapCloseCalls": 1,
+      "allocations": 34,
+      "bitmaps": 8,
+      "clearedTimers": 10,
+      "after": {
+        "bytes": 0,
+        "count": 0
+      },
+      "gpuErrors": []
+    }
+  }
+}

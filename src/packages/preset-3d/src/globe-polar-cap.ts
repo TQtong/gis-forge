@@ -29,10 +29,13 @@
 
 import {
     tessellateGlobePolarCap,
-    meshToRTE,
+    meshToRTEInto,
 } from '../../globe/src/index.ts';
 import type { GlobeTileMesh, GlobeCamera } from '../../globe/src/index.ts';
 import type { GlobeGPURefs, PolarCapState } from './globe-types.ts';
+import { createEmptyPolarCapState } from './globe-types.ts';
+import type { TextureHandle } from '../../gpu/src/index.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/index.ts';
 import { _tileParamsData } from './globe-buffers.ts';
 import {
     POLAR_TEXTURE_SIZE,
@@ -420,6 +423,8 @@ function computeLandFactor(
  * @param device - 已 `requestDevice()` 的 GPU 设备
  * @param refs - 已初始化的 globe GPU 资源（需含 sampler、tileBindGroupLayout）
  * @param state - 待填充的 PolarCapState
+ * @returns 无返回值；失败保留原状态并传播结构化错误
+ * @example createPolarCapResources(device, refs, state);
  *
  * @stability experimental
  */
@@ -428,252 +433,182 @@ export function createPolarCapResources(
     refs: GlobeGPURefs,
     state: PolarCapState,
 ): void {
-    if (!refs.sampler || !refs.tileBindGroupLayout) {
-        return;
+    if (!refs.resources || !refs.sampler || !refs.tileBindGroupLayout) return;
+    if (state.northReady && state.southReady) return;
+    const pending = createEmptyPolarCapState();
+    try {
+        // 两极在临时组中装配；任一极失败都不发布半套正式状态。
+        pending.northMesh = tessellateGlobePolarCap(true);
+        pending.northRTE = new Float32Array(pending.northMesh.vertexCount * VERTEX_FLOATS);
+        uploadPolarCapMesh(refs, pending.northMesh, pending, true);
+        uploadPolarCapTexture(device, refs, pending, true, generatePolarIceTexture(true), POLAR_TEXTURE_SIZE);
+        pending.northReady = true;
+
+        pending.southMesh = tessellateGlobePolarCap(false);
+        pending.southRTE = new Float32Array(pending.southMesh.vertexCount * VERTEX_FLOATS);
+        uploadPolarCapMesh(refs, pending.southMesh, pending, false);
+        uploadPolarCapTexture(device, refs, pending, false, generatePolarIceTexture(false), POLAR_TEXTURE_SIZE);
+        pending.southReady = true;
+    } catch (cause) {
+        destroyPolarCapResources(pending, refs.resources);
+        throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED,
+            'Polar cap resources could not be created.', {}, cause instanceof Error ? cause : undefined);
     }
-
-    // ── 北极 ──
-    state.northMesh = tessellateGlobePolarCap(true);
-    uploadPolarCapMesh(device, state.northMesh, state, true);
-    const northPixels = generatePolarIceTexture(true);
-    uploadPolarCapTexture(device, refs, state, true, northPixels, POLAR_TEXTURE_SIZE);
-    state.northReady = true;
-
-    // ── 南极 ──
-    state.southMesh = tessellateGlobePolarCap(false);
-    uploadPolarCapMesh(device, state.southMesh, state, false);
-    const southPixels = generatePolarIceTexture(false);
-    uploadPolarCapTexture(device, refs, state, false, southPixels, POLAR_TEXTURE_SIZE);
-    state.southReady = true;
+    destroyPolarCapResources(state, refs.resources);
+    Object.assign(state, pending);
 }
 
 /**
- * 上传极地冰盖网格的索引缓冲和顶点缓冲到 GPU。
- * 索引缓冲为静态数据（上传一次），顶点缓冲仅预分配容量（每帧 RTE 更新）。
- *
- * @param device - GPU 设备
- * @param mesh - CPU 侧极地冰盖网格
- * @param state - 待写入的 PolarCapState
- * @param isNorth - true=北极，false=南极
+ * 分配极区网格，先保存 L1 所有权句柄，再上传索引，保证失败时可由临时组回滚。
+ * @param refs - 本设备代次的 L1 服务
+ * @param mesh - CPU ECEF 网格
+ * @param state - 临时极区资源组
+ * @param isNorth - true 为北极，false 为南极
+ * @returns 无返回值
+ * @example uploadPolarCapMesh(refs, mesh, pending, true);
  */
-function uploadPolarCapMesh(
-    device: GPUDevice,
-    mesh: GlobeTileMesh,
-    state: PolarCapState,
-    isNorth: boolean,
-): void {
-    // 索引缓冲（静态）
-    const idxBuf = device.createBuffer({
-        size: mesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:indexBuffer`,
-    });
-    device.queue.writeBuffer(
-        idxBuf, 0,
-        mesh.indices.buffer as ArrayBuffer,
-        mesh.indices.byteOffset,
-        mesh.indices.byteLength,
-    );
+function uploadPolarCapMesh(refs: GlobeGPURefs, mesh: GlobeTileMesh, state: PolarCapState, isNorth: boolean): void {
+    const resources = refs.resources!;
+    const indexHandle = resources.bufferPool.acquire(mesh.indices.byteLength,
+        GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:indexBuffer`);
+    if (isNorth) state.northIndexHandle = indexHandle;
+    else state.southIndexHandle = indexHandle;
+    resources.uploader.updateBuffer(indexHandle, mesh.indices);
 
-    // 顶点缓冲（每帧 RTE 更新数据，此处仅预分配容量）
-    // 交错格式：posRTE(3) + normal(3) + uv(2) = 8 floats × 4 bytes = 32 bytes/vertex
-    const vertBufSize = mesh.vertexCount * VERTEX_FLOATS * 4;
-    const vertBuf = device.createBuffer({
-        size: vertBufSize,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:vertexBuffer`,
-    });
-
-    if (isNorth) {
-        state.northIndexBuffer = idxBuf;
-        state.northVertexBuffer = vertBuf;
-    } else {
-        state.southIndexBuffer = idxBuf;
-        state.southVertexBuffer = vertBuf;
-    }
+    const vertexHandle = resources.bufferPool.acquire(mesh.vertexCount * VERTEX_FLOATS * 4,
+        GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:vertexBuffer`);
+    if (isNorth) state.northVertexHandle = vertexHandle;
+    else state.southVertexHandle = vertexHandle;
 }
 
 /**
- * 创建 GPU 纹理并上传 RGBA8 像素数据，然后创建对应的 bind group。
- *
- * @param device - GPU 设备
- * @param refs - 已含 sampler 和 tileBindGroupLayout
- * @param state - 待写入的 PolarCapState
- * @param isNorth - true=北极，false=南极
- * @param pixels - RGBA8 像素数据
- * @param size - 纹理边长（像素）
+ * 将完整绑定的新纹理交给状态，随后通过 L1 释放旧纹理。
+ * @param refs - 当前设备服务
+ * @param state - 极区状态
+ * @param isNorth - 目标极区
+ * @param handle - 已上传且完整绑定的新纹理所有权
+ * @param bindGroup - 引用新纹理的绑定组
+ * @returns 无返回值
+ * @example publishPolarTexture(refs, state, true, handle, bindGroup);
  */
-function uploadPolarCapTexture(
-    device: GPUDevice,
-    refs: GlobeGPURefs,
-    state: PolarCapState,
-    isNorth: boolean,
-    pixels: Uint8Array,
-    size: number,
-): void {
-    // 创建 GPU 纹理
-    const texture = device.createTexture({
-        size: { width: size, height: size },
-        format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:texture`,
-    });
-
-    // 上传像素数据（显式传递 ArrayBuffer + offset + size 避免 SharedArrayBuffer 类型不兼容）
-    device.queue.writeTexture(
-        { texture },
-        pixels.buffer as ArrayBuffer,
-        { bytesPerRow: size * 4, offset: pixels.byteOffset },
-        { width: size, height: size },
-    );
-
-    // 创建 bind group（与瓦片共用 layout）
-    const bindGroup = device.createBindGroup({
-        layout: refs.tileBindGroupLayout!,
-        entries: [
-            { binding: 0, resource: refs.sampler! },
-            { binding: 1, resource: texture.createView() },
-        ],
-        label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:bindGroup`,
-    });
-
-    // 销毁旧纹理（如果存在）
+function publishPolarTexture(refs: GlobeGPURefs, state: PolarCapState, isNorth: boolean,
+    handle: TextureHandle, bindGroup: GPUBindGroup): void {
+    const previous = isNorth ? state.northTextureHandle : state.southTextureHandle;
     if (isNorth) {
-        if (state.northTexture) { state.northTexture.destroy(); }
-        state.northTexture = texture;
+        state.northTextureHandle = handle;
         state.northBindGroup = bindGroup;
     } else {
-        if (state.southTexture) { state.southTexture.destroy(); }
-        state.southTexture = texture;
+        state.southTextureHandle = handle;
         state.southBindGroup = bindGroup;
     }
+    if (previous) refs.resources!.textureManager.release(previous);
 }
 
-// ════════════════════════════════════════════════════════════════
-// §3 异步纹理加载（替换程序化纹理）
-// ════════════════════════════════════════════════════════════════
-
 /**
- * 异步加载外部极地纹理 URL 并替换程序化纹理。
- * 使用 `fetch` + `createImageBitmap` 解码影像，然后通过 `copyExternalImageToTexture` 上传 GPU。
- *
- * ## 错误处理
- * - fetch 失败、超时、解码错误均会被 catch，保留已有的程序化纹理不受影响
- * - 加载中的标志 `northLoading` / `southLoading` 防止重复请求
- *
- * @param url - 极地纹理 URL（PNG/JPEG/WebP）
- * @param isNorth - true=北极，false=南极
- * @param device - GPU 设备
- * @param refs - 需含 sampler 和 tileBindGroupLayout
- * @param state - PolarCapState
- * @param isDestroyed - 回调函数，返回 true 时中止操作（实例已销毁）
- *
- * @stability experimental
+ * 通过 L1 创建并上传程序纹理，绑定失败时回收未发布的句柄。
+ * @param device - 当前 GPU 设备
+ * @param refs - 本设备 L1 服务及采样布局
+ * @param state - 临时极区状态
+ * @param isNorth - 目标极区
+ * @param pixels - RGBA8 像素
+ * @param size - 正方形边长，单位像素
+ * @returns 无返回值
+ * @example uploadPolarCapTexture(device, refs, pending, true, pixels, size);
  */
-export async function loadPolarCapTextureFromUrl(
-    url: string,
-    isNorth: boolean,
-    device: GPUDevice,
-    refs: GlobeGPURefs,
-    state: PolarCapState,
-    isDestroyed: () => boolean,
-): Promise<void> {
-    // 防止重复加载
-    if (isNorth && state.northLoading) { return; }
-    if (!isNorth && state.southLoading) { return; }
-
-    // 标记加载中
-    if (isNorth) { state.northLoading = true; }
-    else { state.southLoading = true; }
-
+function uploadPolarCapTexture(device: GPUDevice, refs: GlobeGPURefs, state: PolarCapState,
+    isNorth: boolean, pixels: Uint8Array, size: number): void {
+    const manager = refs.resources!.textureManager;
+    const handle = manager.create({ size: { width: size, height: size }, format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST },
+        `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:texture`);
     try {
-        // 带超时的 fetch
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), POLAR_TEXTURE_LOAD_TIMEOUT_MS);
-
-        const response = await fetch(url, { signal: controller.signal });
-        clearTimeout(timeoutId);
-
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-
-        // 检查实例是否已销毁
-        if (isDestroyed()) { return; }
-
-        // 解码为 ImageBitmap
-        const blob = await response.blob();
-        if (isDestroyed()) { return; }
-
-        const bitmap = await createImageBitmap(blob);
-        if (isDestroyed()) {
-            bitmap.close();
-            return;
-        }
-
-        // 检查设备和所需 layout 是否仍有效
-        if (!refs.sampler || !refs.tileBindGroupLayout) {
-            bitmap.close();
-            return;
-        }
-
-        // 创建新纹理
-        const texture = device.createTexture({
-            size: { width: bitmap.width, height: bitmap.height },
-            format: 'rgba8unorm',
-            usage: GPUTextureUsage.TEXTURE_BINDING
-                 | GPUTextureUsage.COPY_DST
-                 | GPUTextureUsage.RENDER_ATTACHMENT,
-            label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:urlTexture`,
-        });
-
-        // 从 ImageBitmap 复制到 GPU 纹理
-        device.queue.copyExternalImageToTexture(
-            { source: bitmap },
-            { texture },
-            { width: bitmap.width, height: bitmap.height },
-        );
-        bitmap.close();
-
-        // 创建新 bind group
+        device.queue.writeTexture({ texture: handle.texture }, pixels.buffer as ArrayBuffer,
+            { bytesPerRow: size * 4, offset: pixels.byteOffset }, { width: size, height: size });
         const bindGroup = device.createBindGroup({
-            layout: refs.tileBindGroupLayout,
-            entries: [
-                { binding: 0, resource: refs.sampler },
-                { binding: 1, resource: texture.createView() },
-            ],
-            label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:urlBindGroup`,
+            layout: refs.tileBindGroupLayout!,
+            entries: [{ binding: 0, resource: refs.sampler! }, { binding: 1, resource: handle.view }],
+            label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:bindGroup`,
         });
-
-        // 替换旧纹理（销毁程序化纹理）
-        if (isNorth) {
-            if (state.northTexture) { state.northTexture.destroy(); }
-            state.northTexture = texture;
-            state.northBindGroup = bindGroup;
-        } else {
-            if (state.southTexture) { state.southTexture.destroy(); }
-            state.southTexture = texture;
-            state.southBindGroup = bindGroup;
-        }
-
-    } catch (err) {
-        // 加载失败：保留程序化纹理，仅打印警告
-        if (typeof console !== 'undefined') {
-            console.warn(
-                `[Globe3D] Failed to load ${isNorth ? 'north' : 'south'} polar texture from URL: ${url}`,
-                err,
-            );
-        }
-    } finally {
-        // 清除加载标志
-        if (isNorth) { state.northLoading = false; }
-        else { state.southLoading = false; }
+        publishPolarTexture(refs, state, isNorth, handle, bindGroup);
+    } catch (cause) {
+        manager.release(handle);
+        throw cause;
     }
 }
 
-// ════════════════════════════════════════════════════════════════
-// §4 渲染
-// ════════════════════════════════════════════════════════════════
+/**
+ * 加载并原子替换极区纹理；请求失败保留旧纹理并传播结构化错误，销毁取消不报故障。
+ * @param url - 正方形 PNG/JPEG/WebP 影像 URL
+ * @param isNorth - 目标极区
+ * @param device - 当前 GPU 设备
+ * @param refs - 本设备服务和采样布局
+ * @param state - 持有请求身份的极区状态
+ * @param isDestroyed - 实例已销毁检查
+ * @returns 完成、取消或失败的异步结果
+ * @stability internal
+ * @example await loadPolarCapTextureFromUrl(url, true, device, refs, state, isDestroyed);
+ */
+export async function loadPolarCapTextureFromUrl(url: string, isNorth: boolean, device: GPUDevice,
+    refs: GlobeGPURefs, state: PolarCapState, isDestroyed: () => boolean): Promise<void> {
+    const resources = refs.resources;
+    if (!resources || isDestroyed() || (isNorth ? state.northLoading : state.southLoading)) return;
+    const controller = new AbortController();
+    if (isNorth) { state.northRequest = controller; state.northLoading = true; }
+    else { state.southRequest = controller; state.southLoading = true; }
+    const isCurrent = (): boolean => !isDestroyed() && refs.resources === resources
+        && (isNorth ? state.northRequest : state.southRequest) === controller;
+    let bitmap: ImageBitmap | null = null;
+    let handle: TextureHandle | null = null;
+    // 超时覆盖 body 与解码；原生解码不可取消，晚到结果仍须关闭且不得发布。
+    let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => controller.abort(
+        new DOMException('Polar texture loading timed out.', 'TimeoutError')), POLAR_TEXTURE_LOAD_TIMEOUT_MS);
+    const clearRequestTimeout = (): void => {
+        if (timeoutId !== null) { clearTimeout(timeoutId); timeoutId = null; }
+    };
+    // 销毁时立即清除计时器，不等待不可取消的原生解码结束。
+    controller.signal.addEventListener('abort', clearRequestTimeout, { once: true });
+    try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!isCurrent()) return;
+        controller.signal.throwIfAborted();
+        if (!response.ok) throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED,
+            'Polar texture HTTP request failed.', { url, status: response.status });
+        const blob = await response.blob();
+        if (!isCurrent()) return;
+        controller.signal.throwIfAborted();
+        bitmap = await createImageBitmap(blob);
+        if (!isCurrent()) return;
+        controller.signal.throwIfAborted();
+
+        handle = resources.textureManager.create({
+            size: { width: bitmap.width, height: bitmap.height }, format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+        }, `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:urlTexture`);
+        device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: handle.texture },
+            { width: bitmap.width, height: bitmap.height });
+        const bindGroup = device.createBindGroup({
+            layout: refs.tileBindGroupLayout!,
+            entries: [{ binding: 0, resource: refs.sampler! }, { binding: 1, resource: handle.view }],
+            label: `Globe3D:polarCap:${isNorth ? 'north' : 'south'}:urlBindGroup`,
+        });
+        publishPolarTexture(refs, state, isNorth, handle, bindGroup);
+        handle = null;
+    } catch (cause) {
+        if (isCurrent()) throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED,
+            'Polar texture could not be loaded.', { url, pole: isNorth ? 'north' : 'south' },
+            cause instanceof Error ? cause : undefined);
+    } finally {
+        if (handle) resources.textureManager.release(handle);
+        bitmap?.close();
+        clearRequestTimeout();
+        controller.signal.removeEventListener('abort', clearRequestTimeout);
+        // 只清除本请求的标志，防止旧 finally 覆盖重建后新请求的状态。
+        if (isNorth && state.northRequest === controller) { state.northRequest = null; state.northLoading = false; }
+        if (!isNorth && state.southRequest === controller) { state.southRequest = null; state.southLoading = false; }
+    }
+}
 
 /**
  * 在当前渲染通道中绘制北极和南极冰盖。
@@ -685,11 +620,10 @@ export async function loadPolarCapTextureFromUrl(
  * 冰盖与瓦片同用 `greater` 反向深度测试；边缘交叠按实际几何深度遮挡。
  *
  * ## 每帧开销
- * - 2× `meshToRTE`（CPU Float64→Float32，约 0.1ms / 513 顶点）
+ * - 2× `meshToRTEInto`（复用预分配数组完成 CPU Float64→Float32）
  * - 2× `writeBuffer`（GPU 上传，约 16KB/极）
  * - 2× `drawIndexed`（GPU 绘制，约 3000 三角形/极）
  *
- * @param device - GPU 设备
  * @param pass - 已开始的主渲染通道（已 setPipeline + setBindGroup(0)）
  * @param gc - 当前帧 Globe 相机（含 cameraECEF 用于 RTE 减法）
  * @param refs - globe pipeline 和 camera/tileParams bind group
@@ -697,15 +631,15 @@ export async function loadPolarCapTextureFromUrl(
  * @returns 本次绘制的 draw call 数（0、1 或 2）
  *
  * @stability experimental
+ * @example const draws = renderPolarCaps(pass, camera, refs, state);
  */
 export function renderPolarCaps(
-    device: GPUDevice,
     pass: GPURenderPassEncoder,
     gc: GlobeCamera,
     refs: GlobeGPURefs,
     state: PolarCapState,
 ): number {
-    if (!refs.globePipeline || !refs.cameraBindGroup || !refs.tileParamsBindGroup) {
+    if (!refs.globePipeline || !refs.cameraBindGroup || !refs.tileParamsBindGroup || !refs.resources) {
         return 0;
     }
 
@@ -729,10 +663,10 @@ export function renderPolarCaps(
     let drawCalls = 0;
 
     // ── 北极冰盖 ──
-    drawCalls += renderSinglePolarCap(device, pass, gc, state, true);
+    drawCalls += renderSinglePolarCap(refs.resources, pass, gc, state, true);
 
     // ── 南极冰盖 ──
-    drawCalls += renderSinglePolarCap(device, pass, gc, state, false);
+    drawCalls += renderSinglePolarCap(refs.resources, pass, gc, state, false);
 
     return drawCalls;
 }
@@ -741,48 +675,45 @@ export function renderPolarCaps(
  * 渲染单个极地冰盖（北极或南极）。
  * 将 ECEF 网格转为 RTE 交错格式并上传到预分配的顶点缓冲，然后 drawIndexed。
  *
- * @param device - GPU 设备
+ * @param resources - 本设备代次的 L1 服务
  * @param pass - 渲染通道
  * @param gc - Globe 相机
  * @param state - PolarCapState
  * @param isNorth - true=北极，false=南极
  * @returns 0 或 1（是否执行了 draw call）
+ * @example renderSinglePolarCap(resources, pass, camera, state, true);
  */
 function renderSinglePolarCap(
-    device: GPUDevice,
+    resources: NonNullable<GlobeGPURefs['resources']>,
     pass: GPURenderPassEncoder,
     gc: GlobeCamera,
     state: PolarCapState,
     isNorth: boolean,
 ): number {
     const mesh = isNorth ? state.northMesh : state.southMesh;
-    const indexBuffer = isNorth ? state.northIndexBuffer : state.southIndexBuffer;
-    const vertexBuffer = isNorth ? state.northVertexBuffer : state.southVertexBuffer;
+    const indexBuffer = isNorth ? state.northIndexHandle : state.southIndexHandle;
+    const vertexBuffer = isNorth ? state.northVertexHandle : state.southVertexHandle;
     const bindGroup = isNorth ? state.northBindGroup : state.southBindGroup;
     const ready = isNorth ? state.northReady : state.southReady;
+    const rteVerts = isNorth ? state.northRTE : state.southRTE;
 
     // 任一资源缺失则跳过
-    if (!mesh || !indexBuffer || !vertexBuffer || !bindGroup || !ready) {
+    if (!mesh || !indexBuffer || !vertexBuffer || !bindGroup || !ready || !rteVerts) {
         return 0;
     }
 
     // CPU 侧 ECEF → RTE 转换（Float64 减相机 ECEF，输出 Float32 交错数组）
-    const rteVerts = meshToRTE(mesh, gc.cameraECEF);
+    meshToRTEInto(rteVerts, mesh, gc.cameraECEF);
 
     // 上传 RTE 顶点数据到预分配的缓冲
-    device.queue.writeBuffer(
-        vertexBuffer, 0,
-        rteVerts.buffer as ArrayBuffer,
-        rteVerts.byteOffset,
-        rteVerts.byteLength,
-    );
+    resources.uploader.updateBuffer(vertexBuffer, rteVerts);
 
     // 绑定冰盖纹理（group 1）
     pass.setBindGroup(1, bindGroup);
 
     // 绑定顶点与索引缓冲
-    pass.setVertexBuffer(0, vertexBuffer);
-    pass.setIndexBuffer(indexBuffer, 'uint32');
+    pass.setVertexBuffer(0, vertexBuffer.buffer);
+    pass.setIndexBuffer(indexBuffer.buffer, 'uint32');
 
     // 绘制
     pass.drawIndexed(mesh.indexCount);
@@ -799,38 +730,49 @@ function renderSinglePolarCap(
  * 必须在 `destroyGlobeGPUResources` 之前调用。
  *
  * @param state - 待清理的 PolarCapState
+ * @param resources - 创建句柄的 L1 服务；null 表示该设备服务已整体销毁
+ * @returns 无返回值；重复销毁不重复释放原生资源
+ * @example destroyPolarCapResources(state, refs.resources);
  *
  * @stability experimental
  */
-export function destroyPolarCapResources(state: PolarCapState): void {
+export function destroyPolarCapResources(state: PolarCapState, resources: GlobeGPURefs['resources']): void {
+    // 先撤销请求身份，再取消网络；旧 finally 不得清理重建后新请求的标志。
+    const northRequest = state.northRequest;
+    const southRequest = state.southRequest;
+    state.northRequest = null;
+    state.southRequest = null;
+    northRequest?.abort();
+    southRequest?.abort();
+
     // 索引缓冲
-    if (state.northIndexBuffer) {
-        state.northIndexBuffer.destroy();
-        state.northIndexBuffer = null;
+    if (state.northIndexHandle) {
+        resources?.bufferPool.destroy(state.northIndexHandle);
+        state.northIndexHandle = null;
     }
-    if (state.southIndexBuffer) {
-        state.southIndexBuffer.destroy();
-        state.southIndexBuffer = null;
+    if (state.southIndexHandle) {
+        resources?.bufferPool.destroy(state.southIndexHandle);
+        state.southIndexHandle = null;
     }
 
     // 顶点缓冲
-    if (state.northVertexBuffer) {
-        state.northVertexBuffer.destroy();
-        state.northVertexBuffer = null;
+    if (state.northVertexHandle) {
+        resources?.bufferPool.destroy(state.northVertexHandle);
+        state.northVertexHandle = null;
     }
-    if (state.southVertexBuffer) {
-        state.southVertexBuffer.destroy();
-        state.southVertexBuffer = null;
+    if (state.southVertexHandle) {
+        resources?.bufferPool.destroy(state.southVertexHandle);
+        state.southVertexHandle = null;
     }
 
     // 纹理
-    if (state.northTexture) {
-        state.northTexture.destroy();
-        state.northTexture = null;
+    if (state.northTextureHandle) {
+        resources?.textureManager.release(state.northTextureHandle);
+        state.northTextureHandle = null;
     }
-    if (state.southTexture) {
-        state.southTexture.destroy();
-        state.southTexture = null;
+    if (state.southTextureHandle) {
+        resources?.textureManager.release(state.southTextureHandle);
+        state.southTextureHandle = null;
     }
 
     // bind group 无需手动销毁（WebGPU 规范：bind group 生命周期由关联资源管理）
@@ -840,6 +782,8 @@ export function destroyPolarCapResources(state: PolarCapState): void {
     // CPU 网格释放引用
     state.northMesh = null;
     state.southMesh = null;
+    state.northRTE = null;
+    state.southRTE = null;
 
     // 重置标志
     state.northLoading = false;

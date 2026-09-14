@@ -1215,6 +1215,28 @@ export class Globe3D {
         // 如果首次启用且资源尚未创建，补充创建
         if (enabled && !this._polarCapState.northReady && this._gpuRefs.device) {
             createPolarCapResources(this._gpuRefs.device, this._gpuRefs, this._polarCapState);
+            this._loadPolarCapTextures();
+        }
+    }
+
+    /**
+     * 启动自定义极区纹理加载，供首次初始化及延迟启用共享。
+     * 完整上传后才替换程序纹理，失败保留已可用的绘制资源。
+     * @returns 无返回值；异步加载故障由原有诊断入口报告
+     * @example this._loadPolarCapTextures();
+     */
+    private _loadPolarCapTextures(): void {
+        const device = this._gpuRefs.device;
+        if (!device || this._destroyed) return;
+        if (this._northPolarTextureUrl) {
+            loadPolarCapTextureFromUrl(this._northPolarTextureUrl, true,
+                device, this._gpuRefs, this._polarCapState, () => this._destroyed)
+                .catch((err) => devError('[Globe3D] North polar texture load failed:', err));
+        }
+        if (this._southPolarTextureUrl) {
+            loadPolarCapTextureFromUrl(this._southPolarTextureUrl, false,
+                device, this._gpuRefs, this._polarCapState, () => this._destroyed)
+                .catch((err) => devError('[Globe3D] South polar texture load failed:', err));
         }
     }
 
@@ -1740,25 +1762,7 @@ export class Globe3D {
             if (this._polarCapsEnabled) {
                 createPolarCapResources(device, this._gpuRefs, this._polarCapState);
 
-                // 如果用户配置了自定义极地纹理 URL，异步加载替换程序化纹理
-                if (this._northPolarTextureUrl) {
-                    loadPolarCapTextureFromUrl(
-                        this._northPolarTextureUrl, true,
-                        device, this._gpuRefs, this._polarCapState,
-                        () => this._destroyed,
-                    ).catch((err) => {
-                        devError('[Globe3D] North polar texture load failed:', err);
-                    });
-                }
-                if (this._southPolarTextureUrl) {
-                    loadPolarCapTextureFromUrl(
-                        this._southPolarTextureUrl, false,
-                        device, this._gpuRefs, this._polarCapState,
-                        () => this._destroyed,
-                    ).catch((err) => {
-                        devError('[Globe3D] South polar texture load failed:', err);
-                    });
-                }
+                this._loadPolarCapTextures();
             }
 
             // ── 启动帧循环 ──
@@ -1958,7 +1962,7 @@ export class Globe3D {
 
         // ── 3. 极地冰盖（在瓦片之后、大气之前渲染，覆盖 ±85°→±90° 空白区域）──
         if (this._polarCapsEnabled) {
-            drawCalls += renderPolarCaps(device, pass, globeCam, this._gpuRefs, this._polarCapState);
+            drawCalls += renderPolarCaps(pass, globeCam, this._gpuRefs, this._polarCapState);
         }
 
         if (this._atmosphere) {
@@ -2088,7 +2092,7 @@ export class Globe3D {
         const device = this._gpuRefs.device;
         const context = this._gpuRefs.gpuContext;
         try {
-            destroyPolarCapResources(this._polarCapState);
+            destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources);
             clearTileCache(this._tileState, this._gpuRefs.resources);
             clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources);
             destroyGlobeGPUResources(this._gpuRefs);

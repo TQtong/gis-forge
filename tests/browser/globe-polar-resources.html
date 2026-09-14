@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Polar resource lifecycle</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:256px;height:256px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createPolarCapResources,loadPolarCapTextureFromUrl,destroyPolarCapResources} from '/src/packages/preset-3d/src/globe-polar-cap.ts';
+import {createEmptyPolarCapState} from '/src/packages/preset-3d/src/globe-types.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const wait=async predicate=>{const start=performance.now();while(!predicate()){
+  check(performance.now()-start<20000,'Polar probe wait timed out');await new Promise(resolve=>setTimeout(resolve,20));}};
+const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
+const url='/NaturalEarthII/0/0/0.jpg';
+const globe=new Globe3D({container:document.getElementById('map'),polarCaps:{enabled:false,northTextureUrl:url,southTextureUrl:url}});
+await globe.ready();await wait(()=>globe._frameCount>5);cancelAnimationFrame(globe._rafId);globe._rafId=0;
+const refs=globe._gpuRefs,resources=refs.resources,device=refs.device,state=globe._polarCapState,gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+const records=[],bitmaps=[],byResource=new WeakMap(),timers=new Map();
+let fault=null,hold=null;
+const createBuffer=device.createBuffer.bind(device),createTexture=device.createTexture.bind(device),createGroup=device.createBindGroup.bind(device);
+const writeBuffer=device.queue.writeBuffer.bind(device.queue),writeTexture=device.queue.writeTexture.bind(device.queue),copyImage=device.queue.copyExternalImageToTexture.bind(device.queue);
+const decode=window.createImageBitmap.bind(window),fetchOriginal=window.fetch.bind(window),schedule=window.setTimeout.bind(window),cancel=window.clearTimeout.bind(window);
+function observe(raw){const record={label:raw.label,destroyCalls:0},destroy=raw.destroy.bind(raw);
+  raw.destroy=()=>{record.destroyCalls++;destroy();};records.push(record);byResource.set(raw,record);return raw;}
+function inject(stage){if(fault===stage)throw new Error('Injected polar failure: '+stage);}
+device.createBuffer=descriptor=>{if(descriptor.label==='Globe3D:polarCap:south:vertexBuffer')inject('south-vertex');return observe(createBuffer(descriptor));};
+device.createTexture=descriptor=>observe(createTexture(descriptor));
+device.createBindGroup=descriptor=>{
+  if(descriptor.label==='Globe3D:polarCap:north:bindGroup')inject('north-bind');
+  if(descriptor.label==='Globe3D:polarCap:south:bindGroup')inject('south-bind');
+  if(descriptor.label==='Globe3D:polarCap:north:urlBindGroup')inject('url-bind');
+  return createGroup(descriptor);
+};
+device.queue.writeBuffer=(...args)=>{if(args[0].label==='Globe3D:polarCap:north:indexBuffer')inject('index-write');return writeBuffer(...args);};
+device.queue.writeTexture=(...args)=>{if(args[0].texture.label==='Globe3D:polarCap:north:texture')inject('texture-write');return writeTexture(...args);};
+device.queue.copyExternalImageToTexture=(...args)=>{inject('url-upload');return copyImage(...args);};
+window.fetch=(...args)=>fault==='http'?Promise.resolve(new Response('',{status:503})):fetchOriginal(...args);
+window.createImageBitmap=async(...args)=>{
+  inject('decode');const bitmap=await decode(...args),record={closeCalls:0},close=bitmap.close.bind(bitmap);bitmaps.push(record);
+  bitmap.close=()=>{record.closeCalls++;close();};
+  if(hold){const current=hold;hold=null;current.entered.resolve(record);await current.release.promise;}
+  return bitmap;
+};
+// Track the production request timeout without changing its delay or callback.
+window.setTimeout=(callback,delay,...args)=>{const id=schedule(callback,delay,...args);if(delay===15000)timers.set(id,0);return id;};
+window.clearTimeout=id=>{if(timers.has(id))timers.set(id,timers.get(id)+1);return cancel(id);};
+const accounting=()=>({bytes:resources.memoryTracker.totalBytes,count:resources.memoryTracker.entryCount});
+const baseline=accounting(),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const handleNames=['northIndexHandle','southIndexHandle','northVertexHandle','southVertexHandle','northTextureHandle','southTextureHandle'];
+const handles=()=>handleNames.map(name=>state[name]);
+const empty=target=>Object.values(target).every(value=>value===null||value===false);
+const load=(north=true)=>loadPolarCapTextureFromUrl(url,north,device,refs,state,()=>globe._destroyed);
+const failure=promise=>promise.then(()=>null,error=>({code:error.code,cause:error.cause?.message,message:error.message}));
+
+/** Both poles form one atomic ownership group, including errors after north is complete. */
+window.probePolarCreation=async()=>{
+  const result=[];
+  for(const stage of ['north-bind','south-bind','south-vertex','index-write','texture-write']){
+    const pending=createEmptyPolarCapState(),first=records.length;fault=stage;let error=null;
+    try{createPolarCapResources(device,refs,pending);}catch(cause){error={code:cause.code,cause:cause.cause?.message};}finally{fault=null;}
+    check(error?.code==='GPU_RESOURCE_CREATE'&&error.cause==='Injected polar failure: '+stage,'Partial creation lost structured error');
+    check(empty(pending),'Partial polar state was published');destroyPolarCapResources(pending,resources);
+    check(records.length>first&&records.slice(first).every(record=>record.destroyCalls===1),'Temporary polar resources leaked');
+    check(same(accounting(),baseline),'Polar rollback did not restore accounting');
+    result.push({stage,error,allocations:records.slice(first).map(record=>({...record})),after:accounting()});
+  }
+  return result;
+};
+
+/** First delayed enable must load both configured URLs and keep all six handles managed. */
+window.probePolarNormal=async()=>{
+  globe.setPolarCapsEnabled(true);
+  const procedural=handles(),proceduralBytes=accounting().bytes-baseline.bytes;
+  check(procedural.every(handle=>resources.memoryTracker.entries.has(handle.id)),'Polar geometry or textures are untracked');
+  await wait(()=>!state.northLoading&&!state.southLoading);
+  check(state.northTextureHandle.width===256&&state.southTextureHandle.width===256,'Delayed enable ignored custom URLs');
+  check(procedural.slice(4).every(handle=>byResource.get(handle.texture).destroyCalls===1),'Replaced procedural textures leaked');
+  const ids=handles().map(handle=>handle.id),rte=[state.northRTE,state.southRTE],before=records.length;
+  for(let i=0;i<10;i++){globe.setPolarCapsEnabled(false);globe.setPolarCapsEnabled(true);}
+  check(same(ids,handles().map(handle=>handle.id))&&records.length===before,'Visibility toggles reallocated cached polar resources');
+  globe._startFrameLoop();const frame=globe._frameCount;await wait(()=>globe._frameCount>=frame+8);
+  cancelAnimationFrame(globe._rafId);globe._rafId=0;await device.queue.onSubmittedWorkDone();
+  check(state.northRTE===rte[0]&&state.southRTE===rte[1],'Polar rendering replaced its RTE scratch arrays');
+  const result={proceduralBytes,managedHandles:handles().map(handle=>resources.memoryTracker.entries.get(handle.id)),frames:globe._frameCount-frame,toggles:10};
+  const count=records.length;createPolarCapResources(device,refs,state);
+  check(records.length===count&&same(ids,handles().map(handle=>handle.id)),'Idempotent creation replaced complete resources');
+  return result;
+};
+
+/** Failed URL replacement preserves the old drawable texture and closes temporary images. */
+window.probePolarUrlFailures=async()=>{
+  const result=[];
+  for(const stage of ['url-bind','url-upload','http','decode']){
+    const prior=state.northTextureHandle,group=state.northBindGroup,before=accounting(),first=records.length,decoded=bitmaps.length;
+    fault=stage;const error=await failure(load());fault=null;
+    check(error?.code==='DATA_TILE_LOAD','URL error was not propagated');
+    check(state.northTextureHandle===prior&&state.northBindGroup===group,'Failed URL replaced a drawable resource');
+    check(!state.northLoading&&state.northRequest===null,'Failed request kept loading state');
+    check(same(accounting(),before),'URL failure leaked managed memory');
+    const created=records.slice(first);check(created.length===(stage.startsWith('url-')?1:0),'Unexpected failed URL allocations');
+    check(created.every(record=>record.destroyCalls===1)&&bitmaps.slice(decoded).every(record=>record.closeCalls===1),'Failed URL resources leaked');
+    result.push({stage,error,allocations:created.map(record=>({...record})),closedBitmaps:bitmaps.length-decoded});
+  }
+  return result;
+};
+
+/** Keep an actual native decoded image outstanding until the real 15-second timeout fires. */
+window.probePolarTimeout=async()=>{
+  const delayed={entered:gate(),release:gate()};hold=delayed;const prior=state.northTextureHandle,before=accounting();
+  const started=performance.now(),pending=failure(load()),bitmap=await delayed.entered.promise,controller=state.northRequest;
+  await wait(()=>controller.signal.aborted);delayed.release.resolve();const error=await pending;
+  check(error?.code==='DATA_TILE_LOAD'&&controller.signal.reason.name==='TimeoutError','Decode timeout was not reported');
+  check(state.northTextureHandle===prior&&same(accounting(),before)&&bitmap.closeCalls===1,'Late timed-out image was published or leaked');
+  return{error,elapsedMs:performance.now()-started,bitmapCloseCalls:bitmap.closeCalls};
+};
+
+/** Old completion must not clear a new request on the same state after destruction/recreation. */
+window.probePolarCancellation=async()=>{
+  const oldGate={entered:gate(),release:gate()};hold=oldGate;const oldLoad=load();
+  const oldBitmap=await oldGate.entered.promise,oldController=state.northRequest;
+  destroyPolarCapResources(state,resources);check(oldController.signal.aborted&&empty(state),'Destruction did not cancel and clear polar state');
+  check([...timers.values()].every(count=>count===1),'Destruction left a timer waiting for native decode');
+  check(same(accounting(),baseline),'Polar destruction did not return to baseline');
+  createPolarCapResources(device,refs,state);
+  const newGate={entered:gate(),release:gate()};hold=newGate;const newLoad=load();await newGate.entered.promise;
+  const newController=state.northRequest,first=records.length;
+  oldGate.release.resolve();await oldLoad;
+  check(state.northRequest===newController&&state.northLoading,'Old finally cleared the replacement request');
+  check(records.length===first&&oldBitmap.closeCalls===1,'Cancelled old image allocated or leaked');
+  const timerCount=timers.size;await load();check(timers.size===timerCount,'Duplicate load launched a second request');
+  newGate.release.resolve();await newLoad;check(state.northTextureHandle.width===256&&!state.northLoading,'Replacement request failed to publish');
+
+  // Actual owner removal while decoding: no late resource may enter the destroyed device generation.
+  const removedGate={entered:gate(),release:gate()};hold=removedGate;const removedLoad=load(false);
+  const removedBitmap=await removedGate.entered.promise,removedController=state.southRequest,allocationCount=records.length;
+  globe.remove();globe.remove();removedGate.release.resolve();await removedLoad;
+  check(removedController.signal.aborted&&empty(state),'Owner removal left polar state or a live request');
+  check(records.length===allocationCount&&removedBitmap.closeCalls===1,'Removed owner received a late allocation');
+  check(resources.memoryTracker.totalBytes===0&&resources.memoryTracker.entryCount===0,'Removed owner kept tracked resources');
+  check(records.every(record=>record.destroyCalls===1),'A captured native resource leaked or was destroyed twice');
+  check(bitmaps.every(record=>record.closeCalls===1),'A captured native bitmap leaked or closed twice');
+  check([...timers.values()].every(count=>count===1),'A polar timer was not cleared exactly once');
+  await new Promise(resolve=>setTimeout(resolve,50));check(gpuErrors.length===0,'Native GPU validation failed');
+  return{oldBitmapCloseCalls:oldBitmap.closeCalls,replacementProtected:true,removedBitmapCloseCalls:removedBitmap.closeCalls,
+    allocations:records.length,bitmaps:bitmaps.length,clearedTimers:timers.size,after:accounting(),gpuErrors};
+};
+window.polarResourcesReady=true;
+</script></body></html>

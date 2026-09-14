@@ -1,0 +1,26 @@
+{
+  "before": 2691516,
+  "afterCreate": 2691516,
+  "createError": "Injected polar binding failure",
+  "creation": [
+    {
+      "label": "Globe3D:polarCap:north:indexBuffer",
+      "destroyCalls": 1
+    },
+    {
+      "label": "Globe3D:polarCap:north:vertexBuffer",
+      "destroyCalls": 1
+    },
+    {
+      "label": "Globe3D:polarCap:north:texture",
+      "destroyCalls": 0
+    }
+  ],
+  "url": [
+    {
+      "label": "Globe3D:polarCap:north:urlTexture",
+      "destroyCalls": 0
+    }
+  ],
+  "urlPreservedPreviousTexture": true
+}

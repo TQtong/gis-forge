@@ -1,0 +1,270 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": "",
+    "fallback": false
+  },
+  "results": [
+    {
+      "pole": "north",
+      "frames": [
+        {
+          "enabled": true,
+          "file": "north-enabled.png",
+          "sha256": "b95e67491b5d862854741092af1271ee2ddcd738a390dba8366d2cc334d71f41",
+          "capture": {
+            "status": "ready",
+            "startedAt": 8274.899999976158,
+            "quietSince": 8354.5,
+            "signature": "{\"tiles\":[{\"key\":\"0/1/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"0/0/0\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":0,\"lat\":89.99,\"alt\":2000000,\"bearing\":0,\"pitch\":-90,\"roll\":0},\"width\":1280,\"height\":720}",
+            "captureFrame": 64,
+            "resets": 4,
+            "readyAt": 8859,
+            "completedAt": 9251.800000011921,
+            "resources": {
+              "tiles": [
+                {
+                  "key": "0/1/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                },
+                {
+                  "key": "0/0/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                }
+              ],
+              "source": {
+                "url": "/NaturalEarthII/{z}/{x}/{y}.jpg",
+                "tmsFlipY": true,
+                "scheme": "Geographic"
+              },
+              "position": {
+                "lon": 0,
+                "lat": 89.99,
+                "alt": 2000000,
+                "bearing": 0,
+                "pitch": -90,
+                "roll": 0
+              },
+              "width": 1280,
+              "height": 720
+            },
+            "submittedFrame": 152
+          },
+          "depth": {
+            "center": 0.0425574854016304,
+            "geometryFraction": 1,
+            "min": 0.03589335456490517,
+            "max": 0.04255766421556473
+          },
+          "ids": [
+            "buf_16",
+            "buf_19",
+            "buf_17",
+            "buf_20",
+            "tex_18",
+            "tex_21"
+          ],
+          "errors": []
+        },
+        {
+          "enabled": false,
+          "file": "north-disabled.png",
+          "sha256": "ade4890612d86cca1ae582ed5784b54f133d0df8de84798030f0a72c529da22b",
+          "capture": {
+            "status": "ready",
+            "startedAt": 9699.300000011921,
+            "quietSince": 9701.5,
+            "signature": "{\"tiles\":[{\"key\":\"0/1/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"0/0/0\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":0,\"lat\":89.99,\"alt\":2000000,\"bearing\":0,\"pitch\":-90,\"roll\":0},\"width\":1280,\"height\":720}",
+            "captureFrame": 64,
+            "resets": 1,
+            "readyAt": 10205,
+            "completedAt": 10592.399999976158,
+            "resources": {
+              "tiles": [
+                {
+                  "key": "0/1/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                },
+                {
+                  "key": "0/0/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                }
+              ],
+              "source": {
+                "url": "/NaturalEarthII/{z}/{x}/{y}.jpg",
+                "tmsFlipY": true,
+                "scheme": "Geographic"
+              },
+              "position": {
+                "lon": 0,
+                "lat": 89.99,
+                "alt": 2000000,
+                "bearing": 0,
+                "pitch": -90,
+                "roll": 0
+              },
+              "width": 1280,
+              "height": 720
+            },
+            "submittedFrame": 300
+          },
+          "depth": {
+            "center": 0.04255625978112221,
+            "geometryFraction": 1,
+            "min": 0.03589335456490517,
+            "max": 0.04255710914731026
+          },
+          "ids": [
+            "buf_16",
+            "buf_19",
+            "buf_17",
+            "buf_20",
+            "tex_18",
+            "tex_21"
+          ],
+          "errors": []
+        }
+      ]
+    },
+    {
+      "pole": "south",
+      "frames": [
+        {
+          "enabled": true,
+          "file": "south-enabled.png",
+          "sha256": "9b36ebed548a7ae769bd71f48013d38ce79c6fe19563d280520789df08a4fd44",
+          "capture": {
+            "status": "ready",
+            "startedAt": 11132.5,
+            "quietSince": 11134.199999988079,
+            "signature": "{\"tiles\":[{\"key\":\"0/1/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"0/0/0\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":0,\"lat\":-89.99,\"alt\":2000000,\"bearing\":0,\"pitch\":-90,\"roll\":0},\"width\":1280,\"height\":720}",
+            "captureFrame": 64,
+            "resets": 1,
+            "readyAt": 11636.5,
+            "completedAt": 12022.399999976158,
+            "resources": {
+              "tiles": [
+                {
+                  "key": "0/1/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                },
+                {
+                  "key": "0/0/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                }
+              ],
+              "source": {
+                "url": "/NaturalEarthII/{z}/{x}/{y}.jpg",
+                "tmsFlipY": true,
+                "scheme": "Geographic"
+              },
+              "position": {
+                "lon": 0,
+                "lat": -89.99,
+                "alt": 2000000,
+                "bearing": 0,
+                "pitch": -90,
+                "roll": 0
+              },
+              "width": 1280,
+              "height": 720
+            },
+            "submittedFrame": 448
+          },
+          "depth": {
+            "center": 0.04255766421556473,
+            "geometryFraction": 1,
+            "min": 0.03589335456490517,
+            "max": 0.04255766421556473
+          },
+          "ids": [
+            "buf_16",
+            "buf_19",
+            "buf_17",
+            "buf_20",
+            "tex_18",
+            "tex_21"
+          ],
+          "errors": []
+        },
+        {
+          "enabled": false,
+          "file": "south-disabled.png",
+          "sha256": "c88b2d663afe6b2edf14bcf4293ba0701efaa6146279482d3f08a966e2c36b82",
+          "capture": {
+            "status": "ready",
+            "startedAt": 12362.199999988079,
+            "quietSince": 12363.300000011921,
+            "signature": "{\"tiles\":[{\"key\":\"0/1/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"0/0/0\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":0,\"lat\":-89.99,\"alt\":2000000,\"bearing\":0,\"pitch\":-90,\"roll\":0},\"width\":1280,\"height\":720}",
+            "captureFrame": 64,
+            "resets": 1,
+            "readyAt": 12864.600000023842,
+            "completedAt": 13253.5,
+            "resources": {
+              "tiles": [
+                {
+                  "key": "0/1/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                },
+                {
+                  "key": "0/0/0",
+                  "loading": false,
+                  "ready": true,
+                  "error": false
+                }
+              ],
+              "source": {
+                "url": "/NaturalEarthII/{z}/{x}/{y}.jpg",
+                "tmsFlipY": true,
+                "scheme": "Geographic"
+              },
+              "position": {
+                "lon": 0,
+                "lat": -89.99,
+                "alt": 2000000,
+                "bearing": 0,
+                "pitch": -90,
+                "roll": 0
+              },
+              "width": 1280,
+              "height": 720
+            },
+            "submittedFrame": 596
+          },
+          "depth": {
+            "center": 0.04255710914731026,
+            "geometryFraction": 1,
+            "min": 0.03589335456490517,
+            "max": 0.04255710914731026
+          },
+          "ids": [
+            "buf_16",
+            "buf_19",
+            "buf_17",
+            "buf_20",
+            "tex_18",
+            "tex_21"
+          ],
+          "errors": []
+        }
+      ]
+    }
+  ]
+}

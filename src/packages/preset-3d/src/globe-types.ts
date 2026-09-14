@@ -242,25 +242,29 @@ export interface GlobeRendererStats {
  * 每个极（北/南）各一份，包含网格、纹理、bind group、顶点/索引缓冲。
  *
  * 生命周期：由 `createPolarCapResources` 在 bootstrap 后创建，`destroyPolarCapResources` 在 remove 时释放。
- * 纹理来源优先级：URL 加载 > 程序化生成 > fallback（1×1 深蓝）。
+ * URL 成功后替换程序纹理；失败保留程序纹理，所有权统一由 L1 句柄表示。
  */
 export interface PolarCapState {
-    /** 北极冰盖 CPU 侧网格（ECEF Float64），供每帧 `meshToRTE` 使用 */
+    /** 北极冰盖 CPU 侧网格（ECEF Float64），供每帧 `meshToRTEInto` 使用 */
     northMesh: GlobeTileMesh | null;
     /** 南极冰盖 CPU 侧网格 */
     southMesh: GlobeTileMesh | null;
+    /** 北极 RTE 顶点暂存数组，按网格大小一次分配并逐帧复用。 */
+    northRTE: Float32Array | null;
+    /** 南极 RTE 顶点暂存数组。 */
+    southRTE: Float32Array | null;
     /** 北极冰盖 GPU 索引缓冲（静态上传一次，不随帧更新） */
-    northIndexBuffer: GPUBuffer | null;
+    northIndexHandle: BufferHandle | null;
     /** 南极冰盖 GPU 索引缓冲 */
-    southIndexBuffer: GPUBuffer | null;
+    southIndexHandle: BufferHandle | null;
     /** 北极冰盖 GPU 顶点缓冲（每帧 RTE 更新） */
-    northVertexBuffer: GPUBuffer | null;
+    northVertexHandle: BufferHandle | null;
     /** 南极冰盖 GPU 顶点缓冲 */
-    southVertexBuffer: GPUBuffer | null;
+    southVertexHandle: BufferHandle | null;
     /** 北极冰盖纹理（程序化或 URL 加载） */
-    northTexture: GPUTexture | null;
+    northTextureHandle: TextureHandle | null;
     /** 南极冰盖纹理 */
-    southTexture: GPUTexture | null;
+    southTextureHandle: TextureHandle | null;
     /** 北极 bind group（group1：sampler + texture，与瓦片共用 layout） */
     northBindGroup: GPUBindGroup | null;
     /** 南极 bind group */
@@ -269,6 +273,10 @@ export interface PolarCapState {
     northLoading: boolean;
     /** 南极 URL 纹理是否正在异步加载 */
     southLoading: boolean;
+    /** 北极 URL 请求的身份及取消控制器，销毁或完成后为 null。 */
+    northRequest: AbortController | null;
+    /** 南极 URL 请求的身份及取消控制器。 */
+    southRequest: AbortController | null;
     /** 北极纹理是否已就绪（程序化或 URL 加载完成） */
     northReady: boolean;
     /** 南极纹理是否已就绪 */
@@ -284,16 +292,20 @@ export function createEmptyPolarCapState(): PolarCapState {
     return {
         northMesh: null,
         southMesh: null,
-        northIndexBuffer: null,
-        southIndexBuffer: null,
-        northVertexBuffer: null,
-        southVertexBuffer: null,
-        northTexture: null,
-        southTexture: null,
+        northRTE: null,
+        southRTE: null,
+        northIndexHandle: null,
+        southIndexHandle: null,
+        northVertexHandle: null,
+        southVertexHandle: null,
+        northTextureHandle: null,
+        southTextureHandle: null,
         northBindGroup: null,
         southBindGroup: null,
         northLoading: false,
         southLoading: false,
+        northRequest: null,
+        southRequest: null,
         northReady: false,
         southReady: false,
     };

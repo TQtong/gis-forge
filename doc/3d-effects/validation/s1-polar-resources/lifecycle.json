@@ -1,0 +1,34 @@
+{
+  "result": {
+    "adapterCancelled": "MAP_DESTROYED",
+    "devicesAfterAdapterCancel": 0,
+    "deviceCancelled": "MAP_DESTROYED",
+    "cancelledDeviceLoss": "destroyed",
+    "failedBoot": "Injected lifecycle configuration failure",
+    "normalLoss": "destroyed",
+    "lossEvents": 0,
+    "devices": [
+      {
+        "destroyCalls": 1
+      },
+      {
+        "destroyCalls": 1
+      },
+      {
+        "destroyCalls": 1
+      }
+    ],
+    "gpuErrors": [],
+    "canvases": 0
+  },
+  "expectedConsoleErrors": [
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "Error: Injected lifecycle configuration failure\n    at GPUCanvasContext.configure (http://127.0.0.1:3010/tests/browser/globe-lifecycle.html?html-proxy&index=0.js:96:9)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3010/src/packages/preset-3d/src/globe-3d.ts?t=1789388150946:1404:8)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "Error: Injected lifecycle configuration failure\n    at GPUCanvasContext.configure (http://127.0.0.1:3010/tests/browser/globe-lifecycle.html?html-proxy&index=0.js:96:9)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3010/src/packages/preset-3d/src/globe-3d.ts?t=1789388150946:1404:8)"
+    ]
+  ]
+}
