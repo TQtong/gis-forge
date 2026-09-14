@@ -102,6 +102,7 @@ export type {
   ResourceReference,
   PassExecutionContext,
   CompiledRenderGraph,
+  RenderGraphFrameBinding,
   RenderGraph,
 } from './render-graph.ts';
 export { createRenderGraph, DEFAULT_CLEAR_COLOR_RGBA, RenderGraphImpl } from './render-graph.ts';

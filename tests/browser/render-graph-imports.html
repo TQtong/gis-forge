@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Persistent graph attachments</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import {RenderGraphImpl,createPipelineCache,createShaderAssembler,createUniformLayoutBuilder,createGPUMemoryTracker,
+  createBufferPool,createTextureManager,createGPUUploader} from '/src/packages/gpu/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const adapter=await navigator.gpu.requestAdapter();check(adapter,'No WebGPU adapter');
+const adapterInfo={vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter??adapter.isFallbackAdapter??false};
+check(!adapterInfo.fallback,'Native GPU required');
+const device=await adapter.requestDevice(),gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+let textureCreates=0,submits=0,encoders=0;
+const createTexture=device.createTexture.bind(device),submit=device.queue.submit.bind(device.queue),createEncoder=device.createCommandEncoder.bind(device);
+device.createTexture=value=>{textureCreates++;return createTexture(value);};
+device.queue.submit=value=>{submits++;return submit(value);};device.createCommandEncoder=value=>{encoders++;return createEncoder(value);};
+const tracker=createGPUMemoryTracker(),pool=createBufferPool(device,tracker),textures=createTextureManager(device,tracker),uploader=createGPUUploader(device,pool,textures);
+const assembler=createShaderAssembler(createUniformLayoutBuilder()),cache=createPipelineCache(device,assembler);
+const vertex='{{PROJECTION_MODULE}}\n{{GEOMETRY_MODULE}}\n@vertex fn vs_main(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{return processVertex(i);}';
+assembler.registerModule({type:'projection',id:'imports-project',wgslCode:'fn projectPosition(p:vec3<f32>)->vec4<f32>{return vec4<f32>(p,1.0);}'});
+assembler.registerModule({type:'geometry',id:'imports-triangle',wgslCode:'fn processVertex(i:u32)->vec4<f32>{let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));return projectPosition(vec3<f32>(uv*2.0-1.0,0.5));}'});
+assembler.registerModule({type:'style',id:'imports-mrt',wgslCode:'@group(0) @binding(0) var<uniform> values:vec4<f32>;\nfn computeColor()->vec4<f32>{return values;}'});
+assembler.registerModule({type:'style',id:'imports-display',wgslCode:'@group(3) @binding(0) var hdr:texture_2d<f32>;\nfn computeColor(p:vec4<f32>)->vec4<f32>{return vec4<f32>(textureLoad(hdr,vec2<i32>(p.xy),0).rgb*0.125,1.0);}'});
+assembler.registerRenderTemplate({id:'imports-mrt',vertexCode:vertex,fragmentCode:'{{STYLE_MODULE}}\nstruct Output{@location(0) hdr:vec4<f32>,@location(1) normal:vec4<f32>,@location(2) velocity:vec2<f32>}\n@fragment fn fs_main()->Output{return Output(computeColor(),vec4<f32>(0.0,1.0,0.0,1.0),vec2<f32>(0.125,-0.25));}'});
+assembler.registerRenderTemplate({id:'imports-display',vertexCode:vertex,fragmentCode:'{{STYLE_MODULE}}\n@fragment fn fs_main(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return computeColor(p);}'});
+const base={shaderVariant:{template:'imports-mrt',projection:'imports-project',geometry:'imports-triangle',style:'imports-mrt',features:[]},
+  topology:'triangle-list',cullMode:'none',colorFormat:'rgba8unorm',sampleCount:1,vertexBuffers:[],depthFormat:'depth32float',depthWriteEnabled:true,depthCompare:'greater'};
+const mrt=await cache.getOrCreateAsync({...base,colorTargets:[{format:'rgba16float'},{format:'rgba16float'},{format:'rg16float'}],
+  bindGroupLayouts:[{entries:[{binding:0,visibility:2,buffer:{type:'uniform'}}]}]});
+const displayPipeline=await cache.getOrCreateAsync({...base,shaderVariant:{...base.shaderVariant,template:'imports-display',style:'imports-display'},depthFormat:null,depthWriteEnabled:false,
+  bindGroupLayouts:[{entries:[]},{entries:[]},{entries:[]},{entries:[{binding:0,visibility:2,texture:{sampleType:'float'}}]}]});
+const uniform=pool.acquire(16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST,'graph-imports:frame'),values=new Float32Array(4);
+const uniformBG=device.createBindGroup({layout:mrt.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:uniform.buffer}}]});
+const camera={altitude:2},observed=[];
+const formats={hdr:'rgba16float',normal:'rgba16float',velocity:'rg16float',depth:'depth32float',display:'rgba8unorm'};
+const create=(format,width,height)=>textures.create({size:[width,height],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC});
+
+/** Compile one two-pass graph; all five attachments are caller-owned L1 resources. */
+function build(width,height){
+  const viewport={width,height,physicalWidth:width,physicalHeight:height,pixelRatio:1};
+  const imports=new Map(Object.entries(formats).map(([name,format])=>[name,create(format,width,height)]));
+  const frame={camera,viewport,frameIndex:3,textures:imports},graph=new RenderGraphImpl(device,{bufferPool:pool,textureManager:textures});
+  let poison=null,fail=false;
+  graph.bindFrame(camera,viewport,0);
+  const ref=(name,usage)=>({name,type:'texture',usage,format:formats[name],imported:true});
+  graph.addPass({id:'geometry',type:'render',dependencies:[],inputs:[],outputs:['hdr','normal','velocity','depth'].map(name=>ref(name,'write')),execute(ctx){
+    values.set([ctx.camera.altitude,ctx.frameIndex,.5,1]);uploader.writeUniform(uniform,values);
+    const pass=ctx.encoder.beginRenderPass({colorAttachments:['hdr','normal','velocity'].map(name=>({view:ctx.getTextureView(name),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]})),
+      depthStencilAttachment:{view:ctx.getTextureView('depth'),depthClearValue:0,depthLoadOp:'clear',depthStoreOp:'store'}});
+    pass.setPipeline(mrt);pass.setBindGroup(0,uniformBG);pass.draw(3);pass.end();
+    observed.push({frameIndex:ctx.frameIndex,altitude:ctx.camera.altitude,width:ctx.viewport.physicalWidth});
+    if(poison)imports.set('display',poison);if(fail)throw new Error('Injected graph encode failure');
+  }});
+  graph.addPass({id:'display',type:'postprocess',dependencies:['geometry'],inputs:[ref('hdr','read')],outputs:[ref('display','write')],execute(ctx){
+    const binding=device.createBindGroup({layout:displayPipeline.getBindGroupLayout(3),entries:[{binding:0,resource:ctx.getTextureView('hdr')}]});
+    const pass=ctx.encoder.beginRenderPass({colorAttachments:[{view:ctx.getTextureView('display'),clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}]});
+    pass.setPipeline(displayPipeline);pass.setBindGroup(3,binding);pass.draw(3);pass.end();
+  }});
+  return{compiled:graph.compile(),frame,imports,poison:value=>{poison=value;},fail:value=>{fail=value;}};
+}
+/** Independent binary16 decoding for persistent HDR and signed velocity values. */
+function half(bits){const sign=bits&0x8000?-1:1,e=(bits>>10)&31,m=bits&1023;return sign*(e===0?m*2**-24:e===31?(m?NaN:Infinity):(1+m/1024)*2**(e-15));}
+async function pixels(handle,expected,tolerance=0){
+  const buffer=await uploader.readbackTexture(handle,0,0,handle.width,handle.height);
+  const pixels=handle.format==='depth32float'?Array.from(new Float32Array(buffer)):handle.format.includes('16float')?Array.from(new Uint16Array(buffer),half):Array.from(new Uint8Array(buffer));
+  check(pixels.length===handle.width*handle.height*expected.length,'Missing imported texture pixels');
+  for(let i=0;i<pixels.length;i++)check(Number.isFinite(pixels[i])&&Math.abs(pixels[i]-expected[i%expected.length])<=tolerance,'Incorrect imported '+handle.format+' pixel: '+pixels[i]);
+  return{width:handle.width,height:handle.height,first:pixels.slice(0,expected.length),pixelCount:handle.width*handle.height};
+}
+async function execute(instance){const before={textures:textureCreates,submits,encoders};await instance.compiled.execute(device.queue,instance.frame);
+  const counts={textures:textureCreates-before.textures,submits:submits-before.submits,encoders:encoders-before.encoders};
+  check(counts.textures===0&&counts.submits===1&&counts.encoders===1,'Graph did not reuse attachments in one submission');return counts;}
+
+window.probeGraphImports=async()=>{
+  const cases=[];
+  try{
+    const instance=build(4,4),oldDisplay=instance.imports.get('display');check(instance.compiled.stats.texturesAllocated===0,'Imports counted as transient allocations');
+    cases.push({name:'first-frame',counts:await execute(instance),hdr:await pixels(instance.imports.get('hdr'),[2,3,.5,1]),display:await pixels(oldDisplay,[64,96,16,255],1)});
+    const replacement=create('rgba8unorm',4,4);instance.imports.set('display',replacement);instance.poison(oldDisplay);
+    camera.altitude=4;instance.frame.frameIndex=5;
+    cases.push({name:'updated-frame-and-binding-snapshot',counts:await execute(instance),hdr:await pixels(instance.imports.get('hdr'),[4,5,.5,1]),
+      display:await pixels(replacement,[128,159,16,255],1),oldDisplay:await pixels(oldDisplay,[64,96,16,255],1),
+      normal:await pixels(instance.imports.get('normal'),[0,1,0,1]),velocity:await pixels(instance.imports.get('velocity'),[.125,-.25]),depth:await pixels(instance.imports.get('depth'),[.5])});
+    instance.poison(null);instance.fail(true);const before=submits;
+    try{await instance.compiled.execute(device.queue,instance.frame);throw new Error('Encode failure accepted');}catch(error){check(error.message==='Injected graph encode failure','Unexpected graph failure');}
+    check(submits===before,'Failed encoding was submitted');instance.fail(false);
+    cases.push({name:'encode-failure-preserves-imports',hdr:await pixels(instance.imports.get('hdr'),[4,5,.5,1])});
+    const missing=instance.imports.get('normal');instance.imports.delete('normal');const beforeEncoder=encoders,beforeTexture=textureCreates;
+    try{await instance.compiled.execute(device.queue,instance.frame);throw new Error('Missing import accepted');}catch(error){check(error.code==='CONFIG_INVALID_RENDER_GRAPH','Missing import lost structured error');}
+    check(encoders===beforeEncoder&&textureCreates===beforeTexture,'Missing import caused GPU work');instance.imports.set('normal',missing);
+    cases.push({name:'missing-import-before-gpu',code:'CONFIG_INVALID_RENDER_GRAPH'});
+    const beforeZeroSubmit=submits;instance.frame.viewport.physicalWidth=0;await instance.compiled.execute(device.queue,instance.frame);
+    check(encoders===beforeEncoder&&textureCreates===beforeTexture&&submits===beforeZeroSubmit,'Zero-sized frame encoded');instance.frame.viewport.physicalWidth=4;
+    cases.push({name:'zero-size-paused'});
+    // Old attachments remain owned and readable until their caller releases them after execute completion.
+    for(const handle of instance.imports.values())textures.release(handle);textures.release(replacement);
+    const resized=build(7,3);camera.altitude=3;resized.frame.frameIndex=6;
+    cases.push({name:'recompiled-resize',counts:await execute(resized),hdr:await pixels(resized.imports.get('hdr'),[3,6,.5,1]),display:await pixels(resized.imports.get('display'),[96,191,16,255],1)});
+    return{adapter:adapterInfo,cases,observed,stats:instance.compiled.stats,resizedStats:resized.compiled.stats,gpuErrors};
+  }finally{await device.queue.onSubmittedWorkDone();cache.clear();pool.destroyAll();textures.destroyAll();device.destroy();await device.lost;
+    check(tracker.totalBytes===0&&gpuErrors.length===0,'Graph import validation failed or leaked resources');window.graphImportsAfter={bytes:tracker.totalBytes,gpuErrors};}
+};
+window.graphImportsReady=true;
+</script></body></html>

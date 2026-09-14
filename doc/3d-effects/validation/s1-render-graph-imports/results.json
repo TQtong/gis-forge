@@ -1,0 +1,199 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "first-frame",
+      "counts": {
+        "textures": 0,
+        "submits": 1,
+        "encoders": 1
+      },
+      "hdr": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          2,
+          3,
+          0.5,
+          1
+        ],
+        "pixelCount": 16
+      },
+      "display": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          64,
+          96,
+          16,
+          255
+        ],
+        "pixelCount": 16
+      }
+    },
+    {
+      "name": "updated-frame-and-binding-snapshot",
+      "counts": {
+        "textures": 0,
+        "submits": 1,
+        "encoders": 1
+      },
+      "hdr": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          4,
+          5,
+          0.5,
+          1
+        ],
+        "pixelCount": 16
+      },
+      "display": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          128,
+          159,
+          16,
+          255
+        ],
+        "pixelCount": 16
+      },
+      "oldDisplay": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          64,
+          96,
+          16,
+          255
+        ],
+        "pixelCount": 16
+      },
+      "normal": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          0,
+          1,
+          0,
+          1
+        ],
+        "pixelCount": 16
+      },
+      "velocity": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          0.125,
+          -0.25
+        ],
+        "pixelCount": 16
+      },
+      "depth": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          0.5
+        ],
+        "pixelCount": 16
+      }
+    },
+    {
+      "name": "encode-failure-preserves-imports",
+      "hdr": {
+        "width": 4,
+        "height": 4,
+        "first": [
+          4,
+          5,
+          0.5,
+          1
+        ],
+        "pixelCount": 16
+      }
+    },
+    {
+      "name": "missing-import-before-gpu",
+      "code": "CONFIG_INVALID_RENDER_GRAPH"
+    },
+    {
+      "name": "zero-size-paused"
+    },
+    {
+      "name": "recompiled-resize",
+      "counts": {
+        "textures": 0,
+        "submits": 1,
+        "encoders": 1
+      },
+      "hdr": {
+        "width": 7,
+        "height": 3,
+        "first": [
+          3,
+          6,
+          0.5,
+          1
+        ],
+        "pixelCount": 21
+      },
+      "display": {
+        "width": 7,
+        "height": 3,
+        "first": [
+          96,
+          191,
+          16,
+          255
+        ],
+        "pixelCount": 21
+      }
+    }
+  ],
+  "observed": [
+    {
+      "frameIndex": 3,
+      "altitude": 2,
+      "width": 4
+    },
+    {
+      "frameIndex": 5,
+      "altitude": 4,
+      "width": 4
+    },
+    {
+      "frameIndex": 5,
+      "altitude": 4,
+      "width": 4
+    },
+    {
+      "frameIndex": 6,
+      "altitude": 3,
+      "width": 7
+    }
+  ],
+  "stats": {
+    "passCount": 2,
+    "mergedPassCount": 0,
+    "texturesAllocated": 0,
+    "commandBufferCount": 1
+  },
+  "resizedStats": {
+    "passCount": 2,
+    "mergedPassCount": 0,
+    "texturesAllocated": 0,
+    "commandBufferCount": 1
+  },
+  "gpuErrors": [],
+  "after": {
+    "bytes": 0,
+    "gpuErrors": []
+  }
+}

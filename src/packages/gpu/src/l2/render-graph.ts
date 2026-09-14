@@ -119,6 +119,9 @@ export interface ResourceReference {
   /** Opt in to a storage texture binding; depth/stencil and sRGB formats cannot request it. */
   readonly storage?: boolean;
 
+  /** Borrow an L1 texture from the execution frame instead of allocating it; unsupported for buffers. */
+  readonly imported?: boolean;
+
   /**
    * 纹理像素尺寸；buffer 时可用于某些打包描述（可选）。
    * 未指定时使用当前 Viewport 的物理像素尺寸。
@@ -229,6 +232,29 @@ export interface PassExecutionContext {
 }
 
 /**
+ * Frame binding for compilation defaults or an individual execution; borrowed objects are consumed during encoding.
+ * @stability experimental
+ */
+export interface RenderGraphFrameBinding {
+  /** 相机快照。 */
+  readonly camera: Readonly<CameraState>;
+
+  /** 视口快照。 */
+  readonly viewport: Readonly<Viewport>;
+
+  /** 帧索引。 */
+  readonly frameIndex: number;
+
+  /**
+   * 可选表面配置；用于 screen pass 解析 canvas 与 swapchain。
+   */
+  readonly surface?: import('../l1/surface.ts').SurfaceConfig;
+
+  /** Imported L1 textures by logical name; the graph never releases them. Keep them alive until execute settles. */
+  readonly textures?: ReadonlyMap<string, TextureHandle>;
+}
+
+/**
  * 编译后的可执行渲染图（通常每帧由 FrameGraphBuilder.build() 生成）。
  */
 export interface CompiledRenderGraph {
@@ -237,9 +263,10 @@ export interface CompiledRenderGraph {
    * 典型实现：createCommandEncoder → 顺序执行各 Pass → finish → queue.submit。
    *
    * @param queue - GPU 队列
-   * @returns 提交完成 Promise；调用方必须观察失败，资源在完成或失败后释放。
+   * @param frame - Optional current camera/frame and borrowed attachments; dimensions must match the compiled graph.
+   * @returns 提交完成 Promise；调用方必须观察失败，临时资源在完成或失败后释放，借用纹理由调用方保留至完成。
    */
-  execute(queue: GPUQueue): Promise<void>;
+  execute(queue: GPUQueue, frame?: RenderGraphFrameBinding): Promise<void>;
 
   /**
    * 编译期统计：Pass 数、合并数、分配纹理数、command buffer 数。
@@ -329,25 +356,6 @@ export interface RenderGraph {
 // ===================== 内部类型 =====================
 
 /**
- * 帧绑定：在 compile 前由 FrameGraphBuilder 注入。
- */
-interface FrameBinding {
-  /** 相机快照。 */
-  readonly camera: Readonly<CameraState>;
-
-  /** 视口快照。 */
-  readonly viewport: Readonly<Viewport>;
-
-  /** 帧索引。 */
-  readonly frameIndex: number;
-
-  /**
-   * 可选表面配置；用于 screen pass 解析 canvas 与 swapchain。
-   */
-  readonly surface?: import('../l1/surface.ts').SurfaceConfig;
-}
-
-/**
  * 资源生命周期（Pass 序列下标闭区间）。
  */
 interface ResourceLifetime {
@@ -379,6 +387,9 @@ interface CompiledResourceDesc {
 
   /** Whether any pass explicitly requested a storage texture binding. */
   readonly storage: boolean;
+
+  /** Explicit import agreement; undefined inherits another reference's declaration. */
+  readonly imported: boolean | undefined;
 
   /** buffer 字节大小（buffer）。 */
   readonly bufferByteSize: number;
@@ -548,11 +559,14 @@ function collectResourceDesc(
     }
     const refs = [...node.inputs, ...node.outputs];
     for (const r of refs) {
-      if ((r.storage !== undefined && typeof r.storage !== 'boolean') || (r.size !== undefined &&
+      if ((r.imported !== undefined && (typeof r.imported !== 'boolean' || r.type !== 'texture')) ||
+          (r.storage !== undefined && typeof r.storage !== 'boolean') || (r.size !== undefined &&
           (!Number.isInteger(r.size?.width) || !Number.isInteger(r.size?.height) || r.size.width <= 0 || r.size.height <= 0))) {
-        throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Graph texture sizes must be positive integer pixels and storage must be boolean.', { name: r.name });
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Graph textures require valid sizes, storage and import declarations.', { name: r.name });
       }
       if (r.name === SWAPCHAIN_TEXTURE_NAME) {
+        if (r.imported) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+          'Swapchain resources are resolved from the surface, not texture imports.');
         // swapchain 由 execute 动态绑定，不参与预分配
         continue;
       }
@@ -569,11 +583,13 @@ function collectResourceDesc(
           height: sz.height,
           format: fmt,
           storage: r.storage === true,
+          imported: r.imported,
           bufferByteSize: r.type === 'buffer' ? DEFAULT_PLACEHOLDER_BUFFER_BYTES : 0,
         });
       } else {
         // A consumer cannot silently change the producer's format, extent or resource kind.
         if (r.type !== prev.kind || (r.format !== undefined && r.format !== prev.format) ||
+            (r.imported !== undefined && prev.imported !== undefined && r.imported !== prev.imported) ||
             (r.size !== undefined && (sz.width !== prev.width || sz.height !== prev.height))) {
           throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Conflicting render graph resource descriptions.', { name: r.name });
         }
@@ -584,6 +600,7 @@ function collectResourceDesc(
           height: prev.height,
           format: prev.format,
           storage: prev.storage || r.storage === true,
+          imported: prev.imported ?? r.imported,
           bufferByteSize:
             r.type === 'buffer'
               ? Math.max(prev.bufferByteSize, DEFAULT_PLACEHOLDER_BUFFER_BYTES)
@@ -648,7 +665,7 @@ export class RenderGraphImpl implements RenderGraph {
   private _lifetimeMap = new Map<string, ResourceLifetime>();
 
   /** 帧绑定（compile 使用）。 */
-  private _frame: FrameBinding | null = null;
+  private _frame: RenderGraphFrameBinding | null = null;
 
   /**
    * 默认帧缓冲清除色（swapchain / 场景 Pass 未显式指定 clear 时使用）。
@@ -696,7 +713,7 @@ export class RenderGraphImpl implements RenderGraph {
     camera: Readonly<CameraState>,
     viewport: Readonly<Viewport>,
     frameIndex: number,
-    surface?: FrameBinding['surface']
+    surface?: RenderGraphFrameBinding['surface']
   ): void {
     this._frame = { camera, viewport, frameIndex, surface };
   }
@@ -1001,7 +1018,7 @@ function compileInternal(args: {
   readonly camera: Readonly<CameraState>;
   readonly viewport: Readonly<Viewport>;
   readonly frameIndex: number;
-  readonly surface?: FrameBinding['surface'];
+  readonly surface?: RenderGraphFrameBinding['surface'];
 }): CompiledRenderGraph {
   const {
     device,
@@ -1016,19 +1033,35 @@ function compileInternal(args: {
   } = args;
 
   /** 编译期统计：分配的纹理数量（不含 swapchain 代理名）。 */
-  const texturesAllocatedCount = [...resourceDesc.values()].filter((d) => d.kind === 'texture').length;
+  const texturesAllocatedCount = [...resourceDesc.values()].filter((d) => d.kind === 'texture' && !d.imported).length;
+  const defaultFrame: RenderGraphFrameBinding = { camera, viewport, frameIndex, surface };
+  const compiledWidth = viewport.physicalWidth, compiledHeight = viewport.physicalHeight;
 
   /**
    * 执行一帧：创建资源、编码、提交。
    *
    * @param queue - 队列
+   * @param frame - Current borrowed frame state; a zero physical extent pauses encoding.
+   * @returns Completion of submission and transient-resource retirement.
    */
-  const execute = (queue: GPUQueue): Promise<void> => {
+  const execute = (queue: GPUQueue, frame: RenderGraphFrameBinding = defaultFrame): Promise<void> => {
     if (!queue) {
       throw new Error('CompiledRenderGraph.execute: queue 不能为空');
     }
 
     if (queue !== device.queue) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'RenderGraph requires the owning device queue.');
+    if (!frame || typeof frame !== 'object') throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'RenderGraph requires a frame binding object.');
+    const { camera, viewport, frameIndex, surface } = frame;
+    if (!camera || !viewport || !Number.isSafeInteger(frameIndex) || frameIndex < 0 ||
+      !Number.isSafeInteger(viewport.physicalWidth) || !Number.isSafeInteger(viewport.physicalHeight) ||
+      viewport.physicalWidth < 0 || viewport.physicalHeight < 0) throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'RenderGraph execution requires valid camera, frame index and physical dimensions.');
+    // A hidden/zero-size surface produces no encoding, allocation or submission. Resize requires recompilation.
+    if (viewport.physicalWidth === 0 || viewport.physicalHeight === 0) return Promise.resolve();
+    if (viewport.physicalWidth !== compiledWidth || viewport.physicalHeight !== compiledHeight) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Recompile the render graph after changing physical dimensions.');
+    }
     const textureHandles: TextureHandle[] = [], bufferHandles: BufferHandle[] = [], submissions: PostEffectSubmission[] = [];
     const completions: Promise<void>[] = [];
     /** Release exactly this execution's transient resources, never borrowed effect inputs. */
@@ -1040,11 +1073,34 @@ function compileInternal(args: {
     const textures = new Map<string, GPUTexture>();
     const textureViews = new Map<string, GPUTextureView>();
     const buffers = new Map<string, GPUBuffer>();
+    if (frame.textures !== undefined && typeof frame.textures?.get !== 'function') throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Imported graph textures must use a name-to-handle map.');
 
-    // 预创建资源（非 swapchain）
+    // Resolve borrowed handles before allocating anything. Snapshot bindings into this execution's maps.
+    for (const [name, desc] of resourceDesc) {
+      if (!desc.imported) continue;
+      const handle = frame.textures?.get(name), texture = handle?.texture;
+      if (!handle || !texture || !handle.view || texture.width !== desc.width || texture.height !== desc.height ||
+        texture.format !== desc.format || handle.width !== texture.width || handle.height !== texture.height || handle.format !== texture.format) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Missing or incompatible imported graph texture.',
+          { name, width: desc.width, height: desc.height, format: desc.format });
+      }
+      if (((desc.format.startsWith('depth') || desc.format === 'stencil8') && !isSceneDepthFormat(desc.format)) ||
+        (desc.storage && (texture.usage & GPUTextureUsage.STORAGE_BINDING) === 0)) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Imported graph texture violates depth or storage requirements.', { name });
+      }
+      if (desc.format === STENCIL_DEPTH_FORMAT && !device.features.has(STENCIL_DEPTH_FORMAT)) throw new GeoForgeError(
+        GeoForgeErrorCode.UNSUPPORTED_OPERATION, 'Imported floating depth/stencil requires its device feature.', { name });
+      // Reuse the same logical name for repeated reads; A/B/history slots must not alias one native texture.
+      for (const existing of textures.values()) if (existing === texture) throw new GeoForgeError(
+        GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Imported graph texture names must identify distinct resources.', { name });
+      textures.set(name, texture); textureViews.set(name, handle.view);
+    }
+
+    // 预创建资源（非 swapchain / borrowed imports）
     try {
       for (const [name, desc] of resourceDesc) {
-        if (name === SWAPCHAIN_TEXTURE_NAME) {
+        if (name === SWAPCHAIN_TEXTURE_NAME || desc.imported) {
           continue;
         }
         if (desc.kind === 'texture') {

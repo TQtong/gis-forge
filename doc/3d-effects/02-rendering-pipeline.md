@@ -74,6 +74,8 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 ### 3.3 通道依赖
 
+RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的 CameraState/Viewport、当前帧号、可选 Surface 及按逻辑名组织的 L1 TextureHandle。`ResourceReference.imported=true` 的纹理由该帧绑定提供，图不再分配或释放；调用方保持资源至 execute 完成后再回收。不同名称的导入不可指向同一原生纹理，输入映射在编码前捕获。尺寸变化须重编译，零物理尺寸暂停执行。旧单参数 execute 和临时附件行为保持；完整接口、限制及真实两通道证据见 [持续附件验收](./validation/s1-render-graph-imports.md)。它不是上方完整 GlobeEffectsFrameContext 的替代品，后者仍需接入前后相机和时域信息。
+
 1. UPDATE：统一时钟、相机、天体、可见瓦片与示例几何；判断历史是否失效。物理参数变化时调度 LUT，噪声资源变更时调度生成。
 2. 几何缓冲：输出 albedo、法线、运动向量和深度；阴影投射者使用相同场景位置。
 3. 阴影：生成光源级联深度、云透射阴影和接触阴影。接触阴影消费本帧几何深度，因此不能插到几何缓冲前。
