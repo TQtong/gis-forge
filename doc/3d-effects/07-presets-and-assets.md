@@ -106,13 +106,13 @@ S1 已接通真实预算门与输出缩放；具体规则及验证由 [02](./02-
 
 ### 3.5 资产与来源
 
-项目资产统一放入 `public/3d-effects/`，实际运行只使用项目相对 URL，不引用本机 `D:\my\explore` 路径或远程 CDN。优先复用已有本地 Natural Earth 底图。该目录当前已包含共享天体算法的 [ERFA 许可证](../../public/3d-effects/licenses/ERFA.txt)、太阳/月球参考的 [MIT 许可证](../../public/3d-effects/licenses/three-geospatial-MIT.txt)、NASA 月面颜色和 [已交付来源清单](../../public/3d-effects/ATTRIBUTION.md)。[资产清单](../../public/3d-effects/manifest.json) 记录现已交付的月球文件；下表中的星表、噪声和 CLUT 仍待接入。
+项目资产统一放入 `public/3d-effects/`，实际运行只使用项目相对 URL，不引用本机 `D:\my\explore` 路径或远程 CDN。优先复用已有本地 Natural Earth 底图。该目录当前已包含共享天体算法的 [ERFA 许可证](../../public/3d-effects/licenses/ERFA.txt)、天体渲染参考的 [MIT 许可证](../../public/3d-effects/licenses/three-geospatial-MIT.txt)、NASA 月面颜色、真实星表和 [已交付来源清单](../../public/3d-effects/ATTRIBUTION.md)。[资产清单](../../public/3d-effects/manifest.json) 记录已交付文件，星表的官方源存档与离线构建说明在 [scripts/data](../../scripts/data/README.md)；下表中的噪声和 CLUT 仍待接入。
 
 本地 `NaturalEarthII/tilemapresource.xml` 声明地理 TMS、南端原点，配置 `scheme: 'geographic'` 与 `tmsFlipY: true`。内部网格仍按北至南编号，仅请求 URL 翻转行号；无需翻转图像像素。实现和真实请求验证见 [影像行号修复](../bug-fixes/2026-09-14-globe-imagery-tms.md)。
 
 | 资产 | 本地参考入口 | 用途与要求 |
 | --- | --- | --- |
-| 星表 | `packages/atmosphere/assets/stars.bin` | 核对字节布局、记录条目和来源后随项目分发 |
+| 星表 | 参考 `packages/atmosphere/assets/stars.bin` 的用途；实际从官方 CDS/VizieR V/50 数据重建 | 已交付 GFSC v1，9096 颗恒星；修正参考生成脚本的南天符号与颜色索引偏差。运行时校验完整哈希，GPU 直接读取顶点布局；[专项证据](./validation/s2-stars.md) |
 | 噪声 | `packages/core/assets/stbn.bin`、`packages/clouds/assets/shape.bin`、`shape_detail.bin` | 校验尺寸、格式和有效二进制；天气/湍流按算法生成或复制有来源的资产 |
 | 月球纹理 | `storybook-webgpu/assets/moon/color.webp` | 使用参考 assets README 中的 NASA 来源及署名说明 |
 | 大气 LUT | 由本项目 GPU 按参数生成 | 不依赖在线下载的固定物理参数 LUT |

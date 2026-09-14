@@ -39,7 +39,7 @@ import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
 
 import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
-import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController, GlobeMoonTexture,
+import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController, GlobeMoonTexture, GlobeStarCatalog,
     type GlobePerformanceControls, type SimulationClock } from '../../runtime/src/index.ts';
 import { GlobeEffectsState, collectGlobeEffectsStats } from '../../scene/src/index.ts';
 import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain,
@@ -362,6 +362,8 @@ export class Globe3D {
     private readonly _celestial: GlobeCelestialState;
     /** Device-generation lunar asset; CPU targets remain in the shared effect state. */
     private _moonTexture: GlobeMoonTexture | null = null;
+    /** Device-generation owner of the validated local stellar background. */
+    private _starCatalog: GlobeStarCatalog | null = null;
 
     /** Per-instance UTC simulation clock; continuous advancement allocates no Date. */
     private readonly _clock: SimulationClock;
@@ -644,7 +646,7 @@ export class Globe3D {
         return collectGlobeEffectsStats({ device: this._deviceRecovery.status,
             requestedQuality: this._effectsState.current.quality, effectiveQuality: null,
             renderScale: this._performanceControl.renderScale, states: this._postprocessing?.getStatus() ?? [],
-            assets: this._moonTexture ? [this._moonTexture.status] : [],
+            assets: [...(this._moonTexture ? [this._moonTexture.status] : []), ...(this._starCatalog ? [this._starCatalog.status] : [])],
             frame: this._gpuRefs.frameRenderer?.renderStats.currentFrame,
             graphMemoryBytes: this._gpuRefs.frameRenderer?.effectsGpuMemoryBytes ?? 0 });
     }
@@ -1377,7 +1379,8 @@ export class Globe3D {
         if (this._effectsState.setEnvironmentEnabled('sky', enabled)) this._gpuRefs.frameRenderer?.invalidateHistory('scene');
         const effects = this._effectsState.current;
         this._moonTexture?.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.moon);
-        if (enabled) this._moonTexture?.retry();
+        this._starCatalog?.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.stars);
+        if (enabled) { this._moonTexture?.retry(); this._starCatalog?.retry(); }
     }
 
     /**
@@ -1888,8 +1891,12 @@ export class Globe3D {
                 },
                 sky: pass => {
                     const effects = this._effectsState.current;
-                    if (effects.enabled && effects.sky.enabled) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs,
-                        this._celestial, effects.sky.sun, this._moonTexture?.view ?? null);
+                    if (effects.enabled && effects.sky.enabled) {
+                        renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs,
+                            this._celestial, effects.sky.sun, this._moonTexture?.view ?? null);
+                        const target = this._gpuRefs.frameRenderer!.targets!.hdr;
+                        this._starCatalog?.renderer?.render(pass, this._frameGlobeCam!.vpMatrix, this._celestial, target.width, target.height);
+                    }
                 },
                 atmosphere: pass => {
                     const effects = this._effectsState.current;
@@ -1922,6 +1929,11 @@ export class Globe3D {
             () => { this._gpuRefs.sceneVersion++; }, error => this._emit('error', error));
         const effects = this._effectsState.current;
         this._moonTexture.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.moon);
+        this._starCatalog = new GlobeStarCatalog(device,
+            () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache),
+            new URL(`${import.meta.env.BASE_URL}3d-effects/stars.bin`, window.location.href).href,
+            this._gpuRefs.skyUniformHandle!, () => { this._gpuRefs.sceneVersion++; }, error => this._emit('error', error));
+        this._starCatalog.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.stars);
 
         // ── 创建极地冰盖 GPU 资源（程序化 Natural Earth 纹理）──
         if (this._polarCapsEnabled) {
@@ -2068,6 +2080,7 @@ export class Globe3D {
         updateGlobeCelestialState(this._celestial, this._clock.timeMs, globeCam.cameraECEF);
         const effects = this._effectsState.current;
         this._moonTexture?.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.moon);
+        this._starCatalog?.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.stars);
         const sceneVersion = this._gpuRefs.sceneVersion + this._effectsState.version + (this._postprocessing?.version ?? 0);
         if (!this._effectsFrameInput) this._effectsFrameInput = {
             deltaTimeSeconds: dt, simulationTimeMs: this._clock.timeMs, clockMultiplier: this._clock.multiplier,
@@ -2217,6 +2230,7 @@ export class Globe3D {
         release(() => this._postprocessing?.destroy()); this._postprocessing = null;
         release(() => this._extensionLifecycle.destroyAll());
         release(() => this._moonTexture?.destroy()); this._moonTexture = null;
+        release(() => this._starCatalog?.destroy()); this._starCatalog = null;
         release(() => destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources));
         release(() => clearTileCache(this._tileState, this._gpuRefs.resources));
         release(() => clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources));

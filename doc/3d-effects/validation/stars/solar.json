@@ -1,0 +1,174 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "cases": [
+    {
+      "label": "centered-solar-disc",
+      "width": 1024,
+      "height": 720,
+      "expected": [
+        512,
+        359.99999999999994
+      ],
+      "centroid": [
+        511.9999924082589,
+        360.0000032054018
+      ],
+      "peak": 29056,
+      "count": 68,
+      "sum": 1481873.5,
+      "expectedIntegratedRed": 1444669.534945433
+    },
+    {
+      "label": "off-axis-and-roll",
+      "width": 1024,
+      "height": 720,
+      "expected": [
+        328.1443745710376,
+        360.66364424441593
+      ],
+      "centroid": [
+        328.13470919575343,
+        360.68523473570184
+      ],
+      "peak": 29056,
+      "count": 73,
+      "sum": 1552474.75
+    },
+    {
+      "label": "sky-disabled",
+      "width": 1024,
+      "height": 720,
+      "expected": [
+        328.1443745710376,
+        360.66364424441593
+      ],
+      "centroid": null,
+      "peak": 0.0007739067077636719,
+      "count": 0,
+      "sum": 0
+    },
+    {
+      "label": "sky-restored",
+      "width": 1024,
+      "height": 720,
+      "expected": [
+        328.1443745710376,
+        360.66364424441593
+      ],
+      "centroid": [
+        328.13470919575343,
+        360.68523473570184
+      ],
+      "peak": 29056,
+      "count": 73,
+      "sum": 1552474.75
+    },
+    {
+      "label": "six-hour-time-change",
+      "width": 1024,
+      "height": 720,
+      "expected": [
+        1326.4832454580205,
+        -3757.3936004740813
+      ],
+      "centroid": null,
+      "peak": 0.0007739067077636719,
+      "count": 0,
+      "sum": 0
+    },
+    {
+      "label": "resize",
+      "width": 896,
+      "height": 480,
+      "expected": [
+        325.42958304735845,
+        240.44242949627727
+      ],
+      "centroid": [
+        325.4590512064871,
+        240.41334032329283
+      ],
+      "peak": 29056,
+      "count": 37,
+      "sum": 695283
+    },
+    {
+      "label": "earth-occludes-solar-disc",
+      "width": 896,
+      "height": 480,
+      "expected": [
+        448,
+        240.00005940661748
+      ],
+      "centroid": null,
+      "peak": 0.2998046875,
+      "count": 0,
+      "sum": 0
+    }
+  ],
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "gpuErrors": [],
+  "apiErrors": [],
+  "stats": {
+    "frameIndex": 11,
+    "frameDurationMs": 0.5,
+    "gpuTimingStatus": "ready",
+    "gpuTimingError": null,
+    "drawCallCount": 4,
+    "drawCallsComplete": true,
+    "triangleCount": 0,
+    "instanceCount": 0,
+    "geometryCountsComplete": false,
+    "passCount": 3,
+    "textureUploadBytes": 0,
+    "bufferUploadBytes": 0,
+    "tileLoadsInFlight": 0,
+    "visibleTileCount": 0,
+    "visibleLabelCount": 0,
+    "visibleFeatureCount": 0,
+    "gpuDurationMs": 0.786432,
+    "passes": [
+      {
+        "id": "globe-geometry",
+        "cpuDurationMs": 0.19999998807907104,
+        "gpuDurationMs": 0.065536,
+        "drawCallCount": 1,
+        "indirectDrawCallCount": 0,
+        "dispatchCount": 0,
+        "renderPassCount": 1,
+        "computePassCount": 0,
+        "untrackedBundleCount": 0,
+        "gpuTimingStatus": "ready"
+      },
+      {
+        "id": "globe-lighting",
+        "cpuDurationMs": 0,
+        "gpuDurationMs": 0.524288,
+        "drawCallCount": 2,
+        "indirectDrawCallCount": 0,
+        "dispatchCount": 0,
+        "renderPassCount": 1,
+        "computePassCount": 0,
+        "untrackedBundleCount": 0,
+        "gpuTimingStatus": "ready"
+      },
+      {
+        "id": "globe-display",
+        "cpuDurationMs": 0.09999996423721313,
+        "gpuDurationMs": 0.196608,
+        "drawCallCount": 1,
+        "indirectDrawCallCount": 0,
+        "dispatchCount": 0,
+        "renderPassCount": 1,
+        "computePassCount": 0,
+        "untrackedBundleCount": 0,
+        "gpuTimingStatus": "ready"
+      }
+    ]
+  },
+  "afterBytes": 0
+}

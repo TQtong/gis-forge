@@ -87,7 +87,9 @@ L4 状态保存的是用户目标，不能把其中尚未接入的字段当作�
 
 实际内置资产通过 `assets: readonly GlobeEffectsAssetStats[]` 查询，每项有 `id`、`status`、`reason: string | null`、`gpuMemoryBytes`。月球项 id 为 `moon-color`；状态区分准备、就绪、禁用和失败，内存包括仍在退休队列中的纹理。查询返回独立冻结快照，不暴露 GPU 句柄。资产与通道状态共同决定总状态；资源就绪不能冒充已完成的通道测量。太阳/月球共用基础天空绘制，成本计入实际 `globe-lighting` 通道，不虚构额外 effect pass 或 draw。
 
-月球首次加载失败发出 `DATA_EFFECT_ASSET_LOAD`，保留其具体原因以及其他可用画面；帧循环不会无限重试。当前已接通 `setSkyboxEnabled(true)` 对失败月球的显式重试，即使天空目标本来就是 true。关闭天空取消准备并释放月球资源，重新打开后按当前天体状态恢复；日期变化或 Resize 不重新加载纹理。完整独立效果控制仍随 S2—S5 接通。
+星表项 id 为 `star-catalog`，使用同一资产状态契约；其内存包含顶点、Uniform 和尚未退休的所有者。就绪且启用的星表增加一次实际 draw，其 GPU 时间计入 `globe-lighting`。资产名不代表新增独立通道。
+
+月球或星表加载失败发出 `DATA_EFFECT_ASSET_LOAD`，保留其具体原因以及其他可用画面；帧循环不会无限重试。当前已接通 `setSkyboxEnabled(true)` 对失败天体资产的显式重试，即使天空目标本来就是 true。关闭天空取消准备并释放资源，重新打开后按当前天体状态恢复；日期变化或 Resize 不重新加载资产。完整独立效果控制仍随 S2—S5 接通。
 
 已落地的类型明确：`effectiveQuality` 在没有活跃效果配置时为 null；`disabledByBudget` 是 boolean；`frameIndex=-1` 表示尚未提交，CPU 时间在首帧之前为 0。整体同时提供 `gpuTimingStatus/gpuTimingError` 和 `reason`；每项 pass 继承 L0 `RenderPassStats`，增加效果 `status`、`disabledByBudget` 和 `reason`。GPU 未完整测量时必须为 null，不能把初始化中、暂停或失败映射成已测得的零耗时。
 

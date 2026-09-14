@@ -98,6 +98,8 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 太阳和月球共用生产天空绘制，见 [太阳验收](./validation/s2-solar-disc.md) 与 [月球验收](./validation/s2-lunar-disc.md)。月面纹理绑定在 group 3 的 filtering sampler 与 float texture；未就绪时绑定已有安全回退纹理，并关闭月球源项。月球不增加场景 draw 或深度写入。月面颜色使用 rgba8unorm-srgb，异步缓存管线在加载时生成完整 11 级 mipmap；逐级平均在线性颜色空间执行，再由 sRGB 附件编码。该准备提交独立于逐帧渲染，整套完成并检查 GPU 错误后才发布纹理。
 
+恒星在同一背景通道内通过一次实例化四边形 draw 加算到 HDR，在不透明地球照明前完成；不写几何深度。共享天空 block 作为 group 0 供日/月盘遮挡使用，group 1 为恒星 128 字节 Uniform：0—63 为 RTE VP，64—111 为带 16 字节列步长的 `eciToECEF`，112—127 为物理宽、高、零星等源通量乘中心像素立体角倒数、padding。顶点格式由 [本地资产 manifest](../../public/3d-effects/manifest.json) 定义；实际辐射、滚转与遮挡见 [星空验收](./validation/s2-stars.md)。太阳/月球继续共用原背景 draw，只有就绪且启用的星表增加一次绘制；统计来自实际命令。
+
 ### 3.3 通道依赖
 
 RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的 CameraState/Viewport、当前帧号、可选 Surface 及按逻辑名组织的 L1 TextureHandle。`ResourceReference.imported=true` 的纹理由该帧绑定提供，图不再分配或释放；调用方保持资源至 execute 完成后再回收。不同名称的导入不可指向同一原生纹理，输入映射在编码前捕获。尺寸变化须重编译，零物理尺寸暂停执行。旧单参数 execute 和临时附件行为保持；完整接口、限制及真实两通道证据见 [持续附件验收](./validation/s1-render-graph-imports.md)。它不是上方完整 GlobeEffectsFrameContext 的替代品，完整上下文已另外接入前后相机和时域信息。

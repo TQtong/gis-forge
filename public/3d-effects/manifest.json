@@ -18,6 +18,26 @@
       "referenceFile": "storybook-webgpu/assets/moon/color.webp",
       "referenceAttribution": "storybook-webgpu/assets/README.md",
       "modifications": "Copied byte-for-byte from the reference WebP. Prior encoding settings are not specified by its README. Linear-light mipmaps are generated at runtime."
+    },
+    {
+      "id": "star-catalog",
+      "file": "stars.bin",
+      "format": "GFSC version 1; 16-byte little-endian header; 16-byte instanced vertex records",
+      "records": 9096,
+      "colorSpace": "linear-srgb",
+      "bytes": 145552,
+      "sha256": "cdcc2a24cd7b68c1c2a0ecfddb12b25fabc653caf35a46f43c101351dfabd851",
+      "source": "https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=V/50/catalog&-out=HR,RAJ2000,DEJ2000,Vmag,B-V&-out.max=unlimited",
+      "credit": "Hoffleit, D. and Warren, W. H. Jr. (1991), Bright Star Catalogue, 5th Revised Edition (Preliminary Version); CDS/VizieR V/50",
+      "usageGuidelines": "https://cds.unistra.fr/vizier-org/licences_vizier.html",
+      "archivedSource": "scripts/data/bsc5-catalog.gz",
+      "archivedSourceFormat": "gzip-compressed original VizieR TSV response, including provenance metadata",
+      "archivedSourceSha256": "9cb81e2955a511a02b214b086ebf195e092b9d23998b27a7b41da1cfd94a834f",
+      "generator": "scripts/build-star-catalog.cjs",
+      "referenceRepository": "https://github.com/takram-design-engineering/three-geospatial",
+      "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+      "referenceFiles": ["apps/data/src/targets/stars.ts", "packages/atmosphere/src/webgpu/StarsNodeMaterial.ts"],
+      "modifications": "Rebuilt from official catalog instead of copying the reference binary: signed full D/M/S declination, float32 J2000 directions, correctly keyed B-V color interpolation, linear RGB quantized to bytes. Missing B-V uses 0.6 (310 records); 14 nonstellar records without positions are omitted. Magnitude maps [-2,8] to unorm8. No stellar proper motion or scientific photometric calibration."
     }
   ]
 }

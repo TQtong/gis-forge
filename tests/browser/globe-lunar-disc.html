@@ -85,6 +85,7 @@ window.startLunar=async()=>{
   window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};assetMode='defer';
   globe=new Globe3D({container,center:[0,0],altitude:20000000,maximumZoomDistance:1e9,polarCaps:false,
     atmosphere:false,skybox:true,adaptivePerformance:false,maxPixelRatio:1,dateTime:new Date('2026-06-29T00:00:00Z'),clockMultiplier:0});
+  globe._effectsState.update({sky:{stars:false}});
   globe.on('error',e=>apiErrors.push(e));await globe.ready();resources=globe._gpuRefs.resources;
   tick=async()=>{globe._renderFrame(1/60);await globe._gpuRefs.device.queue.onSubmittedWorkDone();await globe._gpuRefs.frameRenderer.renderStats.resolveGPUTimers();};
   await tick();check(globe.getEffectsStats().assets[0].status==='initializing','Base ready waited for the lunar request');

@@ -1,0 +1,289 @@
+{
+  "createdAt": "2026-09-14T23:40:13.491Z",
+  "baseCommit": "efd4dcc65e20eb94efc71c2ef9a70552f51aea23",
+  "sourceHashEncoding": "UTF-8 with LF newlines",
+  "sources": [
+    {
+      "file": "package-lock.json",
+      "sha256": "2d91cf9c0387ff423fcf61ef635c459394bd9e08d9b04653f00bd2a5bfd5b3ca"
+    },
+    {
+      "file": "package.json",
+      "sha256": "bd129349b39d491d1afeefbf26c7e04e50c91fcdf3b92f03d0e6c2564a16c0da"
+    },
+    {
+      "file": "scripts/build-star-catalog.cjs",
+      "sha256": "fe454d73f01497a4243d70fa15bb2d564027f89bc2fd4d572231e4b1fc0e8305"
+    },
+    {
+      "file": "scripts/data/README.md",
+      "sha256": "bb6085a083ce633979ee4d1da4328301fe0822329c2d5b8a4a342c8c27ce457b"
+    },
+    {
+      "file": "scripts/data/bsc5-ReadMe.txt",
+      "sha256": "44fd9c73e2eecad0beb47bdfa3f01c60fd43f93d6964198e31fcd48732de5b33"
+    },
+    {
+      "file": "src/packages/camera-3d/src/Camera3D.ts",
+      "sha256": "32a4c1435c651849e024a8d55b643cbfc77f46dd42f1c97ba397f0e60fdea76a"
+    },
+    {
+      "file": "src/packages/core/src/geo/celestial.ts",
+      "sha256": "fdc1f3925e5b407e1f1f11314f935d57b8f68736c9524655e438ac70fbccd322"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-celestial-radiometry.ts",
+      "sha256": "82acc45d575ee0d92809a85db537b0f704c5a741f2c7af500ebbf49f0c855cf0"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-deferred-shaders.ts",
+      "sha256": "1f503c3b8802c2bdad8d266bf58c88958010e6d57432edebdec2de8daab8faef"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-stars.ts",
+      "sha256": "6de22f652248ffeeaa5e41818ea7ab34b0329f61302fb5d45f619dddf63cb3c1"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/index.ts",
+      "sha256": "4b7dbdc508626940837b03172d3346692335a7161c93cff9c7e81b8ebf9fbe53"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/geometry/globe-stars.wgsl",
+      "sha256": "86473f7260952512376f5f5505aa16152052a891fe79e915db184c308287f92a"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/projection/globe-stars.wgsl",
+      "sha256": "022c18ec1bb4e772c57840c00c61fc3ecb287543d61a7c5607ef5ef25513571c"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/style/globe-stars.wgsl",
+      "sha256": "26a8d129acb18e943ccf6a81002a97c4473930bb3109522742916a13514682ec"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-star-fragment.wgsl",
+      "sha256": "57be772c8432d8bf2713d81d8ab147ff501a33bf2642270a6fb0eb7f73fac258"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-star-uniforms.wgsl",
+      "sha256": "8480f31483b6049eef79bb13ece41bc06de07462a387fbd2fa3728cfe8f672f2"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/templates/globe-star-vertex.wgsl",
+      "sha256": "48aa708fe7e32b3f68750ea911da238030ea0f69fbae80047bd507926b1fc731"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "6f43ea69294bacabb5fac3fea52ec125587b919bab1b8d0f8be07a83f4aff6ab"
+    },
+    {
+      "file": "src/packages/runtime/src/globe-star-catalog.ts",
+      "sha256": "f7042b2ebd82e12dcd89e22469a3412b497cbea35ff703d3fa0e633a2c9d96d0"
+    },
+    {
+      "file": "src/packages/runtime/src/index.ts",
+      "sha256": "53cb6adccd251b00aa0efa20388335c82ef143e95a45f2d6024ef26374f67c11"
+    },
+    {
+      "file": "tests/browser/build-globe-stars.cjs",
+      "sha256": "6300434c9c24beffde73d38251fa2d98b47e3b50027bc203c0651fedee5f1c53"
+    },
+    {
+      "file": "tests/browser/cdp-connection.cjs",
+      "sha256": "fc62b1075bc8acd090f9141860e51e039523fde2836e7bbddf702e6b02d5ee0f"
+    },
+    {
+      "file": "tests/browser/globe-lunar-disc.html",
+      "sha256": "d134eb1c9dc5d37f08717e94fdcd2d648d73e58bb4b163673128d77cc00c8c71"
+    },
+    {
+      "file": "tests/browser/globe-stars.html",
+      "sha256": "4fd6ef20b71aea1a6ab6374f2f9502a80eceefda30a0e4791a3dd651f90647a8"
+    },
+    {
+      "file": "tests/browser/verify-globe-stars.cjs",
+      "sha256": "2740aca2703b5b83eab4e0da2c5b8a844cea3407c14f5a8c5b421216b15cdf1b"
+    },
+    {
+      "file": "tests/gpu/globe-stars.test.ts",
+      "sha256": "1f9fe733f2aae12ba5f5819db217bebe3f0164d69a90632a3b55122c3dcfcc94"
+    },
+    {
+      "file": "tests/runtime/globe-star-catalog.test.ts",
+      "sha256": "2333927597074f2723e0d336cf37fc570efc1cb737b20add0e7f05a2dbc9741d"
+    },
+    {
+      "file": "vite.config.ts",
+      "sha256": "1ba8ea4fa3cc2e7a6316110aa15a20c3f85e2abd0ddd231258f8997b98037bfa"
+    }
+  ],
+  "nativeBundles": [
+    {
+      "file": "artifacts/s2-stars.local/site/tests/browser/globe-stars.html",
+      "sha256": "71f9524702198b4b5d51bc138a182607ee2c7273cee035ec54f9937cba17740a"
+    },
+    {
+      "file": "artifacts/s2-stars.local/site/assets/globe-stars-C59ZQ-GF.js",
+      "sha256": "6dc31ba2331623a0c3819fc43ec63603f18b273fb9d108caa5fd2623325bdf10"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/tests/browser/globe-lunar-disc.html",
+      "sha256": "3f69b43dcb518c03b629405843ba6c0b8407e02a8d8ff9b32e80e01fdb6a2a1b"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/globe-lunar-disc-B8fYJ_pt.js",
+      "sha256": "561fdd30808c30af2365bbc0b0cac690accd42abda6d96e1a88f2ffcd8f6a9cd"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/src-Ck86oEeo.js",
+      "sha256": "045e6f455d5112d86ff8d636bda4348f604f7132817487f17f671232cd7918a9"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/tests/browser/globe-solar-disc.html",
+      "sha256": "1de2ad5b0fb3910b57004bc1fbddab049e1b3e667d924cdd027781d5bc5c894e"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/globe-solar-disc-CqatO1uX.js",
+      "sha256": "2993faa3f466cd55aaac4fb76c448a46b300e97aa117436c90e1775a52752703"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/tests/browser/globe-device-recovery.html",
+      "sha256": "68afb69904d9e20f491a909343dcae748d5a479ba4a4bf42fdf10bc190931d21"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/globe-device-recovery-CVHj1IfB.js",
+      "sha256": "528c3f1c80e33200e9b1a02ffda34961f04f28903cf2d04a3df4e0f91becb2ab"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/tests/browser/globe-postprocess.html",
+      "sha256": "fda0f8c5fb8df3b22c2b905e577efb137305a3ddedcc9be62a9608a1b260bb8c"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/globe-postprocess-BEE8SoV4.js",
+      "sha256": "8bc8a76bb9c69959ee184b710652f9a0a86c48752d017c4f65f5ff3f7d8d3c8d"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/tests/browser/globe-clock.html",
+      "sha256": "1933a44a8d4f7f67a4eef8aadd3395a5644e19038555354f28a327a6229b095a"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/globe-clock-CwbSer2l.js",
+      "sha256": "3053efad96630e7fe954326bdf0dc442ebb1a33e276ad1ee1d7eba9f242e9f09"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/tests/browser/globe-temporal-history.html",
+      "sha256": "553f1fe9899079f2d115ff0b959a8d2520abdafe976225ffa305dba95f3801f8"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/globe-temporal-history-C4XuQlSz.js",
+      "sha256": "23cd2034a5ee007c7034b83d258e78e17b6693e0cf80a8861d10f5a5e6c7c9a2"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/tests/browser/globe-performance.html",
+      "sha256": "21e747918be0f34fe411e9a403688596caa1d160fd00193af69a14300884ff24"
+    },
+    {
+      "file": "artifacts/device-recovery-native.local/site/assets/globe-performance-BNbKWUES.js",
+      "sha256": "dd85030b32a3bfc2d4a9676fe10e7923aff7259dc34d85beb75facd532aca167"
+    }
+  ],
+  "assets": [
+    {
+      "id": "moon-color",
+      "file": "moon-color.webp",
+      "format": "image/webp",
+      "width": 1024,
+      "height": 512,
+      "colorSpace": "srgb",
+      "bytes": 55412,
+      "sha256": "b196296cdbb64ad0e0153bfccdeab0cf999f9d24e72e4594901b0fd9548e835d",
+      "source": "https://svs.gsfc.nasa.gov/4720/",
+      "credit": "NASA's Scientific Visualization Studio",
+      "usageGuidelines": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+      "referenceRepository": "https://github.com/takram-design-engineering/three-geospatial",
+      "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+      "referenceFile": "storybook-webgpu/assets/moon/color.webp",
+      "referenceAttribution": "storybook-webgpu/assets/README.md",
+      "modifications": "Copied byte-for-byte from the reference WebP. Prior encoding settings are not specified by its README. Linear-light mipmaps are generated at runtime."
+    },
+    {
+      "id": "star-catalog",
+      "file": "stars.bin",
+      "format": "GFSC version 1; 16-byte little-endian header; 16-byte instanced vertex records",
+      "records": 9096,
+      "colorSpace": "linear-srgb",
+      "bytes": 145552,
+      "sha256": "cdcc2a24cd7b68c1c2a0ecfddb12b25fabc653caf35a46f43c101351dfabd851",
+      "source": "https://vizier.cds.unistra.fr/viz-bin/asu-tsv?-source=V/50/catalog&-out=HR,RAJ2000,DEJ2000,Vmag,B-V&-out.max=unlimited",
+      "credit": "Hoffleit, D. and Warren, W. H. Jr. (1991), Bright Star Catalogue, 5th Revised Edition (Preliminary Version); CDS/VizieR V/50",
+      "usageGuidelines": "https://cds.unistra.fr/vizier-org/licences_vizier.html",
+      "archivedSource": "scripts/data/bsc5-catalog.gz",
+      "archivedSourceFormat": "gzip-compressed original VizieR TSV response, including provenance metadata",
+      "archivedSourceSha256": "9cb81e2955a511a02b214b086ebf195e092b9d23998b27a7b41da1cfd94a834f",
+      "generator": "scripts/build-star-catalog.cjs",
+      "referenceRepository": "https://github.com/takram-design-engineering/three-geospatial",
+      "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+      "referenceFiles": [
+        "apps/data/src/targets/stars.ts",
+        "packages/atmosphere/src/webgpu/StarsNodeMaterial.ts"
+      ],
+      "modifications": "Rebuilt from official catalog instead of copying the reference binary: signed full D/M/S declination, float32 J2000 directions, correctly keyed B-V color interpolation, linear RGB quantized to bytes. Missing B-V uses 0.6 (310 records); 14 nonstellar records without positions are omitted. Magnitude maps [-2,8] to unorm8. No stellar proper motion or scientific photometric calibration."
+    }
+  ],
+  "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+  "references": [
+    {
+      "file": "apps/data/src/targets/stars.ts",
+      "sha256": "4f492470b62a667aec5413f1ae1d2528990d3f9724ff5b7dd66e665e613f26b8"
+    },
+    {
+      "file": "packages/atmosphere/src/webgpu/StarsNodeMaterial.ts",
+      "sha256": "028b4e31fb485b669967c6efc5af96f0bf5e7fad40396f47a879cb885e08cd04"
+    },
+    {
+      "file": "LICENSE",
+      "sha256": "79944481ac5fae2a94a2d71ad9e2914504dd10ea329d03f4c8081f8d9e39545a"
+    }
+  ],
+  "evidence": [
+    {
+      "file": "bundle.json",
+      "sha256": "476ba1e32f3953850031afbf7ce3cc9706124278470b8187d8550ed8c53be1ec"
+    },
+    {
+      "file": "clock.json",
+      "sha256": "2ee6b8c6a1b8528b2829677e59ecac650be500ede0526972333c13b6289c6e93"
+    },
+    {
+      "file": "history.json",
+      "sha256": "f6cbe5396e005c430f7411e9783f11b924c36695d5dfd6cd4109c746e113fcae"
+    },
+    {
+      "file": "moon.json",
+      "sha256": "0cf4a0b67c58a6071030350182620c5c656ca9e75bba6c2f358130e2a9770570"
+    },
+    {
+      "file": "performance.json",
+      "sha256": "b5ea1498113c540d3a5c484be6025f2c891eb24074a0ced62aa63d2723de35d7"
+    },
+    {
+      "file": "postprocess.json",
+      "sha256": "fcf9ae27f8708d600db1355c4a93c3f8896b834435f1700b34f0c459e5fe6d86"
+    },
+    {
+      "file": "recovery.json",
+      "sha256": "0d7198fe1f015294c0b531c55569cf7752d7c1dcdf5efb25b96f0a86f02cbcc0"
+    },
+    {
+      "file": "sirius.png",
+      "sha256": "01dc9d1dd9ef6c652b6a257e6bf347d74947152151d9a6291f474db481bd9770"
+    },
+    {
+      "file": "solar.json",
+      "sha256": "288f96f8a39518a5ceb2f2ad92de585f7c23e877000e3972a4f452a67ddb0bd0"
+    },
+    {
+      "file": "stars.json",
+      "sha256": "2bf168a11df96b053ee214b2ea92de70e7af5c790919e13c03bfb545c9ecb747"
+    }
+  ]
+}

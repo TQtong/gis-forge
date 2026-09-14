@@ -24,6 +24,12 @@ import solarDisc from '../wgsl/feature/globe-solar-disc.wgsl?raw';
 import solarGeometry from '../wgsl/geometry/globe-solar-sky.wgsl?raw';
 import lunarDisc from '../wgsl/feature/globe-lunar-disc.wgsl?raw';
 import lunarMip from '../wgsl/style/globe-lunar-mip.wgsl?raw';
+import starUniforms from '../wgsl/templates/globe-star-uniforms.wgsl?raw';
+import starVertex from '../wgsl/templates/globe-star-vertex.wgsl?raw';
+import starFragment from '../wgsl/templates/globe-star-fragment.wgsl?raw';
+import starProjection from '../wgsl/projection/globe-stars.wgsl?raw';
+import starGeometry from '../wgsl/geometry/globe-stars.wgsl?raw';
+import starStyle from '../wgsl/style/globe-stars.wgsl?raw';
 
 /** Actual scene stages; physical atmosphere replaces the baseline shell in S2. */
 export type GlobeFramePipelineKind = 'gbuffer' | 'sky' | 'atmosphere' | 'lighting' | 'display';
@@ -65,6 +71,11 @@ export function registerGlobeDeferredShaders(assembler: ShaderAssembler): void {
     '_pad: vec3<f32>,\n  sunDirectionAndChord: vec4<f32>,\n  sunRadianceAndEnabled: vec4<f32>,\n'
     + '  moonDirectionAndRadius: vec4<f32>,\n  moonLightAndChord: vec4<f32>,\n  moonFixedToECEF: mat3x3<f32>,\n  moonRadianceAndEnabled: vec4<f32>,');
   const solarVarying = '@location(0) rayDir: vec3<f32>,\n  @location(1) solarRayDir: vec3<f32>,';
+  assembler.registerModule({ type: 'projection', id: 'globe-stars', wgslCode: starProjection });
+  assembler.registerModule({ type: 'geometry', id: 'globe-stars', wgslCode: starGeometry });
+  assembler.registerModule({ type: 'style', id: 'globe-stars', wgslCode: starStyle });
+  assembler.registerRenderTemplate({ id: 'globe-stars', vertexCode: starUniforms + starVertex,
+    fragmentCode: solarUniforms + starUniforms + starFragment });
   assembler.registerRenderTemplate({ id: 'globe-linear-sky',
     vertexCode: solarUniforms + skyVertex.replace('@location(0) rayDir: vec3<f32>,', solarVarying),
     fragmentCode: solarUniforms + skyFragment.replace('@location(0) rayDir: vec3<f32>,', solarVarying)

@@ -1,0 +1,175 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "name": "native-independent-first-frame",
+      "depth": 0.03645283728837967,
+      "cloudDepth": 0.03645225614309311,
+      "halfSize": [
+        129,
+        96
+      ],
+      "sceneChannels": 2,
+      "cloudChannels": 4
+    },
+    {
+      "name": "actual-previous-sampling",
+      "scene": 0.375,
+      "cloud": 0.75,
+      "transmission": 0.375,
+      "submissions": 1,
+      "textureAllocations": 0,
+      "statistics": {
+        "tilesRendered": 1,
+        "tilesCached": 0,
+        "drawCalls": 11,
+        "drawCallsComplete": true,
+        "effectDrawCalls": 8,
+        "cpuEncodingTimeMs": 4.299999952316284,
+        "gpuFrameTimeMs": 0.458752,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "frameIndex": 1,
+        "passes": [
+          {
+            "id": "globe-geometry",
+            "cpuDurationMs": 3.400000035762787,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-lighting",
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:scene",
+            "cpuDurationMs": 0.19999998807907104,
+            "gpuDurationMs": 0.131072,
+            "drawCallCount": 3,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 3,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-postprocess:cloud",
+            "cpuDurationMs": 0.30000001192092896,
+            "gpuDurationMs": 0.131072,
+            "drawCallCount": 5,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 5,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          },
+          {
+            "id": "globe-display",
+            "cpuDurationMs": 0.10000002384185791,
+            "gpuDurationMs": 0.065536,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ],
+        "frameTimeMs": 6.100000023841858
+      }
+    },
+    {
+      "name": "local-discontinuity",
+      "sceneContinued": true,
+      "cloudRestarted": true
+    },
+    {
+      "name": "shared-discontinuities",
+      "reasons": [
+        "camera-cut",
+        "time-jump",
+        "hidden",
+        "scene"
+      ]
+    },
+    {
+      "name": "later-pass-failure-discards-whole-frame",
+      "submitted": 0,
+      "previousBankPreserved": true
+    },
+    {
+      "name": "mid-frame-invalidation-discards-sealed-tokens",
+      "previousBankPreserved": true
+    },
+    {
+      "name": "queue-submit-failure",
+      "previousBankPreserved": true
+    },
+    {
+      "name": "failed-resize-return-to-original",
+      "rebuilt": true,
+      "valid": false
+    },
+    {
+      "name": "odd-resize",
+      "full": [
+        259,
+        193
+      ],
+      "half": [
+        130,
+        97
+      ],
+      "valid": false
+    },
+    {
+      "name": "disable-fence-and-reenable",
+      "retiredGroups": 1,
+      "remainingGroups": 0
+    },
+    {
+      "name": "native-device-rebuild",
+      "oldBytes": 0,
+      "oldContextFenced": true
+    }
+  ],
+  "gpuErrors": [],
+  "errors": [
+    {
+      "code": "EXT_RENDER_FAILED",
+      "cause": "injected-history-later-pass"
+    },
+    {
+      "code": "EXT_RENDER_FAILED",
+      "cause": "injected-history-resize"
+    }
+  ],
+  "events": [
+    "lost",
+    "restored"
+  ],
+  "afterBytes": 0,
+  "pendingRAFs": 0
+}
