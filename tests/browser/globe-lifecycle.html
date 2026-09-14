@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Globe device lifecycle</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import { Globe3D } from '/src/packages/preset-3d/src/index.ts';
+window.lifecycle={devices:[],gpuErrors:[]};
+const devices=new WeakMap(),requestDevice=GPUAdapter.prototype.requestDevice,destroyDevice=GPUDevice.prototype.destroy;
+GPUAdapter.prototype.requestDevice=async function(...args){
+  const device=await requestDevice.apply(this,args),record={destroyCalls:0};
+  lifecycle.devices.push(record);devices.set(device,record);
+  device.addEventListener('uncapturederror',event=>lifecycle.gpuErrors.push(event.error.message));return device;
+};
+GPUDevice.prototype.destroy=function(){const record=devices.get(this);if(record)record.destroyCalls++;return destroyDevice.call(this);};
+const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
+const make=()=>{const container=document.createElement('div');container.style.cssText='width:128px;height:128px';document.body.append(container);
+  return{container,globe:new Globe3D({container,imagery:{url:'/NaturalEarthII/{z}/{x}/{y}.jpg',scheme:'geographic',maximumLevel:0}})};};
+
+window.probeLifecycle=async()=>{
+  const result={};
+  // Hold a real adapter result, cancel initialization, then deliver it to the original bootstrap.
+  let entered=gate(),release=gate();const originalAdapter=GPU.prototype.requestAdapter;
+  GPU.prototype.requestAdapter=async function(...args){const adapter=await originalAdapter.apply(this,args);entered.resolve();await release.promise;return adapter;};
+  let instance=make(),ready=instance.globe.ready().then(()=>null,error=>error.code);
+  try{await entered.promise;instance.globe.remove();result.adapterCancelled=await ready;release.resolve();await new Promise(r=>setTimeout(r,50));
+    result.devicesAfterAdapterCancel=lifecycle.devices.length;
+  }finally{GPU.prototype.requestAdapter=originalAdapter;release.resolve();instance.globe.remove();instance.container.remove();}
+
+  // Hold an actually allocated device. The cancelled owner must destroy it after delivery.
+  entered=gate();release=gate();const originalDevice=GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice=async function(...args){const device=await originalDevice.apply(this,args);entered.resolve(device);await release.promise;return device;};
+  instance=make();ready=instance.globe.ready().then(()=>null,error=>error.code);
+  try{const device=await entered.promise;instance.globe.remove();result.deviceCancelled=await ready;release.resolve();result.cancelledDeviceLoss=(await device.lost).reason;
+  }finally{GPUAdapter.prototype.requestDevice=originalDevice;release.resolve();instance.globe.remove();instance.container.remove();}
+
+  // Fail after allocation but before resource setup; the original error must reach ready().
+  const configure=GPUCanvasContext.prototype.configure;
+  GPUCanvasContext.prototype.configure=function(){throw new Error('Injected lifecycle configuration failure');};
+  instance=make();
+  try{result.failedBoot=await instance.globe.ready().then(()=>null,error=>error.message);}
+  finally{GPUCanvasContext.prototype.configure=configure;instance.globe.remove();instance.container.remove();}
+
+  // Normal teardown must release the owned device once and must not emit an unexpected loss event.
+  instance=make();let lossEvents=0;instance.globe.on('device:lost',()=>lossEvents++);
+  try{await instance.globe.ready();const device=instance.globe._gpuRefs.device;instance.globe.remove();instance.globe.remove();
+    result.normalLoss=(await device.lost).reason;await new Promise(r=>setTimeout(r,50));result.lossEvents=lossEvents;
+  }finally{instance.globe.remove();instance.container.remove();}
+  return{...result,...lifecycle,canvases:document.querySelectorAll('canvas').length};
+};
+window.lifecycleReady=true;
+</script></body></html>

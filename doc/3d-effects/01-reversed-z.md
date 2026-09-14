@@ -78,6 +78,8 @@ DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保
 
 有限视锥提取已统一到 L0 `writeReversedFrustumPlanes`，Globe 使用同一函数；修正物理近远顺序、有效小法线归一化和输出复用，见 [视锥修复记录](../bug-fixes/2026-09-14-reversed-frustum.md)。
 
+Map2D/Map25D 的主深度附件已交给 DepthManager，相关影像和地形管线同步使用场景格式；实际地形读回、Resize、50 次基础模式切换以及期间发现的 Globe 设备泄漏，见 [平面附件记录](../bug-fixes/2026-09-14-planar-depth-format.md) 和 [设备生命周期记录](../bug-fixes/2026-09-14-globe-device-lifecycle.md)。这组截图尚未满足影像请求稳定后的完整视觉验收，其他消费者及 S0 退出条件继续保持未完成。
+
 ## 4. 边界处理与资源生命周期
 
 - 处理零尺寸视口、非有限矩阵、齐次 `w` 接近零、射线未命中地球和相机近端交叉三角形；未命中返回空结果，不生成 NaN 坐标。

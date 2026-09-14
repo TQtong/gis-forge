@@ -1,3 +1,4 @@
+import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
 // ============================================================
 // RasterTileLayer.ts — 栅格瓦片图层完整 WebGPU 实现
 // 职责：管理栅格瓦片生命周期（加载→解码→纹理→渐显→淘汰），
@@ -2640,7 +2641,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       // 与 Map2D 的 render pass 的深度附件保持一致（供地形层等使用深度测试）。
       // 栅格瓦片自身不做深度比较也不写入，避免影响其它层。
       depthStencil: {
-        format: 'depth24plus',
+        format: SCENE_DEPTH_FORMAT,
         depthWriteEnabled: false,
         depthCompare: 'always',
       },

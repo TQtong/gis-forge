@@ -655,6 +655,14 @@ export class Globe3D {
         if (this._destroyed) { return; }
         this._destroyed = true;
 
+        // Settle initialization cancellation instead of retaining callbacks forever after an early return.
+        if (this._readyReject) {
+            this._readyReject(new GeoForgeError(GeoForgeErrorCode.MAP_DESTROYED,
+                'Globe3D was removed before initialization completed.'));
+            this._readyReject = null;
+            this._readyResolve = null;
+        }
+
         // 停止帧循环
         if (this._rafId !== 0) {
             cancelAnimationFrame(this._rafId);
@@ -1651,6 +1659,7 @@ export class Globe3D {
 
             // ── 请求 GPU 适配器 ──
             const adapter = await requestGpuAdapterWithFallback(navigator.gpu);
+            if (this._destroyed) { return; }
             if (!adapter) {
                 throw new GeoForgeError(
                     GeoForgeErrorCode.CONFIG_INVALID_CONTAINER,
@@ -1660,7 +1669,7 @@ export class Globe3D {
 
             // ── 请求 GPU 设备 ──
             const device = await adapter.requestDevice();
-            if (this._destroyed) { return; }
+            if (this._destroyed) { device.destroy(); return; }
             this._gpuRefs.device = device;
 
             // 监听设备丢失
@@ -1668,6 +1677,8 @@ export class Globe3D {
                 devError('[Globe3D] uncaptured WebGPU error:', event.error.message);
             });
             device.lost.then((info) => {
+                // Normal owner teardown and results from an obsolete device are not runtime failures.
+                if (info.reason === 'destroyed' || this._destroyed || this._gpuRefs.device !== device) { return; }
                 devError('[Globe3D] GPU device lost:', info.message);
                 this._emit('device:lost', { message: info.message });
             });
@@ -1740,6 +1751,8 @@ export class Globe3D {
             this._emit('load', undefined);
 
         } catch (err) {
+            // A failed boot owns any partial resources and the device it requested.
+            this._destroyGPUResources();
             devError('[Globe3D] _bootstrapAsync error:', err);
             if (this._readyReject) {
                 this._readyReject(err);
@@ -2048,11 +2061,18 @@ export class Globe3D {
      * 销毁所有 GPU 资源。
      */
     private _destroyGPUResources(): void {
-        // 极地冰盖资源必须在通用 GPU 资源之前销毁（后者会置空 device 指针）
-        destroyPolarCapResources(this._polarCapState);
-
-        clearTileCache(this._tileState);
-        clearMeshCache(this._tileState.meshCache);
-        destroyGlobeGPUResources(this._gpuRefs);
+        // The Globe owns requestDevice; the reusable resource helper may receive a shared device.
+        const device = this._gpuRefs.device;
+        const context = this._gpuRefs.gpuContext;
+        try {
+            destroyPolarCapResources(this._polarCapState);
+            clearTileCache(this._tileState);
+            clearMeshCache(this._tileState.meshCache);
+            destroyGlobeGPUResources(this._gpuRefs);
+        } finally {
+            // Release the presentation surface and device even when earlier cleanup fails.
+            try { context?.unconfigure(); }
+            finally { device?.destroy(); }
+        }
     }
 }

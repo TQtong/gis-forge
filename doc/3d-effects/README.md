@@ -88,4 +88,4 @@
 
 以上仅是文档验收结果；本次文档整理未执行功能测试、GPU 渲染或性能测量，不作为任何实施阶段已完成的证据。
 
-后续工程进度：S0 已完成共享投影、三维主绘制链、通用拾取、L2 CSM 及 DepthManager 改造，验证证据见 [S0 主绘制链](./validation/s0-globe-main-path.md)、[Globe 生产读回](./validation/s0-readback.md)、[通用 PickingEngine](../bug-fixes/2026-09-14-picking-engine-readback.md)、[CSM 阴影](../bug-fixes/2026-09-14-csm-reversed-depth.md) 和 [DepthManager 与有限深度重建](../bug-fixes/2026-09-14-depth-manager-contract.md)。其他深度消费者、规则同步及跨模式专项仍需完成，S0 尚未整体验收。
+后续工程进度：S0 已完成共享投影、三维主绘制链、通用拾取、L2 CSM 及 DepthManager 改造，验证证据见 [S0 主绘制链](./validation/s0-globe-main-path.md)、[Globe 生产读回](./validation/s0-readback.md)、[通用 PickingEngine](../bug-fixes/2026-09-14-picking-engine-readback.md)、[CSM 阴影](../bug-fixes/2026-09-14-csm-reversed-depth.md) 和 [DepthManager 与有限深度重建](../bug-fixes/2026-09-14-depth-manager-contract.md)。[有限视锥](../bug-fixes/2026-09-14-reversed-frustum.md)、[2D/2.5D 深度附件与跨模式回归](../bug-fixes/2026-09-14-planar-depth-format.md) 及 [Globe 设备释放](../bug-fixes/2026-09-14-globe-device-lifecycle.md) 也已修复并留下真实 GPU 证据。其他深度消费者、规则同步和资源稳定后的视觉专项仍需完成，S0 尚未整体验收；基础引擎的 50 次切换不替代 S6 全部特效开启后的验收。

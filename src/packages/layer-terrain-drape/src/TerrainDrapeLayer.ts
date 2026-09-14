@@ -1,3 +1,4 @@
+import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
 // ============================================================
 // TerrainDrapeLayer.ts — 单层地形渲染（参照 Mapbox GL v3 / MapLibre）
 //
@@ -175,7 +176,7 @@ export function createTerrainDrapeLayer(
       },
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil: {
-        format: 'depth24plus',
+        format: SCENE_DEPTH_FORMAT,
         depthWriteEnabled: false,
         depthCompare: 'always',
       },

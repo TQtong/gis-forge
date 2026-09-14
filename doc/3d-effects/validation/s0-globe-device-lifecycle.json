@@ -1,0 +1,403 @@
+{
+  "date": "2026-09-14",
+  "baselineCommit": "4784bbe",
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": "",
+    "fallback": false
+  },
+  "before": {
+    "assertion": "only the current app device survives\n\n18 !== 1\n",
+    "transitions": 50,
+    "liveDevices": [
+      {
+        "id": 0,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 3,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 6,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 9,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 11,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 14,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 17,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 20,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 23,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 26,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 29,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 32,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 35,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 38,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 40,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 43,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 46,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": false
+      },
+      {
+        "id": 48,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": false
+      }
+    ]
+  },
+  "after": {
+    "transitions": 50,
+    "liveDevices": [
+      {
+        "id": 49,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": false
+      }
+    ],
+    "devices": [
+      {
+        "id": 0,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 1,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 2,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 3,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 4,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 5,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 6,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 7,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 8,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 9,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 10,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 11,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 12,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 13,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 14,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 15,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 16,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 17,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 18,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 19,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 20,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 21,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 22,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 23,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 24,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 25,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 26,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 27,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 28,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 29,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 30,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 31,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 32,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 33,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 34,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 35,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 36,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 37,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 38,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 39,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 40,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 41,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 42,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 43,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 44,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 45,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 46,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": true
+      },
+      {
+        "id": 47,
+        "label": "GIS-Forge 3D Globe",
+        "destroyed": true
+      },
+      {
+        "id": 48,
+        "label": "GIS-Forge 二维地图",
+        "destroyed": true
+      },
+      {
+        "id": 49,
+        "label": "GIS-Forge 2.5D 地图",
+        "destroyed": false
+      }
+    ],
+    "gpuErrors": []
+  },
+  "result": {
+    "adapterCancelled": "MAP_DESTROYED",
+    "devicesAfterAdapterCancel": 0,
+    "deviceCancelled": "MAP_DESTROYED",
+    "cancelledDeviceLoss": "destroyed",
+    "failedBoot": "Injected lifecycle configuration failure",
+    "normalLoss": "destroyed",
+    "lossEvents": 0,
+    "devices": [
+      {
+        "destroyCalls": 1
+      },
+      {
+        "destroyCalls": 1
+      },
+      {
+        "destroyCalls": 1
+      }
+    ],
+    "gpuErrors": [],
+    "canvases": 0
+  },
+  "expectedConsoleErrors": [
+    [
+      "[Globe3D] _bootstrapAsync error:",
+      "Error: Injected lifecycle configuration failure\n    at GPUCanvasContext.configure (http://127.0.0.1:3010/tests/browser/globe-lifecycle.html?html-proxy&index=0.js:95:9)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3010/src/packages/preset-3d/src/globe-3d.ts?t=1789372757473:1360:8)"
+    ],
+    [
+      "[Globe3D] bootstrap failed:",
+      "Error: Injected lifecycle configuration failure\n    at GPUCanvasContext.configure (http://127.0.0.1:3010/tests/browser/globe-lifecycle.html?html-proxy&index=0.js:95:9)\n    at Globe3D._bootstrapAsync (http://127.0.0.1:3010/src/packages/preset-3d/src/globe-3d.ts?t=1789372757473:1360:8)"
+    ]
+  ]
+}

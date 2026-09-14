@@ -1,3 +1,4 @@
+import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
 import type { CameraState } from '../../core/src/types/viewport.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
@@ -88,7 +89,7 @@ export class RasterTerrainSurface {
         alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
       } }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'greater-equal' },
+      depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater-equal' },
     });
     const indices: number[] = [];
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {

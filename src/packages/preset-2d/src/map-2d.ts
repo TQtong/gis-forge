@@ -1,6 +1,6 @@
 // ============================================================
 // @gis-forge/preset-2d — Map2D（L6 最简 2D 地图入口）
-// MVP：不初始化 WebGPU / L1~L5，仅维护状态与 DOM，便于 API 联调。
+// 原生 WebGPU 地图入口；深度附件由 L2 策略和 L1 资源服务管理。
 // 零 npm 依赖；类型从 L0（@gis-forge/core）引用。
 // ============================================================
 
@@ -13,6 +13,7 @@ import { createRasterTileLayer, type RasterTileLayer } from '../../layer-tile-ra
 import { createTerrainElevationLayer } from '../../layer-cesium-terrain/src/TerrainElevationLayer.ts';
 import { createCesiumTerrainLayer } from '../../layer-cesium-terrain/src/index.ts';
 import { createTerrainDrapeLayer } from '../../layer-terrain-drape/src/index.ts';
+import { createDepthManager, type DepthManager, type TextureHandle } from '../../gpu/src/index.ts';
 
 // ===================== 常量（避免魔法数字）=====================
 
@@ -783,8 +784,11 @@ export class Map2D {
     /** 首选纹理格式 */
     private _preferredFormat: GPUTextureFormat = 'bgra8unorm';
 
-    /** 深度纹理（2D 模式可选，用于图层排序） */
-    private _depthTexture: GPUTexture | null = null;
+    /** 2D/2.5D 共用的有限反向深度策略及附件所有权。 */
+    private _depthManager: DepthManager | null = null;
+
+    /** 当前物理视口深度附件，由 DepthManager 经 L1 创建/释放。 */
+    private _depthTexture: TextureHandle | null = null;
 
     /** 帧循环 rAF ID */
     private _frameLoopId: number | null = null;
@@ -917,6 +921,9 @@ export class Map2D {
                     return;
                 }
                 devError('[Map2D] GPU device lost:', info.message);
+                this._depthManager?.destroy();
+                this._depthManager = null;
+                this._depthTexture = null;
                 this._device = null;
                 this._gpuContext = null;
             });
@@ -939,6 +946,9 @@ export class Map2D {
                 alphaMode: 'premultiplied',
             });
 
+            // The current color target is single-sampled; depth uses the same sample count.
+            this._depthManager = createDepthManager(this._device, { antialias: false, reversedZ: true });
+
             // 为已添加的图层注入 GPU 上下文
             this._initializeExistingLayers();
 
@@ -955,6 +965,9 @@ export class Map2D {
 
         } catch (err) {
             devError('[Map2D] WebGPU initialization failed:', err);
+            this._depthManager?.destroy();
+            this._depthManager = null;
+            this._depthTexture = null;
             this._initialized = true;
             this._loaded = true;
             this._emitBase('load', { type: 'load', target: this });
@@ -1344,7 +1357,7 @@ export class Map2D {
      * 单帧渲染：计算相机→更新图层→创建渲染通道→编码绘制命令→提交 GPU。
      */
     private _renderFrame(): void {
-        if (this._device === null || this._gpuContext === null || this._destroyed) {
+        if (this._device === null || this._gpuContext === null || this._depthManager === null || this._destroyed) {
             return;
         }
 
@@ -1396,12 +1409,10 @@ export class Map2D {
             this._depthTexture.width !== targetW ||
             this._depthTexture.height !== targetH
         ) {
-            this._depthTexture?.destroy();
-            this._depthTexture = this._device.createTexture({
-                size: [targetW, targetH],
-                format: 'depth24plus',
-                usage: GPUTextureUsage.RENDER_ATTACHMENT,
-            });
+            // Prepare the replacement before releasing the previously submitted frame's target.
+            const replacement = this._depthManager.createDepthTexture(targetW, targetH);
+            if (this._depthTexture) this._depthManager.releaseDepthTexture(this._depthTexture);
+            this._depthTexture = replacement;
         }
 
         // 开始渲染通道（清除为深色背景）
@@ -1415,9 +1426,9 @@ export class Map2D {
                 clearValue: { r: 0.06, g: 0.08, b: 0.12, a: 1.0 },
             }],
             depthStencilAttachment: {
-                view: this._depthTexture.createView(),
+                view: this._depthTexture.view,
                 depthLoadOp: 'clear',
-                depthClearValue: 0.0,
+                depthClearValue: this._depthManager.clearDepthValue,
                 depthStoreOp: 'store',
             },
         });
@@ -2850,8 +2861,10 @@ export class Map2D {
             this._layerInstances.clear();
 
             // 销毁 GPU 资源
-            this._depthTexture?.destroy();
+            this._depthManager?.destroy();
+            this._depthManager = null;
             this._depthTexture = null;
+            this._gpuContext?.unconfigure();
             this._device?.destroy();
             this._device = null;
             this._gpuContext = null;

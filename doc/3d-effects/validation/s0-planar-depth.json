@@ -1,0 +1,2259 @@
+{
+  "date": "2026-09-14",
+  "baselineCommit": "4784bbe",
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": "",
+    "fallback": false
+  },
+  "phase": "all",
+  "terrain": [
+    {
+      "name": "terrain65",
+      "depth": 0.009685264900326729,
+      "format": "depth32float",
+      "altitude": 4190.547403986007,
+      "targetElevation": 872.4364070378082,
+      "terrain": {
+        "cachedTiles": 164,
+        "cacheBytes": 12227364,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 212,
+        "loadingCount": 6,
+        "visibleCount": 141,
+        "cacheBytes": 29360016
+      },
+      "errors": []
+    },
+    {
+      "name": "terrain85",
+      "depth": 0.00999413337558508,
+      "format": "depth32float",
+      "altitude": 1867.615161753303,
+      "targetElevation": 872.4364070378082,
+      "terrain": {
+        "cachedTiles": 292,
+        "cacheBytes": 21383312,
+        "loadingCount": 0,
+        "scheduledTiles": 158,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 365,
+        "loadingCount": 6,
+        "visibleCount": 182,
+        "cacheBytes": 56273364
+      },
+      "errors": []
+    },
+    {
+      "name": "terrain-low",
+      "depth": 0.009242232888936996,
+      "format": "depth32float",
+      "altitude": 2835.8784725560477,
+      "targetElevation": 873.0485990424119,
+      "terrain": {
+        "cachedTiles": 381,
+        "cacheBytes": 27650538,
+        "loadingCount": 0,
+        "scheduledTiles": 145,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 454,
+        "loadingCount": 6,
+        "visibleCount": 150,
+        "cacheBytes": 89827668
+      },
+      "errors": []
+    }
+  ],
+  "switches": [
+    {
+      "index": 1,
+      "mode": "2D",
+      "fast": true,
+      "pending": 1,
+      "canvases": 1,
+      "textures": [],
+      "errors": []
+    },
+    {
+      "index": 2,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 2,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 3,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 3,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 4,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 4,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 5,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 5,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 6,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 6,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 7,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 7,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 8,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 8,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 9,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 9,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 10,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 10,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 11,
+      "mode": "2.5D",
+      "fast": true,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [],
+      "errors": []
+    },
+    {
+      "index": 12,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 11,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 13,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 12,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 14,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 13,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 15,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 14,
+          "destroyed": false,
+          "frames": 6,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 16,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 15,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 17,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 16,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 18,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 17,
+          "destroyed": false,
+          "frames": 6,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 19,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 18,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 20,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 19,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 21,
+      "mode": "Globe",
+      "fast": true,
+      "pending": 1,
+      "canvases": 1,
+      "textures": [],
+      "errors": []
+    },
+    {
+      "index": 22,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 21,
+          "destroyed": false,
+          "frames": 15,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 23,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 22,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 24,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 23,
+          "destroyed": false,
+          "frames": 13,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 25,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 24,
+          "destroyed": false,
+          "frames": 13,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 26,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 25,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 27,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 26,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 28,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 27,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 29,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 28,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 30,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 29,
+          "destroyed": false,
+          "frames": 6,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 31,
+      "mode": "2D",
+      "fast": true,
+      "pending": 1,
+      "canvases": 1,
+      "textures": [],
+      "errors": []
+    },
+    {
+      "index": 32,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 31,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 33,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 32,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 34,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 33,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 35,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 34,
+          "destroyed": false,
+          "frames": 22,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 36,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 35,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 37,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 36,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 38,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 37,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 39,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 38,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 40,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 39,
+          "destroyed": false,
+          "frames": 26,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 41,
+      "mode": "2.5D",
+      "fast": true,
+      "pending": 1,
+      "canvases": 1,
+      "textures": [],
+      "errors": []
+    },
+    {
+      "index": 42,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 41,
+          "destroyed": false,
+          "frames": 25,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 43,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 42,
+          "destroyed": false,
+          "frames": 10,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 44,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 43,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 45,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 44,
+          "destroyed": false,
+          "frames": 7,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 46,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 45,
+          "destroyed": false,
+          "frames": 22,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 47,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 46,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 48,
+      "mode": "Globe",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 47,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 49,
+      "mode": "2D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 48,
+          "destroyed": false,
+          "frames": 8,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    },
+    {
+      "index": 50,
+      "mode": "2.5D",
+      "fast": false,
+      "pending": 0,
+      "canvases": 1,
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 49,
+          "destroyed": false,
+          "frames": 9,
+          "clear": 0
+        }
+      ],
+      "errors": []
+    }
+  ],
+  "resize": {
+    "width": 960,
+    "height": 600,
+    "format": "depth32float"
+  },
+  "terrainTeardown": {
+    "canvases": 0,
+    "audit": {
+      "devices": [
+        {
+          "id": 0,
+          "label": "GIS-Forge Map2D",
+          "destroyed": true
+        }
+      ],
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 1280,
+          "height": 720,
+          "device": 0,
+          "destroyed": true,
+          "frames": 287,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 960,
+          "height": 600,
+          "device": 0,
+          "destroyed": true,
+          "frames": 1,
+          "clear": 0
+        }
+      ],
+      "pipelines": [
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        }
+      ],
+      "errors": [],
+      "pending": 0,
+      "draws": 43926
+    }
+  },
+  "app": {
+    "audit": {
+      "devices": [
+        {
+          "id": 0,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 1,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 2,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 3,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 4,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 5,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 6,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 7,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 8,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 9,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 10,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 11,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 12,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 13,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 14,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 15,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 16,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 17,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 18,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 19,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 20,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 21,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 22,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 23,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 24,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 25,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 26,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 27,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 28,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 29,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 30,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 31,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 32,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 33,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 34,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 35,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 36,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 37,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 38,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 39,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 40,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 41,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 42,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 43,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 44,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 45,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 46,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": true
+        },
+        {
+          "id": 47,
+          "label": "GIS-Forge 3D Globe",
+          "destroyed": true
+        },
+        {
+          "id": 48,
+          "label": "GIS-Forge 二维地图",
+          "destroyed": true
+        },
+        {
+          "id": 49,
+          "label": "GIS-Forge 2.5D 地图",
+          "destroyed": false
+        }
+      ],
+      "textures": [
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 0,
+          "destroyed": true,
+          "frames": 27,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 2,
+          "destroyed": true,
+          "frames": 11,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 3,
+          "destroyed": true,
+          "frames": 8,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 4,
+          "destroyed": true,
+          "frames": 8,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 5,
+          "destroyed": true,
+          "frames": 10,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 6,
+          "destroyed": true,
+          "frames": 11,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 7,
+          "destroyed": true,
+          "frames": 7,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 8,
+          "destroyed": true,
+          "frames": 11,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 9,
+          "destroyed": true,
+          "frames": 7,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 10,
+          "destroyed": true,
+          "frames": 8,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 11,
+          "destroyed": true,
+          "frames": 10,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 12,
+          "destroyed": true,
+          "frames": 7,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 13,
+          "destroyed": true,
+          "frames": 10,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 14,
+          "destroyed": true,
+          "frames": 6,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 15,
+          "destroyed": true,
+          "frames": 10,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 16,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 17,
+          "destroyed": true,
+          "frames": 7,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 18,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 19,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 21,
+          "destroyed": true,
+          "frames": 15,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 22,
+          "destroyed": true,
+          "frames": 8,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 23,
+          "destroyed": true,
+          "frames": 16,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 24,
+          "destroyed": true,
+          "frames": 15,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 25,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 26,
+          "destroyed": true,
+          "frames": 10,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 27,
+          "destroyed": true,
+          "frames": 12,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 28,
+          "destroyed": true,
+          "frames": 10,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 29,
+          "destroyed": true,
+          "frames": 8,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 31,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 32,
+          "destroyed": true,
+          "frames": 7,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 33,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 34,
+          "destroyed": true,
+          "frames": 27,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 35,
+          "destroyed": true,
+          "frames": 11,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 36,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 37,
+          "destroyed": true,
+          "frames": 11,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 38,
+          "destroyed": true,
+          "frames": 11,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 39,
+          "destroyed": true,
+          "frames": 29,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 41,
+          "destroyed": true,
+          "frames": 27,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 42,
+          "destroyed": true,
+          "frames": 11,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 43,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 44,
+          "destroyed": true,
+          "frames": 7,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 45,
+          "destroyed": true,
+          "frames": 23,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 46,
+          "destroyed": true,
+          "frames": 10,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 774,
+          "height": 626,
+          "device": 47,
+          "destroyed": true,
+          "frames": 9,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 48,
+          "destroyed": true,
+          "frames": 8,
+          "clear": 0
+        },
+        {
+          "format": "depth32float",
+          "width": 776,
+          "height": 628,
+          "device": 49,
+          "destroyed": false,
+          "frames": 502,
+          "clear": 0
+        }
+      ],
+      "pipelines": [
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": false,
+          "depthCompare": "always"
+        },
+        {
+          "format": "depth32float",
+          "depthWriteEnabled": true,
+          "depthCompare": "greater-equal"
+        }
+      ],
+      "errors": [],
+      "pending": 0,
+      "draws": 15809
+    },
+    "canvases": 1,
+    "active": "2.5D"
+  }
+}

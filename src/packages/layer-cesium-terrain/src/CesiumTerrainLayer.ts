@@ -1,3 +1,4 @@
+import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
 // ============================================================
 // CesiumTerrainLayer.ts — Cesium quantized-mesh 地形图层（L4）
 // 职责：
@@ -426,7 +427,7 @@ export function createCesiumTerrainLayer(
       // 否则山体自遮挡、裙边以及后续 3D 图层都会退化成画家算法。
       // greater-equal 允许后绘制的同面子瓦片覆盖祖先兜底瓦片。
       depthStencil: {
-        format: 'depth24plus',
+        format: SCENE_DEPTH_FORMAT,
         depthWriteEnabled: true,
         depthCompare: 'greater-equal',
       },
