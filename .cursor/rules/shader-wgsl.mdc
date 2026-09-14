@@ -10,6 +10,8 @@ alwaysApply: false
 > **提醒**：所有代码必须完整实现 + 逐行注释 + 完整类型注释 + 完整错误处理。禁止省略、骨架、TODO。详见 core.mdc。
 # WGSL Shader 规范
 
+场景深度遵守 [强制反向深度](../../doc/3d-effects/01-reversed-z.md)。旧 logDepth Hook 保留命名时也不能恢复对数写入；所有深度重建使用产生该帧的投影参数。
+
 ## 模块化
 禁止写单体 Shader。拆为投影/几何/样式三种模块，通过 ShaderAssembler 拼装。
 

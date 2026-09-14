@@ -51,11 +51,11 @@ export function add(out: Vec3f, a: Vec3f, b: Vec3f): Vec3f {
 ```
 
 ## Mat4 投影矩阵
-- `perspective()` — 标准透视（WebGPU NDC Z[0,1]）
-- `perspectiveReversedZ()` — Reversed-Z（近→1 远→0）
-- `perspectiveReversedZInfinite()` — 地球级（far=∞）
-- `ortho()` — 正交（2D 模式）
-- 全部 Reversed-Z：`depthCompare:'greater'`，clear `0.0`
+- `perspective()` — 保留标准透视的通用数学语义，不用于当前场景深度。
+- `perspectiveReversedZ()` — 当前场景的有限远平面反向透视，Float32/Float64 实现保持一致。
+- `perspectiveReversedZInfinite()` — 保留无限远通用数学入口，当前场景不使用。
+- `ortho()` — 保留通用正交语义，场景调用采用反向映射。
+- 参数、矩阵、视锥和重建的完整约定见 [强制反向深度](../../doc/3d-effects/01-reversed-z.md)，不得混用普通或对数场景深度。
 
 ## WGS84 常量
 ```typescript

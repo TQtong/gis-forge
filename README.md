@@ -104,7 +104,7 @@ L0 基础层    math/ geo/ algorithm/ index/ precision/ types/ infra/
 
 | 决策 | 方案 |
 |------|------|
-| 深度缓冲 | Reversed-Z（`depthCompare: 'greater'`，clear `0.0`，`depth32float`） |
+| 深度缓冲 | 强制有限 Reversed-Z，生产者与消费者遵守 [统一深度契约](doc/3d-effects/01-reversed-z.md) |
 | 矩阵存储 | 列主序（Column-Major），对齐 WGSL `mat4x4<f32>` |
 | 旋转角 | 统一 `bearing`（弧度），非 heading |
 | 精度 | Split-Double + RTC（Float64 → Float32×2） |

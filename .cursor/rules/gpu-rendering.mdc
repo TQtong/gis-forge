@@ -41,11 +41,9 @@ interface SurfaceConfig {
 ```
 
 ## 深度缓冲
-- 始终 Reversed-Z：近→1.0 远→0.0
-- `depthCompare: 'greater'`，clear `0.0`
-- 格式：`depth32float`
-- 3D：对数深度 + `perspectiveReversedZInfinite`
-- 2D：正交 + Reversed-Z
+- 完整约定由 [强制反向深度](../../doc/3d-effects/01-reversed-z.md) 维护，生产者、消费者及清理路径同步修改。
+- 3D/2.5D 使用有限远平面反向透视，2D 使用反向正交；不使用无限远或对数场景深度。
+- EngineConfig 的 `reversedZ` 必须为 true。旧 logDepth 命名只保留兼容性，不重新编码深度。
 
 ## FrameGraphBuilder
 ```typescript
@@ -92,8 +90,7 @@ interface EngineConfig {
   tileCacheSize: number;       // 默认 512
   workerCount: number | 'auto';
   maxConcurrentRequests: number; // 默认 6
-  useLogarithmicDepth: boolean;
-  useReversedZ: boolean;
+  reversedZ: true;             // 当前强制字段；运行时拒绝 false
   requestRenderMode: boolean;
   targetFrameRate: number;     // 默认 60
   backgroundThrottleMs: number; // 默认 1000

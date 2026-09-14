@@ -151,7 +151,7 @@ src/packages/
 7. **Worker 走 Pool**——CPU 密集计算走 `WorkerPool.submit()`
 8. **扩展走 Context**——EP1~EP6 禁止 import 内部模块
 9. **错误隔离**——扩展 `safeExecute` 包裹
-10. **Reversed-Z**——`depthCompare:'greater'`，clear `0.0`，格式 `depth32float`
+10. **有限 Reversed-Z**——场景深度不可关闭；投影、附件及消费者遵守 [统一深度契约](../../doc/3d-effects/01-reversed-z.md)
 11. **列主序**——矩阵 Column-Major 对齐 WGSL
 12. **bearing 非 heading**——旋转角统一 `bearing`（弧度）
 13. **异步 Picking**——`queryRenderedFeatures` 返回 `Promise<Feature[]>`
@@ -183,7 +183,7 @@ L6 addLayer → L4 LayerManager(工厂→StyleEngine.compile→ShaderAssembler.a
 L0 → L1(Device→Surface→MemTracker→BufferPool→Texture→BindGroup→IndirectDraw→Uploader) → L2(Blend→Depth→Stencil→UniformLayout→ShaderAssembler→PipelineCache→ComputePass→Stats→Compositor→Picking→RenderGraph) → L3(ErrorRecovery→Request→Worker→Resource→Memory→Tile→Camera→FrameScheduler) → L4(FeatureState→Glyph→Style→Label→Source→Animation→Query→A11y→Layer→Scene) → L5(Registry→Lifecycle→Interaction→内置投影/交互) → L6(样式→视图→Controls→start)
 
 ## 设计决策
-Shader=模块组合+Variant缓存 | CPU-GPU=流水线并行(N+1/N) | 混合=多Pass+Compositor | 精度=SplitDouble+RTC | 深度=ReversedZ+对数 | 瓦片=SSE LOD | 碰撞=CPU R-Tree+GPU Compute | 内存=引用计数+LRU+双轨预算 | 文字=MSDF | 线=SDF | 宽线=Worker条带 | OIT=WeightedBlended | 阴影=CSM+PCF
+Shader=模块组合+Variant缓存 | CPU-GPU=流水线并行(N+1/N) | 混合=多Pass+Compositor | 精度=SplitDouble+RTC | 深度=有限ReversedZ | 瓦片=SSE LOD | 碰撞=CPU R-Tree+GPU Compute | 内存=引用计数+LRU+双轨预算 | 文字=MSDF | 线=SDF | 宽线=Worker条带 | OIT=WeightedBlended | 阴影=CSM+PCF
 
 ## 错误恢复
 瓦片=指数退避(base×2^n,max30s,jitter) | Worker崩溃=重启+重提交 | GPU丢失=销毁→重建Device→重建资源 | 扩展=safeExecute→5次禁用

@@ -1,5 +1,7 @@
 # 开源 3D GIS 引擎地球形状问题汇编 v2
 
+> **深度契约更新（2026-09-14）**：本文保留原版本的设计、代码示意和问题记录。涉及场景深度的旧约定已由 [01 — 强制反向深度](../3d-effects/01-reversed-z.md) 替代；普通/对数深度、无限远场景投影及可关闭反向深度的旧片段不能作为当前实施依据。第三方方案比较和通用数学函数仅保留各自原语义。实际实施及验收状态见 [三维特效总目录](../3d-effects/README.md)。
+
 > 涉及引擎：CesiumJS / cesium-native / MapLibre Globe / OpenGlobus
 > 共 23 个 Issue，按 7 个子问题分类
 > 12 项审计修复：补全 GPU 双精度算法、stencil WebGPU 等价、多截锥体原理、日期变更线 UV、防御性设计、picking 策略、occludee point 算法、精确对接 Pipeline v2 函数名、交叉引用、morph Issue

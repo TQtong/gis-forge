@@ -63,7 +63,7 @@ interface CameraConstraints {
 - 高 pitch 自动调整 far plane
 
 ## Camera3D
-- ECEF 坐标系，`perspectiveReversedZInfinite()`
+- ECEF 坐标系，有限 `perspectiveReversedZ()`，与 Globe 共用视距策略；完整约定见 [强制反向深度](../../doc/3d-effects/01-reversed-z.md)。
 - 四元数旋转（heading/pitch/roll → bearing/pitch/roll）
 - **地形碰撞**：异步查询 DEM 高度 + 平滑约束
 - 惯性：四元数 slerp 衰减

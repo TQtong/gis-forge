@@ -1,5 +1,7 @@
 # 3D GIS 引擎：大气渲染与地球不对齐问题汇编 v2
 
+> **深度契约更新（2026-09-14）**：本文保留原版本的设计、代码示意和问题记录。涉及场景深度的旧约定已由 [01 — 强制反向深度](../3d-effects/01-reversed-z.md) 替代；普通/对数深度、无限远场景投影及可关闭反向深度的旧片段不能作为当前实施依据。第三方方案比较和通用数学函数仅保留各自原语义。实际实施及验收状态见 [三维特效总目录](../3d-effects/README.md)。
+
 > 涉及引擎：CesiumJS / cesium-unreal / cesium-unity / GIS-Forge
 > 核心问题：atmosphere 渲染出的球形轮廓与 globe 瓦片几何不重合（蛋形）
 > 10 项审计修复：方案A shader 代码、渲染顺序修正、方案B RTE 修复方向、sky dome 分析、ATMOSPHERE_WGSL 逐行注释、交叉引用

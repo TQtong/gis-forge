@@ -80,7 +80,7 @@ GIS-Forge 是统一 2D / 2.5D / 3D 的原生 WebGPU GIS 引擎，支持同场景
 7. CPU 密集计算使用 `WorkerPool.submit()`，禁止另建绕过调度体系的执行路径。
 8. EP1～EP6 通过 Context 获取引擎服务，禁止 import 引擎内部实现。
 9. 扩展回调必须经 `ExtensionLifecycle.safeExecute()` 隔离错误。
-10. 深度统一 Reversed-Z：`depthCompare: 'greater'`、clear `0.0`、`depth32float`。
+10. 深度统一为有限远平面 Reversed-Z，完整契约以 [强制反向深度](doc/3d-effects/01-reversed-z.md) 为准；配置不能关闭，不使用普通或对数场景深度。
 11. 矩阵统一 Column-Major，与 WGSL 对齐。
 12. 旋转角统一命名 `bearing`，单位弧度，禁止对外使用 `heading`。
 13. 渲染查询 `queryRenderedFeatures` 返回 `Promise<Feature[]>`，GPU Picking 异步读回。
@@ -107,7 +107,7 @@ GIS-Forge 是统一 2D / 2.5D / 3D 的原生 WebGPU GIS 引擎，支持同场景
 - 帧循环：UPDATE（Camera、Animation、TileScheduler、LabelManager 粗筛）→ RENDER（FrameGraphBuilder、Compute 剔除/排序/碰撞、按投影分组 Render、Composite、PostProcess、Screen、Picking、submit）→ POST_FRAME（Stats、MemoryBudget、StagingRing）→ IDLE（ResourceManager.idle、PipelineCache.warmup）。
 - 图层数据链：L6 addLayer → L4 LayerManager 工厂及样式编译 → ShaderAssembler/PipelineCache → L3 TileScheduler/RequestScheduler → fetch → Worker 解码/三角剖分/宽线生成 → Transferable → L1 GPUUploader → L2 FrameGraphBuilder → layer.encode → GPU 像素。各阶段通过公开契约协作，不能据此直接跨层 import。
 - 初始化依次为 L0 → L1（Device、Surface、MemTracker、BufferPool、Texture、BindGroup、IndirectDraw、Uploader）→ L2（Blend、Depth、Stencil、UniformLayout、ShaderAssembler、PipelineCache、ComputePass、Stats、Compositor、Picking、RenderGraph）→ L3（ErrorRecovery、Request、Worker、Resource、Memory、Tile、Camera、FrameScheduler）→ L4（FeatureState、Glyph、Style、Label、Source、Animation、Query、A11y、Layer、Scene）→ L5（Registry、Lifecycle、Interaction、内置投影/交互）→ L6（样式、视图、Controls、start）。
-- 设计基线：Shader 模块组合与 Variant 缓存；CPU/GPU N+1/N 流水线并行；Split-Double + RTC 精度；Reversed-Z + 对数深度；SSE LOD；CPU R-Tree + GPU Compute 碰撞；引用计数 + LRU + CPU/GPU 双轨预算；MSDF 文字；SDF 线；Worker 宽线条带；Weighted Blended OIT；CSM + PCF 阴影。
+- 设计基线：Shader 模块组合与 Variant 缓存；CPU/GPU N+1/N 流水线并行；Split-Double + RTC 精度；有限远平面 Reversed-Z；SSE LOD；CPU R-Tree + GPU Compute 碰撞；引用计数 + LRU + CPU/GPU 双轨预算；MSDF 文字；SDF 线；Worker 宽线条带；Weighted Blended OIT；CSM + PCF 阴影。
 - 瓦片失败使用带 jitter 的指数退避 `base × 2^n`，最大 30 秒；Worker 崩溃重启并重提交；GPU 丢失后销毁并重建设备及资源；扩展连续 5 次错误自动禁用。
 - 内存淘汰先筛引用计数为 0 的资源，再按 LRU、不可见瓦片、远处瓦片及资源类型（Texture > Buffer > Pipeline）处理。
 - InternalBus 事件包括 `tile:loaded/error/evicted`、`camera:changed/idle`、`memory:warning/eviction`、`layer:added/removed`、`device:lost/restored`、`frame:begin/end`。
@@ -125,7 +125,7 @@ GIS-Forge 是统一 2D / 2.5D / 3D 的原生 WebGPU GIS 引擎，支持同场景
 - Vec2f/Vec3f/Vec4f、Mat3f/Mat4f、Quatf 使用 Float32Array，长度分别为 2/3/4、9/16、4；四元数顺序为 `[x,y,z,w]`。Vec2d/Vec3d/Vec4d/Mat4d 使用 Float64Array，f32/f64 实现按 `vec3.ts`、`vec3d.ts` 等区分。
 - CPU 地理坐标计算使用 Float64Array；ECEF 必须 Split-Double；墨卡托 zoom ≥ 18 使用 Split-Double。热路径复用预分配输出，函数保持利于 JIT 内联。
 - Mat4 索引按列排列：第一行为 `m[0], m[4], m[8], m[12]`，第二行为 `m[1], m[5], m[9], m[13]`，依此类推。
-- 投影包含 `perspective()`（WebGPU NDC Z ∈ [0,1]）、`perspectiveReversedZ()`、`perspectiveReversedZInfinite()`（far = ∞）、`ortho()`；实际渲染深度约定统一 Reversed-Z。
+- 投影数学保留 `perspective()`、`perspectiveReversedZ()`、`perspectiveReversedZInfinite()` 和 `ortho()` 各自语义。场景透视使用有限 `perspectiveReversedZ()`，场景正交使用反向映射；普通和无限远函数仅作为通用数学入口，不用于当前场景深度链。
 - WGS84：`WGS84_A = 6378137.0` 米，`WGS84_B = 6356752.314245179` 米，`WGS84_F = 1 / 298.257223563`，`WGS84_E2 = 0.00669437999014`。
 - 算法覆盖 earcut 带洞三角剖分 O(n²)、Delaunay O(n log n)、Andrew Monotone Chain 凸包 O(n log n)、Sutherland-Hodgman/Weiler-Atherton 裁剪、11 类相交判断（含线段、Möller-Trumbore 射线/三角形、射线/椭球、射线/AABB、视锥/AABB）、射线法点在多边形内及重心坐标点在三角形内判断。
 - 简化采用 Douglas-Peucker / Visvalingam；聚合采用自研 Supercluster 层级聚合、DBSCAN、K-Means；R-Tree 使用 Hilbert + STR 批量加载且 M=16；Quadtree 用于瓦片调度；KD-Tree 用于最近邻。
@@ -154,12 +154,12 @@ GIS-Forge 是统一 2D / 2.5D / 3D 的原生 WebGPU GIS 引擎，支持同场景
 - 驱动差异使用 `DeviceManager.needsWorkaround(id)`，通过 GPUAdapterInfo 推断 vendorId；已知标记包括 intel-arc-jitter、mobile-depth-precision、safari-texture-limit。
 - 动态图集使用 `TextureManager.addToAtlas(atlasId, imageData, padding?)`；内置 icons、glyphs、patterns；填充图案通过视口/世界空间 UV 控制缩放密度。
 - SurfaceConfig 必须区分 canvas、devicePixelRatio、CSS 尺寸、物理尺寸、format、alphaMode 和 sampleCount（1 或 4）。
-- 近深度为 1、远深度为 0；3D 使用对数深度及 `perspectiveReversedZInfinite()`，2D 使用正交与 Reversed-Z。
+- 场景投影、清屏、比较、天空、拾取、视锥、阴影和重建共同遵守 [深度契约](doc/3d-effects/01-reversed-z.md)。旧 logDepth 名称仅是兼容入口，不允许重新编码场景深度。
 - FrameGraphBuilder 生命周期为 begin → 按需添加 FrustumCull、DepthSort、LabelCollision、SceneRender、PostProcess、Screen、Picking Pass → build；明确投影分组、Pass ID、输入及依赖，输出 CompiledRenderGraph。
 - PickingEngine 使用 Color-ID 像素拾取，`pickAt(x, y)` 返回 `Promise<PickResult | null>`，异步延迟一帧；支持 readDepthAt、unprojectScreenToWorld 及基于射线/椭球相交的 screenToGeodetic。
 - 内置 Compute 任务为 frustum-cull、depth-sort（并行 Radix Sort）、label-collision、point-cluster（空间哈希）、terrain-tessellation。
 - Pipeline 使用 `getOrCreateAsync()` 异步编译，`warmup()` 预热；材质首次使用前预编译，不能阻塞帧循环。
-- EngineConfig 覆盖 devicePixelRatio（数字或 auto）、maxPixelRatio（默认 2）、sampleCount、GPU 预算（512 MB）、CPU 预算（1 GB）、tileCacheSize（512）、workerCount（数字或 auto）、maxConcurrentRequests（6）、useLogarithmicDepth、useReversedZ、requestRenderMode、targetFrameRate（60）、backgroundThrottleMs（1000）、logLevel（debug/info/warn/error/none）。
+- EngineConfig 覆盖 devicePixelRatio（数字或 auto）、maxPixelRatio（默认 2）、sampleCount、GPU 预算（512 MB）、CPU 预算（1 GB）、tileCacheSize（512）、workerCount（数字或 auto）、maxConcurrentRequests（6）、requestRenderMode、targetFrameRate（60）、backgroundThrottleMs（1000）、logLevel（debug/info/warn/error/none）。实际字段以 `core/src/infra/config.ts` 为准；深度强制项为 `reversedZ: true`，运行时拒绝 false。历史 useReversedZ/useLogarithmicDepth 不是当前 EngineConfig 的可切换配置；DepthManager 的同名只读快照固定为 true/false。
 
 ### Shader 模块与内存布局
 
@@ -177,7 +177,7 @@ GIS-Forge 是统一 2D / 2.5D / 3D 的原生 WebGPU GIS 引擎，支持同场景
 - CameraConstraints 包含 minZoom/maxZoom、minPitch/maxPitch 和可选 maxBounds。jumpTo 设置中心/缩放/方向/俯仰，flyTo 增加 altitude/duration/easing，easeTo 支持 duration；动画返回完整的 CameraAnimation。
 - Camera2D 使用 mat4.ortho，bearing/pitch 固定 0；惯性采样最近 5 帧速度并指数衰减；flyTo 在 zoom/center 空间使用 Bezier 插值。
 - Camera25D 使用 perspectiveReversedZ；bearing/pitch 可变且遵守 maxPitch；pan/rotate/pitch 惯性独立衰减；高 pitch 自动调整 far plane。
-- Camera3D 使用 ECEF、perspectiveReversedZInfinite、四元数旋转；异步查询 DEM 并平滑处理地形碰撞；惯性使用四元数 slerp 衰减；flyTo 使用 Great Circle Arc 与高度抛物线；补齐 setPosition(lon,lat,alt)、lookAt、queryTerrainHeight、setTerrainCollisionEnabled。
+- Camera3D 使用 ECEF、有限 perspectiveReversedZ、四元数旋转，投影与 Globe 共享视距策略；异步查询 DEM 并平滑处理地形碰撞；惯性使用四元数 slerp 衰减；flyTo 使用 Great Circle Arc 与高度抛物线；补齐 setPosition(lon,lat,alt)、lookAt、queryTerrainHeight、setTerrainCollisionEnabled。
 - ViewMorph 的 `morphTo(targetMode, fromCamera, toCamera, options)` 返回 ViewMorphAnimation；2D→25D 插值 pitch 和正交/透视投影；2D→3D 分为 pitch 升起、墨卡托→ECEF 顶点变形及投影混合两阶段；过渡期双相机同时计算，RenderGraph 使用混合矩阵。
 - TileScheduler 提供 update、registerSource/unregisterSource、getVisibleTiles、onTileLoaded/onTileError、reloadAll、clearCache；跨模块通知仍走 InternalBus。
 - TileScheduleResult 包含按优先级排序的 toLoad、toUnload、visible 和缺失瓦片替代映射 placeholder；SSE 驱动 LOD，高 pitch 时降低远处优先级，未加载子瓦片由父瓦片替代。

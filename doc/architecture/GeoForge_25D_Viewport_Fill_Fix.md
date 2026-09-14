@@ -1,5 +1,7 @@
 # GIS-Forge 2.5D 地面未填满视口——完整修复方案
 
+> **深度契约更新（2026-09-14）**：本文保留原版本的设计、代码示意和问题记录。涉及场景深度的旧约定已由 [01 — 强制反向深度](../3d-effects/01-reversed-z.md) 替代；普通/对数深度、无限远场景投影及可关闭反向深度的旧片段不能作为当前实施依据。第三方方案比较和通用数学函数仅保留各自原语义。实际实施及验收状态见 [三维特效总目录](../3d-effects/README.md)。
+
 > **现象**：任何 zoom（含 z=8.8 乡镇级别），只要有 pitch，地面始终无法铺满视口。
 > **根因**：不是缺天空——是远裁面(far plane) + 瓦片覆盖算法(coveringTiles) + 可能还有相机模型本身有误。
 > **参考引擎**：MapLibre [#1080](https://github.com/maplibre/maplibre-gl-js/issues/1080) / [#3983](https://github.com/maplibre/maplibre-gl-js/pull/3983) / [#719](https://github.com/maplibre/maplibre-gl-js/issues/719) / deck.gl MapView / CesiumJS
