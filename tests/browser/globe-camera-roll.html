@@ -1,0 +1,27 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Native camera roll</title><link rel="icon" href="data:,"></head>
+<body style="margin:0"><div id="map" style="width:768px;height:512px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+const errors=[],request=GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice=async function(...args){const d=await request.apply(this,args);d.addEventListener('uncapturederror',e=>errors.push(e.error.message));return d;};
+const half=v=>{const s=v&32768?-1:1,e=(v>>10)&31,f=v&1023;return s*(e===0?f*2**-24:(1+f/1024)*2**(e-15));};
+window.probeCameraRoll=async()=>{
+ const raf=window.requestAnimationFrame,cancel=window.cancelAnimationFrame;window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};
+ let globe;
+ try{
+  globe=new Globe3D({container:document.getElementById('map'),center:[12,38],altitude:20000000,
+   atmosphere:false,skybox:false,polarCaps:false,adaptivePerformance:false,maxPixelRatio:1,dateTime:new Date('2026-06-29T00:00:00Z'),clockMultiplier:0});
+  await globe.ready();const resources=globe._gpuRefs.resources;
+  const tick=async()=>{globe._renderFrame(1/60);await globe._gpuRefs.device.queue.onSubmittedWorkDone();};
+  const read=async()=>{const target=globe._gpuRefs.frameRenderer.targets.hdr;return new Uint16Array(await resources.uploader.readbackTexture(target,0,0,768,512));};
+  globe.setCameraPosition({bearing:28,pitch:-77,roll:0});await tick();const before=await read(),eye=globe._frameGlobeCam.cameraECEF.slice();
+  globe.setCameraPosition({roll:180});await tick();const after=await read(),pose=globe.getCameraPosition();
+  let rotatedError=0,signal=0,changed=0;
+  for(let i=0;i<before.length;i+=4){const a=half(before[i]),b=half(after[i]),r=half(after[before.length-4-i]);
+   rotatedError+=Math.abs(a-r);signal+=a;changed+=Math.abs(a-b)>1e-4?1:0;}
+  if(changed<1000||signal<=0||rotatedError/signal>.005)throw new Error(JSON.stringify({changed,signal,rotatedError,ratio:rotatedError/signal}));
+  if(Math.abs(Math.abs(pose.roll)-180)>1e-6||eye.some((v,i)=>Math.abs(v-globe._frameGlobeCam.cameraECEF[i])>1e-6))throw new Error('Pose moved or roll query is stale');
+  const result={changedPixels:changed,rotationRelativeError:rotatedError/signal,pose,errors};
+  globe.remove();result.afterBytes=resources.memoryTracker.totalBytes;return result;
+ }finally{globe?.remove();window.requestAnimationFrame=raf;window.cancelAnimationFrame=cancel;}
+};window.cameraRollReady=true;
+</script></body></html>

@@ -1,0 +1,14 @@
+{
+  "changedPixels": 140205,
+  "rotationRelativeError": 2.874675209342729e-7,
+  "pose": {
+    "lon": 12.000000000000002,
+    "lat": 38,
+    "alt": 20000000,
+    "bearing": 27.999999999999996,
+    "pitch": -76.99999999999999,
+    "roll": 180
+  },
+  "errors": [],
+  "afterBytes": 0
+}

@@ -12,6 +12,7 @@ import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import { geodeticToECEF, ecefToGeodetic, surfaceNormal, WGS84_A } from '../../core/src/geo/ellipsoid.ts';
 import * as mat4 from '../../core/src/math/mat4.ts';
 import { computeGlobeClipPlanes } from '../../core/src/geo/index.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 // ─── 常量 ────────────────────────────────────────────────────
 
@@ -645,31 +646,34 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     }
 
     /**
-     * 从当前 ECEF 姿态读取 GIS 语义的 bearing/pitch。
+     * 从当前 ECEF 姿态读取 GIS 语义的 bearing/pitch/roll。
      *
      * pitch 定义为 direction 与局部地表切平面的夹角：
      *   -π/2 = nadir，0 = horizon，+π/2 = zenith。
      * nadir/zenith 没有唯一 bearing，此时返回最后一次有效 bearing。
+     * @returns 由真实向量恢复的弧度姿态，roll 规范化到 [-π, π]。
+     * @example const { roll } = _readOrientation();
      */
-    function _readOrientation(): { bearing: number; pitch: number } {
+    function _readOrientation(): { bearing: number; pitch: number; roll: number } {
         ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
         surfaceNormal(_normalUp, _geodetic[0], _geodetic[1]);
 
-        v3Cross(_tmpA, _constrainedAxis ?? _defaultAxis, _normalUp);
-        const eastLen = v3Length(_tmpA);
-        if (eastLen > 1e-10) {
-            v3Normalize(_tmpA, _tmpA);
-            v3Cross(_tmpB, _normalUp, _tmpA);
-            v3Normalize(_tmpB, _tmpB);
-            const de = v3Dot(_direction, _tmpA);
-            const dn = v3Dot(_direction, _tmpB);
-            if (Math.hypot(de, dn) > 1e-10) {
-                _lastValidBearing = Math.atan2(de, dn);
-            }
+        // Geodetic east remains defined at the poles and matches the setter's ENU basis.
+        _tmpA[0] = -Math.sin(_geodetic[0]); _tmpA[1] = Math.cos(_geodetic[0]); _tmpA[2] = 0;
+        v3Cross(_tmpB, _normalUp, _tmpA); v3Normalize(_tmpB, _tmpB);
+        const de = v3Dot(_direction, _tmpA), dn = v3Dot(_direction, _tmpB);
+        if (Math.hypot(de, dn) > 1e-10) {
+            _lastValidBearing = Math.atan2(de, dn);
         }
 
         const pitch = Math.asin(clamp(v3Dot(_direction, _normalUp), -1, 1));
-        return { bearing: _lastValidBearing, pitch };
+        const cosine = Math.cos(_lastValidBearing), sine = Math.sin(_lastValidBearing);
+        // Zero-roll right = east*cos(bearing) - north*sin(bearing). At nadir/zenith
+        // bearing is retained, making roll unambiguous relative to the last pose.
+        for (let i = 0; i < 3; i++) _tmpC[i] = _tmpA[i] * cosine - _tmpB[i] * sine;
+        v3Cross(_tmpB, _tmpC, _direction); v3Normalize(_tmpB, _tmpB);
+        const roll = Math.atan2(-v3Dot(_up, _tmpC), v3Dot(_up, _tmpB));
+        return { bearing: _lastValidBearing, pitch, roll };
     }
 
     // ─── 高度约束 ─────────────────────────────────────
@@ -725,7 +729,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
 
         const zoom = zoomFromAlt(alt);
 
-        const { bearing, pitch } = _readOrientation();
+        const { bearing, pitch, roll } = _readOrientation();
 
         // 构建矩阵（Float32 精度 for GPU）
         const w = Math.max(1, vp.width);
@@ -768,7 +772,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
             position: new Float32Array(_posF32),
             altitude: alt,
             fov: _fov,
-            roll: 0,
+            roll,
         };
     }
 
@@ -956,7 +960,11 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
             return { lon: _geodetic[0] * RAD2DEG, lat: _geodetic[1] * RAD2DEG, alt: _geodetic[2] };
         },
 
-        setHeadingPitchRoll(heading: number, pitch: number, _roll: number) {
+        setHeadingPitchRoll(heading: number, pitch: number, roll: number) {
+            if (!Number.isFinite(heading) || !Number.isFinite(pitch) || !Number.isFinite(roll)) {
+                throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION,
+                    'Camera orientation angles must be finite.', { bearing: heading, pitch, roll });
+            }
             // 从当前位置重新计算方向（nadir 基准）
             ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
             geodeticToECEF(_targetECEF, _geodetic[0], _geodetic[1], 0);
@@ -981,6 +989,9 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
                 _look(_normalUp, heading);
             }
             _lastValidBearing = heading;
+            // _look rotates about the viewing axis without moving the eye.
+            // Rolling the orthonormal frame also updates the actual GPU view matrix.
+            if (roll !== 0) _look(_direction, roll);
         },
 
         lookAt(target: [number, number, number], offset?: { heading?: number; bearing?: number; pitch?: number; range?: number }) {
@@ -1023,8 +1034,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         },
 
         getOrientation() {
-            const { bearing, pitch } = _readOrientation();
-            return { bearing, pitch, roll: 0 };
+            return _readOrientation();
         },
 
         setOrientation(bearing: number, pitch: number, roll: number) {

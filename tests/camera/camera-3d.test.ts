@@ -10,6 +10,38 @@ function expectAngleDeg(actualRad: number, expectedDeg: number, precision = 5): 
 }
 
 describe('Camera3D orientation contract', () => {
+  it.each([-135, -45, 0, 45, 180])('applies and reports roll %s without changing the eye or viewing direction', degrees => {
+    const camera = createCamera3D({ position: { lon: 12, lat: 38, alt: 1000000 } });
+    camera.setOrientation(.4, -.6, 0);
+    const eye = camera.getPositionECEF().slice(), direction = camera.getDirection().slice();
+    const up = camera.getUp().slice(), right = camera.getRight().slice(), angle = degrees * DEG2RAD;
+    camera.setOrientation(.4, -.6, angle);
+    for (let i = 0; i < 3; i++) {
+      expect(camera.getPositionECEF()[i]).toBe(eye[i]); expect(camera.getDirection()[i]).toBeCloseTo(direction[i], 13);
+      // Positive roll rotates up toward -right under the existing Camera.look convention.
+      expect(camera.getUp()[i]).toBeCloseTo(up[i] * Math.cos(angle) - right[i] * Math.sin(angle), 13);
+    }
+    const orientation = camera.getOrientation();
+    expect(Math.sin(orientation.roll)).toBeCloseTo(Math.sin(angle), 12);
+    expect(Math.cos(orientation.roll)).toBeCloseTo(Math.cos(angle), 12);
+    const state = camera.update(0, { width: 800, height: 600, physicalWidth: 800, physicalHeight: 600, pixelRatio: 1 });
+    expect(state.roll).toBeCloseTo(orientation.roll, 12);
+  });
+  it.each([-90, 0, 90])('round-trips roll for vertical and horizon views at latitude %s', latitude => {
+    const camera = createCamera3D({ position: { lon: 47, lat: latitude, alt: 1000000 } });
+    for (const pitch of [-Math.PI / 2, 0, Math.PI / 2]) {
+      camera.setOrientation(.7, pitch, -.9); const before = camera.getUp().slice();
+      const result = camera.getOrientation(); expect(result.roll).toBeCloseTo(-.9, 9);
+      camera.setOrientation(result.bearing, result.pitch, result.roll);
+      for (let i = 0; i < 3; i++) expect(camera.getUp()[i]).toBeCloseTo(before[i], 7);
+    }
+  });
+  it('rejects nonfinite angles before changing orientation', () => {
+    const camera = createCamera3D({ position: { lon: 0, lat: 0, alt: 1000 } }), before = camera.getUp().slice();
+    expect(() => camera.setOrientation(0, -.5, NaN)).toThrow();
+    expect(() => camera.setOrientation(Infinity, -.5, 0)).toThrow();
+    expect(camera.getUp()).toEqual(before);
+  });
   it('reports nadir as pitch -90 and preserves the configured bearing', () => {
     const camera = createCamera3D({
       position: { lon: 116.3974, lat: 39.9093, alt: 20_000_000 },
