@@ -39,6 +39,7 @@ import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
 import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
 import { createRenderResourceScope, createSimulationClock, readSimulationDate, type SimulationClock } from '../../runtime/src/index.ts';
+import { GlobeEffectsState } from '../../scene/src/index.ts';
 import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain,
     type ExtensionRegistry } from '../../extensions/src/index.ts';
 import {
@@ -340,11 +341,8 @@ export class Globe3D {
 
     // ─── 渲染与环境开关 ─────────────────────────────────────
 
-    /** 大气 pass 是否执行 */
-    private _atmosphere: boolean;
-
-    /** 天穹 pass 是否执行 */
-    private _skybox: boolean;
+    /** L4 owns the complete target; implemented environment passes consume its existing switches. */
+    private readonly _effectsState: GlobeEffectsState;
 
     /** Per-instance Sun/Moon/star solution; borrowed arrays survive ordinary frames and resize. */
     private readonly _celestial: GlobeCelestialState;
@@ -440,6 +438,8 @@ export class Globe3D {
      */
     constructor(options: Globe3DOptions) {
         assertSupportedGlobeOptions(options);
+        // Validate legacy environment inputs before mounting a canvas; undefined keeps the documented defaults.
+        this._effectsState = new GlobeEffectsState({ atmosphere: { enabled: options.atmosphere }, sky: { enabled: options.skybox } });
         // Validate time before mounting a canvas or starting asynchronous GPU initialization.
         this._clock = createSimulationClock(options.dateTime === undefined ? Date.now() : readSimulationDate(options.dateTime),
             options.clockMultiplier === undefined ? DEFAULT_CLOCK_MULTIPLIER : options.clockMultiplier);
@@ -476,10 +476,6 @@ export class Globe3D {
 
         // ── 初始化 Canvas 尺寸 ──
         this._viewport = this._resizeCanvas(this._maxPixelRatio);
-
-        // ── 渲染选项 ──
-        this._atmosphere = options.atmosphere !== false;
-        this._skybox = options.skybox !== false;
 
         // ── 极地冰盖选项 ──
         // 默认关闭：瓦片网格已延伸到 ±90°（UV clamp 拉伸边缘像素），无需独立极地纹理。
@@ -1243,10 +1239,7 @@ export class Globe3D {
      */
     public setAtmosphereEnabled(enabled: boolean): void {
         this._ensureAlive();
-        if (this._atmosphere !== enabled) {
-            this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
-        }
-        this._atmosphere = enabled;
+        if (this._effectsState.setEnvironmentEnabled('atmosphere', enabled)) this._gpuRefs.frameRenderer?.invalidateHistory('scene');
     }
 
     /**
@@ -1321,10 +1314,7 @@ export class Globe3D {
      */
     public setSkyboxEnabled(enabled: boolean): void {
         this._ensureAlive();
-        if (this._skybox !== enabled) {
-            this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
-        }
-        this._skybox = enabled;
+        if (this._effectsState.setEnvironmentEnabled('sky', enabled)) this._gpuRefs.frameRenderer?.invalidateHistory('scene');
     }
 
     /**
@@ -1836,10 +1826,12 @@ export class Globe3D {
                         if (this._polarCapsEnabled) renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
                     },
                     sky: pass => {
-                        if (this._skybox) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs);
+                        const effects = this._effectsState.current;
+                        if (effects.enabled && effects.sky.enabled) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs);
                     },
                     atmosphere: pass => {
-                        if (this._atmosphere) renderAtmosphere(device, pass, this._frameGlobeCam!, this._gpuRefs);
+                        const effects = this._effectsState.current;
+                        if (effects.enabled && effects.atmosphere.enabled) renderAtmosphere(device, pass, this._frameGlobeCam!, this._gpuRefs);
                     },
                 });
             this._gpuRefs.frameRenderer = frameRenderer;
@@ -2021,7 +2013,7 @@ export class Globe3D {
 
         // ── 更新相机 uniforms ──
         updateGlobeCelestialState(this._celestial, this._clock.timeMs, globeCam.cameraECEF);
-        const sceneVersion = this._gpuRefs.sceneVersion + (this._postprocessing?.version ?? 0);
+        const sceneVersion = this._gpuRefs.sceneVersion + this._effectsState.version + (this._postprocessing?.version ?? 0);
         if (!this._effectsFrameInput) this._effectsFrameInput = {
             deltaTimeSeconds: dt, simulationTimeMs: this._clock.timeMs, clockMultiplier: this._clock.multiplier,
             sceneVersion, projectionMatrix: globeCam.projectionMatrix, inverseVPMatrix: globeCam.inverseVP_RTE,

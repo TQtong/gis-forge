@@ -10,7 +10,7 @@ async function main(){
     const start=Date.now();while(!await evaluate('window.globePostprocessReady')){
       assert(Date.now()-start<30000,'Frame graph page did not initialize');assert.deepEqual(cdp.errors,[]);await new Promise(resolve=>setTimeout(resolve,100));}
     const result=await evaluate('window.probeGlobePostprocess()');
-    assert.equal(result.adapter.fallback,false);assert.equal(result.cases.length,14);assert.equal(result.afterBytes,0);
+    assert.equal(result.adapter.fallback,false);assert.equal(result.cases.length,16);assert.equal(result.afterBytes,0);
     assert.deepEqual(result.gpuErrors,[]);assert.deepEqual(cdp.errors,[]);
     const directory=path.resolve(__dirname,'../../artifacts/s1-globe-postprocess.local');await fs.mkdir(directory,{recursive:true});
     const browser=await(await fetch(endpoint+'/json/version')).json();await fs.writeFile(path.join(directory,'results.json'),JSON.stringify({browser:browser.Browser,...result},null,2));

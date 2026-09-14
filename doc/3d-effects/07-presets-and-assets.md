@@ -26,6 +26,8 @@
 
 以下为 `GlobeEffectsOptions` 的基础默认配置；预设仅覆盖明确列出的字段。没有显式 `effects` 的引擎用户获得这套效果基础值，时间与相机仍由既有构造/API 控制；应用再应用默认多云预设。
 
+完整默认值已由 [L4 默认值工厂](../../src/packages/scene/src/globe-effects-state.ts) 统一提供并验证。当前生产 Globe 先通过这份状态管理已有天空/大气开关；完整效果通道与六预设尚未接入，不以保存默认参数代替效果实现。
+
 | 分组 | 默认值 |
 | --- | --- |
 | 总配置 | `enabled=true`，`quality='medium'` |

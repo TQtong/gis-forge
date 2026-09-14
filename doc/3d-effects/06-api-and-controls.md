@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：待实现
+> 实施状态：实施中；共享配置/统计契约、L4 原子更新和现有环境入口已接通，完整效果 API 与面板仍待接入
 >
 > 对应阶段：S1 定义共享契约，S2—S4 随能力接入，S5 完成应用闭环
 
@@ -18,11 +18,15 @@
 
 [Globe3DOptions](../../src/packages/preset-3d/src/globe-types.ts) 当前只有部分环境开关，阴影和雾显式不支持。扩展选项必须基于真实渲染闭环逐项开放。
 
+完整 `GlobeEffectsOptions`、`GlobeEffectsUpdate`、`GlobeEffectsStats` 和相关枚举已在 [L0 共享类型](../../src/packages/core/src/types/globe-effects.ts) 定义，由 core/types、core 和 preset-3d 公开入口导出。[L4 GlobeEffectsState](../../src/packages/scene/src/globe-effects-state.ts) 负责完整默认值、原子验证、递归更新、数组替换、只读快照和目标版本；现有天空/大气构造选项与 setter、实际生产绘制和帧历史已消费该状态，见 [配置基础验收](./validation/s1-effects-target-state.md)。
+
+L4 状态保存的是用户目标，不能把其中尚未接入的字段当作已渲染。Globe3D 的 `effects` 构造选项、`setEffects/getEffects/getEffectsStats/setDemoScene` 仍须随 S2—S4 的真实通道和资源状态接通；本次没有暴露返回成功的空方法。现有基础天空和大气仍是既有视觉算法，不等同于 S2 的物理散射与天体。
+
 [App](../../src/App.tsx) 当前在 effect 内创建引擎，模式切换重建实例；[RightPanel](../../src/components/layout/RightPanel.tsx) 目前只有属性、样式和图例空状态。接入需要持有当前实例引用、处理 ready/teardown 竞态和参数保存，不能让每次滑块变化触发引擎销毁重建。
 
 现有日期 API 已改为复制输入值和查询结果，内部使用 L3 时间戳时钟；日期跳转通知历史失效，连续推进与暂停不重置历史。Globe3DOptions 已接通 dateTime、clockMultiplier，getClockMultiplier 查询实际倍率；非法输入原子拒绝，推进溢出暂停并报告 error。验证见 [时钟记录](../bug-fixes/2026-09-15-globe-simulation-clock.md)。时间和时钟仍复用现有 API，不在 effects 配置内另建一套时钟；应用预设取值遵守 [07](./07-presets-and-assets.md)。
 
-现有 `globe.renderer` 已提供真实 drawCalls、effectDrawCalls、逐通道 CPU/GPU 耗时和计时可用性，失败编码不会替换最后提交的统计；[原生验证](./validation/s1-render-statistics.md) 已通过。该入口是已有渲染统计的扩展，尚未提供下述完整 `getEffectsStats()` 的效果生命周期、请求/实际档位与预算汇总，专题状态继续为待实现。
+现有 `globe.renderer` 已提供真实 drawCalls、effectDrawCalls、逐通道 CPU/GPU 耗时和计时可用性，失败编码不会替换最后提交的统计；[原生验证](./validation/s1-render-statistics.md) 已通过。完整效果统计类型已经定义，但 `getEffectsStats()` 的效果生命周期、请求/实际档位与预算汇总仍需接通实际拥有者，不能仅凭类型定义标记就绪。
 
 ## 3. 实现方案、接口与数据流
 
@@ -81,6 +85,8 @@
 
 `GlobeEffectsStats` 至少包含 `status`（initializing/ready/disabled/error）、`requestedQuality`、`effectiveQuality`、`disabledByBudget`、`cpuFrameTimeMs`、`gpuFrameTimeMs: number | null`、`effectsGpuMemoryBytes`、`effectDrawCalls`、`frameIndex`，以及 `passes` 列表。每项 pass 记录 id、生命周期状态、CPU 耗时、可用的 GPU 耗时及失败/降级原因。CPU 编码耗时不能标为 GPU 耗时。
 
+已落地的类型明确：`effectiveQuality` 在没有活跃效果配置时为 null；`disabledByBudget` 是 boolean；`frameIndex=-1` 表示尚未提交，CPU 时间在首帧之前为 0。整体同时提供 `gpuTimingStatus/gpuTimingError` 和 `reason`；每项 pass 继承 L0 `RenderPassStats`，增加效果 `status`、`disabledByBudget` 和 `reason`。GPU 未完整测量时必须为 null，不能把初始化中、暂停或失败映射成已测得的零耗时。
+
 ### 3.3 更新、失败与兼容
 
 - 初始化顺序为基础默认 → 旧选项映射 → `effects` 显式字段。只覆盖显式字段，旧 `atmosphere:false` 与新配置中无关的云字段不能互相覆盖。
@@ -128,7 +134,7 @@ App 保存模式、目标效果配置、仿真时间、预设选择及示例开�
 
 ## 5. 实施清单与验收标准
 
-- [ ] 待实现：共享配置/统计类型、公开导出和原子更新语义。
+- [x] 已完成：共享配置/统计类型、公开导出和 L4 原子更新语义；见 [配置基础验收](./validation/s1-effects-target-state.md)。完整 Globe facade 与实际效果状态仍按上文接入。
 - [ ] 待实现：旧开关映射、Date 复制、MSAA 与未实现能力边界测试。
 - [ ] 待实现：实例 ref、异步 ready 保护、中文面板及会话状态恢复。
 - [ ] 待实现：预设、质量、默认恢复、关闭全部、加载/错误/降级状态。

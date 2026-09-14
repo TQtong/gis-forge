@@ -1,0 +1,59 @@
+{
+  "baseline": "b460485",
+  "createdAt": "2026-09-14T19:48:54.622154+00:00",
+  "lineEndings": "SHA-256 of UTF-8 source normalized to LF",
+  "files": [
+    {
+      "path": "src/packages/core/src/index.ts",
+      "sha256": "377136b98e5601885c6a1b384434da0c595319d9f4a42650a99643084164ffb7"
+    },
+    {
+      "path": "src/packages/core/src/infra/errors.ts",
+      "sha256": "655c79d1ccf97518acc61308fd05d6526fc1a3b0d201089d73e862085b5b6a6e"
+    },
+    {
+      "path": "src/packages/core/src/types/index.ts",
+      "sha256": "1073050c79d0beae896cde7817db01e7ef60f2d62976e4a9594351f7ef744e78"
+    },
+    {
+      "path": "src/packages/core/src/types/globe-effects.ts",
+      "sha256": "2f536de40ea6246304c11565fb73a94f508db841d9073df8aaab8becd0bde8a0"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "70e7877a9517cf69c4b41f7a30c42c32a37f7ce2ea4b61e7eaefa2f889182eab"
+    },
+    {
+      "path": "src/packages/preset-3d/src/index.ts",
+      "sha256": "5a4f00aae7bd50932411d2b8a7acc42e3dab651b669db766544214eb2917b139"
+    },
+    {
+      "path": "src/packages/scene/src/index.ts",
+      "sha256": "7a3365f1ed056b36af3697a0eb2e8ce4650a302dfc8021e619873e8e0fc4d2a2"
+    },
+    {
+      "path": "src/packages/scene/src/globe-effects-state.ts",
+      "sha256": "e8464ceb55ff4f5e5fdd1325e64b926a1d38ef99d6957f8ac9a463b4861c2999"
+    },
+    {
+      "path": "tests/scene/globe-effects-state.test.ts",
+      "sha256": "3335667e79c41c7850577597d999e39832fca19609bf4d56dca42d21e452cf0c"
+    },
+    {
+      "path": "tests/browser/globe-postprocess.html",
+      "sha256": "0094a827173624bd96add3c15af9defaec33990ba057986292f1c112e0b535ca"
+    },
+    {
+      "path": "tests/browser/verify-globe-postprocess.cjs",
+      "sha256": "d4664d90d5dc3e23b1bb8a54046cc7e8018e0cc0fb663eb0bf517c562bccb58a"
+    },
+    {
+      "path": "tests/browser/globe-clock.html",
+      "sha256": "826e5f90e6afee1c7d4a7d802cd8869e759d0cd7a484615459d386f14635a1f0"
+    },
+    {
+      "path": "tests/browser/verify-globe-clock.cjs",
+      "sha256": "8b27c26235239d36997cadce6a077c044128585966fd7d672504436fa7d67e6d"
+    }
+  ]
+}

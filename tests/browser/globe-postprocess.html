@@ -96,6 +96,12 @@ function factory(id,order,multiply,add,options={}){return()=>{
 
 window.probeGlobePostprocess=async()=>{
   const cases=[],errors=[],container=document.createElement('div');container.style.cssText='width:256px;height:256px;position:relative';document.body.append(container);
+  let invalidEnvironmentConstructors=0;
+  for(const field of ['atmosphere','skybox'])for(const value of [null,'false',0,{}]){
+    let rejected=false;try{new Globe3D({container,[field]:value});}catch(error){rejected=error.code===GeoForgeErrorCode.INVALID_EFFECTS_CONFIG;}
+    check(rejected&&container.querySelectorAll('canvas').length===0,'Invalid environment input mounted a canvas');invalidEnvironmentConstructors++;
+  }
+  cases.push({name:'environment-constructor-validation',rejected:invalidEnvironmentConstructors});
   const globe=new Globe3D({container,center:[116.3974,39.9093],altitude:20000000,clockMultiplier:0,
     dateTime:new Date('2026-06-21T04:00:00Z'),atmosphere:false,skybox:false,polarCaps:false,maxPixelRatio:1});
   globe.on('error',event=>errors.push({message:event.message,cause:event.cause?.message,code:event.code}));
@@ -311,6 +317,34 @@ window.probeGlobePostprocess=async()=>{
     catch(error){compileRejected=error.code===GeoForgeErrorCode.SHADER_COMPILE_FAILED&&error.cause?.message==='injected-identity-compile';}
     check(compileRejected,'Identity compile error lost its structured cause');await retry.setup(copyContext);retry.destroy();
     cases.push({name:'noop-patterns-and-lifecycle',patternSizes,cancelled,compileRetry:true,unknownUniform,destroyedRejected});
+
+    // In space the legacy sky equals the dark clear color. This pose exposes a visible horizon/sky/shell.
+    globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:250000,bearing:0,pitch:-30});await draw();
+    const targets=globe._effectsState,initialTargets=targets.snapshot();
+    check(initialTargets.enabled&&initialTargets.quality==='medium'&&!initialTargets.sky.enabled&&!initialTargets.atmosphere.enabled,'Legacy initialization did not enter the complete L4 target');
+    check(initialTargets.clouds.layers.length===3&&initialTargets.clouds.coverage===.4,'L4 target omitted documented defaults');
+    const history=async()=>new Uint16Array(await resources.uploader.readbackTexture(renderer.targets.normal,128,95,1,1))[3]===0x3c00;
+    await draw();await draw();check(await history(),'Stable environment history unavailable');
+    let rejectedEnvironmentUpdates=0;const unchanged=targets.current,unchangedVersion=targets.version,unchangedPixels=await allPixels(renderer.targets.hdr);
+    for(const method of ['setAtmosphereEnabled','setSkyboxEnabled'])for(const value of [undefined,null,0,'false',{},[]]){
+      let rejected=false;try{globe[method](value);}catch(error){rejected=error.code===GeoForgeErrorCode.INVALID_EFFECTS_CONFIG;}
+      check(rejected&&targets.current===unchanged&&targets.version===unchangedVersion,'Invalid environment update changed target state');rejectedEnvironmentUpdates++;
+    }
+    await draw();check(await history(),'Rejected update invalidated submitted history');
+    exact(await allPixels(renderer.targets.hdr),unchangedPixels,'Rejected environment update changed actual pixels');
+    globe.setSkyboxEnabled(true);await draw();const skyPixels=await allPixels(renderer.targets.hdr);
+    check(targets.current.sky.enabled&&targets.version===unchangedVersion+1&&!await history(),'Sky change did not publish and invalidate together');
+    check(skyPixels.some((v,i)=>v!==unchangedPixels[i]),'L4 sky target did not change the native scene');
+    await draw();globe.setSkyboxEnabled(true);await draw();check(await history()&&targets.version===unchangedVersion+1,'Unchanged environment setter reset history');
+    globe.setAtmosphereEnabled(true);await draw();const atmospherePixels=await allPixels(renderer.targets.hdr);
+    check(targets.current.atmosphere.enabled&&!await history()&&atmospherePixels.some((v,i)=>v!==skyPixels[i]),'L4 atmosphere target did not change native scene/history');
+    const snapshot=targets.snapshot();check(snapshot!==targets.current&&!Reflect.set(snapshot.sky,'enabled',false),'Returned target is mutable or aliased');
+    globe.setAtmosphereEnabled(false);globe.setSkyboxEnabled(false);await draw();
+    exact(await allPixels(renderer.targets.hdr),unchangedPixels,'Restored environment did not return to original pixels');
+    check(!initialTargets.sky.enabled&&snapshot.sky.enabled&&snapshot.atmosphere.enabled,'Older snapshots changed after updates');
+    cases.push({name:'environment-targets-and-native-output',camera:globe.getCameraPosition(),rejectedUpdates:rejectedEnvironmentUpdates,changedBytes:{
+      sky:skyPixels.reduce((n,v,i)=>n+(v!==unchangedPixels[i]?1:0),0),atmosphere:atmospherePixels.reduce((n,v,i)=>n+(v!==skyPixels[i]?1:0),0)},
+      historyPreservedAfterRejection:true,historyInvalidatedAfterChange:true,restoredExactly:true});
     globe.remove();check(resources.memoryTracker.totalBytes===0,'Device-generation resources leaked');
     check(errors.length===11&&errors.filter(e=>e.cause==='injected-EP5-update').length===5&&errors.filter(e=>e.cause==='injected-EP5-encoding').length===5&&
       errors.filter(e=>e.cause==='injected-setup').length===1,'Unexpected cleanup or stale-generation errors: '+JSON.stringify(errors));

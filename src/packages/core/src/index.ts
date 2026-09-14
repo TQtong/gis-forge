@@ -131,3 +131,5 @@ export type { CRSDefinition } from './infra/coordinate.ts';
 export type { ProjectionDef, TileGridDefinition } from './infra/projection.ts';
 
 export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from './types/globe-effects-frame.ts';
+export type { CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
+  GlobeEffectsPassStats, GlobeEffectsStats } from './types/globe-effects.ts';

@@ -11,6 +11,8 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** An effects target has an unknown field, invalid structure, enum or numeric range. */
+  INVALID_EFFECTS_CONFIG: 'CONFIG_INVALID_EFFECTS',
   /** UTC timestamp, clock rate or scheduler interval is invalid. */
   INVALID_SIMULATION_TIME: 'CONFIG_INVALID_SIMULATION_TIME',
   /** Invalid celestial vector, observer or astronomical time argument. */
