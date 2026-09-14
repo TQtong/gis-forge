@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：实施中；主绘制、拾取和 L2 CSM 已有专项记录，完整 S0 尚未验收
+> 实施状态：已实现并独立验收；见 [S0 验收记录](./validation/s0-acceptance.md)
 >
 > 对应阶段：S0；通过本篇独立验收后才能进入特效实现
 
@@ -30,7 +30,7 @@
 
 ## 2. 当前实现与需要修正的问题
 
-下表保留设计基线的原始审计，已完成的修复及实际证据见 [总目录进度](./README.md)。尚未完成的消费者和跨模式检查不能用局部验证替代。
+下表保留设计基线的原始审计，已完成的修复及实际证据见 [总目录进度](./README.md)。当前生产者、消费者和跨模式检查已通过，范围与证据汇总于 [独立验收](./validation/s0-acceptance.md)。
 
 | 已核对入口 | 规划基线问题（修复前） | 改造要求 |
 | --- | --- | --- |
@@ -78,11 +78,11 @@
 
 DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保留兼容入口；其纹理经 L1 托管，并提供 `releaseDepthTexture` / `destroy`。CPU/WGSL 重建显式处理近远端点，真实 GPU 与多采样结果见 [DepthManager 修复记录](../bug-fixes/2026-09-14-depth-manager-contract.md)。
 
-L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。L2 FogManager 也已强制接收实际投影和裁剪参数，移除原始深度补数近似，保留天空和预乘颜色；接口迁移与 30 个真实 GPU 用例见 [Fog 修复记录](../bug-fixes/2026-09-14-fog-reversed-depth.md)。[SSAO](../bug-fixes/2026-09-14-ssao-reversed-depth.md) 与 [EDL](../bug-fixes/2026-09-14-edl-reversed-depth.md) 也已修正背景、距离/采样和独立 Uniform 快照，并通过真实 FrameGraphBuilder 路径验证；合计 44 个 GPU 用例见关联记录。模板附件已完成浮点格式、预设、Resize 所有权以及消费者联动，详见 [模板修复记录](../bug-fixes/2026-09-14-stencil-reversed-depth.md)。联合附件的渲染视图包含两个 aspect，所有深度采样和读回显式选择 `depth-only`；L1 读回返回每像素 4 字节浮点深度，不包含模板值。设备未启用所需 feature 时允许创建惰性管理器，但实际申请联合附件报结构化不支持错误。[三维连续滚轮锚点](../bug-fixes/2026-09-14-globe-wheel-anchor.md) 已通过真实 GPU 交互专项；[三维资源稳定后的视觉专项](./validation/s0-globe-ready.md) 已完成，最终一致性审计尚未完成，不能据此提前关闭 S0。
+L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。L2 FogManager 也已强制接收实际投影和裁剪参数，移除原始深度补数近似，保留天空和预乘颜色；接口迁移与 30 个真实 GPU 用例见 [Fog 修复记录](../bug-fixes/2026-09-14-fog-reversed-depth.md)。[SSAO](../bug-fixes/2026-09-14-ssao-reversed-depth.md) 与 [EDL](../bug-fixes/2026-09-14-edl-reversed-depth.md) 也已修正背景、距离/采样和独立 Uniform 快照，并通过真实 FrameGraphBuilder 路径验证；合计 44 个 GPU 用例见关联记录。模板附件已完成浮点格式、预设、Resize 所有权以及消费者联动，详见 [模板修复记录](../bug-fixes/2026-09-14-stencil-reversed-depth.md)。联合附件的渲染视图包含两个 aspect，所有深度采样和读回显式选择 `depth-only`；L1 读回返回每像素 4 字节浮点深度，不包含模板值。设备未启用所需 feature 时允许创建惰性管理器，但实际申请联合附件报结构化不支持错误。[三维连续滚轮锚点](../bug-fixes/2026-09-14-globe-wheel-anchor.md) 已通过真实 GPU 交互专项；[三维资源稳定后的视觉专项](./validation/s0-globe-ready.md) 已完成，[最终一致性审计](./validation/s0-acceptance.md) 也已通过，S0 独立验收完成。
 
 有限视锥提取已统一到 L0 `writeReversedFrustumPlanes`，Globe 使用同一函数；修正物理近远顺序、有效小法线归一化和输出复用，见 [视锥修复记录](../bug-fixes/2026-09-14-reversed-frustum.md)。
 
-Map2D/Map25D 的主深度附件已交给 DepthManager，相关影像和地形管线同步使用场景格式；实际地形读回、Resize、50 次基础模式切换以及期间发现的 Globe 设备泄漏，见 [平面附件记录](../bug-fixes/2026-09-14-planar-depth-format.md) 和 [设备生命周期记录](../bug-fixes/2026-09-14-globe-device-lifecycle.md)。历史截图的就绪等待已修正，[平面固定帧视觉验证](../bug-fixes/2026-09-14-planar-visual-readiness.md) 已通过；[三维视觉专项](./validation/s0-globe-ready.md) 也已通过；S0 最终一致性审计继续保持未完成。
+Map2D/Map25D 的主深度附件已交给 DepthManager，相关影像和地形管线同步使用场景格式；实际地形读回、Resize、50 次基础模式切换以及期间发现的 Globe 设备泄漏，见 [平面附件记录](../bug-fixes/2026-09-14-planar-depth-format.md) 和 [设备生命周期记录](../bug-fixes/2026-09-14-globe-device-lifecycle.md)。历史截图的就绪等待已修正，[平面固定帧视觉验证](../bug-fixes/2026-09-14-planar-visual-readiness.md) 已通过；[三维视觉专项](./validation/s0-globe-ready.md) 也已通过；[S0 最终一致性审计](./validation/s0-acceptance.md) 已完成。
 
 ## 4. 边界处理与资源生命周期
 
@@ -94,11 +94,11 @@ Map2D/Map25D 的主深度附件已交给 DepthManager，相关影像和地形管
 
 ## 5. 实施清单与专项验收
 
-- [ ] 待实现：共享反向投影、视距和深度重建，拒绝关闭 Reversed-Z。
-- [ ] 待实现：联动修改公开相机、Globe 管线、天空、极区、原型着色器和阴影。
-- [ ] 待实现：修复 CPU/GPU 射线、裁剪、读回帧绑定和小深度误判。
-- [ ] 待实现：统一文档及旧注释，补充公共配置兼容性说明。
-- [ ] 待实现：通过以下数学、真实 GPU 和交互验收，保存 S0 记录。
+- [x] 已完成：共享反向投影、视距和深度重建，拒绝关闭 Reversed-Z。
+- [x] 已完成：联动修改公开相机、Globe 管线、天空、极区、原型着色器和阴影。
+- [x] 已完成：修复 CPU/GPU 射线、裁剪、读回帧绑定和小深度误判。
+- [x] 已完成：统一文档及旧注释，补充公共配置兼容性说明。
+- [x] 已完成：通过以下数学、真实 GPU 和交互验收，保存 S0 记录。
 
 | 用例 | 验收要求 |
 | --- | --- |

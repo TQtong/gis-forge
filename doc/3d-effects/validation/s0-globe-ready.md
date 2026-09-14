@@ -18,6 +18,6 @@
 
 本次视觉检查发现并修复了 [Natural Earth 行号错误](../../bug-fixes/2026-09-14-globe-imagery-tms.md)。[修复前 15 秒稳定截图](./s0-globe-ready/tms-before.png) 和 [四次资源采样](./s0-globe-ready/tms-before.json) 表明，旧画面把北京映射到了南半球海域；正确 URL 为 `2/6/2.jpg`，不是内部网格键 `2/6/1` 直接替换。[八组真实请求及切换记录](./s0-globe-ready/tms-results.json) 验证了构造、TMS、XYZ、显式 `{-y}`、回退、延迟旧请求和清空源。
 
-同次验证保留主链重叠几何、极小正深度、天空方向、DepthManager、CSM、PickingEngine、Resize、帧快照绑定、取消及销毁断言，全部通过。滚轮和中键见 [锚点修复记录](../../bug-fixes/2026-09-14-globe-wheel-anchor.md)，三档性能及全部效果开启后的场景验收仍属于后续阶段。本记录完成 S0 固定场景的视觉证据，不单独宣布 S0 退出；最终生产者/消费者审计仍需完成。
+同次验证保留主链重叠几何、极小正深度、天空方向、DepthManager、CSM、PickingEngine、Resize、帧快照绑定、取消及销毁断言，全部通过。滚轮和中键见 [锚点修复记录](../../bug-fixes/2026-09-14-globe-wheel-anchor.md)，三档性能及全部效果开启后的场景验收仍属于后续阶段。本记录完成 S0 固定场景的视觉证据，不单独宣布 S0 退出；最终生产者/消费者审计现已完成，见 [S0 独立验收](./s0-acceptance.md)。
 
 [返回三维特效总目录](../README.md)
