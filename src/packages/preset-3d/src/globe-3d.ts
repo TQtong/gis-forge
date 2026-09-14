@@ -1287,29 +1287,30 @@ export class Globe3D {
     public cartographicToScreen(lon: number, lat: number, alt?: number): [number, number] | null {
         this._ensureAlive();
 
-        const camState = this._lastCamState;
-        if (!camState) { return null; }
+        const globeCam = this._lastGlobeCam;
+        if (!globeCam || !Number.isFinite(lon) || !Number.isFinite(lat)
+            || !Number.isFinite(alt ?? 0) || lat < -90 || lat > 90) { return null; }
 
-        // 经纬度→ECEF
+        // 经纬度→ECEF；采用实际绘制帧的 Float64 原点，避免低空投影偏移。
         const lonRad = lon * DEG2RAD;
         const latRad = lat * DEG2RAD;
         geodeticToECEF(_ecefTmp, lonRad, latRad, alt ?? 0);
 
         // ECEF→RTE（相对相机位置）
-        const camPos = camState.position;
+        const camPos = globeCam.cameraECEF;
         const rx = _ecefTmp[0] - camPos[0];
         const ry = _ecefTmp[1] - camPos[1];
         const rz = _ecefTmp[2] - camPos[2];
 
         // RTE → clip space (vpMatrix × [rx, ry, rz, 1])
-        const vp = camState.vpMatrix;
+        const vp = globeCam.vpMatrix;
         const cx = vp[0] * rx + vp[4] * ry + vp[8] * rz + vp[12];
         const cy = vp[1] * rx + vp[5] * ry + vp[9] * rz + vp[13];
         const cz = vp[2] * rx + vp[6] * ry + vp[10] * rz + vp[14];
         const cw = vp[3] * rx + vp[7] * ry + vp[11] * rz + vp[15];
 
         // 透视除法
-        if (Math.abs(cw) < 1e-10) { return null; }
+        if (!Number.isFinite(cw) || cw <= 1e-10) { return null; }
         const ndcX = cx / cw;
         const ndcY = cy / cw;
         const ndcZ = cz / cw;
@@ -1320,8 +1321,8 @@ export class Globe3D {
         }
 
         // NDC → 屏幕像素
-        const screenX = (ndcX * 0.5 + 0.5) * this._viewport.width;
-        const screenY = (1 - (ndcY * 0.5 + 0.5)) * this._viewport.height;
+        const screenX = (ndcX * 0.5 + 0.5) * globeCam.viewportWidth;
+        const screenY = (1 - (ndcY * 0.5 + 0.5)) * globeCam.viewportHeight;
 
         return [screenX, screenY];
     }
@@ -1341,16 +1342,15 @@ export class Globe3D {
     public screenToCartographic(x: number, y: number): [number, number, number] | null {
         this._ensureAlive();
 
-        const camState = this._lastCamState;
-        if (!camState) { return null; }
+        const globeCam = this._lastGlobeCam;
+        if (!globeCam) { return null; }
 
-        // 需要 ECEF 空间的 inverseVP 矩阵
-        const globeCam = computeGlobeCamera(this._camera3D, camState, this._viewport);
+        // 使用最后绘制帧，不能把新相机姿态与旧帧裁剪面混合。
         const hit = screenToGlobe(
             x, y,
             globeCam.inverseVP_ECEF,
-            this._viewport.width,
-            this._viewport.height,
+            globeCam.viewportWidth,
+            globeCam.viewportHeight,
         );
 
         if (!hit) { return null; }

@@ -4,11 +4,11 @@
  * Globe3D 使用的 **WGSL 源码字符串**，由 {@link import('./globe-gpu.ts').createGlobePipeline} 等编译为 `GPUShaderModule`。
  *
  * **Bind group 约定（地球瓦片）**
- * - group(0)：相机 `CameraUniforms`（vp、ECEF 位置、太阳、logDepthBufFC）
+ * - group(0)：相机 `CameraUniforms`（vp、ECEF 位置、太阳、深度布局填充）
  * - group(1)：瓦片 `sampler` + `texture_2d`
  * - group(2)：瓦片 UV `TileParams`
  *
- * **深度**：瓦片与大气顶点使用 `applyLogDepth`；其它图层应嵌入 {@link LOG_DEPTH_WGSL} 并传入相同 `logDepthBufFC`。
+ * **深度**：所有几何直接使用有限远平面 Reversed-Z 投影，禁止额外对数深度写入。
  *
  * @stability experimental
  */
@@ -17,9 +17,9 @@
  * 地球表面瓦片栅格化着色器。
  *
  * @remarks
- * - Vertex：`globe_vs`，RTE 位置 × VP，输出对数深度。
+ * - Vertex：`globe_vs`，RTE 位置 × 反向深度 VP。
  * - Fragment：`globe_fs`，纹理 × 简易日照 × 边缘蓝色大气 tint。
- * - 与 {@link LOG_DEPTH_WGSL} 中 `applyLogDepth` 公式一致。
+ * - 深度由共享投影矩阵直接产生，近 1 远 0。
  */
 export const GLOBE_TILE_WGSL = /* wgsl */`
 struct CameraUniforms {
@@ -27,7 +27,7 @@ struct CameraUniforms {
   cameraPosition: vec3<f32>,
   altitude: f32,
   sunDirection: vec3<f32>,
-  logDepthBufFC: f32,
+  _depthPadding: f32,
 };
 
 struct TileParams {
@@ -56,19 +56,7 @@ struct VsOut {
   @location(2) viewDir: vec3<f32>,
 };
 
-// ⚠ Log depth was removed. The old vertex-shader log depth formula:
-//   logZ = log2(max(1e-6, pos.w + 1)) * logDepthBufFC;
-//   pos.z = logZ * pos.w;
-// produces GARBAGE depth values for vertices with pos.w <= 0 (behind camera).
-// Low-alt tilted views have large z=4 tile triangles (~78km edges) whose
-// vertices straddle the camera plane — one in front (w>0), one behind (w<0).
-// During near-plane clipping, the interpolated NDC z gets completely wrong,
-// producing a "red edge / sky center" or similar fragmented coverage pattern.
-//
-// The correct vertex-shader log depth requires conditional writing via
-// SV_Depth in fragment shader, which is more expensive. For now, linear depth
-// with a conservative near/far ratio (set in globe-camera.ts) gives correct
-// results across all altitudes.
+// Homogeneous clipping uses the unmodified reversed projection, including w <= 0 vertices.
 
 @vertex fn globe_vs(in: VsIn) -> VsOut {
   var out: VsOut;
@@ -97,7 +85,7 @@ struct VsOut {
  *
  * @remarks
  * - 独立 pipeline，仅 group(0) sky uniform。
- * - 深度 `0.9999` + `depthCompare: always` 的写法见 {@link import('./globe-gpu.ts').createSkyPipeline}。
+ * - 深度 `0` + 不写深度的 `depthCompare: always` 的写法见 {@link import('./globe-gpu.ts').createSkyPipeline}。
  */
 export const SKY_DOME_WGSL = /* wgsl */`
 struct SkyUniforms {
@@ -116,9 +104,9 @@ struct SkyVsOut {
   let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
   let ndc = uv * 2.0 - 1.0;
   var out: SkyVsOut;
-  out.pos = vec4<f32>(ndc, 0.9999, 1.0);
-  let worldFar = sky.inverseVP * vec4<f32>(ndc, 1.0, 1.0);
-  let worldNear = sky.inverseVP * vec4<f32>(ndc, 0.0, 1.0);
+  out.pos = vec4<f32>(ndc, 0.0, 1.0);
+  let worldFar = sky.inverseVP * vec4<f32>(ndc, 0.0, 1.0);
+  let worldNear = sky.inverseVP * vec4<f32>(ndc, 1.0, 1.0);
   let rayDir = (worldFar.xyz / worldFar.w) - (worldNear.xyz / worldNear.w);
   out.rayDir = normalize(rayDir);
   return out;
@@ -185,17 +173,13 @@ struct AtmoVsOut {
 `;
 
 /**
- * 可嵌入其它 WGSL 文件的 `applyLogDepth` 片段（必须与 {@link GLOBE_TILE_WGSL} 内联实现逐字一致）。
- *
- * @remarks
- * 使用方式：与主 shader 拼接后，uniform 中传入 {@link import('./globe-utils.ts').computeLogDepthBufFC} 的结果。
+ * Compatibility hook for consumers that previously appended applyLogDepth.
+ * The input already contains reversed projected depth; preserve homogeneous clipping exactly.
+ * @deprecated Use the finite Reversed-Z VP output directly; no logarithmic transform is applied.
  */
 export const LOG_DEPTH_WGSL = /* wgsl */`
 fn applyLogDepth(clipPos: vec4<f32>, logDepthBufFC: f32) -> vec4<f32> {
-  var pos = clipPos;
-  let logZ = log2(max(1e-6, pos.w + 1.0)) * logDepthBufFC;
-  pos.z = logZ * pos.w;
-  return pos;
+  return clipPos;
 }
 `;
 
@@ -210,7 +194,7 @@ fn applyLogDepth(clipPos: vec4<f32>, logDepthBufFC: f32) -> vec4<f32> {
  * - 片元着色器用 `drapeUV` 计算纹理坐标（Mercator 重投影）
  *
  * @remarks
- * - Vertex：`terrain_vs`，高程位移 + RTE 位置 × VP + 对数深度
+ * - Vertex：`terrain_vs`，高程位移 + RTE 位置 × 反向深度 VP
  * - Fragment：`terrain_fs`，跨 scheme 纹理采样 × 日照 × 边缘大气
  */
 export const TERRAIN_TILE_WGSL = /* wgsl */`
@@ -219,7 +203,7 @@ struct CameraUniforms {
   cameraPosition: vec3<f32>,
   altitude: f32,
   sunDirection: vec3<f32>,
-  logDepthBufFC: f32,
+  _depthPadding: f32,
 };
 
 struct DrapingParams {
@@ -259,13 +243,6 @@ struct TerrainVsOut {
   @location(2) viewDir: vec3<f32>,
 };
 
-fn applyLogDepth_t(clipPos: vec4<f32>, logDepthBufFC: f32) -> vec4<f32> {
-  var pos = clipPos;
-  let logZ = log2(max(1e-6, pos.w + 1.0)) * logDepthBufFC;
-  pos.z = logZ * pos.w;
-  return pos;
-}
-
 fn drapeUV(lngDeg: f32, latDeg: f32) -> vec2<f32> {
   let u = (lngDeg - draping.imgWest) / (draping.imgEast - draping.imgWest);
   let latRad = latDeg * 0.017453293;
@@ -281,7 +258,7 @@ fn drapeUV(lngDeg: f32, latDeg: f32) -> vec2<f32> {
 
   var out: TerrainVsOut;
   var clip = camera.vpMatrix * vec4<f32>(displaced, 1.0);
-  out.clipPos = applyLogDepth_t(clip, camera.logDepthBufFC);
+  out.clipPos = clip;
   out.uv = drapeUV(in.lngDeg, in.latDeg);
   out.normal = in.normal;
   out.viewDir = -normalize(displaced);

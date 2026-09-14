@@ -3,8 +3,8 @@
  * @module @gis-forge/preset-3d
  * @description
  * **preset-3d**（L6）对外桶：导出 {@link Globe3D} 主类、构造选项、渲染统计类型，
- * 以及与球体渲染管线一致的 **对数深度** 工具（`computeLogDepthBufFC`）与 WGSL 片段（`LOG_DEPTH_WGSL`），
- * 供矢量/拉伸等图层着色器拼接时保持深度一致。
+ * 场景使用有限 Reversed-Z；旧对数深度工具仅保留为废弃兼容入口，
+ * 新图层直接使用相同的反向投影矩阵，不再额外变换裁剪深度。
  *
  * 实现拆分为 `globe-*.ts` 子模块（常量、缓冲、GPU、相机、瓦片、交互等），主类见 {@link file://./globe-3d.ts}。
  *
@@ -22,9 +22,9 @@
 export {
     /** 3D 数字地球主类（WebGPU + Camera3D + 瓦片） */
     Globe3D,
-    /** 与 globe 瓦片相同的 log-depth 常数，供其它图层 WGSL 使用 */
+    /** @deprecated 仅保留旧数学调用；当前 Globe 不使用对数系数。 */
     computeLogDepthBufFC,
-    /** 可嵌入 polyline/point shader 的 `applyLogDepth` 片段 */
+    /** @deprecated 保留签名的恒等兼容钩子，不修改反向裁剪坐标。 */
     LOG_DEPTH_WGSL,
 } from './globe-3d.ts';
 

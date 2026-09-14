@@ -101,6 +101,10 @@ export interface Viewport {
  * };
  */
 export interface CameraState {
+  /** Actual finite near clip distance used for this camera snapshot, in world units. */
+  readonly nearPlane?: number;
+  /** Actual finite far clip distance used for this camera snapshot, in world units. */
+  readonly farPlane?: number;
   /** Elevation of the 2.5D orbit target, in rendered metres above sea level. */
   readonly targetElevation?: number;
   /** Conservative bounds of the unified terrain surface, after exaggeration, in metres. */

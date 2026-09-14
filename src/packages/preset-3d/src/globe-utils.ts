@@ -120,10 +120,11 @@ export function computeCascadeFrusta(
 
 /**
  * WebGPU NDC \(z \in [0,1]\) 下对数深度系数：`logDepthBufFC = 1 / log2(farZ + 1)`。
- * 与 `GLOBE_TILE_WGSL` 的 `applyLogDepth` 及 {@link LOG_DEPTH_WGSL} 共用。
+ * 仅保留旧调用的数学结果；当前 Globe 不上传或使用该系数。
  *
  * @param farZ - 远裁剪面（米），须 > 0
- * @returns 写入 `CameraUniforms.logDepthBufFC` 的标量
+ * @returns 旧版对数深度系数
+ * @deprecated 使用有限反向投影矩阵，场景不再额外变换深度。
  */
 export function computeLogDepthBufFC(farZ: number): number {
     if (farZ <= 0) {

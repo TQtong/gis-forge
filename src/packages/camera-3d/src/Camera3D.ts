@@ -11,6 +11,7 @@ import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import { geodeticToECEF, ecefToGeodetic, surfaceNormal, WGS84_A } from '../../core/src/geo/ellipsoid.ts';
 import * as mat4 from '../../core/src/math/mat4.ts';
+import { computeGlobeClipPlanes } from '../../core/src/geo/index.ts';
 
 // ─── 常量 ────────────────────────────────────────────────────
 
@@ -244,6 +245,8 @@ const _normalUp = new Float64Array(3) as Vec3d;
 // Float32 缓冲（CameraState 输出）
 const _viewMat = mat4.create();
 const _projMat = mat4.create();
+/** Shared [near, far, horizon] scratch in metres; consumed synchronously. */
+const _clipDistances = new Float64Array(3);
 const _vpMat = mat4.create();
 const _invVPMat = mat4.create();
 const _posF32 = new Float32Array(3);
@@ -729,36 +732,11 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         const h = Math.max(1, vp.height);
         const aspect = w / h;
 
-        // ─── near/far 平面 ───
-        //
-        // 关键约束：sky shader 写 NDC depth = 0.9999（"几乎最远"）。
-        // 对于 WebGPU [0,1] 深度，距离 d 处 tile 的 NDC depth =
-        //   (f/(f-n)) × (1 - n/d)
-        // 要让 tile 赢过 sky（depth < 0.9999），必须 n/d > 0.0001，即 **d < 10000·n**。
-        //
-        // 因此 nearZ 不能太小——否则远处地面深度全部 ≈ 1.0 被 sky 盖住。
-        // 设 nearZ ≈ alt * 0.5 即可：
-        //   - 相机正下方地面距离 = alt → d/n = 2 → NDC ≈ 0.5（远低于 0.9999）✓
-        //   - 距离 d = 10·alt 的地面 → d/n = 20 → NDC ≈ 0.95 ✓
-        //   - 距离 d = 100·alt 的地面 → NDC ≈ 0.995 ✓
-        //   - 距离 d = 5000·alt 的地面 → NDC ≈ 0.9998 ✓（刚好 < 0.9999）
-        //
-        // 这样 horizonDist ≈ √(2Rh) 范围内的所有地面都能正确渲染。
-        const R = WGS84_A;
-        const safeAlt = Math.max(alt, 0.1);
-        // nearZ = alt 的一半，floor 0.1m（极近距离贴地）
-        // 不能 ≥ alt，否则正下方地面被 near 平面裁掉
-        let nearZ = Math.max(0.1, safeAlt * 0.5);
-        // 强约束：留 1cm 余量保证 nearZ < alt
-        nearZ = Math.min(nearZ, Math.max(safeAlt - 0.01, 0.1));
-
-        const horizonDist = alt > 0 ? Math.sqrt((R + alt) * (R + alt) - R * R) : R;
-        // farZ 覆盖整个可见地面 + 一点冗余
-        let farZ = horizonDist * 2.0 + alt + nearZ * 10;
-        // 极端情况：保证 far > near
-        if (farZ <= nearZ) farZ = nearZ * 100;
-
-        mat4.perspective(_projMat, _fov, aspect, nearZ, farZ);
+        // Shared finite reversed depth: public camera and Globe use identical clip distances.
+        computeGlobeClipPlanes(_clipDistances, alt);
+        const nearZ = _clipDistances[0];
+        const farZ = _clipDistances[1];
+        mat4.perspectiveReversedZ(_projMat, _fov, aspect, nearZ, farZ);
 
         // RTE view matrix: eye at origin, target = direction（使用实际视线方向，不假设俯视）
         _eyeF32[0] = 0; _eyeF32[1] = 0; _eyeF32[2] = 0;
@@ -783,6 +761,8 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
             pitch,
             viewMatrix: new Float32Array(_viewMat),
             projectionMatrix: new Float32Array(_projMat),
+            nearPlane: nearZ,
+            farPlane: farZ,
             vpMatrix: new Float32Array(_vpMat),
             inverseVPMatrix: new Float32Array(_invVPMat),
             position: new Float32Array(_posF32),

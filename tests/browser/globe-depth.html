@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>Globe Reversed-Z regression</title><link rel="icon" href="data:,">
+<style>html,body,#map{width:100%;height:100%;margin:0;overflow:hidden}</style></head>
+<body><div id="map"></div><script type="module">
+import { Globe3D } from '/src/packages/preset-3d/src/index.ts';
+import { createEmptyGlobeGPURefs } from '/src/packages/preset-3d/src/globe-types.ts';
+import { createGlobeGPUResources, createGlobePipeline, createSkyPipeline, destroyGlobeGPUResources } from '/src/packages/preset-3d/src/globe-gpu.ts';
+import { DEPTH_CLEAR_VALUE } from '/src/packages/preset-3d/src/globe-constants.ts';
+import { mat4, mat4d } from '/src/packages/core/src/math/index.ts';
+
+window.gpuErrors = [];
+// Observe every real device before initialization; no GPU commands are mocked.
+const requestDevice = GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice = async function (...args) {
+  const device = await requestDevice.apply(this, args);
+  device.addEventListener('uncapturederror', event => window.gpuErrors.push(event.error.message));
+  return device;
+};
+const globe = new Globe3D({
+  container: document.getElementById('map'), center: [116.3974,39.9093], altitude: 20000000,
+  bearing: 0, pitch: -90, maxPixelRatio: 1,
+  imagery: { url: '/NaturalEarthII/{z}/{x}/{y}.jpg', scheme: 'geographic', maximumLevel: 2 },
+});
+window.globe = globe;
+globe.setDateTime(new Date('2026-06-21T04:00:00Z'));
+globe.setClockMultiplier(0);
+await globe.ready();
+const adapter = await navigator.gpu.requestAdapter();
+window.adapterInfo = adapter ? { ...adapter.info.toJSON?.(), vendor: adapter.info.vendor,
+  architecture: adapter.info.architecture, device: adapter.info.device, description: adapter.info.description,
+  fallback: adapter.info.isFallbackAdapter } : null;
+
+/**
+ * Draw known overlapping triangles through the production Globe and sky pipelines.
+ * @returns Real color/depth readbacks for both orders and a tiny positive depth.
+ * @example await window.probeDepth()
+ */
+window.probeDepth = async () => {
+  const device = globe._gpuRefs.device;
+  const refs = createEmptyGlobeGPURefs();
+  const owned = [];
+  const keep = resource => { owned.push(resource); return resource; };
+  try {
+    createGlobeGPUResources(device, refs);
+    const pipeline = createGlobePipeline(device, 'rgba8unorm', refs);
+    const sky = createSkyPipeline(device, 'rgba8unorm');
+    const projection = mat4.create();
+    mat4.perspectiveReversedZ(projection, Math.PI / 2, 1, 1, 1000000);
+    const uniforms = new Float32Array(24);
+    uniforms.set(projection); uniforms[22] = 1;
+    device.queue.writeBuffer(refs.cameraUniformBuffer, 0, uniforms);
+    device.queue.writeBuffer(refs.tileParamsBuffer, 0, new Float32Array([0,0,1,1,1,0,0,0]));
+    const inverse = mat4d.create();
+    mat4d.invert(inverse, new Float64Array(projection));
+    const skyData = new Float32Array(24);
+    skyData.set(inverse); skyData[16] = 0;
+    device.queue.writeBuffer(refs.skyUniformBuffer, 0, skyData);
+    const skyGroup = device.createBindGroup({ layout: sky.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: refs.skyUniformBuffer } },
+    ] });
+    const color = keep(device.createTexture({ size: [64,64], format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));
+    const depth = keep(device.createTexture({ size: [64,64], format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));
+    const readback = keep(device.createBuffer({ size: 32768, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }));
+    const vertices = keep(device.createBuffer({ size: 3 * 3 * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }));
+    const distances = [2,20,1 / (0.00001 * (1 - 0.000001) + 0.000001)];
+    const vertexData = [];
+    for (const distance of distances) {
+      for (const [x,y] of [[-0.8,-0.8],[0.8,-0.8],[0,0.8]]) vertexData.push(x*distance,y*distance,-distance,0,0,1,0.5,0.5);
+    }
+    device.queue.writeBuffer(vertices, 0, new Float32Array(vertexData));
+    const groups = [];
+    for (const rgba of [[0,255,0,255],[255,0,0,255],[0,0,255,255]]) {
+      const texture = keep(device.createTexture({ size: [1,1], format: 'rgba8unorm',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }));
+      device.queue.writeTexture({ texture }, new Uint8Array(rgba), {}, [1,1]);
+      groups.push(device.createBindGroup({ layout: refs.tileBindGroupLayout, entries: [
+        { binding: 0, resource: refs.sampler }, { binding: 1, resource: texture.createView() },
+      ] }));
+    }
+    const results = [];
+    for (const order of [[0,1],[1,0],[2]]) {
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: color.createView(),
+        loadOp: 'clear', storeOp: 'store', clearValue: [0,0,0,1] }],
+        depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear',
+          depthStoreOp: 'store', depthClearValue: DEPTH_CLEAR_VALUE } });
+      pass.setPipeline(sky); pass.setBindGroup(0, skyGroup); pass.draw(3);
+      pass.setPipeline(pipeline); pass.setBindGroup(0, refs.cameraBindGroup);
+      pass.setBindGroup(2, refs.tileParamsBindGroup); pass.setVertexBuffer(0, vertices);
+      for (const index of order) { pass.setBindGroup(1, groups[index]); pass.draw(3,1,index*3); }
+      pass.end();
+      // Depth copies use the complete attachment. Row pitch is 64 * 4 = 256 bytes.
+      encoder.copyTextureToBuffer({ texture: color }, { buffer: readback, bytesPerRow: 256 }, [64,64]);
+      encoder.copyTextureToBuffer({ texture: depth, aspect: 'depth-only' },
+        { buffer: readback, offset: 16384, bytesPerRow: 256 }, [64,64]);
+      device.queue.submit([encoder.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      const mapped = readback.getMappedRange();
+      const bytes = new Uint8Array(mapped);
+      const values = new Float32Array(mapped, 16384, 4096);
+      results.push({ order, color: Array.from(bytes.slice((32*64+32)*4,(32*64+32)*4+4)),
+        depth: values[32*64+32], backgroundDepth: values[0], backgroundColor:Array.from(bytes.slice(0,4)) });
+      readback.unmap();
+    }
+    return results;
+  } finally {
+    for (const resource of owned) resource.destroy();
+    destroyGlobeGPUResources(refs);
+  }
+};
+window.globeReady = true;
+/**
+ * Inspect the actual Globe attachment after its last submission, without changing its pixels.
+ * @returns Background fraction and center/min/max geometry depth.
+ * @example await window.inspectGlobeDepth()
+ */
+window.inspectGlobeDepth = async () => {
+  const { device, depthTexture } = globe._gpuRefs;
+  const { width, height } = depthTexture;
+  const bytesPerRow = Math.ceil(width * 4 / 256) * 256;
+  const buffer = device.createBuffer({ size:bytesPerRow*height,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ });
+  try {
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({texture:depthTexture,aspect:'depth-only'}, {buffer,bytesPerRow}, [width,height]);
+    device.queue.submit([encoder.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const values = new Float32Array(buffer.getMappedRange());
+    let geometry = 0,min = 1,max = 0;
+    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+      const value = values[y*bytesPerRow/4+x];
+      if (value > 0) { geometry++; min=Math.min(min,value); max=Math.max(max,value); }
+    }
+    return { center:values[Math.floor(height/2)*bytesPerRow/4+Math.floor(width/2)],
+      geometryFraction:geometry/(width*height), min,max };
+  } finally { buffer.destroy(); }
+};
+</script></body></html>

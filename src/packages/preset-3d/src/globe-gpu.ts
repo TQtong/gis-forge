@@ -28,6 +28,7 @@ import {
 } from './globe-constants.ts';
 import { tessellateAtmosphereShell } from './globe-atmosphere.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
+import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/index.ts';
 
 /**
  * 一次性分配地球渲染所需的常驻资源，并写入 `refs`。
@@ -173,7 +174,7 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
  * @param device - GPU 设备
  * @param format - swapchain 颜色格式（如 `bgra8unorm`）
  * @param refs - 已含三个 bind group layout
- * @returns 背面剔除 + `depth32float` + `less-equal` 深度测试
+ * @returns 背面剔除 + `depth32float` + `greater` 深度测试
  */
 export function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): GPURenderPipeline {
     const shaderModule = device.createShaderModule({
@@ -222,16 +223,16 @@ export function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat,
             cullMode: 'back',
         },
         depthStencil: {
-            format: 'depth32float',
+            format: SCENE_DEPTH_FORMAT,
             depthWriteEnabled: true,
-            depthCompare: 'less-equal',
+            depthCompare: REVERSED_DEPTH_COMPARE,
         },
         label: 'Globe3D:globePipeline',
     });
 }
 
 /**
- * 天穹：无顶点缓冲、全屏三角形、深度写入 `always` 以垫底。
+ * 天穹：无顶点缓冲、全屏三角形，始终通过测试且不写深度。
  *
  * @param device - GPU 设备
  * @param format - 颜色格式
@@ -275,15 +276,8 @@ export function createSkyPipeline(device: GPUDevice, format: GPUTextureFormat): 
             cullMode: 'none',
         },
         depthStencil: {
-            format: 'depth32float',
-            // ⚠ sky **不能写深度**——否则 sky 会把整个深度缓冲填成 0.9999，
-            // 后续 tile 在 'less-equal' 深度测试下需要 depth ≤ 0.9999 才能渲染。
-            // 配合 log depth + 浮点精度边角，远处 tile 的 depth 经常逼近或超过
-            // 0.9999，导致 tile 被 sky 盖住 → 用户看到全蓝。
-            //
-            // depthCompare='always' + depthWriteEnabled=false：
-            //   sky 总是绘制颜色但不动深度。
-            //   清屏后深度缓冲保持 1.0，tile 的 'less-equal' 测试永远成立。
+            format: SCENE_DEPTH_FORMAT,
+            // Background color does not write depth; clear stays at the reversed far value.
             depthWriteEnabled: false,
             depthCompare: 'always',
         },
@@ -349,7 +343,7 @@ export function createAtmoPipeline(device: GPUDevice, format: GPUTextureFormat, 
             cullMode: 'back',
         },
         depthStencil: {
-            format: 'depth32float',
+            format: SCENE_DEPTH_FORMAT,
             depthWriteEnabled: false,
             depthCompare: 'always',
         },
@@ -476,9 +470,9 @@ export function createTerrainResources(device: GPUDevice, format: GPUTextureForm
             cullMode: 'back',
         },
         depthStencil: {
-            format: 'depth32float',
+            format: SCENE_DEPTH_FORMAT,
             depthWriteEnabled: true,
-            depthCompare: 'less-equal',
+            depthCompare: REVERSED_DEPTH_COMPARE,
         },
         label: 'Globe3D:terrainPipeline',
     });
@@ -501,8 +495,8 @@ export function ensureGlobeDepthTexture(device: GPUDevice, w: number, h: number,
 
     refs.depthTexture = device.createTexture({
         size: { width: w, height: h },
-        format: 'depth32float',
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        format: SCENE_DEPTH_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
         label: 'Globe3D:depthTexture',
     });
 

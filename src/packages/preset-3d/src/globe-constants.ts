@@ -8,6 +8,7 @@
  */
 
 import { WGS84_A } from '../../core/src/geo/ellipsoid.ts';
+import { REVERSED_DEPTH_CLEAR } from '../../core/src/math/index.ts';
 
 // ─── 角度与圆周 ─────────────────────────────────────────────
 
@@ -171,20 +172,8 @@ export const MAX_RECURSE_DEPTH = 25;
 
 // ─── 深度与顶点格式 ────────────────────────────────────────
 
-/**
- * 主 pass 深度清除值（标准深度：远平面 1.0）。
- * 注：与 Reversed-Z 全局规则不同处为历史遗留；本文件仅描述当前 Globe 实现。
- */
-export const DEPTH_CLEAR_VALUE = 1.0;
-
-/** 透视近裁剪面：`near = max(altitude × NEAR_PLANE_FACTOR, NEAR_PLANE_MIN)` */
-export const NEAR_PLANE_FACTOR = 0.001;
-
-/** 近裁剪面下限（米），防止过小导致深度精度崩溃 */
-export const NEAR_PLANE_MIN = 0.5;
-
-/** 远裁剪面：`far = horizonDist × FAR_PLANE_HORIZON_FACTOR + altitude` */
-export const FAR_PLANE_HORIZON_FACTOR = 2.0;
+/** 主 pass 共享反向深度清除值：远端及未覆盖背景为 0。 */
+export const DEPTH_CLEAR_VALUE = REVERSED_DEPTH_CLEAR;
 
 /** 交错顶点：posRTE(3)+normal(3)+uv(2) */
 export const VERTEX_FLOATS = 8;

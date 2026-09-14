@@ -682,7 +682,7 @@ export async function loadPolarCapTextureFromUrl(
  *
  * ## 调用时序
  * 必须在 `renderGlobeTiles` 之后、`renderAtmosphere` 之前调用，
- * 以确保冰盖在瓦片之上渲染（深度测试 `less-equal` 允许覆盖同深度瓦片）。
+ * 冰盖与瓦片同用 `greater` 反向深度测试；边缘交叠按实际几何深度遮挡。
  *
  * ## 每帧开销
  * - 2× `meshToRTE`（CPU Float64→Float32，约 0.1ms / 513 顶点）

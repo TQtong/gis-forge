@@ -1,0 +1,263 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": "",
+    "fallback": false
+  },
+  "probes": [
+    {
+      "order": [
+        0,
+        1
+      ],
+      "color": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "depth": 0.499999463558197,
+      "backgroundDepth": 0,
+      "backgroundColor": [
+        178,
+        217,
+        255,
+        255
+      ]
+    },
+    {
+      "order": [
+        1,
+        0
+      ],
+      "color": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "depth": 0.499999463558197,
+      "backgroundDepth": 0,
+      "backgroundColor": [
+        178,
+        217,
+        255,
+        255
+      ]
+    },
+    {
+      "order": [
+        2
+      ],
+      "color": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "depth": 0.000009999999747378752,
+      "backgroundDepth": 0,
+      "backgroundColor": [
+        178,
+        217,
+        255,
+        255
+      ]
+    }
+  ],
+  "results": [
+    {
+      "name": "space",
+      "hit": [
+        116.39740005665075,
+        39.90930033942375,
+        0
+      ],
+      "roundTrip": [
+        640.000000210501,
+        359.999998362271
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 2,
+        "drawCalls": 4,
+        "frameTimeMs": 1.399999976158142
+      },
+      "gpuErrors": [],
+      "near": 1000000,
+      "far": 71190838.24279496,
+      "attachment": {
+        "center": 0.03646010905504227,
+        "geometryFraction": 0.159580078125,
+        "min": 0.02633952535688877,
+        "max": 0.03646285831928253
+      }
+    },
+    {
+      "name": "orbit",
+      "hit": [
+        116.39739999598022,
+        39.90929999856592,
+        0
+      ],
+      "roundTrip": [
+        639.9999998506341,
+        360.00000006919555
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 2,
+        "drawCalls": 4,
+        "frameTimeMs": 1.199999988079071
+      },
+      "gpuErrors": [],
+      "near": 100000.00000000006,
+      "far": 12865090.519641336,
+      "attachment": {
+        "center": 0.04250179976224899,
+        "geometryFraction": 1,
+        "min": 0.03583226725459099,
+        "max": 0.04253372550010681
+      }
+    },
+    {
+      "name": "low",
+      "hit": [
+        116.397399999998,
+        39.909299999999256,
+        0
+      ],
+      "roundTrip": [
+        639.999999850636,
+        360.0000000723436
+      ],
+      "tiles": {
+        "tilesRendered": 6,
+        "tilesCached": 8,
+        "drawCalls": 8,
+        "frameTimeMs": 1.699999988079071
+      },
+      "gpuErrors": [],
+      "near": 50,
+      "far": 226896.2062541113,
+      "attachment": {
+        "center": 0.030080905184149742,
+        "geometryFraction": 1,
+        "min": 0.02993047796189785,
+        "max": 0.0302310548722744
+      }
+    },
+    {
+      "name": "tilted",
+      "hit": [
+        116.39740000000415,
+        39.9249030980956,
+        0
+      ],
+      "roundTrip": [
+        640.0000001543899,
+        359.99999998013703
+      ],
+      "tiles": {
+        "tilesRendered": 4,
+        "tilesCached": 8,
+        "drawCalls": 6,
+        "frameTimeMs": 1
+      },
+      "gpuErrors": [],
+      "near": 50,
+      "far": 226896.2062541113,
+      "attachment": {
+        "center": 0.014868808910250664,
+        "geometryFraction": 1,
+        "min": 0.003867069259285927,
+        "max": 0.025840124115347862
+      }
+    },
+    {
+      "name": "dateline",
+      "hit": [
+        179.99899999999985,
+        0,
+        0
+      ],
+      "roundTrip": [
+        639.9999999999939,
+        360
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 8,
+        "drawCalls": 4,
+        "frameTimeMs": 1
+      },
+      "gpuErrors": [],
+      "near": 99999.99999999996,
+      "far": 12865090.519641329,
+      "attachment": {
+        "center": 0.04255647212266922,
+        "geometryFraction": 1,
+        "min": 0.03583650663495064,
+        "max": 0.04255647212266922
+      }
+    },
+    {
+      "name": "north",
+      "hit": [
+        0,
+        89.98999999999958,
+        0
+      ],
+      "roundTrip": [
+        640,
+        360.0000000000204
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 8,
+        "drawCalls": 4,
+        "frameTimeMs": 0.7999999523162842
+      },
+      "gpuErrors": [],
+      "near": 100000,
+      "far": 12865090.519641334,
+      "attachment": {
+        "center": 0.04255625978112221,
+        "geometryFraction": 1,
+        "min": 0.03589335456490517,
+        "max": 0.04255710914731026
+      }
+    },
+    {
+      "name": "south",
+      "hit": [
+        0,
+        -89.98999999999958,
+        0
+      ],
+      "roundTrip": [
+        640,
+        359.9999999999796
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 8,
+        "drawCalls": 4,
+        "frameTimeMs": 1
+      },
+      "gpuErrors": [],
+      "near": 100000,
+      "far": 12865090.519641334,
+      "attachment": {
+        "center": 0.04255710914731026,
+        "geometryFraction": 1,
+        "min": 0.03589335456490517,
+        "max": 0.04255710914731026
+      }
+    }
+  ],
+  "errors": []
+}

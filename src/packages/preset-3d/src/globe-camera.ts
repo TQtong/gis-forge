@@ -10,7 +10,6 @@
 declare const __DEV__: boolean | undefined;
 
 import type { CameraState, Viewport } from '../../core/src/types/viewport.ts';
-import { geodeticToECEF } from '../../core/src/geo/ellipsoid.ts';
 import * as mat4d from '../../core/src/math/mat4d.ts';
 import * as vec3d from '../../core/src/math/vec3d.ts';
 import type { Camera3D } from '../../camera-3d/src/index.ts';
@@ -18,7 +17,6 @@ import type { GlobeCamera } from '../../globe/src/index.ts';
 import {
     _cameraUniformData,
     _ecefCam64,
-    _ecefCenter64,
     _tmpMat4A,
     _tmpMat4B,
     _tmpMat4C,
@@ -26,18 +24,12 @@ import {
     _tmpVec3B,
     _tmpVec3C,
 } from './globe-buffers.ts';
-import {
-    DEG2RAD,
-    FAR_PLANE_HORIZON_FACTOR,
-    NEAR_PLANE_FACTOR,
-    NEAR_PLANE_MIN,
-    PI,
-    RAD2DEG,
-    TWO_PI,
-} from './globe-constants.ts';
 import { computeSunDirectionECEF } from '../../globe/src/index.ts';
-import { computeHorizonDist } from './globe-utils.ts';
+import { computeGlobeClipPlanes } from '../../core/src/geo/index.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
+
+/** 同步视距计算的复用缓冲；返回的帧相机保存独立参数值。 */
+const globeClipDistances = new Float64Array(3);
 
 /**
  * 根据 `Camera3D` 当前位置与 `CameraState` 计算椭球视线用 {@link GlobeCamera}。
@@ -60,26 +52,11 @@ export function computeGlobeCamera(
     const fov = camState.fov;
     const aspect = vp.width / Math.max(vp.height, 1);
 
-    // ⚠ 线性深度的 near/far 比例需控制在 ~5×10⁴ 以内，否则 24 位深度缓冲
-    // 在远端精度不足：远处地表像素 z-fighting 或被 sky 的 0.9999 盖住。
-    //
-    // 策略：
-    //   nearBase = max(alt * 0.05, 1.0)       // 约 alt / 20
-    //   farZ     = horizonDist * 2 + alt       // 覆盖可见地表
-    //   clamp：far/near > 5e4 时提升 near 到 far/5e4
-    //   兜底：nearZ 必须 < alt 否则相机正下方被 near 平面裁掉
-    const horizonDist = computeHorizonDist(alt);
-    const farZ = horizonDist * 2.0 + alt;
-    let nearZ = Math.max(alt * 0.05, 1.0);
-    const MAX_FAR_NEAR_RATIO = 5e4;
-    if (farZ / nearZ > MAX_FAR_NEAR_RATIO) {
-        nearZ = farZ / MAX_FAR_NEAR_RATIO;
-    }
-    if (nearZ >= alt && alt > 0.1) {
-        nearZ = alt * 0.5;
-    }
-
-    mat4d.perspective(_tmpMat4A, fov, aspect, nearZ, farZ);
+    computeGlobeClipPlanes(globeClipDistances, alt);
+    const nearZ = camState.nearPlane ?? globeClipDistances[0];
+    const farZ = camState.farPlane ?? globeClipDistances[1];
+    const horizonDist = globeClipDistances[2];
+    mat4d.perspectiveReversedZ(_tmpMat4A, fov, aspect, nearZ, farZ);
 
     // ─── 从 Camera3D 读取 ECEF 向量 ─────────────────────────
     // 直接使用 Camera3D 维护的 position/direction/up 四向量，
@@ -137,6 +114,8 @@ export function computeGlobeCamera(
         zoom: camState.zoom,
         altitude: alt,
         horizonDist,
+        nearPlane: nearZ,
+        farPlane: farZ,
         fov,
         viewportWidth: vp.width,
         viewportHeight: vp.height,
@@ -152,7 +131,7 @@ export function computeGlobeCamera(
  * @param dateTime - 用于简化太阳方向（时角）
  *
  * @remarks
- * 太阳方向为低成本近似，非真实天文；`logDepthBufFC` 由 far 与海拔推导。
+ * 深度完全由有限反向投影产生；旧对数系数字段保留为零填充以保持 Uniform 布局。
  */
 export function updateGlobeCameraUniforms(
     device: GPUDevice,
@@ -161,9 +140,6 @@ export function updateGlobeCameraUniforms(
     dateTime: Date,
 ): void {
     if (!refs.cameraUniformBuffer) { return; }
-
-    const farZ = gc.horizonDist * FAR_PLANE_HORIZON_FACTOR + gc.altitude;
-    const logDepthBufFC = 1.0 / Math.log2(farZ + 1.0);
 
     // ─── 太阳方向：基于真实天文算法计算 ECEF 方向 ───────────
     // 使用简化 Meeus 算法计算太阳赤经/赤纬 + GMST，得到太阳在 ECEF 坐标系中的归一化方向。
@@ -179,7 +155,7 @@ export function updateGlobeCameraUniforms(
     _cameraUniformData[20] = sunDir[0];
     _cameraUniformData[21] = sunDir[1];
     _cameraUniformData[22] = sunDir[2];
-    _cameraUniformData[23] = logDepthBufFC;
+    _cameraUniformData[23] = 0;
 
     device.queue.writeBuffer(refs.cameraUniformBuffer, 0, _cameraUniformData);
 }

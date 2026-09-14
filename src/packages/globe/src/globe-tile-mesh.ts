@@ -212,6 +212,10 @@ export interface GlobeTileID {
  * 与 core/types/viewport.ts 的 CameraState 兼容但不强制完整依赖。
  */
 export interface GlobeCamera {
+    /** Finite reversed near distance in metres. */
+    readonly nearPlane: number;
+    /** Finite reversed far distance in metres. */
+    readonly farPlane: number;
     /** 视图投影矩阵（RTE 空间），Float64Array[16]，column-major；上传 GPU 时截断为 Float32 */
     readonly vpMatrix: Float64Array;
     /** 逆 VP 矩阵（ECEF 绝对空间版），Float64 精度——用于 screenToGlobe 射线反投影 */
@@ -1367,6 +1371,15 @@ export function screenToGlobe(
     vpWidth: number, vpHeight: number,
     ellipsoid: Ellipsoid = WGS84_ELLIPSOID,
 ): [number, number] | null {
+    // Resize 和输入异常不能产生 NaN 地理坐标；允许覆盖调度采样视口外的有限射线。
+    if (!Number.isFinite(sx) || !Number.isFinite(sy)
+        || !Number.isFinite(vpWidth) || !Number.isFinite(vpHeight)
+        || vpWidth <= 0 || vpHeight <= 0 || inverseVP_ECEF.length !== 16
+        || !Number.isFinite(ellipsoid.a) || !Number.isFinite(ellipsoid.b)
+        || ellipsoid.a <= 0 || ellipsoid.b <= 0
+        || !Number.isFinite(ellipsoid.e2) || ellipsoid.e2 < 0 || ellipsoid.e2 >= 1) {
+        return null;
+    }
     // 从椭球体参数计算射线-椭球体求交所需的缩放因子
     // invA2 = 1/a²，invB2 = 1/b²，用于将椭球体方程化为标准二次型
     const invA2 = 1.0 / (ellipsoid.a * ellipsoid.a);
@@ -1376,13 +1389,14 @@ export function screenToGlobe(
     const nx = (sx / vpWidth) * 2 - 1;
     const ny = 1 - (sy / vpHeight) * 2;
 
-    // 反投影到 ECEF 空间：near plane (z=0) 和 far plane (z=1)
-    const a4 = mulMat4Vec4(inverseVP_ECEF, nx, ny, 0, 1);
-    const b4 = mulMat4Vec4(inverseVP_ECEF, nx, ny, 1, 1);
+    // 反投影到 ECEF 空间：near plane (z=1) 和 far plane (z=0)
+    const a4 = mulMat4Vec4(inverseVP_ECEF, nx, ny, 1, 1);
+    const b4 = mulMat4Vec4(inverseVP_ECEF, nx, ny, 0, 1);
 
     // 透视除法：齐次坐标 → 笛卡尔坐标
     // w=0 检查：如果 w 接近零，矩阵可能有问题，返回 null 避免 NaN 扩散
-    if (Math.abs(a4[3]) < 1e-15 || Math.abs(b4[3]) < 1e-15) { return null; }
+    if (!a4.every(Number.isFinite) || !b4.every(Number.isFinite)
+        || Math.abs(a4[3]) < 1e-15 || Math.abs(b4[3]) < 1e-15) { return null; }
     const near: [number, number, number] = [a4[0] / a4[3], a4[1] / a4[3], a4[2] / a4[3]];
     const far: [number, number, number] = [b4[0] / b4[3], b4[1] / b4[3], b4[2] / b4[3]];
 
@@ -1413,12 +1427,12 @@ export function screenToGlobe(
 
     const disc = B * B - 4 * A * C;
     // 判别式 < 0 → 射线不与椭球面相交（指向太空）
-    if (disc < 0) { return null; }
+    if (!Number.isFinite(disc) || disc < 0 || A <= 0) { return null; }
 
     // 取较小的正根（最近交点）
     const t = (-B - Math.sqrt(disc)) / (2 * A);
-    // t < 0 → 交点在射线反方向（不可见）
-    if (t < 0) { return null; }
+    // 有限反向投影只显示近、远裁剪面之间的交点。
+    if (!Number.isFinite(t) || t < 0 || t > 1) { return null; }
 
     // 交点 ECEF 坐标
     const hitX = near[0] + t * dir[0];
@@ -1519,7 +1533,7 @@ export function isTileVisible_Horizon(
  * 从 VP 矩阵提取 6 个视锥平面（Gribb-Hartmann 方法）。
  * 每个平面 [a, b, c, d]，满足 ax+by+cz+d >= 0 表示在视锥内。
  *
- * ⚠ **WebGPU/D3D 约定**（depth ∈ [0,1]）：near plane = row2（仅 row2，不加 row3）。
+ * ⚠ **WebGPU/D3D 约定**（depth ∈ [0,1]）：Reversed-Z far plane = row2、near plane = row3-row2。
  * OpenGL 约定（depth ∈ [-1,1]）near = row3 + row2 在这里是错的——会让所有 z>0
  * 子瓦片被错误地 near-cull，最后只剩 sky 渲染。
  *
@@ -1553,12 +1567,10 @@ function extractFrustumPlanes(vp: Float32Array): Float32Array[] {
     // Top:    -c.y + c.w >= 0  →  (row 3) - (row 1)
     _normalizePlaneInto(_frustumPlanes[3],
         m03 - m01, m13 - m11, m23 - m21, m33 - m31);
-    // Near (WebGPU [0,1]): c.z >= 0  →  (row 2)  ← 与 OpenGL 不同！
+    // Reversed near: z <= w; reversed far: z >= 0 (WebGPU clip interval).
     _normalizePlaneInto(_frustumPlanes[4],
-        m02, m12, m22, m32);
-    // Far:    -c.z + c.w >= 0  →  (row 3) - (row 2)
-    _normalizePlaneInto(_frustumPlanes[5],
         m03 - m02, m13 - m12, m23 - m22, m33 - m32);
+    _normalizePlaneInto(_frustumPlanes[5], m02, m12, m22, m32);
 
     return _frustumPlanes;
 }
