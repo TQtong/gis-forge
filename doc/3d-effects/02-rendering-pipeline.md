@@ -50,6 +50,8 @@
 
 线性颜色空间贯穿照明与 HDR 合成；只在输入素材解码和最终显示处进行颜色空间转换。LUT、法线、噪声、阴影等数据纹理不能按 sRGB 解码。透明影像混合与几何有效性分开，不用影像 alpha 猜测天空深度。需要延续当前透明影像覆盖时，单独声明覆盖/前向通道，不通过混合法线来模拟透明。
 
+单层表面颜色进入 L2 Compositor 时明确声明 straight/premultiplied alpha，默认采用预乘表示，合成输出统一为预乘线性 RGBA。云颜色中的 A 是透射率，须使用体积合成规则，不能直接当作这里的覆盖 alpha。S0 已修复的 L2 合成器及实际像素验证见 [合成器记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)，完整 Globe HDR 链仍待 S1 接入。
+
 ### 3.2 帧上下文
 
 共享 `GlobeEffectsFrameContext` 定义在 L0，L5 只重导出或扩展，不复制 CameraState 和 Viewport。
@@ -88,6 +90,8 @@ Context 增加类型化资源、上传、着色器和管线服务，禁止新通
 WGSL 按投影、几何、样式和共享功能模块组织；compute 与 fullscreen pass 的组装也经过 ShaderAssembler。Uniform 对齐、矩阵布局与绑定组定义共享，管线异步编译与预热不放入每帧热路径。
 
 ## 4. 边界处理与资源生命周期
+
+已有 L2 Compositor 返回的 `CompositorSubmission` 由提交拥有者管理：queue.submit 之后调用 submitted，确认完成后才复用资源；丢弃未提交的编码时调用 discard。S1 的渲染图提交点须接通该生命周期，不得以计时器猜测完成或忽略返回值。相同提交中的多次合成、Resize 和失败清理已有专项记录，但不代表整条特效图已经接通。
 
 - 初始化大气/LUT/云期间保留已经可用的地球画面，状态显示“加载中”；成功准备所需资源后才切换完整效果通道。
 - CPU/GPU 分配、编译和资产加载失败以结构化错误上报。单个特效不可用时禁用相关节点并重连基础输出；不得把失败标成 ready。

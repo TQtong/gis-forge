@@ -1,0 +1,376 @@
+{
+  "date": "2026-09-14",
+  "baselineCommit": "3b55d58",
+  "command": "node --experimental-websocket tests/browser/verify-compositor-depth.cjs",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "maxSampledTexturesPerShaderStage": 16,
+  "cases": [
+    {
+      "name": "nearest",
+      "pixels": [
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "name": "reordered",
+      "pixels": [
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "name": "priority-tie",
+      "pixels": [
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "tiny-positive",
+      "pixels": [
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "name": "all-background",
+      "pixels": [
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "mixed-projections",
+      "pixels": [
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "name": "different-clips",
+      "pixels": [
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "name": "tiny-near-no-epsilon-tie",
+      "pixels": [
+        1,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "name": "last-row-column",
+      "pixels": [
+        1,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        1,
+        1,
+        0.25,
+        0.5,
+        0.75,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0.5,
+        0,
+        0.5,
+        1
+      ]
+    },
+    {
+      "name": "ldr-output",
+      "pixels": [
+        1,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        1,
+        1,
+        0.25098039215686274,
+        0.5019607843137255,
+        0.7490196078431373,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0.5019607843137255,
+        0,
+        0.5019607843137255,
+        1
+      ]
+    },
+    {
+      "name": "opaque-occludes-transparent",
+      "pixels": [
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "front-transparent",
+      "pixels": [
+        0.5,
+        0,
+        0.5,
+        1
+      ]
+    },
+    {
+      "name": "transparent-only",
+      "pixels": [
+        0.5,
+        0,
+        0,
+        0.5
+      ]
+    },
+    {
+      "name": "transparent-zero-alpha",
+      "pixels": [
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "orthographic-transparent",
+      "pixels": [
+        0.5,
+        0,
+        0.5,
+        1
+      ]
+    },
+    {
+      "name": "equal-depth-overlay",
+      "pixels": [
+        0.5,
+        0,
+        0.5,
+        1
+      ]
+    },
+    {
+      "name": "equal-depth-lower-priority",
+      "pixels": [
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "transparent-background-ignored",
+      "pixels": [
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "oit-order-a",
+      "pixels": [
+        0.385498046875,
+        0.3642578125,
+        0.25,
+        1
+      ]
+    },
+    {
+      "name": "oit-order-b",
+      "pixels": [
+        0.385498046875,
+        0.3642578125,
+        0.25,
+        1
+      ]
+    },
+    {
+      "name": "eight-plus-eight",
+      "pixels": [
+        0.65625,
+        0,
+        0.34326171875,
+        1
+      ]
+    },
+    {
+      "name": "hdr-eight-layers",
+      "pixels": [
+        39360,
+        19680,
+        9840,
+        0.65673828125
+      ]
+    },
+    {
+      "name": "srgb-input-decode",
+      "pixels": [
+        0.1085205078125,
+        0.1085205078125,
+        0.1085205078125,
+        0.501953125
+      ]
+    },
+    {
+      "name": "two-composes-one-submit",
+      "a": [
+        1,
+        0,
+        0,
+        1
+      ],
+      "b": [
+        0,
+        0,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "resize-before-submit",
+      "old": [
+        0.5,
+        0,
+        0.5,
+        1
+      ],
+      "resized": [
+        1,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        1,
+        1,
+        0.25,
+        0.5,
+        0.74951171875,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0.5,
+        0,
+        0.5,
+        1
+      ]
+    },
+    {
+      "name": "configuration-and-lifecycle-errors",
+      "errors": [
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_PROJECTION",
+        "CONFIG_INVALID_PROJECTION",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR",
+        "CONFIG_INVALID_COMPOSITOR"
+      ],
+      "discardError": "CONFIG_INVALID_COMPOSITOR"
+    },
+    {
+      "name": "allocation-failure-legacy-owner-and-queue-failure",
+      "allocationFailure": "Injected scratch allocation failure",
+      "queueError": {
+        "code": "GPU_SUBMISSION_FAILED",
+        "cause": "Injected queue completion failure"
+      }
+    }
+  ],
+  "errors": [],
+  "microTiming": {
+    "extent": [
+      1,
+      1
+    ],
+    "encodeMs": [
+      0.19999998807907104,
+      0.10000002384185791,
+      0.09999996423721313,
+      0.10000002384185791,
+      0.09999996423721313,
+      0.19999998807907104,
+      0.20000004768371582,
+      0.10000002384185791,
+      0.10000002384185791,
+      0.09999996423721313,
+      0.10000002384185791,
+      0.09999996423721313
+    ],
+    "queueFenceMs": [
+      4,
+      5,
+      3,
+      3.600000023841858,
+      2.900000035762787,
+      3.599999964237213,
+      3.899999976158142,
+      3.299999952316284,
+      3.100000023841858,
+      6.300000011920929,
+      4,
+      4.900000035762787
+    ],
+    "note": "CPU encoding and queue fence latency only; not full-scene GPU frame time."
+  },
+  "steadyBytes": 7198,
+  "afterCompositorDestroyBytes": 2564,
+  "finalBytes": 0,
+  "browser": "Edg/153.0.4234.32"
+}

@@ -74,7 +74,9 @@
 
 所有后续效果只消费 [帧上下文](./02-rendering-pipeline.md) 中的投影及深度参数，不自行猜测普通深度、对数深度或远平面。影像透明度及同深度覆盖次序属于渲染策略，不能借此更换深度方向。
 
-DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保留兼容入口；其纹理经 L1 托管，并提供 `releaseDepthTexture` / `destroy`。CPU/WGSL 重建显式处理近远端点，真实 GPU 与多采样结果见 [DepthManager 修复记录](../bug-fixes/2026-09-14-depth-manager-contract.md)。合成器等其他旧消费者尚需继续统一，不能据此提前关闭 S0。
+DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保留兼容入口；其纹理经 L1 托管，并提供 `releaseDepthTexture` / `destroy`。CPU/WGSL 重建显式处理近远端点，真实 GPU 与多采样结果见 [DepthManager 修复记录](../bug-fixes/2026-09-14-depth-manager-contract.md)。
+
+L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。SSAO/EDL/Fog 等其他旧消费者尚需继续统一，不能据此提前关闭 S0。
 
 有限视锥提取已统一到 L0 `writeReversedFrustumPlanes`，Globe 使用同一函数；修正物理近远顺序、有效小法线归一化和输出复用，见 [视锥修复记录](../bug-fixes/2026-09-14-reversed-frustum.md)。
 

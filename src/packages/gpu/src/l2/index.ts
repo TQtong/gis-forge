@@ -82,7 +82,7 @@ export type {
 export { createComputePassManager } from './compute-pass.ts';
 
 // --- Module 10: Compositor ---
-export type { CompositorInput, Compositor } from './compositor.ts';
+export type { CompositorInput, Compositor, CompositorServices, CompositorSubmission } from './compositor.ts';
 export { createCompositor } from './compositor.ts';
 
 // --- Module 11: PickingEngine ---
@@ -272,7 +272,9 @@ export function initializeL2(l1: L1Context): L2Context {
   const renderStats = createRenderStats(device, l1.deviceManager.capabilities);
 
   // 9. Compositor — 依赖 device + DepthManager + BlendPresets
-  const compositor = createCompositor(device, depthManager, blendPresets);
+  const compositor = createCompositor(device, depthManager, blendPresets, {
+    bufferPool: l1.bufferPool, textureManager: l1.textureManager, uploader: l1.uploader, shaderAssembler,
+  });
 
   // 10. PickingEngine — 依赖 device + L1.uploader
   const pickingEngine = createPickingEngine(device, l1.uploader, l1.textureManager);

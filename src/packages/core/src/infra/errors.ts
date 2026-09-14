@@ -11,6 +11,10 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Compositor inputs, attachments or submission lifecycle is invalid. */
+  INVALID_COMPOSITOR_CONFIG: 'CONFIG_INVALID_COMPOSITOR',
+  /** GPU queue completion failed for an encoded rendering operation. */
+  SUBMISSION_FAILED: 'GPU_SUBMISSION_FAILED',
   /** Depth attachment policy contains an invalid option or missing device. */
   INVALID_DEPTH_CONFIG: 'CONFIG_INVALID_DEPTH',
   /** A managed texture or its default view could not be created. */

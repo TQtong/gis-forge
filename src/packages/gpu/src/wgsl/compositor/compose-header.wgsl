@@ -1,32 +1,17 @@
-
+struct CompositorLayer {
+  // near, far, priority, projection (0 perspective, 1 orthographic).
+  clip: vec4f,
+  // x: straight alpha (1) or premultiplied (0).
+  flags: vec4f,
+}
 struct CompositorUniform {
-  count: u32,
-  near: f32,
-  far: f32,
-  log_c: f32,
-  modes_m0: vec4<u32>,
-  modes_m1: vec4<u32>,
-  prios_m0: vec4<f32>,
-  prios_m1: vec4<f32>,
+  // x: input count; y: shared metric distance scale for OIT weighting only.
+  header: vec4f,
+  layers: array<CompositorLayer, 8>,
 }
 @group(0) @binding(0) var<uniform> compositor_params: CompositorUniform;
-
-fn comp_get_mode(i: u32) -> u32 {
-  if (i < 4u) {
-    let v = compositor_params.modes_m0;
-    return select(select(select(v.x, v.y, i == 1u), v.z, i == 2u), v.w, i == 3u);
-  }
-  let j = i - 4u;
-  let v = compositor_params.modes_m1;
-  return select(select(select(v.x, v.y, j == 1u), v.z, j == 2u), v.w, j == 3u);
-}
-
-fn comp_get_prio(i: u32) -> f32 {
-  if (i < 4u) {
-    let v = compositor_params.prios_m0;
-    return select(select(select(v.x, v.y, i == 1u), v.z, i == 2u), v.w, i == 3u);
-  }
-  let j = i - 4u;
-  let v = compositor_params.prios_m1;
-  return select(select(select(v.x, v.y, j == 1u), v.z, j == 2u), v.w, j == 3u);
+fn comp_premultiply(color: vec4f, straight: f32) -> vec4f {
+  let alpha = clamp(color.a, 0.0, 1.0);
+  if (straight == 1.0) { return vec4f(color.rgb * alpha, alpha); }
+  return vec4f(color.rgb, alpha);
 }

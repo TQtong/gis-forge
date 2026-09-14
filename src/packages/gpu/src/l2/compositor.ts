@@ -1,875 +1,514 @@
-// ============================================================
-// l2/compositor.ts — 多投影 Render Pass 输出合成（Compositor）
-// 层级：L2（渲染层）
-// 职责：将多个投影 Pass 的 color+depth 按统一深度比较合并为最终图像；
-//       支持透明通道的排序加权混合（Weighted-Blended OIT 变体）。
-// 约束：零 npm 依赖；@group(0) 绑定；深度空间通过 WGSL 统一为可比较视距。
-// ============================================================
-
+// L2 composes finite Reversed-Z outputs; L1 owns all buffers and scratch attachments.
 import type { DepthManager } from './depth-manager.ts';
 import type { BlendPresets } from './blend-presets.ts';
-import depthUnificationWgsl from '../wgsl/compositor/depth-unification.wgsl?raw';
-import composeHeaderWgsl from '../wgsl/compositor/compose-header.wgsl?raw';
-import oitHeaderWgsl from '../wgsl/compositor/oit-header.wgsl?raw';
-import fullscreenVertexWgsl from '../wgsl/compositor/fullscreen-vertex.wgsl?raw';
+import { createShaderAssembler, type ShaderAssembler } from './shader-assembler.ts';
+import { createUniformLayoutBuilder } from './uniform-layout.ts';
+import { createBufferPool, type BufferPool, type BufferHandle } from '../l1/buffer-pool.ts';
+import { createTextureManager, type TextureManager, type TextureHandle } from '../l1/texture-manager.ts';
+import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
+import { createGPUUploader, type GPUUploader } from '../l1/uploader.ts';
+import { assertClipDistances, SCENE_DEPTH_FORMAT } from '../../../core/src/math/depth.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
+import linearizeWgsl from '../wgsl/depth/linearize-depth.wgsl?raw';
+import depthWgsl from '../wgsl/compositor/depth-unification.wgsl?raw';
+import headerWgsl from '../wgsl/compositor/compose-header.wgsl?raw';
+import accumulationWgsl from '../wgsl/compositor/oit-header.wgsl?raw';
+import resolveWgsl from '../wgsl/compositor/oit-resolve.wgsl?raw';
 
-// ===================== 常量 =====================
+/** OIT supports eight opaque plus eight transparent input passes. */
+const MAX_INPUTS = 8;
+/** Header vec4 plus eight pairs of vec4; allocation rounds up to 512 bytes. */
+const UNIFORM_BYTES = 272;
+/** Reusable uniform allocation size. */
+const SLOT_BYTES = 512;
+/** Positive near must survive WGSL f32 flush-to-zero. */
+const MIN_NORMAL_F32 = 2 ** -126;
+/** RGBA formats used by scene LDR/HDR targets; sRGB sampling performs hardware decoding. */
+const COLOR_FORMATS = new Set<GPUTextureFormat>(['rgba8unorm', 'rgba8unorm-srgb',
+  'bgra8unorm', 'bgra8unorm-srgb', 'rgba16float']);
 
-/** 单次合成支持的最大输入层数（受 bind group 与 WGSL 展开限制）。 */
-const MAX_COMPOSITOR_INPUTS = 8 as const;
-
-/** 主合成 Uniform 缓冲区大小（字节），满足 vec4 打包与对齐。 */
-const COMPOSITOR_UNIFORM_SIZE = 256 as const;
-
-/** OIT 阶段 Uniform 缓冲区大小（字节）。 */
-const OIT_UNIFORM_SIZE = 128 as const;
-
-/** 默认对数深度尺度 C（与 DepthManager 顶点对数深度一致的数量级）。 */
-const DEFAULT_LOG_DEPTH_C = 0.1;
-
-/** 合成管线默认标签前缀（调试）。 */
-const COMPOSITOR_LABEL = 'gis-forge-compositor';
-
-// ===================== 类型 =====================
-
-/**
- * 单个投影 Pass 输出，作为 Compositor 的输入。
- * 颜色与深度纹理尺寸须与输出目标一致（逐像素对应）。
- */
+/** All passes must express distance in the same camera view and world units. */
 export interface CompositorInput {
-  /** 颜色附件纹理（通常为 rgba16float / bgra8unorm 等可采样格式）。 */
+  /** Single-sampled RGBA color. */
   readonly colorTexture: GPUTexture;
-  /** 深度附件纹理（depth32float）。 */
+  /** Single-sampled depth32float, exactly zero for background. */
   readonly depthTexture: GPUTexture;
-  /** 投影标识字符串（调试用，不参与 GPU 绑定）。 */
+  /** Logical label, never used to guess a depth encoding. */
   readonly projection: string;
-  /** 合成优先级：深度 tie-break 时数值越大越优先。 */
+  /** Opaque selection/coincident overlays prefer larger priorities; transparent layers otherwise blend. */
   readonly priority: number;
-  /** 是否包含需要 OIT 的透明内容（用于 updateConfiguration / oitMethod 推断）。 */
+  /** Configuration hint; composeWithOIT's explicit groups determine rendering. */
   readonly hasTransparentContent: boolean;
-  /**
-   * 深度缓冲的编码空间。
-   * - `reversed-z`：GIS-Forge 默认，0=远、1=近。
-   * - `linear`：0=近、1=远的线性深度。
-   * - `logarithmic`：对数扭曲后的 Rev-Z 深度，需对数反推视距。
-   */
-  readonly depthSpace: 'linear' | 'logarithmic' | 'reversed-z';
+  /** Ordinary/logarithmic inputs are rejected, including from JavaScript. */
+  readonly depthSpace: 'reversed-z';
+  /** Defaults to perspective for existing callers. Orthographic inputs must declare it. */
+  readonly depthProjection?: 'perspective' | 'orthographic';
+  /** Actual near; supply with farPlane, otherwise use DepthManager's snapshot. */
+  readonly nearPlane?: number;
+  /** Actual finite far in the shared view units. */
+  readonly farPlane?: number;
+  /** Default premultiplied. Output is always premultiplied linear RGBA. */
+  readonly alphaMode?: 'premultiplied' | 'straight';
 }
-
-/**
- * 多 Pass 合成器：将若干输入按最近深度选色，并可做透明排序混合。
- */
+/** Original three-argument factory remains available using private L1 services. */
+export interface CompositorServices {
+  /** L1 allocation owner. */
+  readonly bufferPool: BufferPool;
+  /** L1 attachment owner. */
+  readonly textureManager: TextureManager;
+  /** L1 upload service. */
+  readonly uploader: GPUUploader;
+  /** L2 modular fullscreen assembly. */
+  readonly shaderAssembler: ShaderAssembler;
+}
+/** Encoded resources stay immutable until actual submission completion or explicit discard. */
+export interface CompositorSubmission {
+  /**
+   * Call AFTER queue.submit; repeated calls return the same completion promise.
+   * @returns Queue completion and resource recycling.
+   * @stability experimental
+   * @example queue.submit([encoder.finish()]); await work.submitted();
+   */
+  submitted(): Promise<void>;
+  /**
+   * Recycle an unsubmitted encoding whose command encoder/buffer will be discarded.
+   * @returns Nothing. Calling after submitted() is an error.
+   * @stability experimental
+   * @example work.discard(); // Do not submit that encoder afterwards.
+   */
+  discard(): void;
+}
+/** Multi-pass compositor; callers retain encoder/queue ownership and acknowledge submission. */
 export interface Compositor {
   /**
-   * 将多个输入按统一深度合并到 `outputTexture`。
-   * 使用全屏三角形，片元阶段逐像素比较视空间距离并选取最近片元颜色。
-   *
-   * @param encoder - 外部命令编码器（本方法只向其中追加 Pass，不 submit）
-   * @param inputs - 合成输入列表（长度 1 时可由 canSkipComposition 短路）
-   * @param outputTexture - 输出颜色附件目标
+   * Select nearest geometry, or highest-priority background if all depths are clear.
+   * @param encoder External unsubmitted encoder.
+   * @param inputs One to eight opaque outputs.
+   * @param outputTexture Compatible color target.
+   * @returns Submission resource lease.
+   * @stability experimental
+   * @example const work = compositor.compose(encoder, inputs, output);
    */
-  compose(encoder: GPUCommandEncoder, inputs: CompositorInput[], outputTexture: GPUTexture): void;
-
+  compose(encoder: GPUCommandEncoder, inputs: readonly CompositorInput[], outputTexture: GPUTexture): CompositorSubmission;
   /**
-   * 当仅存在单一输入时，上层可直接 blit 而跳过本合成器以节省带宽。
-   * 在最后一次 updateConfiguration 之后有效。
+   * Weighted blended OIT with opaque occlusion; each group permits zero to eight inputs.
+   * @param encoder External encoder; this method does not submit.
+   * @param opaqueInputs Opaque outputs in a shared view space.
+   * @param transparentInputs One depth-bearing surface per pass/pixel with RGBA coverage.
+   * @param outputTexture Premultiplied color target.
+   * @returns Lease for every encoded stage.
+   * @stability experimental
+   * @example const work = compositor.composeWithOIT(encoder, opaque, transparent, output);
    */
+  composeWithOIT(encoder: GPUCommandEncoder, opaqueInputs: readonly CompositorInput[],
+    transparentInputs: readonly CompositorInput[], outputTexture: GPUTexture): CompositorSubmission;
+  /**
+   * Validate metadata and update hints atomically without GPU allocation.
+   * @param inputs Current descriptors across both groups (up to sixteen); empty means no work.
+   * @returns Nothing.
+   * @stability experimental
+   * @example compositor.updateConfiguration(inputs);
+   */
+  updateConfiguration(inputs: readonly CompositorInput[]): void;
+  /** True for no work or one opaque premultiplied input that can be reused directly. */
   readonly canSkipComposition: boolean;
-
-  /**
-   * 根据当前帧输入更新内部 uniform 布局、OIT 策略与 canSkipComposition。
-   * 应在每帧合成前调用。
-   *
-   * @param inputs - 本帧参与合成的输入描述
-   */
-  updateConfiguration(inputs: CompositorInput[]): void;
-
-  /**
-   * WGSL 源码片段：将不同 depthSpace 下采样的深度值统一为「视空间正距离」，
-   * 供片元比较（值越小表示离相机越近）。可与 ShaderAssembler 注入拼接。
-   */
+  /** Actual algorithm; no unimplemented depth-peeling mode is advertised. */
+  readonly oitMethod: 'weighted-blended' | 'none';
+  /** Finite reverse-depth reconstruction source without entry points. */
   readonly depthUnificationShader: string;
-
+  /** Encodings awaiting caller submission or queue completion. */
+  readonly pendingSubmissionCount: number;
   /**
-   * 先合成不透明输入到内部 scratch，再按深度排序将透明层叠加到输出。
-   *
-   * @param encoder - 命令编码器（所有操作追加到同一 encoder）
-   * @param opaqueInputs - 不透明层输入
-   * @param transparentInputs - 透明层输入
-   * @param outputTexture - 最终输出
+   * Release owned resources. Unsubmitted encoders must be discarded; repeated calls are safe.
+   * @returns Nothing.
+   * @stability experimental
+   * @example compositor.destroy();
    */
-  composeWithOIT(
-    encoder: GPUCommandEncoder,
-    opaqueInputs: CompositorInput[],
-    transparentInputs: CompositorInput[],
-    outputTexture: GPUTexture
-  ): void;
-
-  /**
-   * 当前透明合成策略（由工厂与 updateConfiguration 推断）。
-   * - `none`：本帧无透明需求或已禁用 OIT。
-   * - `weighted-blended`：片元级深度排序后从前向后加权混合。
-   * - `depth-peeling`：枚举占位；完整实现需多 Pass，此处仍用排序近似。
-   */
-  readonly oitMethod: 'weighted-blended' | 'depth-peeling' | 'none';
+  destroy(): void;
 }
-
-// ===================== WGSL：深度统一 =====================
-
-/**
- * 生成深度统一 WGSL 辅助函数源码（不含 entry point）。
- *
- * @returns 可拼接到主 shader 的 WGSL 字符串
- */
-function buildDepthUnificationWgsl(): string {
-  return depthUnificationWgsl;
+/** Uniform allocations are never shared by outstanding encodings. */
+interface UniformSlot {
+  /** Managed GPU allocation. */
+  readonly handle: BufferHandle;
+  /** Reusable vec4-packed CPU bytes. */
+  readonly data: Float32Array;
 }
-
-/**
- * 将 TypeScript 的 depthSpace 枚举映射为 WGSL uniform u32。
- *
- * @param space - 输入深度空间
- * @returns 0 / 1 / 2
- */
-function depthSpaceToU32(space: CompositorInput['depthSpace']): number {
-  if (space === 'reversed-z') {
-    return 0;
-  }
-  if (space === 'linear') {
-    return 1;
-  }
-  return 2;
+/** Exclusively borrowed by one OIT encoding. */
+interface Scratch {
+  /** Physical width. */
+  readonly width: number;
+  /** Physical height. */
+  readonly height: number;
+  /** Color, metric, accumulation and revealage attachments. */
+  readonly textures: readonly TextureHandle[];
 }
-
-// ===================== 主合成 WGSL =====================
-
+/** Resources retained by a command encoding. */
+interface Encoding {
+  /** Unique uniform slots. */
+  readonly slots: UniformSlot[];
+  /** Optional OIT scratch. */
+  scratch?: Scratch;
+  /** True after cleanup, including owner destruction. */
+  released: boolean;
+}
+/** Explicit layouts accept actual depth and non-filterable floating-point color. */
+interface Pipeline {
+  /** Native pipeline. */
+  readonly pipeline: GPURenderPipeline;
+  /** Its sole binding group layout. */
+  readonly layout: GPUBindGroupLayout;
+}
+/** Throw before encoding invalid commands. @param message Invalid condition. @returns Never. @example invalid('Invalid depth.'); */
+function invalid(message: string): never {
+  throw new GeoForgeError(GeoForgeErrorCode.INVALID_COMPOSITOR_CONFIG, message);
+}
 /**
- * 构建主合成着色器完整 WGSL（@group(0) 绑定）。
- *
- * @returns 完整 shader 源码
+ * Generate an unrolled input variant without unused dummy textures.
+ * @param count Actual input count.
+ * @param metric Also output positive view distance and priority for OIT.
+ * @returns Fragment source for ShaderAssembler.
+ * @example opaqueShader(2, true);
  */
-function buildComposeShaderWgsl(): string {
-  const bindings: string[] = [];
-  bindings.push(composeHeaderWgsl);
-
-  for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-    bindings.push(`@group(0) @binding(${1 + i}) var tex_color_${i}: texture_2d<f32>;`);
-  }
-  const depthBindingBase = 1 + MAX_COMPOSITOR_INPUTS;
-  for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-    bindings.push(
-      `@group(0) @binding(${depthBindingBase + i}) var tex_depth_${i}: texture_2d<f32>;`
-    );
-  }
-
-  const fsParts: string[] = [];
-  fsParts.push(`${fullscreenVertexWgsl}
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-  let dims0 = textureDimensions(tex_color_0);
-  let coord = vec2<i32>(
-    i32(clamp(in.uv.x, 0.0, 1.0) * f32(max(dims0.x, 1u) - 1u)),
-    i32(clamp(in.uv.y, 0.0, 1.0) * f32(max(dims0.y, 1u) - 1u))
-  );
-  let n = compositor_params.count;
-  if (n == 0u) {
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-  }
-  var best_z: f32 = 1.0e38;
-  var best_prio: f32 = -1.0e38;
-  var best_color: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-`);
-
-  for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-    fsParts.push(`
-  {
-    let idx = ${i}u;
-    if (idx < n) {
-      let d_raw = textureLoad(tex_depth_${i}, coord, 0).x;
-      let mode_u = comp_get_mode(idx);
-      let z_view = geoforge_unify_depth_to_view_z(
-        d_raw,
-        mode_u,
-        compositor_params.near,
-        compositor_params.far,
-        compositor_params.log_c
-      );
-      let col = textureLoad(tex_color_${i}, coord, 0);
-      let prio = comp_get_prio(idx);
-      if (z_view < best_z - 1e-6 || (abs(z_view - best_z) < 1e-6 && prio > best_prio)) {
-        best_z = z_view;
-        best_prio = prio;
-        best_color = col;
+function opaqueShader(count: number, metric: boolean): string {
+  let declarations = '', samples = '';
+  for (let i = 0; i < count; i++) {
+    declarations += `@group(0) @binding(${1 + 2 * i}) var color${i}: texture_2d<f32>;\n`;
+    declarations += `@group(0) @binding(${2 + 2 * i}) var depth${i}: texture_depth_2d;\n`;
+    samples += `{
+      let p = compositor_params.layers[${i}];
+      let d = textureLoad(depth${i}, pixel, 0);
+      let c = comp_premultiply(textureLoad(color${i}, pixel, 0), p.flags.x);
+      let z = comp_view_distance(d, p.clip);
+      let geometry = geoforge_has_geometry_depth(d);
+      if ((geometry && (!has_geometry || z < nearest || (z == nearest && p.clip.z > priority))) ||
+          (!geometry && !has_geometry && (!has_background || p.clip.z > priority))) {
+        result = c; priority = p.clip.z; nearest = select(0.0, z, geometry);
+        has_geometry = geometry; has_background = true;
       }
-    }
+    }\n`;
   }
-`);
-  }
-
-  fsParts.push(`
-  return best_color;
+  const output = metric ? 'struct OpaqueOutput { @location(0) color: vec4f, @location(1) metric: vec2f }' : '';
+  return linearizeWgsl + depthWgsl + headerWgsl + declarations + output + `
+@fragment fn fs_main(input: VertexOutput) -> ${metric ? 'OpaqueOutput' : '@location(0) vec4f'} {
+  // Fragment position preserves the final row/column and addresses pixel centers exactly.
+  let pixel = vec2i(input.position.xy);
+  var result = vec4f(0.0); var nearest = 0.0; var priority = 0.0;
+  var has_geometry = false; var has_background = false;
+  ${samples}
+  return ${metric ? 'OpaqueOutput(result, vec2f(nearest, priority))' : 'result'};
+}`;
 }
-`);
-
-  return buildDepthUnificationWgsl() + bindings.join('\n') + fsParts.join('');
-}
-
-// ===================== OIT WGSL =====================
-
 /**
- * 构建透明合成着色器完整 WGSL。
- *
- * @returns 完整 shader 源码
+ * Create the compositor; injected services and the GPU device remain caller-owned.
+ * @param device Native WebGPU device.
+ * @param depthManager Default clips for legacy descriptors.
+ * @param blendPresets L2 blending policies.
+ * @param services Optional shared L1/L2 services.
+ * @returns Compositor with explicit encoding retirement.
+ * @stability experimental
+ * @example const c = createCompositor(device, depth, blends, services);
  */
-function buildOitShaderComplete(): string {
-  let b = 3;
-  const lines: string[] = [];
-  lines.push(depthUnificationWgsl);
-  lines.push(oitHeaderWgsl);
+export function createCompositor(device: GPUDevice, depthManager: DepthManager,
+  blendPresets: BlendPresets, services?: CompositorServices): Compositor {
+  if (!device || !depthManager || !blendPresets) invalid('Compositor requires device, depth and blend services.');
+  if (depthManager.config.useReversedZ !== true) invalid('Compositor requires finite Reversed-Z.');
+  if (services && (!services.bufferPool || !services.textureManager || !services.uploader || !services.shaderAssembler)) invalid('Supply a complete compositor service set.');
+  const owned = !services;
+  const tracker = owned ? createGPUMemoryTracker() : undefined;
+  const pool = services?.bufferPool ?? createBufferPool(device, tracker!);
+  const textures = services?.textureManager ?? createTextureManager(device, tracker!);
+  const uploader = services?.uploader ?? createGPUUploader(device, pool, textures);
+  const assembler = services?.shaderAssembler ?? createShaderAssembler(createUniformLayoutBuilder());
+  const pipelines = new Map<string, Pipeline>(), slots = new Set<UniformSlot>();
+  const freeSlots: UniformSlot[] = [], scratches = new Set<Scratch>(), freeScratch: Scratch[] = [];
+  const encodings = new Set<Encoding>();
+  let destroyed = false, skip = true, oit = false, latestWidth = 0, latestHeight = 0;
 
-  for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-    lines.push(`@group(0) @binding(${b + i}) var oit_tc_${i}: texture_2d<f32>;`);
+  /** Check owner state. @returns Nothing. @example alive(); */
+  function alive(): void {
+    if (destroyed) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED, 'Compositor is destroyed.');
   }
-  b += MAX_COMPOSITOR_INPUTS;
-  for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-    lines.push(`@group(0) @binding(${b + i}) var oit_td_${i}: texture_2d<f32>;`);
+  /**
+   * Validate projection metadata and representable clips before mutating state.
+   * @param input One pass.
+   * @returns Nothing.
+   * @example validateMetadata(input);
+   */
+  function validateMetadata(input: CompositorInput): void {
+    if (!input || input.depthSpace !== 'reversed-z') invalid('Every compositor input must use reversed-z.');
+    if (input.depthProjection !== undefined && input.depthProjection !== 'perspective' && input.depthProjection !== 'orthographic') invalid('Unknown depth projection.');
+    if (input.alphaMode !== undefined && input.alphaMode !== 'straight' && input.alphaMode !== 'premultiplied') invalid('Unknown alpha representation.');
+    if (typeof input.projection !== 'string' || !input.projection || typeof input.hasTransparentContent !== 'boolean') invalid('Invalid pass metadata.');
+    if (!Number.isFinite(input.priority) || !Number.isFinite(Math.fround(input.priority))) invalid('Priority must be a finite f32.');
+    if ((input.nearPlane === undefined) !== (input.farPlane === undefined)) invalid('Supply both nearPlane and farPlane.');
+    const n = input.nearPlane ?? depthManager.config.nearPlane, f = input.farPlane ?? depthManager.config.farPlane;
+    assertClipDistances(n, f);
+    if (Math.fround(n) < MIN_NORMAL_F32 || !Number.isFinite(Math.fround(f)) || Math.fround(n) >= Math.fround(f)) invalid('Clip distances must remain finite and distinct in WGSL.');
   }
-
-  lines.push(`${fullscreenVertexWgsl}
-fn sort8_indices(z: array<f32, ${MAX_COMPOSITOR_INPUTS}>, count: u32) -> array<u32, ${MAX_COMPOSITOR_INPUTS}> {
-  var idx: array<u32, ${MAX_COMPOSITOR_INPUTS}>;
-  for (var i: u32 = 0u; i < ${MAX_COMPOSITOR_INPUTS}u; i = i + 1u) {
-    idx[i] = i;
-  }
-  for (var sortPass: u32 = 0u; sortPass < ${MAX_COMPOSITOR_INPUTS}u; sortPass = sortPass + 1u) {
-    for (var bb: u32 = 0u; bb < ${MAX_COMPOSITOR_INPUTS - 1}u; bb = bb + 1u) {
-      if (bb >= count - 1u) { continue; }
-      let i0 = idx[bb];
-      let i1 = idx[bb + 1u];
-      if (z[i0] > z[i1]) {
-        idx[bb] = i1;
-        idx[bb + 1u] = i0;
+  /**
+   * Check input metadata and optional texture compatibility before allocation.
+   * @param inputs At most eight passes.
+   * @param output Optional target for extent and alias checks.
+   * @returns Nothing.
+   * @example validateInputs(inputs, output);
+   */
+  function validateInputs(inputs: readonly CompositorInput[], output?: GPUTexture): void {
+    if (!Array.isArray(inputs) || inputs.length > MAX_INPUTS) invalid('Each input group allows at most eight passes.');
+    for (const input of inputs) {
+      validateMetadata(input);
+      if (!output) continue;
+      for (const texture of [input.colorTexture, input.depthTexture]) {
+        if (!texture || texture.dimension !== '2d' || texture.depthOrArrayLayers !== 1 || texture.sampleCount !== 1 ||
+            texture.width !== output.width || texture.height !== output.height || !(texture.usage & GPUTextureUsage.TEXTURE_BINDING)) invalid('Inputs must be sampled 2D textures matching the single-sampled output.');
+        if (texture === output) invalid('Cannot read and write the same texture.');
       }
+      if (input.depthTexture.format !== SCENE_DEPTH_FORMAT) invalid('Compositor depth must be depth32float.');
+      if (!COLOR_FORMATS.has(input.colorTexture.format)) invalid('Unsupported color input format.');
     }
   }
-  return idx;
-}
-`);
-
-  let frag = `
-@fragment
-fn fs_oit(in: VertexOutput) -> @location(0) vec4<f32> {
-  let dims_bg = textureDimensions(tex_background);
-  let coord = vec2<i32>(
-    i32(clamp(in.uv.x, 0.0, 1.0) * f32(max(dims_bg.x, 1u) - 1u)),
-    i32(clamp(in.uv.y, 0.0, 1.0) * f32(max(dims_bg.y, 1u) - 1u))
-  );
-  var color = textureLoad(tex_background, coord, 0);
-  let nt = oit_params.trans_count;
-  var zbuf: array<f32, ${MAX_COMPOSITOR_INPUTS}>;
-  var cols: array<vec4<f32>, ${MAX_COMPOSITOR_INPUTS}>;
-`;
-  for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-    frag += `
-  if (${i}u < nt) {
-    let d_raw_${i} = textureLoad(oit_td_${i}, coord, 0).x;
-    zbuf[${i}u] = geoforge_unify_depth_to_view_z(
-      d_raw_${i},
-      oit_get_mode(${i}u),
-      oit_params.near,
-      oit_params.far,
-      oit_params.log_c
-    );
-    cols[${i}u] = textureLoad(oit_tc_${i}, coord, 0);
-  } else {
-    zbuf[${i}u] = 1.0e38;
-    cols[${i}u] = vec4<f32>(0.0);
-  }
-`;
-  }
-  frag += `
-  let order = sort8_indices(zbuf, nt);
-  for (var k: u32 = 0u; k < ${MAX_COMPOSITOR_INPUTS}u; k = k + 1u) {
-    if (k >= nt) { break; }
-    let li = order[k];
-    let src = cols[li];
-    let a = clamp(src.a, 0.0, 1.0);
-    let zv = zbuf[li];
-    let w_blend = a * (1.0 / (1.0 + zv * 0.001));
-    color = vec4<f32>(
-      color.rgb * (1.0 - w_blend) + src.rgb * w_blend,
-      max(color.a, a)
-    );
-  }
-  return color;
-}
-`;
-  lines.push(frag);
-  return lines.join('\n');
-}
-
-// ===================== Uniform CPU 打包 =====================
-
-/**
- * 写入主合成 Uniform（vec4 打包 modes / priorities）。
- *
- * @param inputs - 当前输入
- * @param near - 近裁剪面
- * @param far - 远裁剪面
- * @param logC - 对数尺度
- * @returns ArrayBuffer
- */
-function buildComposeUniformBuffer(
-  inputs: CompositorInput[],
-  near: number,
-  far: number,
-  logC: number
-): ArrayBuffer {
-  const buf = new ArrayBuffer(COMPOSITOR_UNIFORM_SIZE);
-  const dv = new DataView(buf);
-  dv.setUint32(0, inputs.length, true);
-  dv.setFloat32(4, near, true);
-  dv.setFloat32(8, far, true);
-  dv.setFloat32(12, logC, true);
-  dv.setUint32(16, depthSpaceToU32(inputs[0]?.depthSpace ?? 'reversed-z'), true);
-  dv.setUint32(20, depthSpaceToU32(inputs[1]?.depthSpace ?? 'reversed-z'), true);
-  dv.setUint32(24, depthSpaceToU32(inputs[2]?.depthSpace ?? 'reversed-z'), true);
-  dv.setUint32(28, depthSpaceToU32(inputs[3]?.depthSpace ?? 'reversed-z'), true);
-  dv.setUint32(32, depthSpaceToU32(inputs[4]?.depthSpace ?? 'reversed-z'), true);
-  dv.setUint32(36, depthSpaceToU32(inputs[5]?.depthSpace ?? 'reversed-z'), true);
-  dv.setUint32(40, depthSpaceToU32(inputs[6]?.depthSpace ?? 'reversed-z'), true);
-  dv.setUint32(44, depthSpaceToU32(inputs[7]?.depthSpace ?? 'reversed-z'), true);
-  dv.setFloat32(48, inputs[0]?.priority ?? 0, true);
-  dv.setFloat32(52, inputs[1]?.priority ?? 0, true);
-  dv.setFloat32(56, inputs[2]?.priority ?? 0, true);
-  dv.setFloat32(60, inputs[3]?.priority ?? 0, true);
-  dv.setFloat32(64, inputs[4]?.priority ?? 0, true);
-  dv.setFloat32(68, inputs[5]?.priority ?? 0, true);
-  dv.setFloat32(72, inputs[6]?.priority ?? 0, true);
-  dv.setFloat32(76, inputs[7]?.priority ?? 0, true);
-  return buf;
-}
-
-/**
- * 构建 OIT 阶段 Uniform（trans_m0/trans_m1 与 WGSL struct 对齐）。
- *
- * @param opaqueCount - 不透明层数（保留）
- * @param transInputs - 透明输入
- * @param near - 近裁剪面
- * @param far - 远裁剪面
- * @param logC - 对数尺度
- * @returns ArrayBuffer
- */
-function buildOitUniformBuffer(
-  opaqueCount: number,
-  transInputs: CompositorInput[],
-  near: number,
-  far: number,
-  logC: number
-): ArrayBuffer {
-  const buf = new ArrayBuffer(OIT_UNIFORM_SIZE);
-  const dv = new DataView(buf);
-  dv.setUint32(0, opaqueCount, true);
-  dv.setUint32(4, transInputs.length, true);
-  dv.setFloat32(8, near, true);
-  dv.setFloat32(12, far, true);
-  dv.setFloat32(16, logC, true);
-  dv.setUint32(20, 0, true);
-  for (let i = 0; i < 4; i++) {
-    dv.setUint32(32 + i * 4, depthSpaceToU32(transInputs[i]?.depthSpace ?? 'reversed-z'), true);
-  }
-  for (let i = 0; i < 4; i++) {
-    dv.setUint32(48 + i * 4, depthSpaceToU32(transInputs[i + 4]?.depthSpace ?? 'reversed-z'), true);
-  }
-  return buf;
-}
-
-// ===================== 校验与辅助 =====================
-
-/**
- * 校验输入数组长度与纹理尺寸一致性。
- *
- * @param inputs - 合成输入
- * @param output - 输出纹理
- * @param label - 错误消息前缀
- */
-function assertInputsCompatible(
-  inputs: CompositorInput[],
-  output: GPUTexture,
-  label: string
-): void {
-  if (inputs.length > MAX_COMPOSITOR_INPUTS) {
-    throw new Error(
-      `${label}: at most ${MAX_COMPOSITOR_INPUTS} inputs allowed, got ${inputs.length}`
-    );
-  }
-  const ow = output.width;
-  const oh = output.height;
-  if (ow <= 0 || oh <= 0) {
-    throw new Error(`${label}: output texture has invalid dimensions`);
-  }
-  for (let i = 0; i < inputs.length; i++) {
-    const inp = inputs[i];
-    if (!inp.colorTexture || !inp.depthTexture) {
-      throw new Error(`${label}: input ${i} missing color or depth texture`);
-    }
-    const cw = inp.colorTexture.width;
-    const ch = inp.colorTexture.height;
-    const dw = inp.depthTexture.width;
-    const dh = inp.depthTexture.height;
-    if (cw !== ow || ch !== oh || dw !== ow || dh !== oh) {
-      throw new Error(
-        `${label}: input ${i} size ${cw}x${ch} / depth ${dw}x${dh} must match output ${ow}x${oh}`
-      );
-    }
-  }
-}
-
-/**
- * 创建 1×1 占位纹理（颜色透明、深度 Rev-Z 远平面 0）。
- *
- * @param device - GPU 设备
- * @param colorFormat - 颜色格式
- * @returns { color, depth } 纹理
- */
-function createDummyTextures(
-  device: GPUDevice,
-  colorFormat: GPUTextureFormat
-): { color: GPUTexture; depth: GPUTexture } {
-  const color = device.createTexture({
-    label: `${COMPOSITOR_LABEL}-dummy-color`,
-    size: { width: 1, height: 1 },
-    format: colorFormat,
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  const depth = device.createTexture({
-    label: `${COMPOSITOR_LABEL}-dummy-depth`,
-    size: { width: 1, height: 1 },
-    format: 'depth32float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  return { color, depth };
-}
-
-/**
- * 将 uniform 数据写入 GPU 缓冲。
- *
- * @param device - GPU 设备
- * @param buffer - 目标 uniform buffer
- * @param data - 对齐后的 CPU 数据
- */
-function writeUniformRaw(device: GPUDevice, buffer: GPUBuffer, data: ArrayBuffer): void {
-  device.queue.writeBuffer(buffer, 0, data);
-}
-
-// ===================== 工厂 =====================
-
-/**
- * 创建 Compositor 实例。
- *
- * @param device - WebGPU 设备
- * @param depthManager - 深度管理器（提供 near/far 与深度约定）
- * @param blendPresets - 混合预设（保留用于未来管线扩展与 EP 插件）
- * @returns Compositor 实现
- *
- * @example
- * const compositor = createCompositor(device, depthManager, blendPresets);
- * compositor.updateConfiguration(inputs);
- * compositor.compose(encoder, inputs, outputTex);
- */
-export function createCompositor(
-  device: GPUDevice,
-  depthManager: DepthManager,
-  blendPresets: BlendPresets
-): Compositor {
-  if (!device) {
-    throw new Error('[Compositor] device is required');
-  }
-  if (!depthManager) {
-    throw new Error('[Compositor] depthManager is required');
-  }
-  if (!blendPresets) {
-    throw new Error('[Compositor] blendPresets is required');
-  }
-
-  const composeShaderSource = buildComposeShaderWgsl();
-  const oitShaderSource = buildOitShaderComplete();
-
-  const composeModule = device.createShaderModule({
-    label: `${COMPOSITOR_LABEL}-compose-module`,
-    code: composeShaderSource,
-  });
-
-  const oitModule = device.createShaderModule({
-    label: `${COMPOSITOR_LABEL}-oit-module`,
-    code: oitShaderSource,
-  });
-
-  const uniformBuffer = device.createBuffer({
-    label: `${COMPOSITOR_LABEL}-uniform`,
-    size: COMPOSITOR_UNIFORM_SIZE,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-
-  const oitUniformBuffer = device.createBuffer({
-    label: `${COMPOSITOR_LABEL}-oit-uniform`,
-    size: OIT_UNIFORM_SIZE,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-
-  const linearSampler = device.createSampler({
-    label: `${COMPOSITOR_LABEL}-linear`,
-    magFilter: 'linear',
-    minFilter: 'linear',
-  });
-
-  let skipFlag = true;
-  let oitMode: Compositor['oitMethod'] = 'none';
-
-  const pipelineCache = new Map<GPUTextureFormat, GPURenderPipeline>();
-  const oitPipelineCache = new Map<GPUTextureFormat, GPURenderPipeline>();
-
-  let scratchColor: GPUTexture | null = null;
-  let scratchFormat: GPUTextureFormat | null = null;
-  let scratchW = 0;
-  let scratchH = 0;
-
-  const depthUnificationShader = buildDepthUnificationWgsl();
-
   /**
-   * 确保内部 scratch 纹理与输出匹配（用于 OIT 第二遍采样背景）。
+   * Check target before external encoder mutation.
+   * @param encoder Unsubmitted encoder.
+   * @param output Color attachment.
+   * @returns Nothing.
+   * @example validateOutput(encoder, output);
    */
-  function ensureScratch(outputTexture: GPUTexture): void {
-    const w = outputTexture.width;
-    const h = outputTexture.height;
-    const fmt = outputTexture.format;
-    if (scratchColor && scratchW === w && scratchH === h && scratchFormat === fmt) {
-      return;
-    }
-    if (scratchColor) {
-      scratchColor.destroy();
-      scratchColor = null;
-    }
-    scratchColor = device.createTexture({
-      label: `${COMPOSITOR_LABEL}-scratch`,
-      size: { width: w, height: h },
-      format: fmt,
-      usage:
-        GPUTextureUsage.RENDER_ATTACHMENT |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST,
-    });
-    scratchW = w;
-    scratchH = h;
-    scratchFormat = fmt;
+  function validateOutput(encoder: GPUCommandEncoder, output: GPUTexture): void {
+    alive();
+    if (!encoder || !output || output.dimension !== '2d' || output.sampleCount !== 1 || output.depthOrArrayLayers !== 1 ||
+        output.width < 1 || output.height < 1 || !(output.usage & GPUTextureUsage.RENDER_ATTACHMENT) || !COLOR_FORMATS.has(output.format)) invalid('Expected encoder and single-sampled renderable RGBA output.');
   }
-
   /**
-   * 获取或创建主合成管线（按输出格式缓存）。
+   * Cache modular shaders with explicit depth/non-filterable color bindings.
+   * @param kind Stage type.
+   * @param count Opaque input count.
+   * @param format Final target format.
+   * @returns Native pipeline and layout.
+   * @example getPipeline('opaque', 2, 'rgba16float');
    */
-  function getComposePipeline(format: GPUTextureFormat): GPURenderPipeline {
-    const cached = pipelineCache.get(format);
-    if (cached) {
-      return cached;
+  function getPipeline(kind: 'opaque' | 'metric' | 'accumulate' | 'resolve', count: number, format: GPUTextureFormat): Pipeline {
+    const key = `${kind}:${count}:${format}`, cached = pipelines.get(key); if (cached) return cached;
+    const entries: GPUBindGroupLayoutEntry[] = [];
+    if (kind !== 'resolve') entries.push({ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', minBindingSize: UNIFORM_BYTES } });
+    const addTexture = (binding: number, depth = false): void => {
+      entries.push({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: depth ? 'depth' : 'unfilterable-float', viewDimension: '2d' } });
+    };
+    let code: string, targets: GPUColorTargetState[];
+    if (kind === 'resolve') {
+      addTexture(0); addTexture(1); addTexture(2);
+      code = resolveWgsl; targets = [{ format, blend: blendPresets.opaque }];
+    } else if (kind === 'accumulate') {
+      addTexture(1); addTexture(2, true); addTexture(3);
+      code = linearizeWgsl + depthWgsl + headerWgsl + accumulationWgsl;
+      targets = [{ format: 'rgba16float', blend: blendPresets.additive },
+        { format: 'r16float', blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } }];
+    } else {
+      if (2 * count > device.limits.maxSampledTexturesPerShaderStage) invalid('Device texture limit cannot hold this opaque group.');
+      for (let i = 0; i < count; i++) { addTexture(1 + 2 * i); addTexture(2 + 2 * i, true); }
+      code = opaqueShader(count, kind === 'metric');
+      targets = kind === 'metric' ? [{ format: 'rgba16float' }, { format: 'rg32float' }] : [{ format, blend: blendPresets.opaque }];
     }
-    const pipeline = device.createRenderPipeline({
-      label: `${COMPOSITOR_LABEL}-pipeline-${format}`,
-      layout: 'auto',
-      vertex: {
-        module: composeModule,
-        entryPoint: 'vs_main',
-      },
-      fragment: {
-        module: composeModule,
-        entryPoint: 'fs_main',
-        targets: [{ format }],
-      },
-      primitive: { topology: 'triangle-list' },
-    });
-    pipelineCache.set(format, pipeline);
-    return pipeline;
+    const layout = device.createBindGroupLayout({ label: `compositor-${key}`, entries });
+    const module = device.createShaderModule({ label: `compositor-${key}`, code: assembler.assembleFullscreen(code) });
+    const pipeline = device.createRenderPipeline({ label: `compositor-${key}`, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      vertex: { module, entryPoint: 'vs_main' }, fragment: { module, entryPoint: 'fs_main', targets }, primitive: { topology: 'triangle-list' } });
+    const result = { pipeline, layout }; pipelines.set(key, result); return result;
   }
-
   /**
-   * 获取或创建 OIT 透明叠加管线。
+   * Snapshot metadata into a slot unique to outstanding encodings.
+   * @param encoding Owning lease.
+   * @param inputs Descriptors, copied now rather than after async completion.
+   * @returns Uploaded slot.
+   * @example uniform(encoding, inputs);
    */
-  function getOitPipeline(format: GPUTextureFormat): GPURenderPipeline {
-    const cached = oitPipelineCache.get(format);
-    if (cached) {
-      return cached;
+  function uniform(encoding: Encoding, inputs: readonly CompositorInput[]): UniformSlot {
+    let slot = freeSlots.pop();
+    if (!slot) {
+      slot = { handle: pool.acquire(SLOT_BYTES, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'compositor-uniform'), data: new Float32Array(UNIFORM_BYTES / 4) };
+      slots.add(slot);
     }
-    const pipeline = device.createRenderPipeline({
-      label: `${COMPOSITOR_LABEL}-oit-pipeline-${format}`,
-      layout: 'auto',
-      vertex: {
-        module: oitModule,
-        entryPoint: 'vs_main',
-      },
-      fragment: {
-        module: oitModule,
-        entryPoint: 'fs_oit',
-        targets: [
-          {
-            format,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'zero',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'zero',
-                operation: 'add',
-              },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list' },
-    });
-    oitPipelineCache.set(format, pipeline);
-    return pipeline;
+    encoding.slots.push(slot); slot.data.fill(0); slot.data[0] = inputs.length;
+    // Shared far controls OIT weighting only, never per-input reconstruction.
+    slot.data[1] = depthManager.config.farPlane;
+    for (let i = 0; i < inputs.length; i++) {
+      const input = inputs[i], offset = 4 + i * 8;
+      slot.data[offset] = input.nearPlane ?? depthManager.config.nearPlane;
+      slot.data[offset + 1] = input.farPlane ?? depthManager.config.farPlane;
+      slot.data[offset + 2] = input.priority;
+      slot.data[offset + 3] = input.depthProjection === 'orthographic' ? 1 : 0;
+      slot.data[offset + 4] = input.alphaMode === 'straight' ? 1 : 0;
+    }
+    uploader.writeUniform(slot.handle, slot.data); return slot;
   }
-
-  /**
-   * 为主合成 Pass 构建 bind group。
-   */
-  function buildComposeBindGroup(
-    pipeline: GPURenderPipeline,
-    inputs: CompositorInput[],
-    dummies: { color: GPUTexture; depth: GPUTexture }
-  ): GPUBindGroup {
-    const layout = pipeline.getBindGroupLayout(0);
-    const entries: GPUBindGroupEntry[] = [
-      { binding: 0, resource: { buffer: uniformBuffer } },
-    ];
-    for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-      const col = i < inputs.length ? inputs[i].colorTexture : dummies.color;
-      entries.push({
-        binding: 1 + i,
-        resource: col.createView({ label: `${COMPOSITOR_LABEL}-color-view-${i}` }),
-      });
-    }
-    const db = 1 + MAX_COMPOSITOR_INPUTS;
-    for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-      const dep = i < inputs.length ? inputs[i].depthTexture : dummies.depth;
-      entries.push({
-        binding: db + i,
-        resource: dep.createView({ label: `${COMPOSITOR_LABEL}-depth-view-${i}` }),
-      });
-    }
-    return device.createBindGroup({
-      label: `${COMPOSITOR_LABEL}-bind`,
-      layout,
-      entries,
-    });
+  /** Release through L1. @param scratch Owned bundle. @returns Nothing. @example releaseScratch(s); */
+  function releaseScratch(scratch: Scratch): void {
+    if (!scratches.delete(scratch)) return;
+    for (const texture of scratch.textures) textures.release(texture);
   }
-
   /**
-   * 为 OIT Pass 构建 bind group（背景 + 透明层）。
+   * Acquire scratch without changing attachments held by unsubmitted encoders.
+   * @param width Physical width.
+   * @param height Physical height.
+   * @returns Exclusive bundle with allocation rollback.
+   * @example scratchFor(1280, 720);
    */
-  function buildOitBindGroup(
-    pipeline: GPURenderPipeline,
-    background: GPUTexture,
-    trans: CompositorInput[],
-    dummies: { color: GPUTexture; depth: GPUTexture }
-  ): GPUBindGroup {
-    const layout = pipeline.getBindGroupLayout(0);
-    const entries: GPUBindGroupEntry[] = [
-      { binding: 0, resource: { buffer: oitUniformBuffer } },
-      {
-        binding: 1,
-        resource: background.createView({ label: `${COMPOSITOR_LABEL}-bg-view` }),
-      },
-      { binding: 2, resource: linearSampler },
-    ];
-    let bb = 3;
-    for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-      const col = i < trans.length ? trans[i].colorTexture : dummies.color;
-      entries.push({
-        binding: bb + i,
-        resource: col.createView({ label: `${COMPOSITOR_LABEL}-oit-c-${i}` }),
-      });
+  function scratchFor(width: number, height: number): Scratch {
+    latestWidth = width; latestHeight = height;
+    for (let i = freeScratch.length - 1; i >= 0; i--) {
+      if (freeScratch[i].width !== width || freeScratch[i].height !== height) releaseScratch(freeScratch.splice(i, 1)[0]);
     }
-    bb += MAX_COMPOSITOR_INPUTS;
-    for (let i = 0; i < MAX_COMPOSITOR_INPUTS; i++) {
-      const dep = i < trans.length ? trans[i].depthTexture : dummies.depth;
-      entries.push({
-        binding: bb + i,
-        resource: dep.createView({ label: `${COMPOSITOR_LABEL}-oit-d-${i}` }),
-      });
-    }
-    return device.createBindGroup({
-      label: `${COMPOSITOR_LABEL}-oit-bind`,
-      layout,
-      entries,
-    });
-  }
-
-  /**
-   * 填充主合成 uniform 并上传。
-   */
-  function uploadComposeUniform(inputs: CompositorInput[]): void {
-    const cfg = depthManager.config;
-    const raw = buildComposeUniformBuffer(
-      inputs,
-      cfg.nearPlane,
-      cfg.farPlane,
-      DEFAULT_LOG_DEPTH_C
-    );
-    writeUniformRaw(device, uniformBuffer, raw);
-  }
-
-  /**
-   * 执行一次主合成（可选 clear）。
-   */
-  function composeImpl(
-    encoder: GPUCommandEncoder,
-    inputs: CompositorInput[],
-    outputTexture: GPUTexture,
-    clear: boolean
-  ): void {
-    assertInputsCompatible(inputs, outputTexture, '[Compositor.compose]');
-    const fmt = outputTexture.format;
-    const pipeline = getComposePipeline(fmt);
-    const dummies = createDummyTextures(device, fmt);
+    const cached = freeScratch.pop(); if (cached) return cached;
+    const attachments: TextureHandle[] = [];
     try {
-      uploadComposeUniform(inputs);
-      const bg = buildComposeBindGroup(pipeline, inputs, dummies);
-      const pass = encoder.beginRenderPass({
-        label: `${COMPOSITOR_LABEL}-pass`,
-        colorAttachments: [
-          {
-            view: outputTexture.createView({ label: `${COMPOSITOR_LABEL}-out` }),
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            loadOp: clear ? 'clear' : 'load',
-            storeOp: 'store',
-          },
-        ],
-      });
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bg);
-      pass.draw(3);
-      pass.end();
-    } finally {
-      dummies.color.destroy();
-      dummies.depth.destroy();
+      for (const format of ['rgba16float', 'rg32float', 'rgba16float', 'r16float'] as const) {
+        attachments.push(textures.create({ label: 'compositor-scratch-' + format, size: [width, height], format,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }));
+      }
+    } catch (error) { for (const texture of attachments) textures.release(texture); throw error; }
+    const result = { width, height, textures: attachments }; scratches.add(result); return result;
+  }
+  /**
+   * Recycle after queue completion, explicit discard or terminal teardown.
+   * @param encoding Resources to retire once.
+   * @returns Nothing.
+   * @example recycle(encoding);
+   */
+  function recycle(encoding: Encoding): void {
+    if (encoding.released) return;
+    encoding.released = true; encodings.delete(encoding);
+    if (destroyed) return;
+    freeSlots.push(...encoding.slots);
+    const scratch = encoding.scratch;
+    if (scratch) {
+      if (scratch.width === latestWidth && scratch.height === latestHeight && freeScratch.length < 2) freeScratch.push(scratch);
+      else releaseScratch(scratch);
     }
   }
-
-  const api: Compositor = {
-    get depthUnificationShader(): string {
-      return depthUnificationShader;
+  /**
+   * Require submission acknowledgement instead of guessing completion with a timer.
+   * @param encoding Exclusive resources.
+   * @returns Idempotent submission promise and discard method.
+   * @example const work = lease(encoding);
+   */
+  function lease(encoding: Encoding): CompositorSubmission {
+    let completion: Promise<void> | undefined;
+    return {
+      submitted(): Promise<void> {
+        if (completion) return completion;
+        alive();
+        if (encoding.released) invalid('Cannot submit a discarded encoding.');
+        completion = device.queue.onSubmittedWorkDone().catch((error: unknown) => {
+          // Failed completion is terminal: do not recycle slots onto a possibly lost queue.
+          destroyResources();
+          throw new GeoForgeError(GeoForgeErrorCode.SUBMISSION_FAILED, 'Compositor queue completion failed.', {},
+            error instanceof Error ? error : new Error(String(error)));
+        }).finally(() => recycle(encoding));
+        return completion;
+      },
+      discard(): void {
+        if (completion) invalid('A submitted encoding cannot be discarded.');
+        recycle(encoding);
+      },
+    };
+  }
+  /**
+   * Append a fullscreen draw to an external encoder.
+   * @param encoder Command stream.
+   * @param pipeline Cached variant.
+   * @param entries Input views/uniforms.
+   * @param attachments Outputs and load policy.
+   * @returns Nothing.
+   * @example draw(encoder, pipeline, entries, attachments);
+   */
+  function draw(encoder: GPUCommandEncoder, pipeline: Pipeline, entries: GPUBindGroupEntry[], attachments: GPURenderPassColorAttachment[]): void {
+    const group = device.createBindGroup({ layout: pipeline.layout, entries });
+    const pass = encoder.beginRenderPass({ label: 'compositor', colorAttachments: attachments });
+    pass.setPipeline(pipeline.pipeline); pass.setBindGroup(0, group); pass.draw(3); pass.end();
+  }
+  /**
+   * Encode nearest selection; metric zero is reserved for background.
+   * @param encoder External encoder.
+   * @param encoding Resource owner.
+   * @param inputs Opaque descriptors.
+   * @param pipeline Validated variant.
+   * @param color Target view.
+   * @param metric Optional distance/priority target.
+   * @returns Nothing.
+   * @example encodeOpaque(encoder, encoding, inputs, pipeline, color);
+   */
+  function encodeOpaque(encoder: GPUCommandEncoder, encoding: Encoding, inputs: readonly CompositorInput[], pipeline: Pipeline,
+    color: GPUTextureView, metric?: GPUTextureView): void {
+    const slot = uniform(encoding, inputs);
+    const entries: GPUBindGroupEntry[] = [{ binding: 0, resource: { buffer: slot.handle.buffer, size: UNIFORM_BYTES } }];
+    for (let i = 0; i < inputs.length; i++) {
+      entries.push({ binding: 1 + 2 * i, resource: inputs[i].colorTexture.createView() },
+        { binding: 2 + 2 * i, resource: inputs[i].depthTexture.createView({ aspect: 'depth-only' }) });
+    }
+    const attachments: GPURenderPassColorAttachment[] = [{ view: color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }];
+    if (metric) attachments.push({ view: metric, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] });
+    draw(encoder, pipeline, entries, attachments);
+  }
+  /** Release only this compositor's resources. @returns Nothing. @example destroyResources(); */
+  function destroyResources(): void {
+    if (destroyed) return; destroyed = true;
+    for (const encoding of encodings) encoding.released = true;
+    encodings.clear(); freeSlots.length = 0; freeScratch.length = 0;
+    for (const slot of slots) pool.destroy(slot.handle);
+    slots.clear();
+    for (const scratch of [...scratches]) releaseScratch(scratch);
+    pipelines.clear();
+    if (owned) { textures.destroyAll(); pool.destroyAll(); }
+  }
+  return {
+    get depthUnificationShader(): string { return linearizeWgsl + depthWgsl; },
+    get canSkipComposition(): boolean { return skip; },
+    get oitMethod(): 'weighted-blended' | 'none' { return oit ? 'weighted-blended' : 'none'; },
+    get pendingSubmissionCount(): number { return encodings.size; },
+    updateConfiguration(inputs): void {
+      alive();
+      if (!Array.isArray(inputs) || inputs.length > 2 * MAX_INPUTS) invalid('Configuration allows at most sixteen total passes.');
+      for (const input of inputs) validateMetadata(input);
+      oit = inputs.some(input => input.hasTransparentContent);
+      skip = inputs.length === 0 || (inputs.length === 1 && !oit && inputs[0].alphaMode !== 'straight');
     },
-
-    get canSkipComposition(): boolean {
-      return skipFlag;
+    compose(encoder, inputs, output): CompositorSubmission {
+      validateOutput(encoder, output); validateInputs(inputs, output);
+      if (!inputs.length) invalid('compose requires at least one input.');
+      const pipeline = getPipeline('opaque', inputs.length, output.format);
+      const encoding: Encoding = { slots: [], released: false }; encodings.add(encoding);
+      try { encodeOpaque(encoder, encoding, inputs, pipeline, output.createView()); }
+      catch (error) { recycle(encoding); throw error; }
+      oit = false; skip = inputs.length === 1 && inputs[0].alphaMode !== 'straight';
+      return lease(encoding);
     },
-
-    get oitMethod(): Compositor['oitMethod'] {
-      return oitMode;
-    },
-
-    updateConfiguration(inputs: CompositorInput[]): void {
-      if (!Array.isArray(inputs)) {
-        throw new Error('[Compositor] updateConfiguration: inputs must be an array');
-      }
-      skipFlag = inputs.length <= 1;
-      const anyTrans = inputs.some((i) => i.hasTransparentContent);
-      if (!anyTrans) {
-        oitMode = 'none';
-      } else {
-        oitMode = 'weighted-blended';
-      }
-    },
-
-    compose(encoder: GPUCommandEncoder, inputs: CompositorInput[], outputTexture: GPUTexture): void {
-      if (!encoder) {
-        throw new Error('[Compositor] compose: encoder required');
-      }
-      if (inputs.length === 0) {
-        throw new Error('[Compositor] compose: inputs must not be empty');
-      }
-      composeImpl(encoder, inputs, outputTexture, true);
-    },
-
-    composeWithOIT(
-      encoder: GPUCommandEncoder,
-      opaqueInputs: CompositorInput[],
-      transparentInputs: CompositorInput[],
-      outputTexture: GPUTexture
-    ): void {
-      if (!encoder) {
-        throw new Error('[Compositor] composeWithOIT: encoder required');
-      }
-      const fmt = outputTexture.format;
-      if (transparentInputs.length === 0) {
-        if (opaqueInputs.length === 0) {
-          throw new Error('[Compositor] composeWithOIT: no inputs');
-        }
-        composeImpl(encoder, opaqueInputs, outputTexture, true);
-        return;
-      }
-
-      ensureScratch(outputTexture);
-      if (!scratchColor) {
-        throw new Error('[Compositor] composeWithOIT: scratch texture allocation failed');
-      }
-
-      const dummies = createDummyTextures(device, fmt);
+    composeWithOIT(encoder, opaque, transparent, output): CompositorSubmission {
+      validateOutput(encoder, output); validateInputs(opaque, output); validateInputs(transparent, output);
+      if (!opaque.length && !transparent.length) invalid('composeWithOIT requires at least one input.');
+      if (!transparent.length) return this.compose(encoder, opaque, output);
+      const basePipeline = getPipeline('metric', opaque.length, 'rgba16float');
+      const accumulation = getPipeline('accumulate', 0, 'rgba16float');
+      const resolve = getPipeline('resolve', 0, output.format);
+      const encoding: Encoding = { slots: [], released: false }; encodings.add(encoding);
       try {
-        if (opaqueInputs.length > 0) {
-          composeImpl(encoder, opaqueInputs, scratchColor, true);
-        } else {
-          const clearPass = encoder.beginRenderPass({
-            label: `${COMPOSITOR_LABEL}-clear-scratch`,
-            colorAttachments: [
-              {
-                view: scratchColor.createView(),
-                clearValue: { r: 0, g: 0, b: 0, a: 0 },
-                loadOp: 'clear',
-                storeOp: 'store',
-              },
-            ],
-          });
-          clearPass.end();
+        encoding.scratch = scratchFor(output.width, output.height);
+        const [background, metric, accum, reveal] = encoding.scratch.textures;
+        encodeOpaque(encoder, encoding, opaque, basePipeline, background.view, metric.view);
+        // Each transparent input samples the opaque metric, never the accumulation targets.
+        for (let i = 0; i < transparent.length; i++) {
+          const input = transparent[i], slot = uniform(encoding, [input]);
+          draw(encoder, accumulation, [{ binding: 0, resource: { buffer: slot.handle.buffer, size: UNIFORM_BYTES } },
+            { binding: 1, resource: input.colorTexture.createView() },
+            { binding: 2, resource: input.depthTexture.createView({ aspect: 'depth-only' }) }, { binding: 3, resource: metric.view }],
+          [{ view: accum.view, loadOp: i === 0 ? 'clear' : 'load', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+            { view: reveal.view, loadOp: i === 0 ? 'clear' : 'load', storeOp: 'store', clearValue: [1, 0, 0, 0] }]);
         }
-
-        const cfg = depthManager.config;
-        const oitRaw = buildOitUniformBuffer(
-          opaqueInputs.length,
-          transparentInputs,
-          cfg.nearPlane,
-          cfg.farPlane,
-          DEFAULT_LOG_DEPTH_C
-        );
-        device.queue.writeBuffer(oitUniformBuffer, 0, oitRaw);
-
-        const oitPipe = getOitPipeline(fmt);
-        const bgGroup = buildOitBindGroup(oitPipe, scratchColor, transparentInputs, dummies);
-
-        const pass2 = encoder.beginRenderPass({
-          label: `${COMPOSITOR_LABEL}-oit-pass`,
-          colorAttachments: [
-            {
-              view: outputTexture.createView({ label: `${COMPOSITOR_LABEL}-oit-out` }),
-              clearValue: { r: 0, g: 0, b: 0, a: 0 },
-              loadOp: 'clear',
-              storeOp: 'store',
-            },
-          ],
-        });
-        pass2.setPipeline(oitPipe);
-        pass2.setBindGroup(0, bgGroup);
-        pass2.draw(3);
-        pass2.end();
-      } finally {
-        dummies.color.destroy();
-        dummies.depth.destroy();
-      }
+        draw(encoder, resolve, [{ binding: 0, resource: background.view }, { binding: 1, resource: accum.view }, { binding: 2, resource: reveal.view }],
+          [{ view: output.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }]);
+      } catch (error) { recycle(encoding); throw error; }
+      oit = true; skip = false;
+      return lease(encoding);
     },
+    destroy: destroyResources,
   };
-
-  return api;
 }
