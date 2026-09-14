@@ -3,6 +3,8 @@ import type { ExtensionRegistry, ExtensionLifecycle } from './contracts.ts';
 import type { PostProcessPass, PostProcessContext, PostProcessIntermediateTextureSpec } from './custom-postprocess.ts';
 import type { RenderResourceScope } from '../../scene/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import type { TemporalHistoryController } from '../../core/src/types/temporal-history.ts';
+import type { PostEffectSubmission } from '../../core/src/types/render-submission.ts';
 
 /** CPU controls captured for the same registered factory across device replacement. */
 export interface PostProcessTarget {
@@ -19,7 +21,8 @@ export interface PostProcessEncoder {
   /** Registered pass id. */ readonly id: string;
   /** Internal host adapter; public PostProcessPass.execute keeps its four arguments. */
   execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView,
-    frame?: import('../../core/src/types/globe-effects-frame.ts').GlobeEffectsFrameContext): void;
+    frame?: import('../../core/src/types/globe-effects-frame.ts').GlobeEffectsFrameContext,
+    trackSubmission?: (submission: PostEffectSubmission) => void): void;
 }
 /** Read-only lifecycle summary; GPU resources stay private. */
 export interface PostProcessStatus {
@@ -38,6 +41,7 @@ interface Entry {
   /** Error boundary key. */ key: string;
   /** Cancellation signal for setup and assets. */ abort: AbortController;
   /** Scope lifetime. */ scope: RenderResourceScope;
+  /** Independent history owner; null for stateless effects. */ history: TemporalHistoryController | null;
   /** Constructed payload, null before factory invocation. */ pass: PostProcessPass | null;
   /** Whether setup completed successfully. */ ready: boolean;
   /** Whether this entry was removed. */ removed: boolean;
@@ -103,12 +107,18 @@ export class PostProcessChain {
     this.assertAlive();
     if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0) throw new GeoForgeError(
       GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid postprocess viewport.', { width, height });
-    if (width === 0 || height === 0) return this.active;
+    if (width === 0 || height === 0) {
+      for (const entry of this.entries.values()) this.releaseHistory(entry);
+      if (this.active.length) this.active = [];
+      return this.active;
+    }
     // Keep the same list on ordinary frames; allocation occurs only when registration/order changes.
     let changed = false, count = 0;
     for (const entry of this.entries.values()) {
       const pass = entry.pass;
-      if (!entry.ready || !pass || !pass.enabled || this.lifecycle.isDisabled(entry.key)) continue;
+      if (!entry.ready || !pass || !pass.enabled || this.lifecycle.isDisabled(entry.key)) {
+        this.releaseHistory(entry); continue;
+      }
       if (entry.width !== width || entry.height !== height) {
         const ok = this.lifecycle.safeExecute(entry.key, () => { this.resize(entry, width, height); return true; }, false);
         if (!ok || entry.removed) continue;
@@ -162,7 +172,9 @@ export class PostProcessChain {
     const entry = this.entries.get(id);
     if (!entry?.ready || !entry.pass) return false;
     return this.lifecycle.safeExecute(entry.key, () => {
-      entry.pass!.setEnabled(enabled); entry.enabledTarget = enabled; this.revision++; return true;
+      entry.pass!.setEnabled(enabled); entry.enabledTarget = enabled; this.revision++;
+      if (!enabled) this.releaseHistory(entry);
+      return true;
     }, false);
   }
 
@@ -243,14 +255,19 @@ export class PostProcessChain {
     this.revision++;
     const entry: Entry = { id, key: `postProcess:${id}`, abort: new AbortController(), scope, pass: null,
       factory, uniforms: new Map(target?.uniforms), enabledTarget: target?.enabled,
-      specs: [], intermediates: new Map(),
+      specs: [], intermediates: new Map(), history: null,
       ready: false, removed: false, destroyed: false, width: 0, height: 0, error: null, setup: Promise.resolve(),
-      encoder: { id, execute: (encoder, color, depth, output, frame) => {
+      encoder: { id, execute: (encoder, color, depth, output, frame, trackSubmission) => {
         if (entry.removed || !entry.ready || !entry.pass?.enabled) throw new GeoForgeError(
           GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess membership changed during frame encoding.', { id });
         const revision = this.revision;
         const ok = this.lifecycle.safeExecute(entry.key, () => {
           const pass = entry.pass!;
+          if (entry.history) {
+            if (!frame || !trackSubmission) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+              'Temporal postprocess requires frame inputs and submission ownership.', { id });
+            entry.history.begin(frame);
+          }
           if (pass.update) {
             if (!frame) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
               'This postprocess requires a complete Globe frame context.', { id });
@@ -262,10 +279,14 @@ export class PostProcessChain {
           pass.execute(encoder, color, depth, output);
           if (revision !== this.revision || entry.removed || !pass.enabled) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
             'Postprocess registry changed during frame encoding.', { id });
+          if (entry.history) trackSubmission!(entry.history.seal());
           return true;
         }, false);
-        if (!ok) throw new GeoForgeError(GeoForgeErrorCode.EXTENSION_RENDER_FAILED,
-          'Postprocess encoding failed; discard this frame.', { id }, entry.error ?? undefined);
+        if (!ok) {
+          entry.history?.discard();
+          throw new GeoForgeError(GeoForgeErrorCode.EXTENSION_RENDER_FAILED,
+            'Postprocess encoding failed; discard this frame.', { id }, entry.error ?? undefined);
+        }
         entry.error = null;
       } } };
     this.entries.set(id, entry);
@@ -279,7 +300,11 @@ export class PostProcessChain {
           throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid intermediate texture declaration.', { id, name: spec.name });
         names.add(spec.name); return { ...spec };
       });
+      const historySpecs = entry.pass.historyTextures;
+      if (historySpecs !== undefined && (!Array.isArray(historySpecs) || historySpecs.length > 0))
+        entry.history = scope.createTemporalHistory(historySpecs);
       await entry.pass.setup({ ...this.context, ...scope.services, signal: entry.abort.signal,
+        temporalHistory: entry.history?.access,
         getIntermediateTexture: name => {
           const texture = entry.intermediates.get(name);
           if (!texture || entry.removed) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
@@ -320,12 +345,18 @@ export class PostProcessChain {
     entry.scope.dispose();
   }
 
+  /** Retire disabled histories once; reactivation must rebuild and notify the pass. @param entry Owner. @returns No value. @example this.releaseHistory(entry); */
+  private releaseHistory(entry: Entry): void {
+    if (!entry.history || (entry.width === 0 && entry.height === 0)) return;
+    entry.history.release(); entry.width = 0; entry.height = 0;
+  }
+
   /**
    * Replace declared intermediate attachments atomically before the resize callback.
    * @param entry Ready owner.
    * @param width Full physical width.
    * @param height Full physical height.
-   * @returns No value; failures keep the previous complete set.
+   * @returns No value; failures retain prior intermediates and invalidate history preparation.
    * @example this.resize(entry, 1280, 720);
    */
   private resize(entry: Entry, width: number, height: number): void {
@@ -337,8 +368,12 @@ export class PostProcessChain {
         format: spec.format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
       }, `EP5:${entry.id}:${spec.name}`));
       entry.intermediates = next;
+      entry.history?.resize(width, height);
       entry.pass!.onResize(width, height);
     } catch (error) {
+      // A failed resize cannot expose a partly prepared history on a later reenable.
+      entry.history?.release();
+      if (entry.history) { entry.width = 0; entry.height = 0; }
       entry.intermediates = previous;
       for (const handle of next.values()) manager.release(handle);
       throw error;

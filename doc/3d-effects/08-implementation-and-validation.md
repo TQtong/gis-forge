@@ -39,7 +39,7 @@
 | S5 应用接入 | S4 | 全部方法、兼容映射、中文面板、质量切换、六个预设和本地资产 | 主应用可完整操作，状态保持、默认入口与错误反馈正确 | 待实现 |
 | S6 综合验收 | S5 | 完整测试、固定截图、50 次切换、三档性能、构建/依赖/体积报告 | 下述验收矩阵全部有真实结果和可追踪证据 | 待实现 |
 
-S1 当前已完成 [生产 MRT/HDR、运动向量与附件生命周期接线](./validation/s1-globe-frame-graph.md)，[生产 EP5 与 HDR A/B](./validation/s1-globe-postprocess.md) 和 [实际绘制与 CPU/GPU 统计](./validation/s1-render-statistics.md) 也已通过原生验证；[共享帧上下文、EP5 update 和场景历史版本](./validation/s1-frame-context.md) 已通过实际附件读回、失败隔离和场景变化验证。[设备恢复、旧代次取消、参数保留与有界重试](./validation/s1-device-recovery.md) 已接通并通过原生验证。独立历史及完整效果状态与预算汇总仍待完成，阶段状态保持“实施中”。
+S1 当前已完成 [生产 MRT/HDR、运动向量与附件生命周期接线](./validation/s1-globe-frame-graph.md)，[生产 EP5 与 HDR A/B](./validation/s1-globe-postprocess.md) 和 [实际绘制与 CPU/GPU 统计](./validation/s1-render-statistics.md) 也已通过原生验证；[共享帧上下文、EP5 update 和场景历史版本](./validation/s1-frame-context.md) 已通过实际附件读回、失败隔离和场景变化验证。[设备恢复、旧代次取消、参数保留与有界重试](./validation/s1-device-recovery.md) 已接通并通过原生验证。独立历史已通过 [专项验收](./validation/s1-temporal-history.md)，完整效果状态与预算汇总仍待完成，阶段状态保持“实施中”。
 
 API 契约在 S1 定义，相关 API 随 S2—S4 的真实能力接通；S5 负责最终完整面板。不能在 S1 暴露返回成功的空实现。示例几何与必要素材必须在 S3 的阴影测试之前准备，不因其文档编号为 07 而推迟。
 
@@ -52,7 +52,7 @@ S1 的完整 L0 配置/统计契约和 L4 原子目标状态已完成，现有�
 - [x] 已完成：S0.3 — 反投影、裁剪、读回、小深度与交互回归，记录 S0 真实 GPU 结果。
 - [x] 已完成：S1.1 — L0 配置/帧/统计契约和各层公开入口，无跨层违规；配置与现有环境接入见 [验收](./validation/s1-effects-target-state.md)。
 - [x] 已完成：S1.2 — L1 资源、MRT/HDR、渲染图读写和颜色空间测试；见 [生产 EP5 与 HDR A/B 验收](./validation/s1-globe-postprocess.md)。
-- [ ] 待实现：S1.3 — EP5 Context、历史失效、异步取消、设备重建和错误状态。
+- [x] 已完成：S1.3 — EP5 Context、独立历史失效与提交、异步取消、设备重建和扩展错误状态；见 [历史验收](./validation/s1-temporal-history.md) 与 [恢复验收](./validation/s1-device-recovery.md)。
 - [ ] 待实现：S2.1 — 天体数学、统一时间和物理 LUT 生成/替换。
 - [ ] 待实现：S2.2 — 大气、天体、天空/地表照明及跨高度验收。
 - [ ] 待实现：S3.1 — 固定种子地表/建筑、ENU/RTC 和阴影 caster 闭环。

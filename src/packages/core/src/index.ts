@@ -134,3 +134,5 @@ export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInva
 export type { CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
   GlobeEffectsPassStats, GlobeEffectsStats } from './types/globe-effects.ts';
 export type { DeviceRecoveryStatus } from './types/device-recovery.ts';
+export type { PostEffectSubmission } from './types/render-submission.ts';
+export type { TemporalHistoryFormat, TemporalHistoryTextureSpec, TemporalHistoryInvalidation, TemporalHistoryAccess, TemporalHistoryController } from './types/temporal-history.ts';

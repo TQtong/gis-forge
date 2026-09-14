@@ -108,7 +108,7 @@ L4 状态保存的是用户目标，不能把其中尚未接入的字段当作�
 | `pickGlobe()` / `screenToCartographic()` | 前者维持异步经纬高返回类型并读取实际几何深度，高程反映渲染网格；后者保留同步椭球求交、表面高程 0 的交互语义 |
 | L2 `PickingEngine` | 保留工厂二参数和原拾取方法；可选注入 TextureManager 和 CSS 视口尺寸，新增帧绑定的 `readWorldAt` 与幂等 `destroy`。通用 `raycast` 明确拒绝未支持操作；[实际验证](../bug-fixes/2026-09-14-picking-engine-readback.md) |
 | 真实地形、3D Tiles、模型/通用实体 | 继续保持未实现能力的明确错误，示例几何不能改变其状态 |
-| EP5 后处理 | 旧 execute 签名保持；生产注册与 HDR 接线已通过验证，完整逐帧 update 已接入且与 execute 共用错误隔离；真实附件、失败/注销与历史验证见 [共享帧验收](./validation/s1-frame-context.md) |
+| EP5 后处理 | 旧 execute 签名保持；生产注册与 HDR 接线已通过验证，完整逐帧 update 已接入且与 execute 共用错误隔离；真实附件、失败/注销与历史验证见 [共享帧验收](./validation/s1-frame-context.md)。独立历史声明及 Context 借用接口按 [02](./02-rendering-pipeline.md) 统一维护 |
 | `createNoOpPostProcessPass` | 保留工厂名称、导入路径、默认禁用和四参数 execute；启用时真实复制 RGBA。宿主须注入 shaderAssembler/pipelineCache 并等待 setup；非法尺寸、销毁后访问、未知 Uniform 和缺失服务明确报错 |
 
 ### 3.4 面板与应用数据流

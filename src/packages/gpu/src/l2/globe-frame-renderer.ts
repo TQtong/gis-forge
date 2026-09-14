@@ -11,6 +11,7 @@ import { createGlobeFramePipelineDescriptor, type GlobeFramePipelineKind } from 
 import { createRenderStats, type RenderStats } from './render-stats.ts';
 import { GlobeFrameState, type GlobeEffectsAttachments } from './globe-frame-state.ts';
 import type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from '../../../core/src/types/globe-effects-frame.ts';
+import type { PostEffectSubmission } from '../../../core/src/types/render-submission.ts';
 
 /** Borrowed G-buffer/HDR views; consumers must never release these handles. */
 export interface GlobeFrameTargets {
@@ -25,7 +26,8 @@ export interface GlobeFrameTargets {
 export interface GlobeFramePostProcess {
   /** Unique pass id. */ readonly id: string;
   /** Encode one complete HDR transform; failures discard the entire frame. */
-  execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView, frame?: GlobeEffectsFrameContext): void;
+  execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView,
+    frame?: GlobeEffectsFrameContext, trackSubmission?: (submission: PostEffectSubmission) => void): void;
 }
 /** Stable callbacks compose existing geometry/background owners into one graph. */
 export interface GlobeFrameDrawCallbacks {
@@ -324,7 +326,8 @@ export class GlobeFrameRenderer {
         inputs: [reference(input, 'read'), reference('depth', 'read'), reference('normal', 'read'), reference('velocity', 'read')],
         outputs: [reference(output, 'write')],
         execute: context => {
-          effect.execute(context.encoder, targets[input]!.view, targets.depth.view, targets[output]!.view, this.frameState.borrow(targets[input]!.view));
+          effect.execute(context.encoder, targets[input]!.view, targets.depth.view, targets[output]!.view,
+            this.frameState.borrow(targets[input]!.view), context.trackSubmission);
           this.frameState.assertPrepared();
         } });
       dependency = id;

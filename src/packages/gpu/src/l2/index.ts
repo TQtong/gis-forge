@@ -310,3 +310,4 @@ export function initializeL2(l1: L1Context): L2Context {
     frameGraphBuilder,
   };
 }
+export { TemporalHistory } from './temporal-history.ts';

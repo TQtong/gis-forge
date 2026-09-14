@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Independent Globe temporal histories</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:257px;height:191px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createGlobeFramePipelineDescriptor} from '/src/packages/gpu/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const near=(a,b,tolerance=.002)=>check(Math.abs(a-b)<=tolerance,`${a} != ${b}`);
+const until=async(test,message)=>{const start=performance.now();while(!test()){check(performance.now()-start<15000,message);await new Promise(r=>setTimeout(r,10));}};
+const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
+const half=value=>{const sign=value&0x8000?-1:1,exp=(value>>10)&31,mant=value&1023;return sign*(exp===0?mant*2**-24:exp===31?(mant?NaN:Infinity):(1+mant/1024)*2**(exp-15));};
+const rows=new Map();let serial=0;
+/** Real EP5 shaders accumulate independent radiance and consume native Reversed-Z depth. */
+function factory(id,order,cloud){return()=>{
+  const specs=cloud?[{name:'color',format:'rgba16float',scale:.5},{name:'transmission',format:'r16float',scale:.5},
+    {name:'distance',format:'r32float',scale:.5},{name:'validity',format:'r8unorm',scale:.5}]:
+    [{name:'color',format:'rgba16float'},{name:'depth',format:'r32float'}];
+  const row={ctx:null,valid:false,reason:null,frame:-1,resize:0,destroy:0,fail:false,failResize:false,after:null};rows.set(id,row);
+  let enabled=true,ctx,uniform,group,copy;const pipelines=new Map(),params=new Float32Array([0,cloud?.25:.125,0,0]);
+  return{id,name:id,order,historyTextures:specs,get enabled(){return enabled;},set enabled(value){enabled=value;},
+    async setup(context){ctx=context;row.ctx=ctx;check(ctx.temporalHistory,'Missing injected history');
+      check(!('seal' in ctx.temporalHistory)&&!('submitted' in ctx.temporalHistory),'Extension received submission authority');
+      uniform=ctx.bufferPool.acquire(16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST,'history probe '+id);
+      const base=createGlobeFramePipelineDescriptor('display','rgba16float'),unique='temporal-'+id+'-'+serial++;
+      for(const spec of specs){
+        const style=unique+'-'+spec.name;
+        const expression=spec.name==='color'?'vec4<f32>(select(params.y*2.0,previous.r+params.y,params.x>0.0),depth,0.0,1.0)':
+          spec.name==='transmission'?'vec4<f32>(select(0.75,previous.r*0.5,params.x>0.0),0.0,0.0,1.0)':
+          spec.name==='validity'?'vec4<f32>(1.0)': 'vec4<f32>(depth,0.0,0.0,1.0)';
+        ctx.shaderAssembler.registerModule({type:'style',id:style,wgslCode:`
+          @group(1) @binding(0) var<uniform> params:vec4<f32>;
+          @group(3) @binding(0) var previousTexture:texture_2d<f32>;
+          @group(3) @binding(1) var sceneDepth:texture_depth_2d;
+          fn computeColor(input:FragmentInput)->vec4<f32>{
+            let pixel=vec2<i32>(input.position.xy);let size=textureDimensions(previousTexture);
+            let uv=input.position.xy/vec2<f32>(size);let dp=min(vec2<u32>(uv*vec2<f32>(textureDimensions(sceneDepth))),textureDimensions(sceneDepth)-vec2<u32>(1));
+            var previous=vec4<f32>(0.0);if(params.x>0.0){previous=textureLoad(previousTexture,pixel,0);}
+            let depth=textureLoad(sceneDepth,vec2<i32>(dp),0);return ${expression};
+          }`});
+        const pipeline=await ctx.pipelineCache.getOrCreateAsync({...base,colorTargets:[{format:spec.format}],
+          shaderVariant:{...base.shaderVariant,style,features:[]},bindGroupLayouts:[{entries:[]},
+            {entries:[{binding:0,visibility:2,buffer:{type:'uniform',minBindingSize:16}}]},{entries:[]},
+            {entries:[{binding:0,visibility:2,texture:{sampleType:'unfilterable-float'}},{binding:1,visibility:2,texture:{sampleType:'depth'}}]}]});
+        pipelines.set(spec.name,pipeline);
+      }
+      group=ctx.device.createBindGroup({layout:pipelines.get('color').getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform.buffer,size:16}}]});
+      ctx.shaderAssembler.registerModule({type:'style',id:unique+'-copy',wgslCode:`
+        @group(1) @binding(0) var<uniform> params:vec4<f32>;
+        @group(3) @binding(0) var history:texture_2d<f32>;
+        fn computeColor(input:FragmentInput)->vec4<f32>{let uv=input.position.xy/params.zw;
+          return textureLoad(history,vec2<i32>(uv*vec2<f32>(textureDimensions(history))),0);}`});
+      copy=await ctx.pipelineCache.getOrCreateAsync({...base,shaderVariant:{...base.shaderVariant,style:unique+'-copy',features:[]},
+        bindGroupLayouts:[{entries:[]},{entries:[{binding:0,visibility:2,buffer:{type:'uniform',minBindingSize:16}}]},
+          {entries:[]},{entries:[{binding:0,visibility:2,texture:{sampleType:'float'}}]}]});
+    },
+    onResize(w,h){row.resize++;if(row.failResize)throw new Error('injected-history-resize');params[2]=w;params[3]=h;
+      check(ctx.temporalHistory.current('color')!==ctx.temporalHistory.previous('color'),'Aliased banks');},
+    update(frame){row.valid=ctx.temporalHistory.valid;row.reason=ctx.temporalHistory.invalidation;row.frame=frame.frameIndex;
+      params[0]=row.valid?1:0;ctx.uploader.writeUniform(uniform,params);},
+    execute(encoder,input,depth,output){
+      if(row.fail)throw new Error('injected-history-later-pass');
+      for(const spec of specs){const pipeline=pipelines.get(spec.name);
+        const textures=ctx.device.createBindGroup({layout:pipeline.getBindGroupLayout(3),entries:[
+          {binding:0,resource:ctx.temporalHistory.previous(spec.name)},{binding:1,resource:depth}]});
+        const pass=encoder.beginRenderPass({colorAttachments:[{view:ctx.temporalHistory.current(spec.name),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]});
+        pass.setPipeline(pipeline);pass.setBindGroup(1,group);pass.setBindGroup(3,textures);pass.draw(3);pass.end();}
+      const textures=ctx.device.createBindGroup({layout:copy.getBindGroupLayout(3),entries:[{binding:0,resource:ctx.temporalHistory.current('color')}]});
+      const pass=encoder.beginRenderPass({colorAttachments:[{view:output,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]}]});
+      pass.setPipeline(copy);pass.setBindGroup(1,group);pass.setBindGroup(3,textures);pass.draw(3);pass.end();row.after?.();
+    },
+    setEnabled(value){enabled=value;},setUniform(){throw new Error('No probe uniforms');},getUniform(){return undefined;},
+    destroy(){row.destroy++;if(uniform)ctx.bufferPool.release(uniform);}
+  };
+};}
+
+window.probeGlobeTemporalHistory=async()=>{
+  const container=document.getElementById('map'),cases=[],errors=[],gpuErrors=[],events=[],pending=new Map();
+  const nativeRAF=window.requestAnimationFrame,nativeCancel=window.cancelAnimationFrame;let rafId=0;
+  window.requestAnimationFrame=cb=>{pending.set(++rafId,cb);return rafId;};window.cancelAnimationFrame=id=>pending.delete(id);
+  const globe=new Globe3D({container,center:[116.3974,39.9093],altitude:20000000,clockMultiplier:0,
+    dateTime:new Date('2026-06-21T04:00:00Z'),atmosphere:false,skybox:false,polarCaps:false,maxPixelRatio:1});
+  globe.on('error',e=>errors.push({code:e.code,cause:e.cause?.message}));
+  globe.on('device:lost',()=>events.push('lost'));globe.on('device:restored',()=>events.push('restored'));
+  globe.extensions.registerPostProcess('scene',factory('scene',0,false));globe.extensions.registerPostProcess('cloud',factory('cloud',1,true));
+  const history=id=>globe.postprocessing.entries.get(id).history;
+  const handle=(id,name)=>{const h=history(id);return h.banks.textures[h.read].get(name);};
+  const draw=async()=>{globe._renderFrame(.016);await globe._gpuRefs.device.queue.onSubmittedWorkDone();await globe._gpuRefs.frameRenderer.renderStats.resolveGPUTimers();};
+  const read=async(id,name)=>{const h=handle(id,name),bytes=await globe._gpuRefs.resources.uploader.readbackTexture(h,Math.floor(h.width/2),Math.floor(h.height/2),1,1);
+    return h.format==='r32float'?new Float32Array(bytes)[0]:h.format==='r8unorm'?new Uint8Array(bytes)[0]/255:half(new Uint16Array(bytes)[0]);};
+  const allReady=()=>globe.postprocessing.getStatus().length===2&&globe.postprocessing.getStatus().every(s=>s.state==='ready');
+  const install=device=>device.addEventListener('uncapturederror',e=>gpuErrors.push(e.error.message));
+  try{
+    await globe.ready();await until(allReady,'Temporal setup did not finish');let refs=globe._gpuRefs;install(refs.device);
+    const adapter=await navigator.gpu.requestAdapter(),info={vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.info.isFallbackAdapter??false};
+    let submits=0,creates=0;const submit=refs.device.queue.submit.bind(refs.device.queue),create=refs.device.createTexture.bind(refs.device);
+    refs.device.queue.submit=commands=>{submits++;return submit(commands);};refs.device.createTexture=descriptor=>{creates++;return create(descriptor);};
+    await draw();check(!rows.get('scene').valid&&!rows.get('cloud').valid,'First frame used history');
+    near(await read('scene','color'),.25);near(await read('cloud','color'),.5);near(await read('cloud','transmission'),.75);
+    check(handle('cloud','color').width===129&&handle('cloud','color').height===96,'Odd half-resolution extent');
+    const depth=new Float32Array(await refs.resources.uploader.readbackTexture(refs.frameRenderer.targets.depth,128,95,1,1))[0];
+    const cloudDepth=new Float32Array(await refs.resources.uploader.readbackTexture(refs.frameRenderer.targets.depth,128,96,1,1))[0];
+    check(depth>0&&depth<1,'Probe missed actual Reversed-Z geometry');near(await read('scene','depth'),depth,1e-8);near(await read('cloud','distance'),cloudDepth,1e-8);
+    near(await read('cloud','validity'),1);cases.push({name:'native-independent-first-frame',depth,cloudDepth,halfSize:[129,96],sceneChannels:2,cloudChannels:4});
+    const before={submits,creates};await draw();check(rows.get('scene').valid&&rows.get('cloud').valid,'Continuous histories invalid');
+    check(submits-before.submits===1&&creates===before.creates,'History added submits or steady textures');
+    near(await read('scene','color'),.375);near(await read('cloud','color'),.75);near(await read('cloud','transmission'),.375);
+    check(globe.renderer.effectDrawCalls===8,'Temporal probe native draws were not counted');
+    cases.push({name:'actual-previous-sampling',scene:.375,cloud:.75,transmission:.375,submissions:1,textureAllocations:0,statistics:globe.renderer});
+    rows.get('cloud').ctx.temporalHistory.invalidate();await draw();check(rows.get('scene').valid&&!rows.get('cloud').valid,'Local invalidation crossed owners');
+    near(await read('scene','color'),.5);near(await read('cloud','color'),.5);await draw();
+    cases.push({name:'local-discontinuity',sceneContinued:true,cloudRestarted:true});
+    for(const reason of ['camera-cut','time-jump','hidden','scene']){
+      refs.frameRenderer.invalidateHistory(reason);await draw();check(!rows.get('scene').valid&&!rows.get('cloud').valid,'Global invalidation not consumed '+reason);
+      near(await read('scene','color'),.25);near(await read('cloud','color'),.5);await draw();
+    }
+    cases.push({name:'shared-discontinuities',reasons:['camera-cut','time-jump','hidden','scene']});
+    const bank=handle('scene','color'),frame=history('scene').access.previousFrameIndex,failedBefore=submits;
+    rows.get('cloud').fail=true;let failed=false;try{await draw();}catch(error){failed=error.code==='EXT_RENDER_FAILED';}
+    check(failed&&submits===failedBefore&&handle('scene','color')===bank&&history('scene').access.previousFrameIndex===frame,'Later error promoted an unsubmitted bank');
+    check(!history('scene').access.valid&&!history('cloud').access.valid,'Failed frame retained compatible history');
+    rows.get('cloud').fail=false;await draw();near(await read('scene','color'),.25);near(await read('cloud','color'),.5);
+    cases.push({name:'later-pass-failure-discards-whole-frame',submitted:0,previousBankPreserved:true});
+    await draw();const saved=handle('scene','color');rows.get('cloud').after=()=>refs.frameRenderer.invalidateHistory('scene');
+    failed=false;try{await draw();}catch(error){failed=true;}rows.get('cloud').after=null;
+    check(failed&&handle('scene','color')===saved&&!history('scene').access.valid,'Mid-frame invalidation published history');await draw();
+    cases.push({name:'mid-frame-invalidation-discards-sealed-tokens',previousBankPreserved:true});
+    await draw();refs.device.queue.submit=()=>{throw new Error('injected-queue-submit');};const beforeRejected=handle('scene','color');
+    failed=false;try{await draw();}catch(error){failed=true;}refs.device.queue.submit=commands=>{submits++;return submit(commands);};
+    check(failed&&handle('scene','color')===beforeRejected&&!history('scene').access.valid,'Rejected queue submission advanced history');await draw();
+    cases.push({name:'queue-submit-failure',previousBankPreserved:true});
+    rows.get('cloud').failResize=true;container.style.width='259px';container.style.height='193px';await draw();
+    check(globe.postprocessing.getStatus().find(s=>s.id==='cloud').state==='error','Resize failure was hidden');
+    rows.get('cloud').failResize=false;container.style.width='257px';container.style.height='191px';await draw();
+    check(!rows.get('cloud').valid&&handle('cloud','color').width===129,'Returning to old extent skipped history rebuild');
+    near(await read('cloud','color'),.5);cases.push({name:'failed-resize-return-to-original',rebuilt:true,valid:false});
+    container.style.width='259px';container.style.height='193px';await draw();
+    check(handle('scene','color').width===259&&handle('cloud','color').width===130&&!rows.get('scene').valid&&!rows.get('cloud').valid,'Resize history mismatch');
+    cases.push({name:'odd-resize',full:[259,193],half:[130,97],valid:false});
+    const completion=gate(),workDone=refs.device.queue.onSubmittedWorkDone.bind(refs.device.queue);
+    refs.device.queue.onSubmittedWorkDone=()=>completion.promise;globe._renderFrame(.016);refs.device.queue.onSubmittedWorkDone=workDone;
+    const retired=history('cloud'),ownedBefore=retired.owned.size;globe.postprocessing.setEnabled('cloud',false);
+    check(retired.banks===null&&retired.owned.size===ownedBefore,'Disabled history freed before queue completion');
+    await workDone();completion.resolve();await until(()=>retired.owned.size===0,'Disabled history not retired');await draw();
+    globe.postprocessing.setEnabled('cloud',true);await draw();check(!rows.get('cloud').valid,'Reenable reused old history');near(await read('cloud','color'),.5);
+    cases.push({name:'disable-fence-and-reenable',retiredGroups:ownedBefore,remainingGroups:0});
+    const oldContext=rows.get('scene').ctx,oldResources=refs.resources,oldDevice=refs.device,generation=globe.deviceStatus.generation;
+    oldDevice.destroy();await until(()=>globe.deviceStatus.state==='ready'&&globe.deviceStatus.generation>generation,'Device recovery did not complete');
+    await until(allReady,'Restored temporal setup did not finish');refs=globe._gpuRefs;install(refs.device);
+    check(oldResources.memoryTracker.totalBytes===0,'Old device history resources leaked');let fenced=false;
+    try{oldContext.temporalHistory.previous('color');}catch(error){fenced=error.code==='GPU_RESOURCE_DESTROYED';}check(fenced,'Old context remained usable');
+    await draw();check(!rows.get('scene').valid&&!rows.get('cloud').valid,'Device rebuild reused history');near(await read('scene','color'),.25);near(await read('cloud','color'),.5);
+    await draw();check(rows.get('scene').valid&&rows.get('cloud').valid,'Restored history did not continue');
+    cases.push({name:'native-device-rebuild',oldBytes:oldResources.memoryTracker.totalBytes,oldContextFenced:true});
+    const resources=refs.resources;globe.remove();check(resources.memoryTracker.totalBytes===0&&pending.size===0,'Final resources or RAF leaked');
+    check(gpuErrors.length===0,'Native GPU errors: '+gpuErrors.join('\n'));
+    check(errors.length===2&&errors.some(e=>e.cause==='injected-history-later-pass')&&errors.some(e=>e.cause==='injected-history-resize'),
+      'Unexpected API errors '+JSON.stringify(errors));
+    check(events.join(',')==='lost,restored','Incorrect device lifecycle events '+events);
+    return{adapter:info,cases,gpuErrors,errors,events,afterBytes:resources.memoryTracker.totalBytes,pendingRAFs:pending.size};
+  }finally{globe.remove();window.requestAnimationFrame=nativeRAF;window.cancelAnimationFrame=nativeCancel;}
+};
+window.globeTemporalHistoryReady=true;
+</script></body></html>

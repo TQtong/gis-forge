@@ -7,6 +7,8 @@ import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
 import { createGPUUploader, type GPUUploader } from '../l1/uploader.ts';
 import { createShaderAssembler, type ShaderAssembler } from './shader-assembler.ts';
 import { createUniformLayoutBuilder } from './uniform-layout.ts';
+import type { PostEffectSubmission } from '../../../core/src/types/render-submission.ts';
+export type { PostEffectSubmission } from '../../../core/src/types/render-submission.ts';
 
 /** Shared services; a factory without services owns private L1 managers. @stability experimental */
 export interface ScreenSpaceEffectServices {
@@ -27,13 +29,6 @@ export interface ScreenSpaceDepthParameters {
   farPlane: number;
   /** Projection which wrote depth; no ordinary or logarithmic option exists. */
   depthProjection: 'perspective' | 'orthographic';
-}
-/** One encoding's resource ownership, handed to the actual queue submitter. @stability experimental */
-export interface PostEffectSubmission {
-  /** Call after queue.submit; resolves when this encoding's uniforms can be reused. @returns Stable completion promise. */
-  submitted(): Promise<void>;
-  /** Release an encoding that will never be submitted; repeat calls are harmless. */
-  discard(): void;
 }
 /** Lifecycle shared by SSAO/EDL; preparation is outside the frame loop. @stability experimental */
 export interface ScreenSpaceEffectLifecycle {

@@ -1,8 +1,9 @@
 /** Typed, generation-scoped rendering services supplied to scenes and their extensions. */
-import { createBufferPool, createTextureManager, createGPUUploader,
+import { createBufferPool, createTextureManager, createGPUUploader, TemporalHistory,
   type BufferPool, type TextureManager, type GPUUploader, type ShaderAssembler,
   type PipelineCache, type GPUMemoryTracker } from '../../gpu/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import type { TemporalHistoryController, TemporalHistoryTextureSpec } from '../../core/src/types/temporal-history.ts';
 
 /** Public render services; allocation remains owned by L1. */
 export interface RenderResourceServices {
@@ -15,6 +16,8 @@ export interface RenderResourceServices {
 /** Resource scope prevents late asynchronous callbacks from reviving removed scene content. */
 export interface RenderResourceScope {
   /** Borrowed services valid until dispose. */ readonly services: RenderResourceServices;
+  /** Host-owned history; extensions receive its access view, never submission authority. */
+  createTemporalHistory(specs: readonly TemporalHistoryTextureSpec[]): TemporalHistoryController;
   /** Release this scope only; safe to repeat. */ dispose(): void;
 }
 
@@ -58,14 +61,22 @@ export function createRenderResourceScope(device: GPUDevice, tracker: GPUMemoryT
   const buffers = createBufferPool(device, tracker);
   const textures = createTextureManager(device, tracker);
   const uploader = createGPUUploader(device, buffers, textures);
+  const histories = new Set<TemporalHistoryController>();
   let alive = true;
   const isAlive = (): boolean => alive;
   return { services: Object.freeze({ bufferPool: guardService(buffers, isAlive),
     textureManager: guardService(textures, isAlive), uploader: guardService(uploader, isAlive),
     shaderAssembler: guardService(shaderAssembler, isAlive), pipelineCache: guardService(pipelineCache, isAlive) }),
+    /** Create a lazy host owner. @param specs Complete channel group. @returns Scope-owned controller. @example scope.createTemporalHistory(specs); */
+    createTemporalHistory(specs): TemporalHistoryController {
+      if (!alive) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED, 'Render resource scope is disposed.');
+      const history = new TemporalHistory(device, textures, specs);
+      histories.add(history); return history;
+    },
     dispose(): void {
       if (!alive) return;
       alive = false;
-      try { textures.destroyAll(); } finally { buffers.destroyAll(); }
+      try { for (const history of histories) history.dispose(); }
+      finally { histories.clear(); try { textures.destroyAll(); } finally { buffers.destroyAll(); } }
     } };
 }

@@ -1,0 +1,140 @@
+{
+  "baseline": "ee0686b",
+  "normalization": "UTF-8 sources normalized to LF; built assets raw bytes",
+  "sources": [
+    {
+      "path": "src/packages/core/src/types/render-submission.ts",
+      "sha256": "78f18236412fdffef9838b430f557858e230ecb16e374bd8cb6137c4a1027622"
+    },
+    {
+      "path": "src/packages/core/src/types/temporal-history.ts",
+      "sha256": "af71a5e0f8bceed69b9d591f978b4c0e11442f218217bddd32c719ee1c7cec72"
+    },
+    {
+      "path": "src/packages/core/src/types/index.ts",
+      "sha256": "21c73c739f5b7e7d620c185dcd12ce9031e18baa723d83759157f2873ebbfe28"
+    },
+    {
+      "path": "src/packages/core/src/index.ts",
+      "sha256": "f907430018d9ce8a5f89fc927262fb82d4c08e8361c1fc77301dd6a4e01f6738"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/temporal-history.ts",
+      "sha256": "90b88e8d632c59eef320c0fd51fac1e2725ea7831a0e77f0809d9252d6986f25"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/index.ts",
+      "sha256": "20e30e0cb243ce2a1aeb052deff2143ea67aafbe7418fab04ce2942ba774e084"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/screen-space-effect.ts",
+      "sha256": "cf20c6fc0e606a8cd632cc20d2bb1791407f3c918924cd17e7a65970a6c521a1"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/globe-frame-renderer.ts",
+      "sha256": "1e0c215c6e618bae56519ee2827b07e90429497b5a4ce686e6c7ca1b875eae5b"
+    },
+    {
+      "path": "src/packages/gpu/src/l2/render-graph.ts",
+      "sha256": "508e648fd6be0f5a5c66d1afd25ce7748ddf334b56b17b68f0021b6707d453b9"
+    },
+    {
+      "path": "src/packages/runtime/src/render-resources.ts",
+      "sha256": "545432453137b0cd1a03a129f42f9dc63284025b090c7e15f2fef2355275893a"
+    },
+    {
+      "path": "src/packages/extensions/src/custom-postprocess.ts",
+      "sha256": "0c1d3d46551b424be9cad8fb221dc7b738c07a70b521a738b8e37b7b63f27b00"
+    },
+    {
+      "path": "src/packages/extensions/src/postprocess-chain.ts",
+      "sha256": "0f029db121d161296b499d5ec11dc7575fae6620e36884cb067f66305940adcf"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "ceb2b83cc450ef700bdb0eb72eb8b40476253cff30ba847ff0275445d0d91c92"
+    },
+    {
+      "path": "tests/gpu/temporal-history.test.ts",
+      "sha256": "7dd955bdc8cf45240630eff29426e035774a9a674340a1a66c82bfbb9f91d21f"
+    },
+    {
+      "path": "tests/browser/build-globe-recovery-fixtures.cjs",
+      "sha256": "cde6e050d16ff4f87c697a4b7197160c4c3bc05518b9eb4941a0428be6c25a54"
+    },
+    {
+      "path": "tests/browser/cdp-connection.cjs",
+      "sha256": "fc62b1075bc8acd090f9141860e51e039523fde2836e7bbddf702e6b02d5ee0f"
+    },
+    {
+      "path": "tests/browser/globe-temporal-history.html",
+      "sha256": "bc9a15ea585f91add9f696882b1ab278fad44d81c2ed47fe783a43485f8e1ca9"
+    },
+    {
+      "path": "tests/browser/verify-globe-temporal-history.cjs",
+      "sha256": "eafb5da8c8b2ff117f43fc74ab2c03a2081d6a3f54cfac3fe1572c81c0fe90be"
+    },
+    {
+      "path": "tests/browser/globe-postprocess.html",
+      "sha256": "0094a827173624bd96add3c15af9defaec33990ba057986292f1c112e0b535ca"
+    },
+    {
+      "path": "tests/browser/verify-globe-postprocess.cjs",
+      "sha256": "d4664d90d5dc3e23b1bb8a54046cc7e8018e0cc0fb663eb0bf517c562bccb58a"
+    },
+    {
+      "path": "tests/browser/globe-clock.html",
+      "sha256": "826e5f90e6afee1c7d4a7d802cd8869e759d0cd7a484615459d386f14635a1f0"
+    },
+    {
+      "path": "tests/browser/verify-globe-clock.cjs",
+      "sha256": "8b27c26235239d36997cadce6a077c044128585966fd7d672504436fa7d67e6d"
+    },
+    {
+      "path": "tests/browser/globe-device-recovery.html",
+      "sha256": "cdac6afb972d3246cbb74219a64436ed9aaf49f87b7277c5a4f9215564f36d0e"
+    },
+    {
+      "path": "tests/browser/verify-globe-device-recovery.cjs",
+      "sha256": "cdb2e882e0abe92546a6a924475028afebaeef5569c657fe3032fcb72d5ba92e"
+    }
+  ],
+  "nativeBuild": [
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-clock-CcCLP-aW.js",
+      "sha256": "d5d8e4c1f0084202c7f3ae0ed44673604a914002b3a25571733e1e93a009a256"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-device-recovery-Bmgc51X_.js",
+      "sha256": "79dd81c1077f20bf4341e2d27821d195215682878cee95a468a778335ec2adc2"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-postprocess-B6M3hbIP.js",
+      "sha256": "12e380bd0881d588c7568366d4a4ab655e804c07274c40757b3340a19c0e2cc7"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-temporal-history-BJIRwhiT.js",
+      "sha256": "06ebc8547fcd909957e4b1e5e11f472d5662e4d2f70f22057c52ec3d06fccc4b"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/src-BTDBmkrL.js",
+      "sha256": "9317703c8778f4ea0afc7c6f6364424bc0a4e1eef319f971d4afa6ed222bc7de"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-clock.html",
+      "sha256": "250c33f0e61bbaca761873415816e0304f4ada8b44b4bdd7664ae312567500e3"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-device-recovery.html",
+      "sha256": "d77a8a773a37013b989c467a14daa71d96a3ac92565e1c0c92ef14c2109a9db0"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-postprocess.html",
+      "sha256": "dff82fd6293f6134b0d754ce68d5be2bbebbfddb86eb50db277af1abead24a8d"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-temporal-history.html",
+      "sha256": "6b0ae9dbcf81de3215007ba5b364d0bd8d287785d4bd58d0825855fbc81b6251"
+    }
+  ]
+}

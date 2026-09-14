@@ -8,6 +8,7 @@
  */
 import type { RenderResourceServices } from '../../scene/src/index.ts';
 import type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
+import type { TemporalHistoryAccess, TemporalHistoryTextureSpec } from '../../core/src/types/temporal-history.ts';
 export type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
 
 /**
@@ -18,6 +19,8 @@ export interface PostProcessContext extends Partial<RenderResourceServices> {
   readonly signal?: AbortSignal;
   /** Borrow the current view of a declared intermediate; available during onResize/execute. */
   readonly getIntermediateTexture?: (name: string) => GPUTextureView;
+  /** Independent history declared by historyTextures; bank advancement belongs to the host submission. */
+  readonly temporalHistory?: TemporalHistoryAccess;
   /** WebGPU 设备。 */
   readonly device: GPUDevice;
   /** 颜色附件格式。 */
@@ -104,6 +107,8 @@ export interface PostProcessPass {
   setEnabled(enabled: boolean): void;
   /** 可选：中间纹理需求列表。 */
   readonly intermediateTextures?: readonly PostProcessIntermediateTextureSpec[];
+  /** Complete independent history group. Each execute must populate every current channel. */
+  readonly historyTextures?: readonly TemporalHistoryTextureSpec[];
 }
 
 /**
