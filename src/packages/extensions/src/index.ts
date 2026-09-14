@@ -18,7 +18,7 @@ import type { ShaderHookDefinition, ShaderHookPoint } from './shader-hook.ts';
 import { createInteractionManager } from './interaction-manager.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 export { PostProcessChain } from './postprocess-chain.ts';
-export type { PostProcessEncoder, PostProcessStatus } from './postprocess-chain.ts';
+export type { PostProcessEncoder, PostProcessStatus, PostProcessTarget } from './postprocess-chain.ts';
 
 import type { ExtensionType, ExtensionMeta, ExtensionInfo, ExtensionState, ExtensionInstance, L5Context, ExtensionRegistry, ExtensionLifecycle } from './contracts.ts';
 export type { ExtensionType, ExtensionMeta, ExtensionInfo, ExtensionState, ExtensionInstance, L5Context, ExtensionRegistry, ExtensionLifecycle } from './contracts.ts';

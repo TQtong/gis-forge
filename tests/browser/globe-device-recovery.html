@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Globe device recovery</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:257px;height:191px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createNoOpPostProcessPass} from '/src/packages/extensions/src/custom-postprocess.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const until=async(test,message)=>{const start=performance.now();while(!test()){check(performance.now()-start<15000,message);await delay(10);}};
+const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
+const gpuErrors=[],devices=[];
+const nativeRequest=GPUAdapter.prototype.requestDevice;
+let rejectRequests=0,holdRequest=null,holdPipelines=null;
+GPUAdapter.prototype.requestDevice=async function(...args){
+  if(rejectRequests>0){rejectRequests--;throw new Error('injected-request-device');}
+  const device=await nativeRequest.apply(this,args);devices.push(device);
+  device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+  const nativeCompile=device.createRenderPipelineAsync.bind(device);
+  device.createRenderPipelineAsync=async descriptor=>{const gate=holdPipelines;const result=nativeCompile(descriptor);if(gate)await gate.promise;return await result;};
+  const gate=holdRequest;if(gate)await gate.promise;return device;
+};
+window.probeGlobeDeviceRecovery=async()=>{
+ const cases=[],errors=[],events=[],pending=new Map(),owners=[];
+ const nativeRAF=window.requestAnimationFrame,nativeCancel=window.cancelAnimationFrame;let id=0;
+ window.requestAnimationFrame=cb=>{pending.set(++id,cb);return id;};window.cancelAnimationFrame=id=>pending.delete(id);
+ const container=document.getElementById('map');
+ const create=(options={})=>{const globe=new Globe3D({container,center:[116.3974,39.9093],altitude:250000,
+   polarCaps:false,maxPixelRatio:1,dateTime:new Date('2026-06-22T04:00:00Z'),clockMultiplier:0,...options});
+   owners.push(globe);globe.on('error',e=>errors.push({code:e.code,message:e.message}));return globe;};
+ const tick=async globe=>{check(pending.size===1,'Expected one production RAF');const [id,callback]=pending.entries().next().value;
+   pending.delete(id);callback(globe._lastFrameTime+1000/60);const refs=globe._gpuRefs;
+   await refs.device.queue.onSubmittedWorkDone();await refs.frameRenderer.renderStats.resolveGPUTimers();};
+ const pixels=async globe=>{const r=globe._gpuRefs,t=r.frameRenderer.targets.hdr;return new Uint8Array(await r.resources.uploader.readbackTexture(t,0,0,257,191));};
+ const history=async globe=>{const r=globe._gpuRefs;return new Uint16Array(await r.resources.uploader.readbackTexture(r.frameRenderer.targets.normal,128,95,1,1))[3]===0x3c00;};
+ const exact=(a,b,message)=>check(a.length===b.length&&a.every((v,i)=>v===b[i]),message);
+ const oldResources=[];
+ try{
+   const globe=create();globe.on('load',()=>events.push('load'));globe.on('device:lost',()=>{check(pending.size===0,'Loss notified before stopping RAF');events.push('lost');});
+   globe.on('device:restored',()=>{check(globe.deviceStatus.state==='ready','False restored event');events.push('restored');});
+   let serial=0;const instances=[];
+   globe.extensions.registerPostProcess('persistent',()=>{const pass=createNoOpPostProcessPass('persistent');pass.setEnabled(true);
+     const row={serial:++serial,pass,values:{},destroyed:0};instances.push(row);const destroy=pass.destroy.bind(pass);
+     pass.setUniform=(name,value)=>{if(name==='reject')throw new Error('injected-control');row.values[name]=typeof value==='number'?value:[...value];};
+     pass.getUniform=name=>row.values[name];pass.destroy=()=>{row.destroyed++;destroy();};return pass;});
+   await globe.ready();globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:250000,bearing:0,pitch:-30});
+   await until(()=>globe.postprocessing.getStatus()[0]?.state==='ready','Initial EP5 never ready');
+   globe.postprocessing.setUniform('persistent','scalar',.75);const vector=[1,2,3];globe.postprocessing.setUniform('persistent','vector',vector);vector[0]=99;
+   globe.postprocessing.setEnabled('persistent',false);
+   await tick(globe);await tick(globe);check(await history(globe),'No valid initial history');
+   const original=await pixels(globe),camera=globe.getCameraPosition(),date=globe.getDateTime().getTime(),target=globe._effectsState.current;
+   for(let round=0;round<3;round++){
+     const refs=globe._gpuRefs,oldDevice=refs.device,resources=refs.resources,renderer=refs.frameRenderer;oldResources.push(resources);
+     const before=globe.deviceStatus.generation;
+     oldDevice.destroy();await until(()=>globe.deviceStatus.generation>before&&globe.deviceStatus.state==='ready','Device did not rebuild');
+     check(refs.device!==oldDevice&&refs.frameRenderer!==renderer,'Old GPU generation reused');
+     check(resources.memoryTracker.totalBytes===0,'Old GPU resources leaked');
+     await until(()=>globe.postprocessing.getStatus()[0]?.state==='disabled','EP5 disabled target lost');
+     check(globe.postprocessing.getUniform('persistent','scalar')===.75,'Scalar control lost');
+     check(JSON.stringify(globe.postprocessing.getUniform('persistent','vector'))==='[1,2,3]','Vector control aliased/lost');
+     check(globe.getDateTime().getTime()===date&&globe._effectsState.current===target,'CPU target/time replaced');
+     check(JSON.stringify(globe.getCameraPosition())===JSON.stringify(camera),'Camera changed during recovery');
+     await tick(globe);check(!await history(globe),'Old device history reused');await tick(globe);check(await history(globe),'History did not resume');
+     exact(await pixels(globe),original,'Fixed scene pixels changed after recovery');
+     check(await globe.pickGlobe(128,95),'Picking failed after device recovery');
+   }
+   check(events.join(',')==='load,lost,restored,lost,restored,lost,restored','Load/restoration event sequence');
+   check(instances.slice(0,-1).every(x=>x.destroyed===1),'Old EP5 destroy count');
+   cases.push({name:'three-native-rebuilds',generations:globe.deviceStatus.generation,events:[...events],exactHDRBytes:original.length,controlsPreserved:true,historyReset:true,picking:true});
+
+   const registered=globe.extensions.getPostProcess('persistent');globe.extensions.unregister('postProcess','persistent');
+   globe.extensions.registerPostProcess('persistent',registered);
+   await until(()=>globe.postprocessing.getStatus()[0]?.state==='ready','Fresh registration inherited disabled state');
+   check(globe.postprocessing.getUniform('persistent','scalar')===undefined,'Fresh registration inherited old uniform');
+   await tick(globe);exact(await pixels(globe),original,'Enabled restored factory corrupted HDR');
+   check(globe.renderer.effectDrawCalls===1,'Re-registered EP5 did not execute a native draw');
+   globe.postprocessing.setUniform('persistent','scalar',.75);globe.postprocessing.setUniform('persistent','vector',[1,2,3]);
+   globe.postprocessing.setEnabled('persistent',false);
+   cases.push({name:'explicit-reregistration-resets-controls',nativeEffectDraws:1});
+
+   // A genuinely failed request is retried; the scene remains stopped until native rebuilding succeeds.
+   rejectRequests=1;const before=globe.deviceStatus.generation;globe._gpuRefs.device.destroy();
+   await until(()=>errors.some(e=>e.message.includes('generation could not')),'Transient request failure hidden');
+   check(pending.size===0&&!globe._gpuRefs.device,'Failed generation kept submitting');
+   await until(()=>globe.deviceStatus.state==='ready'&&globe.deviceStatus.generation>=before+2,'Transient recovery failed');
+   await until(()=>globe.postprocessing.getStatus()[0]?.state==='disabled','Retry EP5 did not restore');await tick(globe);
+   cases.push({name:'request-failure-retry',attempt:globe.deviceStatus.attempt});
+
+   // Cancel a live asynchronous EP5 setup and reject it after a new generation is ready.
+   const gate=deferred();let setupCount=0,destroyed=0;
+   globe.extensions.registerPostProcess('slow',()=>{const pass=createNoOpPostProcessPass('slow'),setup=pass.setup.bind(pass),destroy=pass.destroy.bind(pass);
+     pass.setup=async context=>{await setup(context);if(++setupCount===1)await gate.promise;};pass.destroy=()=>{destroyed++;destroy();};return pass;});
+   await until(()=>setupCount===1,'Slow setup not entered');const previousErrors=errors.length,gen=globe.deviceStatus.generation;
+   globe._gpuRefs.device.destroy();await until(()=>globe.deviceStatus.generation>gen&&globe.deviceStatus.state==='ready','Setup cancellation prevented rebuild');
+   await until(()=>setupCount===2,'New EP5 factory not invoked');gate.reject(new Error('obsolete-EP5'));await delay(30);
+   check(errors.length===previousErrors&&destroyed===1,'Obsolete setup poisoned current lifecycle');
+   check(globe.postprocessing.getStatus().every(s=>s.state==='disabled'),'New EP5 lifecycle state poisoned');
+   cases.push({name:'late-EP5-rejection',destroyed,errorsUnchanged:true});
+   const finalResources=globe._gpuRefs.resources;globe.remove();await delay(20);
+   check(pending.size===0&&finalResources.memoryTracker.totalBytes===0,'Main teardown leaked');
+
+   // Existing local imagery and polar URL assets are decoded and uploaded on each native device.
+   const originalFetch=window.fetch.bind(window),blob=await(await originalFetch('/NaturalEarthII/0/0/0.jpg')).blob();
+   const fetchGate=deferred(),requests=[];let holding=true;
+   window.fetch=async(input,options)=>{if(!String(input).startsWith('/__recovery/'))return originalFetch(input,options);
+     const request={signal:options?.signal,old:holding};requests.push(request);if(request.old)await fetchGate.promise;
+     return new Response(blob,{headers:{'Content-Type':'image/jpeg'}});};
+   let assets;
+   try{
+     assets=create({altitude:20000000,imagery:{url:'/__recovery/tile/{z}/{x}/{y}',maximumLevel:0},
+       polarCaps:{enabled:true,northTextureUrl:'/__recovery/north',southTextureUrl:'/__recovery/south'}});
+     await assets.ready();await tick(assets);await until(()=>requests.length>=3,'Asset requests were not in flight');
+     const retired=assets._gpuRefs.resources,oldRequestGeneration=assets._tileState.requestGeneration;
+     holding=false;assets._gpuRefs.device.destroy();await until(()=>assets.deviceStatus.generation===2&&assets.deviceStatus.state==='ready','Assets blocked device recovery');
+     await tick(assets);fetchGate.resolve();
+     const loaded=()=>!assets._polarCapState.northLoading&&!assets._polarCapState.southLoading&&
+       [...assets._tileState.tileCache.values()].some(tile=>tile.textureReady);
+     await until(loaded,'New generation assets did not upload');await tick(assets);const baseline=await pixels(assets);
+     check(retired.memoryTracker.totalBytes===0&&assets._tileState.requestGeneration>oldRequestGeneration,'Old asset resources or request generation survived');
+     check(requests.filter(r=>r.old&&r.signal).every(r=>r.signal.aborted),'Old polar requests were not aborted');
+     const second=assets._gpuRefs.resources;assets._gpuRefs.device.destroy();
+     await until(()=>assets.deviceStatus.generation===3&&assets.deviceStatus.state==='ready','Second asset recovery failed');await tick(assets);
+     await until(loaded,'Restored assets not ready');await tick(assets);exact(await pixels(assets),baseline,'Asset pixels changed across native devices');
+     check(second.memoryTracker.totalBytes===0&&assets._polarCapState.northTextureHandle.width===256,'Asset ownership/URL upload failed');
+     const current=assets._gpuRefs.resources;assets.remove();check(current.memoryTracker.totalBytes===0,'Assets leaked on removal');
+     cases.push({name:'imagery-and-polar-in-flight-rebuild',requests:requests.length,oldRequests:requests.filter(r=>r.old).length,
+       generations:3,exactHDRBytes:baseline.length,oldBytes:retired.memoryTracker.totalBytes,afterBytes:current.memoryTracker.totalBytes});
+   }finally{fetchGate.resolve();assets?.remove();window.fetch=originalFetch;}
+
+   // Native pipelines are prepared but their publication is delayed past a real device loss.
+   holdPipelines=deferred();const pipelineGate=holdPipelines,early=create(),ready=early.ready();
+   await until(()=>early._gpuRefs.frameRenderer,'Early pipeline build not reached');const retired=early._gpuRefs.resources;
+   holdPipelines=null;early._gpuRefs.device.destroy();await ready;
+   pipelineGate.resolve();await delay(30);check(retired.memoryTracker.totalBytes===0&&early.deviceStatus.generation===2,'Old pipeline generation published');
+   await tick(early);check(!await history(early),'First recovered frame borrowed history');early.remove();
+   cases.push({name:'loss-before-first-ready',generation:2,oldBytes:retired.memoryTracker.totalBytes});
+
+   // Removal while requestDevice itself is in flight destroys the late acquired native device.
+   holdRequest=deferred();const requestGate=holdRequest,removed=create(),cancelled=removed.ready().then(()=>false,e=>e.code==='MAP_DESTROYED');
+   const count=devices.length;await until(()=>devices.length>count,'Held request not reached');const late=devices.at(-1);removed.remove();holdRequest=null;
+   check(await cancelled,'Early remove did not reject ready');requestGate.resolve();const lost=await late.lost;
+   check(lost.reason==='destroyed'&&pending.size===0,'Late native device escaped destruction');
+   cases.push({name:'remove-during-native-request',lateDeviceDestroyed:true});
+
+   // Exhaustion and explicit retry use the same live owner and preserve target state.
+   rejectRequests=4;const failed=create(),failedReady=failed.ready().then(()=>false,e=>e.code==='GPU_DEVICE_LOST');
+   check(await failedReady&&failed.deviceStatus.state==='error','Exhaustion did not settle ready');
+   check(pending.size===0,'Exhausted owner scheduled RAF');await failed.retryDevice();await tick(failed);failed.remove();
+   cases.push({name:'exhaustion-and-manual-retry',failedAttempts:4,recovered:true});
+
+   rejectRequests=1;const stopping=create(),stopped=stopping.ready().then(()=>false,e=>e.code==='MAP_DESTROYED');
+   await until(()=>stopping.deviceStatus.reason,'Failure did not enter backoff');const requestedDevices=devices.length;stopping.remove();
+   check(await stopped,'Backoff removal did not settle ready');await delay(1600);check(devices.length===requestedDevices&&pending.size===0,'Removed backoff restarted');
+   cases.push({name:'remove-during-backoff',newDevices:0});
+   check(gpuErrors.length===0,'Uncaptured native GPU errors: '+JSON.stringify(gpuErrors));
+   check(errors.every(e=>e.code==='GPU_DEVICE_LOST'),'Unexpected public errors: '+JSON.stringify(errors));
+   return {adapter:{vendor:devices[0].adapterInfo.vendor,architecture:devices[0].adapterInfo.architecture,fallback:devices[0].adapterInfo.isFallbackAdapter},
+     cases,errors,gpuErrors,oldBytes:oldResources.map(r=>r.memoryTracker.totalBytes),afterBytes:finalResources.memoryTracker.totalBytes,pendingRAFs:pending.size};
+ }finally{holdRequest?.resolve();holdPipelines?.resolve();for(const owner of owners)owner.remove();window.requestAnimationFrame=nativeRAF;window.cancelAnimationFrame=nativeCancel;GPUAdapter.prototype.requestDevice=nativeRequest;}
+};
+window.globeRecoveryReady=true;window.globeReady=true;
+</script></body></html>

@@ -39,7 +39,7 @@
 | S5 应用接入 | S4 | 全部方法、兼容映射、中文面板、质量切换、六个预设和本地资产 | 主应用可完整操作，状态保持、默认入口与错误反馈正确 | 待实现 |
 | S6 综合验收 | S5 | 完整测试、固定截图、50 次切换、三档性能、构建/依赖/体积报告 | 下述验收矩阵全部有真实结果和可追踪证据 | 待实现 |
 
-S1 当前已完成 [生产 MRT/HDR、运动向量与附件生命周期接线](./validation/s1-globe-frame-graph.md)，[生产 EP5 与 HDR A/B](./validation/s1-globe-postprocess.md) 和 [实际绘制与 CPU/GPU 统计](./validation/s1-render-statistics.md) 也已通过原生验证；[共享帧上下文、EP5 update 和场景历史版本](./validation/s1-frame-context.md) 已通过实际附件读回、失败隔离和场景变化验证。独立历史、效果状态与预算汇总及设备恢复仍待完成，阶段状态保持“实施中”。
+S1 当前已完成 [生产 MRT/HDR、运动向量与附件生命周期接线](./validation/s1-globe-frame-graph.md)，[生产 EP5 与 HDR A/B](./validation/s1-globe-postprocess.md) 和 [实际绘制与 CPU/GPU 统计](./validation/s1-render-statistics.md) 也已通过原生验证；[共享帧上下文、EP5 update 和场景历史版本](./validation/s1-frame-context.md) 已通过实际附件读回、失败隔离和场景变化验证。[设备恢复、旧代次取消、参数保留与有界重试](./validation/s1-device-recovery.md) 已接通并通过原生验证。独立历史及完整效果状态与预算汇总仍待完成，阶段状态保持“实施中”。
 
 API 契约在 S1 定义，相关 API 随 S2—S4 的真实能力接通；S5 负责最终完整面板。不能在 S1 暴露返回成功的空实现。示例几何与必要素材必须在 S3 的阴影测试之前准备，不因其文档编号为 07 而推迟。
 

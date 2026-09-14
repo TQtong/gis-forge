@@ -4,6 +4,16 @@ import type { PostProcessPass, PostProcessContext, PostProcessIntermediateTextur
 import type { RenderResourceScope } from '../../scene/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
+/** CPU controls captured for the same registered factory across device replacement. */
+export interface PostProcessTarget {
+  /** Registry identity. */ readonly id: string;
+  /** Factory identity prevents restoring settings into a different registration with the same id. */
+  readonly factory: NonNullable<ReturnType<ExtensionRegistry['getPostProcess']>>;
+  /** Most recently observed enabled state, or undefined while no instance was ready. */ readonly enabled: boolean | undefined;
+  /** Successful explicit uniform updates, with independent immutable vector copies. */
+  readonly uniforms: readonly (readonly [string, number | readonly number[]])[];
+}
+
 /** Stable encoder adapter structurally consumable by L2 without an upward dependency. */
 export interface PostProcessEncoder {
   /** Registered pass id. */ readonly id: string;
@@ -19,6 +29,9 @@ export interface PostProcessStatus {
 }
 /** One registered pass and its isolated device-generation resources. */
 interface Entry {
+  /** Successful CPU controls; separate from driver resources. */ uniforms: Map<string, number | readonly number[]>;
+  /** Factory that owns the captured controls. */ factory: PostProcessTarget['factory'];
+  /** Enabled target retained while setup is pending. */ enabledTarget: boolean | undefined;
   /** Validated per-pass intermediate declarations. */ specs: readonly PostProcessIntermediateTextureSpec[];
   /** Current resolution-owned intermediate handles. */ intermediates: Map<string, ReturnType<RenderResourceScope['services']['textureManager']['create']>>;
   /** Registry id. */ id: string;
@@ -51,6 +64,7 @@ export class PostProcessChain {
   private readonly lifecycle: ExtensionLifecycle;
   private readonly context: Pick<PostProcessContext, 'device' | 'format' | 'depthFormat'>;
   private readonly makeScope: () => RenderResourceScope;
+  private readonly restoredTargets: Map<string, PostProcessTarget>;
 
   /**
    * Attach to an existing registry and initialize its registered passes.
@@ -58,11 +72,13 @@ export class PostProcessChain {
    * @param lifecycle Borrowed error boundary.
    * @param context Device and linear HDR/depth formats.
    * @param makeScope Factory for independent, accounted allocation owners.
+   * @param targets Previously captured CPU controls, if rebuilding the same registrations.
    * @example const chain = new PostProcessChain(registry, life, context, makeScope);
    */
   constructor(registry: ExtensionRegistry, lifecycle: ExtensionLifecycle,
     context: Pick<PostProcessContext, 'device' | 'format' | 'depthFormat'>,
-    makeScope: () => RenderResourceScope) {
+    makeScope: () => RenderResourceScope, targets: readonly PostProcessTarget[] = []) {
+    this.restoredTargets = new Map(targets.map(target => [target.id, target]));
     this.registry = registry; this.lifecycle = lifecycle; this.context = context; this.makeScope = makeScope;
     this.unlisten = [registry.on('registered', info => { if (info.type === 'postProcess') this.add(info.id); }),
       registry.on('unregistered', info => { if (info.type === 'postProcess') this.remove(info.id); }),
@@ -125,7 +141,8 @@ export class PostProcessChain {
     if (!this.registry.has('postProcess', id)) return false;
     const entry = this.entries.get(id);
     if (entry?.ready) { await this.lifecycle.reenable('postProcess', id); entry.error = null; return true; }
-    this.remove(id); this.add(id);
+    const target = this.captureTargets().find(target => target.id === id);
+    this.remove(id); if (target) this.restoredTargets.set(id, target); this.add(id);
     const next = this.entries.get(id);
     await next?.setup;
     return next?.ready === true && !next.removed;
@@ -144,7 +161,9 @@ export class PostProcessChain {
     if (typeof enabled !== 'boolean') throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess enabled must be boolean.', { id });
     const entry = this.entries.get(id);
     if (!entry?.ready || !entry.pass) return false;
-    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setEnabled(enabled); this.revision++; return true; }, false);
+    return this.lifecycle.safeExecute(entry.key, () => {
+      entry.pass!.setEnabled(enabled); entry.enabledTarget = enabled; this.revision++; return true;
+    }, false);
   }
 
   /**
@@ -165,7 +184,10 @@ export class PostProcessChain {
     const entry = this.entries.get(id);
     if (!entry?.ready || !entry.pass) return false;
     const copy = typeof value === 'number' ? value : [...value];
-    return this.lifecycle.safeExecute(entry.key, () => { entry.pass!.setUniform(name, copy); this.revision++; return true; }, false);
+    return this.lifecycle.safeExecute(entry.key, () => {
+      entry.pass!.setUniform(name, typeof copy === 'number' ? copy : [...copy]);
+      entry.uniforms.set(name, typeof copy === 'number' ? copy : Object.freeze(copy)); this.revision++; return true;
+    }, false);
   }
 
   /** Read a copied uniform value. @param id Registered id. @param name Uniform name. @returns Scalar/vector or undefined. @stability experimental @example chain.getUniform('color', 'strength'); */
@@ -184,6 +206,15 @@ export class PostProcessChain {
     return [...this.entries.values()].map(e => ({ id: e.id, error: e.error,
       state: this.lifecycle.isDisabled(e.key) || (e.ready && !e.pass?.enabled) ? 'disabled'
         : e.error ? 'error' : e.ready ? 'ready' : 'initializing' }));
+  }
+
+  /** Capture successful controls for resource recovery, without GPU references. @returns Immutable targets. @stability internal @example nextTargets = chain.captureTargets(); */
+  captureTargets(): readonly PostProcessTarget[] {
+    this.assertAlive();
+    return Object.freeze([...this.entries.values()].map(entry => Object.freeze({ id: entry.id, factory: entry.factory,
+      enabled: entry.ready ? this.lifecycle.safeExecute(entry.key, () => entry.pass!.enabled, entry.enabledTarget) : entry.enabledTarget,
+      uniforms: Object.freeze([...entry.uniforms].map(([name, value]) => Object.freeze([name,
+        typeof value === 'number' ? value : Object.freeze([...value])] as const))) })));
   }
 
   /** Detach registry events and cancel every owned pass. @returns No value. @stability experimental @example chain.destroy(); */
@@ -206,8 +237,12 @@ export class PostProcessChain {
     const factory = this.registry.getPostProcess(id);
     if (!factory) return;
     const scope = this.makeScope();
+    const saved = this.restoredTargets.get(id), target = saved?.factory === factory ? saved : undefined;
+    // Consume restoration once. Explicit unregister/re-register starts a fresh user lifetime.
+    this.restoredTargets.delete(id);
     this.revision++;
     const entry: Entry = { id, key: `postProcess:${id}`, abort: new AbortController(), scope, pass: null,
+      factory, uniforms: new Map(target?.uniforms), enabledTarget: target?.enabled,
       specs: [], intermediates: new Map(),
       ready: false, removed: false, destroyed: false, width: 0, height: 0, error: null, setup: Promise.resolve(),
       encoder: { id, execute: (encoder, color, depth, output, frame) => {
@@ -251,6 +286,9 @@ export class PostProcessChain {
             'Postprocess intermediate is not available for this frame.', { id, name });
           return texture.view;
         } });
+      if (entry.removed) return false;
+      for (const [name, value] of entry.uniforms) entry.pass.setUniform(name, typeof value === 'number' ? value : [...value]);
+      if (entry.enabledTarget !== undefined) entry.pass.setEnabled(entry.enabledTarget);
       return true;
     }, false).then(ok => {
       if (entry.removed) { this.cleanup(entry); return; }

@@ -13,7 +13,8 @@ declare const __DEV__: boolean | undefined;
 
 import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
-import type { CameraState, Viewport, GlobeEffectsFrameInput } from '../../core/src/index.ts';
+import type { CameraState, Viewport, GlobeEffectsFrameInput, DeviceRecoveryStatus } from '../../core/src/index.ts';
+import { createInternalBus } from '../../core/src/infra/internal-bus.ts';
 import { uniqueId } from '../../core/src/infra/id.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../preset-2d/src/map-2d.ts';
 import {
@@ -38,10 +39,10 @@ import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
 
 import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
-import { createRenderResourceScope, createSimulationClock, readSimulationDate, type SimulationClock } from '../../runtime/src/index.ts';
+import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, type SimulationClock } from '../../runtime/src/index.ts';
 import { GlobeEffectsState } from '../../scene/src/index.ts';
 import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain,
-    type ExtensionRegistry } from '../../extensions/src/index.ts';
+    type ExtensionRegistry, type PostProcessTarget } from '../../extensions/src/index.ts';
 import {
     DEFAULT_ALTITUDE,
     DEFAULT_CLOCK_MULTIPLIER,
@@ -208,14 +209,18 @@ export class Globe3D {
     /** Registry exists before ready so callers can register asynchronous EP5 factories immediately. */
     private readonly _extensions = createExtensionRegistry();
     /** Error budgets are scoped to this Globe, not shared between modes or instances. */
-    private readonly _extensionLifecycle = createExtensionLifecycle(this._extensions);
+    private _extensionLifecycle = createExtensionLifecycle(this._extensions);
     /** Device-generation EP5 owner; the base scene can render while its passes initialize. */
     private _postprocessing: PostProcessChain | null = null;
+    /** Successful EP5 controls survive device replacement; no GPU handles are retained. */
+    private _postProcessTargets: readonly PostProcessTarget[] = [];
     /** Forward real extension failures through the existing public error event. */
-    private readonly _stopExtensionErrors = this._extensionLifecycle.onError((id, cause) => {
+    private readonly _onExtensionError = (id: string, cause: Error): void => {
         if (!this._destroyed) this._emit('error', new CoreError(CoreErrorCode.EXTENSION_RENDER_FAILED,
             'Globe postprocess callback failed.', { id }, cause));
-    });
+    };
+    /** Stop forwarding retired-generation callbacks before a new lifecycle subscribes. */
+    private _stopExtensionErrors = this._extensionLifecycle.onError(this._onExtensionError);
     /** Synchronous graph callbacks borrow these inputs only during the current encoding. */
     private _frameGlobeCam: ReturnType<typeof computeGlobeCamera> | null = null;
     /** Current visible geometry; the graph never retains it for asynchronous completion. */
@@ -336,8 +341,12 @@ export class Globe3D {
     /** 构造时创建，供 `ready()` 返回 */
     private readonly _readyPromise: Promise<void>;
 
-    /** 防止并发 `_bootstrapAsync` */
-    private _bootstrapping = false;
+    /** CPU lifetime owns recovery; GPU resources belong to cancellable generations. */
+    private readonly _deviceBus = createInternalBus();
+    /** L3 serializes initialization/recovery and stops submissions before releasing resources. */
+    private readonly _deviceRecovery: DeviceRecovery;
+    /** load is emitted once; subsequent successful builds emit device:restored. */
+    private _loaded = false;
 
     // ─── 渲染与环境开关 ─────────────────────────────────────
 
@@ -562,10 +571,27 @@ export class Globe3D {
             this._readyReject = reject;
         });
 
-        // ── 异步启动 WebGPU ──
-        this._bootstrapAsync().catch((err) => {
-            devError('[Globe3D] bootstrap failed:', err);
-        });
+        this._deviceBus.on('device:lost', event => this._emit('device:lost', { message: event.reason }));
+        this._deviceBus.on('device:restored', () => this._emit('device:restored', this._deviceRecovery.status));
+        this._deviceRecovery = new DeviceRecovery({
+            build: signal => this._bootstrapAsync(signal),
+            release: () => {
+                if (this._rafId !== 0) cancelAnimationFrame(this._rafId);
+                this._rafId = 0; this._lastGlobeCam = null; this._frameGlobeCam = null;
+                this._destroyGPUResources();
+            },
+            ready: () => {
+                this._startFrameLoop();
+                this._readyResolve?.(); this._readyResolve = null; this._readyReject = null;
+                if (!this._loaded) { this._loaded = true; this._emit('load', undefined); }
+            },
+            error: (error, fatal) => {
+                if (this._destroyed) return;
+                if (fatal) { this._readyReject?.(error); this._readyResolve = null; this._readyReject = null; }
+                this._emit('error', error);
+            },
+        }, this._deviceBus);
+        void this._deviceRecovery.start();
     }
 
     // ════════════════════════════════════════════════════════════
@@ -596,6 +622,12 @@ export class Globe3D {
         this._ensureAlive();
         return this._postprocessing;
     }
+
+    /** Actual base-device readiness and retry reason. @returns Independent immutable snapshot. @stability experimental @example globe.deviceStatus.state; */
+    get deviceStatus(): DeviceRecoveryStatus { return this._deviceRecovery.status; }
+
+    /** Retry exhausted device initialization/recovery without recreating CPU state. @returns Current build completion. @stability experimental @example await globe.retryDevice(); */
+    retryDevice(): Promise<void> { this._ensureAlive(); return this._deviceRecovery.start(); }
 
     /**
      * 获取渲染器统计信息。
@@ -740,7 +772,9 @@ export class Globe3D {
         this._camera3D.destroy();
 
         // 销毁 GPU 资源
-        this._destroyGPUResources();
+        this._deviceRecovery.destroy();
+        this._deviceBus.removeAllListeners();
+        this._postProcessTargets = [];
         this._stopExtensionErrors();
         this._extensions.unregisterAll();
         this._extensionLifecycle.destroyAll();
@@ -1748,139 +1782,115 @@ export class Globe3D {
     /**
      * 异步引导 WebGPU：请求适配器/设备 → 创建资源 → 创建管线 → 启动帧循环。
      *
+     * @param signal Device-generation cancellation; checked before publishing asynchronous results.
      * @example
-     * await this._bootstrapAsync();
+     * await this._bootstrapAsync(signal);
      */
-    private async _bootstrapAsync(): Promise<void> {
-        if (this._bootstrapping || this._destroyed) { return; }
-        this._bootstrapping = true;
-
-        try {
-            // ── 检查 WebGPU 可用性 ──
-            if (typeof navigator === 'undefined' || !navigator.gpu) {
-                throw new GeoForgeError(
-                    GeoForgeErrorCode.CONFIG_INVALID_CONTAINER,
-                    'WebGPU is not supported in this browser',
-                );
-            }
-
-            // ── 请求 GPU 适配器 ──
-            const adapter = await requestGpuAdapterWithFallback(navigator.gpu);
-            if (this._destroyed) { return; }
-            if (!adapter) {
-                throw new GeoForgeError(
-                    GeoForgeErrorCode.CONFIG_INVALID_CONTAINER,
-                    'Failed to obtain a WebGPU adapter',
-                );
-            }
-
-            // ── 请求 GPU 设备 ──
-            const device = await adapter.requestDevice({
-                requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
-            });
-            if (this._destroyed) { device.destroy(); return; }
-            this._gpuRefs.device = device;
-
-            // 监听设备丢失
-            device.addEventListener('uncapturederror', (event) => {
-                devError('[Globe3D] uncaptured WebGPU error:', event.error.message);
-            });
-            device.lost.then((info) => {
-                // Normal owner teardown and results from an obsolete device are not runtime failures.
-                if (info.reason === 'destroyed' || this._destroyed || this._gpuRefs.device !== device) { return; }
-                devError('[Globe3D] GPU device lost:', info.message);
-                this._emit('device:lost', { message: info.message });
-            });
-
-            // ── 配置 Canvas 上下文 ──
-            const ctx = this._canvas.getContext('webgpu');
-            if (!ctx) {
-                throw new GeoForgeError(
-                    GeoForgeErrorCode.CONFIG_INVALID_CONTAINER,
-                    'Failed to get WebGPU canvas context',
-                );
-            }
-            this._gpuRefs.gpuContext = ctx;
-
-            // 获取推荐的纹理格式
-            this._gpuRefs.surfaceFormat = navigator.gpu.getPreferredCanvasFormat();
-
-            ctx.configure({
-                device,
-                format: this._gpuRefs.surfaceFormat,
-                alphaMode: 'opaque',
-            });
-
-            // ── 创建 GPU 资源 ──
-            createGlobeGPUResources(device, this._gpuRefs);
-
-            // L2 owns the persistent attachments and encodes the same graph for each frame.
-            const pipelineCache = this._gpuRefs.pipelineCache!;
-            const frameRenderer = new GlobeFrameRenderer(device, this._gpuRefs.resources!, pipelineCache,
-                this._canvas, this._gpuRefs.surfaceFormat, this._gpuRefs.cameraBindGroup!, {
-                    geometry: pass => {
-                        const camera = this._frameGlobeCam!;
-                        const result = renderGlobeTiles(device, pass, camera, this._frameGlobeTiles,
-                            this._gpuRefs, this._tileState, this._imageryScheme, this._imageryOpacity, this._isDestroyed);
-                        this._frameTilesRendered = result.tilesRendered;
-                        if (this._polarCapsEnabled) renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
-                    },
-                    sky: pass => {
-                        const effects = this._effectsState.current;
-                        if (effects.enabled && effects.sky.enabled) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs);
-                    },
-                    atmosphere: pass => {
-                        const effects = this._effectsState.current;
-                        if (effects.enabled && effects.atmosphere.enabled) renderAtmosphere(device, pass, this._frameGlobeCam!, this._gpuRefs);
-                    },
-                });
-            this._gpuRefs.frameRenderer = frameRenderer;
-            const pipelines = await frameRenderer.warmup();
-            if (this._destroyed || this._gpuRefs.device !== device || this._gpuRefs.pipelineCache !== pipelineCache) { return; }
-            this._gpuRefs.globePipeline = pipelines.gbuffer;
-            this._gpuRefs.skyPipeline = pipelines.sky;
-            this._gpuRefs.atmoPipeline = pipelines.atmosphere;
-
-            const resources = this._gpuRefs.resources!;
-            const assembler = this._gpuRefs.shaderAssembler!;
-            this._postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
-                { device: this._gpuRefs.frameRenderer!.renderStats.instrumentDevice(device), format: 'rgba16float', depthFormat: 'depth32float' },
-                () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache));
-
-            // ── 创建极地冰盖 GPU 资源（程序化 Natural Earth 纹理）──
-            if (this._polarCapsEnabled) {
-                createPolarCapResources(device, this._gpuRefs, this._polarCapState);
-
-                this._loadPolarCapTextures();
-            }
-
-            // ── 启动帧循环 ──
-            this._startFrameLoop();
-
-            // ── 通知 ready ──
-            if (this._readyResolve) {
-                this._readyResolve();
-                this._readyResolve = null;
-                this._readyReject = null;
-            }
-
-            this._emit('load', undefined);
-
-        } catch (err) {
-            // remove() already rejected ready and cancelled the owning cache; obsolete work stays silent.
-            if (this._destroyed) { return; }
-            // A failed boot owns any partial resources and the device it requested.
-            this._destroyGPUResources();
-            devError('[Globe3D] _bootstrapAsync error:', err);
-            if (this._readyReject) {
-                this._readyReject(err);
-                this._readyReject = null;
-                this._readyResolve = null;
-            }
-            throw err;
-        } finally {
-            this._bootstrapping = false;
+    private async _bootstrapAsync(signal: AbortSignal): Promise<void> {
+        signal.throwIfAborted();
+        // ── 检查 WebGPU 可用性 ──
+        if (typeof navigator === 'undefined' || !navigator.gpu) {
+            throw new GeoForgeError(
+                GeoForgeErrorCode.CONFIG_INVALID_CONTAINER,
+                'WebGPU is not supported in this browser',
+            );
         }
+
+        // ── 请求 GPU 适配器 ──
+        const adapter = await requestGpuAdapterWithFallback(navigator.gpu);
+        signal.throwIfAborted();
+        if (!adapter) {
+            throw new GeoForgeError(
+                GeoForgeErrorCode.CONFIG_INVALID_CONTAINER,
+                'Failed to obtain a WebGPU adapter',
+            );
+        }
+
+        // ── 请求 GPU 设备 ──
+        const device = await adapter.requestDevice({
+            requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
+        });
+        if (signal.aborted) { device.destroy(); signal.throwIfAborted(); }
+        this._gpuRefs.device = device;
+
+        // Ownership, rather than the browser's reason string, distinguishes removal from external loss.
+        device.addEventListener('uncapturederror', event => {
+            if (!signal.aborted) this._emit('error', new CoreError(CoreErrorCode.SUBMISSION_FAILED,
+                event.error.message, { generation: this._deviceRecovery.status.generation }));
+        });
+        void device.lost.then(info => {
+            if (signal.aborted || this._destroyed || this._gpuRefs.device !== device) return;
+            this._deviceRecovery.lost(info.message || `GPU device lost (${info.reason}).`);
+        });
+
+        // ── 配置 Canvas 上下文 ──
+        const ctx = this._canvas.getContext('webgpu');
+        if (!ctx) {
+            throw new GeoForgeError(
+                GeoForgeErrorCode.CONFIG_INVALID_CONTAINER,
+                'Failed to get WebGPU canvas context',
+            );
+        }
+        this._gpuRefs.gpuContext = ctx;
+
+        // 获取推荐的纹理格式
+        this._gpuRefs.surfaceFormat = navigator.gpu.getPreferredCanvasFormat();
+
+        ctx.configure({
+            device,
+            format: this._gpuRefs.surfaceFormat,
+            alphaMode: 'opaque',
+        });
+
+        // ── 创建 GPU 资源 ──
+        createGlobeGPUResources(device, this._gpuRefs);
+
+        // L2 owns the persistent attachments and encodes the same graph for each frame.
+        const pipelineCache = this._gpuRefs.pipelineCache!;
+        const frameRenderer = new GlobeFrameRenderer(device, this._gpuRefs.resources!, pipelineCache,
+            this._canvas, this._gpuRefs.surfaceFormat, this._gpuRefs.cameraBindGroup!, {
+                geometry: pass => {
+                    const camera = this._frameGlobeCam!;
+                    const result = renderGlobeTiles(device, pass, camera, this._frameGlobeTiles,
+                        this._gpuRefs, this._tileState, this._imageryScheme, this._imageryOpacity, this._isDestroyed);
+                    this._frameTilesRendered = result.tilesRendered;
+                    if (this._polarCapsEnabled) renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
+                },
+                sky: pass => {
+                    const effects = this._effectsState.current;
+                    if (effects.enabled && effects.sky.enabled) renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs);
+                },
+                atmosphere: pass => {
+                    const effects = this._effectsState.current;
+                    if (effects.enabled && effects.atmosphere.enabled) renderAtmosphere(device, pass, this._frameGlobeCam!, this._gpuRefs);
+                },
+            });
+        this._gpuRefs.frameRenderer = frameRenderer;
+        const pipelines = await frameRenderer.warmup();
+        signal.throwIfAborted();
+        this._gpuRefs.globePipeline = pipelines.gbuffer;
+        this._gpuRefs.skyPipeline = pipelines.sky;
+        this._gpuRefs.atmoPipeline = pipelines.atmosphere;
+
+        const resources = this._gpuRefs.resources!;
+        const assembler = this._gpuRefs.shaderAssembler!;
+        this._stopExtensionErrors();
+        this._extensionLifecycle = createExtensionLifecycle(this._extensions);
+        this._stopExtensionErrors = this._extensionLifecycle.onError(this._onExtensionError);
+        const postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
+            { device: this._gpuRefs.frameRenderer!.renderStats.instrumentDevice(device), format: 'rgba16float', depthFormat: 'depth32float' },
+            () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache), this._postProcessTargets);
+        if (signal.aborted) { postprocessing.destroy(); signal.throwIfAborted(); }
+        this._postprocessing = postprocessing;
+
+        // ── 创建极地冰盖 GPU 资源（程序化 Natural Earth 纹理）──
+        if (this._polarCapsEnabled) {
+            createPolarCapResources(device, this._gpuRefs, this._polarCapState);
+
+            this._loadPolarCapTextures();
+        }
+
+        signal.throwIfAborted();
     }
 
     // ════════════════════════════════════════════════════════════
@@ -1897,7 +1907,7 @@ export class Globe3D {
         this._lastFrameTime = performance.now();
 
         const loop = (now: number) => {
-            if (this._destroyed) { return; }
+            if (this._destroyed || !this._deviceRecovery.isReady) { return; }
 
             // 请求下一帧（确保即使当前帧出错也能继续）
             this._rafId = requestAnimationFrame(loop);
@@ -2153,18 +2163,19 @@ export class Globe3D {
         // The Globe owns requestDevice; the reusable resource helper may receive a shared device.
         const device = this._gpuRefs.device;
         const context = this._gpuRefs.gpuContext;
-        try {
-            this._postprocessing?.destroy();
-            this._postprocessing = null;
-            destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources);
-            this._gpuRefs.sceneVersion++; this._gpuRefs.frameRenderer?.invalidateHistory('scene');
-            clearTileCache(this._tileState, this._gpuRefs.resources);
-            clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources);
-            destroyGlobeGPUResources(this._gpuRefs);
-        } finally {
-            // Release the presentation surface and device even when earlier cleanup fails.
-            try { context?.unconfigure(); }
-            finally { device?.destroy(); }
-        }
+        let failure: unknown;
+        // Every owner must receive teardown even if another owner fails; keep the original failure visible.
+        const release = (action: () => void): void => { try { action(); } catch (error) { failure ??= error; } };
+        release(() => { if (this._postprocessing && !this._destroyed) this._postProcessTargets = this._postprocessing.captureTargets(); });
+        this._stopExtensionErrors();
+        release(() => this._postprocessing?.destroy()); this._postprocessing = null;
+        release(() => this._extensionLifecycle.destroyAll());
+        release(() => destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources));
+        release(() => clearTileCache(this._tileState, this._gpuRefs.resources));
+        release(() => clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources));
+        release(() => destroyGlobeGPUResources(this._gpuRefs));
+        release(() => context?.unconfigure()); release(() => device?.destroy());
+        if (failure !== undefined) throw new CoreError(CoreErrorCode.DEVICE_LOST,
+            'GPU generation cleanup failed.', {}, failure instanceof Error ? failure : undefined);
     }
 }

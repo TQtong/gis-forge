@@ -1,0 +1,112 @@
+{
+  "baseline": "b0a1dec",
+  "normalization": "UTF-8 source line endings normalized to LF; JPEG and built assets raw bytes",
+  "sources": [
+    {
+      "path": "src/packages/core/src/types/device-recovery.ts",
+      "sha256": "a337014bc3cd861de491ca7ca5c20fbe6d84891dc20e585a052f6489d5e6e999"
+    },
+    {
+      "path": "src/packages/core/src/types/index.ts",
+      "sha256": "fa4d3a08dd79bdd240e9443fdb84145b64626af9370af578aba37eb81c36ecf3"
+    },
+    {
+      "path": "src/packages/core/src/index.ts",
+      "sha256": "d1998efc300d1caa38efa62c824368959c52e5b109ea2948b29954cdf479a1f7"
+    },
+    {
+      "path": "src/packages/runtime/src/device-recovery.ts",
+      "sha256": "736b40e6cf25f8143d6aa21e2485d16d5250978fd763b2e9c31d741d57de7308"
+    },
+    {
+      "path": "src/packages/runtime/src/index.ts",
+      "sha256": "53869fc7754bb51439f31c65a196f221bcbd56f3a0a7fed9ffc345a0f5331c57"
+    },
+    {
+      "path": "src/packages/extensions/src/postprocess-chain.ts",
+      "sha256": "d227dc12539e163d79567d13e3c7a6acba9b83f7b0aa4fec0796b980f3d2adbd"
+    },
+    {
+      "path": "src/packages/extensions/src/index.ts",
+      "sha256": "41bdc89dfd5d9de5359633b8319a5d531e0c4286c4f48a76f73a781e84866991"
+    },
+    {
+      "path": "src/packages/preset-3d/src/globe-3d.ts",
+      "sha256": "ceb2b83cc450ef700bdb0eb72eb8b40476253cff30ba847ff0275445d0d91c92"
+    },
+    {
+      "path": "src/packages/preset-3d/src/index.ts",
+      "sha256": "44cbc870098058bb280b00407a5c4ad5e3479f3cadaa4f8d6d01dcb301ac5bd9"
+    },
+    {
+      "path": "tests/runtime/device-recovery.test.ts",
+      "sha256": "0832fac5388d1ef21e3a9defe08f3bbbd21c9311e360dcea0d153ca35391ad65"
+    },
+    {
+      "path": "tests/browser/globe-device-recovery.html",
+      "sha256": "cdac6afb972d3246cbb74219a64436ed9aaf49f87b7277c5a4f9215564f36d0e"
+    },
+    {
+      "path": "tests/browser/verify-globe-device-recovery.cjs",
+      "sha256": "cdb2e882e0abe92546a6a924475028afebaeef5569c657fe3032fcb72d5ba92e"
+    },
+    {
+      "path": "tests/browser/build-globe-recovery-fixtures.cjs",
+      "sha256": "89ac35ce70382bd0707d72bbae2a906e501ff9ffbcdaecc780aac182aa24ca64"
+    },
+    {
+      "path": "tests/browser/globe-clock.html",
+      "sha256": "826e5f90e6afee1c7d4a7d802cd8869e759d0cd7a484615459d386f14635a1f0"
+    },
+    {
+      "path": "tests/browser/verify-globe-clock.cjs",
+      "sha256": "8b27c26235239d36997cadce6a077c044128585966fd7d672504436fa7d67e6d"
+    },
+    {
+      "path": "tests/browser/globe-postprocess.html",
+      "sha256": "0094a827173624bd96add3c15af9defaec33990ba057986292f1c112e0b535ca"
+    },
+    {
+      "path": "tests/browser/verify-globe-postprocess.cjs",
+      "sha256": "d4664d90d5dc3e23b1bb8a54046cc7e8018e0cc0fb663eb0bf517c562bccb58a"
+    },
+    {
+      "path": "public/NaturalEarthII/0/0/0.jpg",
+      "sha256": "919864197d2f27a165420331d47458614a056c36dcdf306ce89ed2248bd0041d"
+    },
+    {
+      "path": "vite.config.ts",
+      "sha256": "1ba8ea4fa3cc2e7a6316110aa15a20c3f85e2abd0ddd231258f8997b98037bfa"
+    }
+  ],
+  "nativeBundle": [
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-clock-B7YtzwsV.js",
+      "sha256": "1ee11e9aeaf2652b6b0aab0d95604738c27f177d72bdc16e29586ffa795eca3e"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-device-recovery-UBKFYXAO.js",
+      "sha256": "a14f90131b269a29e9433b1256a6cd96058b4ba2d2a008612991e227e8635a69"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/globe-postprocess-CLzenEFy.js",
+      "sha256": "0a2aee62fa7dedf61740d038b3f7a6a8a9f73a7e070a91a72e9a6427e8c64d23"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/assets/src-C2vmIYM0.js",
+      "sha256": "544dd49d0cde8b972e31bdde2188b92363ce8128e47bc234c2d828a106d4bab9"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-clock.html",
+      "sha256": "4637ecf2bee77fc29bc54b78687429e272d7a16d9a70b5f969a4532403f9a7cd"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-device-recovery.html",
+      "sha256": "47067fafa769c4f0a795002bf0b13b9de34e025a040c8bae16a09ba41c561ccb"
+    },
+    {
+      "path": "artifacts/device-recovery-native.local/site/tests/browser/globe-postprocess.html",
+      "sha256": "7dd7183f79dd1398711aa562644c5b068a5140062c72875a047fc57a00e2f29c"
+    }
+  ]
+}

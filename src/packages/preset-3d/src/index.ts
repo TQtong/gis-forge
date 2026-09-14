@@ -40,3 +40,4 @@ export type {
 export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from '../../core/src/index.ts';
 export type { CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
   GlobeEffectsPassStats, GlobeEffectsStats } from '../../core/src/index.ts';
+export type { DeviceRecoveryStatus } from '../../core/src/index.ts';

@@ -113,6 +113,8 @@ L4 状态保存的是用户目标，不能把其中尚未接入的字段当作�
 
 ### 3.4 面板与应用数据流
 
+已提供实验性 `globe.deviceStatus` 和 `globe.retryDevice(): Promise<void>`，分别查询基础设备实际状态和重试当前初始化/恢复。状态包含 `state`（idle/initializing/ready/recovering/error/destroyed）、`generation`、`attempt`、`reason`，由 L0 `DeviceRecoveryStatus` 唯一定义并公开导出。`ready()` 保持首次初始化的结果；首次失败后重试应等待 `retryDevice()`。load 只发一次，后续设备恢复发 device:restored；正常移除不误报丢失。设备 ready 不代表异步效果全部 ready，见 [原生恢复验收](./validation/s1-device-recovery.md)。
+
 App 保存模式、目标效果配置、仿真时间、预设选择及示例开关；当前实例用 ref 持有，ready 后读取最新状态。滑块只调用 `setEffects`，不能放入创建引擎 effect 的重建依赖。销毁时清空引用并取消订阅；异步 ready 必须确认仍是当前实例。
 
 右侧增加“三维特效”标签，仅三维时显示并默认选中。分组为天空与时间、大气、云与天气、阴影、镜头与调色、质量、滤镜与调试。滑块配数字输入和单位，开关配中文名称；键盘操作和焦点状态沿用普通 HTML 控件，不以 DOM 绘制地图几何。

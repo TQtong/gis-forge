@@ -84,3 +84,4 @@ export type { FrameStats, RenderPassStats, GPUTimingStatus } from './render-stat
 export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from './globe-effects-frame.ts';
 export type { CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
   GlobeEffectsPassStats, GlobeEffectsStats } from './globe-effects.ts';
+export type { DeviceRecoveryStatus } from './device-recovery.ts';

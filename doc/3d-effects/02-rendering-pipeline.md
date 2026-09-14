@@ -121,6 +121,8 @@ CPU 历史最多 120 帧，仅在提交成功后发布；独立冻结快照不�
 
 ## 4. 边界处理与资源生命周期
 
+生产 Globe 的 [设备恢复闭环](./validation/s1-device-recovery.md) 已通过原生验证：L3 停止提交并取消旧代次，重建适配器/设备、Surface、L1 服务、基础管线、附件及 EP5；CPU 目标和成功的扩展控制保留，历史重新开始。旧管线、设备请求和 EP5 setup 的迟到结果不能发布到新代次。实际状态和手动重试入口见 [06](./06-api-and-controls.md)。
+
 S0 的 StencilManager 已接入共享或私有 L1 TextureManager。`createStencilTexture` 返回独立句柄，兼容的 `getStencilTexture` 返回借用缓存纹理；Resize 成功后保留旧附件，直到调用方提交或放弃所有引用命令，再调用 `releaseStencilTexture`。`destroy` 释放全部所属附件，不销毁借用的设备和共享分配器。`getStencilAttachment` 提供缓存且不可变的 clear/load 描述，完整深度/模板视图仅用于 Render Pass。格式和 aspect 约定由 [01](./01-reversed-z.md) 维护，真实 GPU、MSAA 和异常路径见 [模板修复记录](../bug-fixes/2026-09-14-stencil-reversed-depth.md)。
 
 已有 L2 Compositor 返回的 `CompositorSubmission` 由提交拥有者管理：queue.submit 之后调用 submitted，确认完成后才复用资源；丢弃未提交的编码时调用 discard。S1 的渲染图提交点须接通该生命周期，不得以计时器猜测完成或忽略返回值。相同提交中的多次合成、Resize 和失败清理已有专项记录，但不代表整条特效图已经接通。
