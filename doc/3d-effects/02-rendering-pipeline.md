@@ -107,6 +107,8 @@ Context 增加类型化资源、上传、着色器和管线服务，禁止新通
 
 生产宿主已提供 bufferPool、textureManager、uploader、shaderAssembler、pipelineCache 和 signal；资源作用域在移除后拒绝分配，允许幂等释放。setup 兼容同步返回和 Promise，全部就绪后才进入链。声明的 intermediateTextures 由宿主管理，通过 getIntermediateTexture(name) 借用当前视图。每个扩展经 order 排序后进入同一渲染图，HDR A/B 交替使用；注销、禁用或失败会更新有效链，编码失败时不提交该帧。完整接口和验证见 [生产 EP5 记录](./validation/s1-globe-postprocess.md)。
 
+`createNoOpPostProcessPass` 保留默认禁用；启用后执行完整 RGBA 直通，不能把未写入的 HDR 附件当作输出。工厂使用宿主注入的 ShaderAssembler/PipelineCache 并异步准备，空顶点布局、无深度附件、逐 texel 读取和替换写入共同保证不改变 HDR 或 alpha。多实例共享固定管线键，未定义的 Uniform 明确报错，见 [直通修复与原生验证](../bug-fixes/2026-09-15-noop-postprocess-output.md)。
+
 WGSL 按投影、几何、样式和共享功能模块组织；compute 与 fullscreen pass 的组装也经过 ShaderAssembler。Uniform 对齐、矩阵布局与绑定组定义共享，管线异步编译与预热不放入每帧热路径。
 
 ### 3.5 逐通道统计与计时资源

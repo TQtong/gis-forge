@@ -1,0 +1,345 @@
+{
+  "samples": [
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": false,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 1,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/@vite/client",
+          "duration": 339.10000002384186,
+          "start": 2147.099999964237,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": false,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 3,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/@react-refresh",
+          "duration": 786.3000000119209,
+          "start": 2151.699999988079,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/node_modules/vite/dist/client/env.mjs",
+          "duration": 592,
+          "start": 2487.5,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 17,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/extensions/src/custom-projection.ts",
+          "duration": 2100.100000023842,
+          "start": 6327.899999976158,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/extensions/src/custom-source.ts",
+          "duration": 2114.600000023842,
+          "start": 6327.899999976158,
+          "size": 300
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 27,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/interpolate.ts",
+          "duration": 4526.800000011921,
+          "start": 6346.099999964237,
+          "size": 27126
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/trigonometry.ts",
+          "duration": 5555.099999964237,
+          "start": 6346.199999988079,
+          "size": 12891
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 36,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/geo/celestial-orbits.ts?t=1789408455652",
+          "duration": 7161.399999976158,
+          "start": 6346.399999976158,
+          "size": 25688
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/geo/celestial-time.ts?t=1789408455649",
+          "duration": 7893.399999976158,
+          "start": 6346.399999976158,
+          "size": 27812
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 45,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/precision/rtc.ts",
+          "duration": 11512.100000023842,
+          "start": 6347.099999964237,
+          "size": 16168
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/infra/event.ts",
+          "duration": 11560.5,
+          "start": 6347.099999964237,
+          "size": 18954
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 54,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/core/src/math/index.ts?t=1789407669582",
+          "duration": 14140,
+          "start": 6349.5,
+          "size": 4315
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/camera-3d/src/index.ts?t=1789408455652",
+          "duration": 14673.699999988079,
+          "start": 6349.5,
+          "size": 1597
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 60,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/runtime/src/index.ts?t=1789412509956",
+          "duration": 16506.399999976158,
+          "start": 6349.899999976158,
+          "size": 13577
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/preset-3d/src/globe-constants.ts?t=1789412509956",
+          "duration": 16999.299999952316,
+          "start": 6350,
+          "size": 26404
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 66,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/preset-3d/src/globe-tiles.ts?t=1789412509956",
+          "duration": 19067.5,
+          "start": 6350.399999976158,
+          "size": 43733
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/preset-3d/src/globe-types.ts?t=1789410707095",
+          "duration": 19542.5,
+          "start": 6350.5,
+          "size": 40829
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 77,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l1/indirect-draw.ts",
+          "duration": 23217,
+          "start": 6836.199999988079,
+          "size": 27416
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l1/uploader.ts?t=1789407669582",
+          "duration": 23250,
+          "start": 6836.199999988079,
+          "size": 79770
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 84,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/render-stats.ts?t=1789407669582",
+          "duration": 25430.80000001192,
+          "start": 6879.399999976158,
+          "size": 82395
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/shader-assembler.ts?t=1789407669582",
+          "duration": 25828.30000001192,
+          "start": 6879.399999976158,
+          "size": 94039
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 90,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/globe-frame-renderer.ts?t=1789412509956",
+          "duration": 27715.700000047684,
+          "start": 6879.799999952316,
+          "size": 58966
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/pipeline-cache.ts?t=1789407669582",
+          "duration": 28357.30000001192,
+          "start": 6879.799999952316,
+          "size": 133853
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 101,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/gpu/src/l2/shadow-map-pass.ts?t=1789407669582",
+          "duration": 31971.5,
+          "start": 6880.099999964237,
+          "size": 18727
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/extensions/src/noop-postprocess.ts?t=1789413632355",
+          "duration": 29031.900000035763,
+          "start": 9891.799999952316,
+          "size": 29848
+        }
+      ]
+    },
+    {
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 120,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/node_modules/.vite/deps/geographiclib-geodesic.js?v=dc1ce342",
+          "duration": 3.400000035762787,
+          "start": 40468.59999996424,
+          "size": 0
+        },
+        {
+          "name": "http://127.0.0.1:3011/node_modules/.vite/deps/rolldown-runtime-B-1-B7_t.js?v=dc1ce342",
+          "duration": 3.399999976158142,
+          "start": 40473.89999997616,
+          "size": 0
+        }
+      ]
+    },
+    {
+      "postReady": true,
+      "hidden": false,
+      "visibility": "visible",
+      "focus": true,
+      "device": false,
+      "renderer": false,
+      "body": "",
+      "modules": 233,
+      "last": [
+        {
+          "name": "http://127.0.0.1:3011/src/packages/layer-cesium-terrain/src/mercator.ts",
+          "duration": 25.5,
+          "start": 42983.89999997616,
+          "size": 300
+        },
+        {
+          "name": "http://127.0.0.1:3011/src/packages/layer-cesium-terrain/src/terrain-lru-cache.ts",
+          "duration": 25.899999976158142,
+          "start": 42983.89999997616,
+          "size": 300
+        }
+      ]
+    }
+  ],
+  "errors": []
+}

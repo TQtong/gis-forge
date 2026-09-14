@@ -3,6 +3,8 @@
 <body><script type="module">
 import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
 import {createGlobeFramePipelineDescriptor} from '/src/packages/gpu/src/index.ts';
+import {createNoOpPostProcessPass} from '/src/packages/extensions/src/index.ts';
+import {GeoForgeErrorCode} from '/src/packages/core/src/index.ts';
 const check=(condition,message)=>{if(!condition)throw new Error(message);};
 const near=(actual,expected,tolerance=.002)=>check(Math.abs(actual-expected)<=tolerance,`${actual} != ${expected}`);
 const half=value=>{const sign=value&0x8000?-1:1,exp=(value>>10)&31,mant=value&1023;return sign*(exp===0?mant*2**-24:exp===31?(mant?NaN:Infinity):(1+mant/1024)*2**(exp-15));};
@@ -237,6 +239,78 @@ window.probeGlobePostprocess=async()=>{
     check(updateRemoved&&framed.execute===executionBeforeRemove&&framed.destroy===1,'Removed update executed disposed resources');
     await draw();check(!renderer.targets.hdrB,'Empty graph was not restored after update removal');
     cases.push({name:'update-invalidation-and-self-removal',dateCutDiscarded:cutRejected,updateRemovalDiscarded:updateRemoved,pickFramePreserved:true});
+    const noOp=createNoOpPostProcessPass('identity');
+    const allPixels=async handle=>new Uint8Array(await resources.uploader.readbackTexture(handle,0,0,handle.width,handle.height));
+    const exact=(a,b,label)=>check(a.length===b.length&&a.every((v,i)=>v===b[i]),label);
+    const identityBase=await read(renderer.targets.hdr),identityBasePixels=await allPixels(renderer.targets.hdr);
+    globe.extensions.registerPostProcess('identity',()=>noOp);
+    await waitFor(()=>chain.getStatus().find(s=>s.id==='identity')?.state!=='initializing','NoOp setup');
+    check(!noOp.enabled,'NoOp changed its disabled default');await draw();check(!renderer.targets.hdrB,'Disabled NoOp entered graph');
+    check(chain.setEnabled('identity',true),'NoOp could not enable');await draw();
+    const identityOutput=await read(renderer.targets.hdrB);
+    check(identityOutput.every((v,i)=>v===identityBase[i]),'Enabled NoOp must copy input RGBA: '+JSON.stringify({identityBase,identityOutput,gpuErrors}));
+    exact(await allPixels(renderer.targets.hdrB),identityBasePixels,'NoOp changed production HDR texels');
+    const identityCacheSize=refs.pipelineCache.stats.cacheSize;
+    const nextCopy=createNoOpPostProcessPass('identity-second');nextCopy.enabled=true;
+    globe.extensions.registerPostProcess('identity-second',()=>nextCopy);
+    await waitFor(()=>chain.getStatus().find(s=>s.id==='identity-second')?.state==='ready','second identity setup');await draw();
+    exact(await allPixels(renderer.targets.hdr),identityBasePixels,'Two identity passes changed HDR A/B routing');
+    check(refs.pipelineCache.stats.cacheSize===identityCacheSize,'Identical passes compiled separate pipelines');
+    const identitySteady=await draw(),identityStats=globe.renderer;
+    check(identityStats.effectDrawCalls===2&&identitySteady.submits===1&&identitySteady.encoders===1&&identitySteady.creates===0,'Identity per-frame work is incorrect');
+    for(let i=0;i<10;i++){
+      const id='identity-cycle-'+i,copy=createNoOpPostProcessPass(id);copy.enabled=true;
+      globe.extensions.registerPostProcess(id,()=>copy);
+      await waitFor(()=>chain.getStatus().find(s=>s.id===id)?.state==='ready','identity cycle');await draw();
+      exact(await allPixels(renderer.targets.hdrB),identityBasePixels,'Identity registration changed colors');
+      globe.extensions.unregister('postProcess',id);await draw();
+    }
+    check(refs.pipelineCache.stats.cacheSize===identityCacheSize,'Identity registration leaked pipeline variants');
+    globe.extensions.unregister('postProcess','identity');await draw();
+    exact(await allPixels(renderer.targets.hdrB),identityBasePixels,'Removing one identity broke the remaining pass');
+    globe.extensions.unregister('postProcess','identity-second');await draw();
+    cases.push({name:'noop-preserves-production-hdr',identityBase,identityOutput,exactPixels:257*191,registrationCycles:10,identitySteady,statistics:identityStats});
+
+    // Independent RGBA bit patterns detect filtering, flipped rows, alpha conversion and HDR clipping.
+    const copyContext={device,format:'rgba16float',depthFormat:'depth32float',shaderAssembler:refs.shaderAssembler,pipelineCache:refs.pipelineCache};
+    const direct=createNoOpPostProcessPass('pattern-copy'),pending=direct.setup(copyContext);
+    check(direct.setup(copyContext)===pending,'Concurrent setup did not share completion');await pending;direct.setEnabled(true);
+    const patternBits=[0xbc00,0x4000,0,0x3400,0x3c00,0xb800,0x4400,0,0x3800,0x3000,0xc000,0x3c00];
+    const patternSizes=[];
+    for(const [width,height] of [[3,5],[1,1],[7,2]]){
+      const pixels=new Uint16Array(width*height*4);for(let i=0;i<pixels.length;i++)pixels[i]=patternBits[i%patternBits.length];
+      const source=resources.uploader.uploadTextureFromBuffer(pixels,width,height,{format:'rgba16float'});
+      const target=resources.textureManager.create({size:[width,height],format:'rgba16float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+      try{
+        direct.onResize(width,height);const encoder=device.createCommandEncoder();direct.execute(encoder,source.view,renderer.targets.depth.view,target.view);
+        device.queue.submit([encoder.finish()]);
+        exact(await allPixels(target),new Uint8Array(pixels.buffer),'Identity changed signed HDR/alpha pattern');
+        patternSizes.push({width,height,exactComponents:pixels.length});
+        direct.setEnabled(false);direct.execute(null,source.view,renderer.targets.depth.view,target.view);direct.enabled=true;
+        direct.onResize(0,height);direct.execute(null,source.view,renderer.targets.depth.view,target.view);direct.onResize(width,height);
+        let aliased=false;try{direct.execute(null,source.view,renderer.targets.depth.view,source.view);}catch(error){aliased=error.code===GeoForgeErrorCode.INVALID_RENDER_GRAPH;}
+        check(aliased,'Aliased identity target was accepted');
+      }finally{resources.textureManager.release(source);resources.textureManager.release(target);}
+    }
+    for(const dimensions of [[-1,1],[NaN,1],[1,Infinity],[1.5,2]]){
+      let rejected=false;try{direct.onResize(...dimensions);}catch(error){rejected=error.code===GeoForgeErrorCode.INVALID_RENDER_GRAPH;}check(rejected,'Invalid identity dimensions were accepted');
+    }
+    check(direct.getUniform('strength')===undefined,'Identity advertised a uniform');
+    let unknownUniform=false;try{direct.setUniform('strength',1);}catch(error){unknownUniform=error.code===GeoForgeErrorCode.INVALID_RENDER_GRAPH;}check(unknownUniform,'Identity silently accepted a uniform');
+    direct.destroy();direct.destroy();let destroyedRejected=false;
+    try{direct.enabled=true;}catch(error){destroyedRejected=error.code==='GPU_RESOURCE_DESTROYED';}check(destroyedRejected,'Destroyed identity pass revived');
+    const cancelled=[];
+    for(const action of ['abort','destroy']){
+      const gateCopy=gate(),controller=new AbortController(),copy=createNoOpPostProcessPass('cancel-'+action);
+      const context={...copyContext,signal:controller.signal,pipelineCache:{getOrCreateAsync:async descriptor=>{await gateCopy.promise;return refs.pipelineCache.getOrCreateAsync(descriptor);}}};
+      const pendingCopy=copy.setup(context);if(action==='abort')controller.abort();else copy.destroy();gateCopy.resolve();
+      let rejected=false;try{await pendingCopy;}catch(error){rejected=error.code==='GPU_RESOURCE_DESTROYED';}check(rejected,'Cancelled identity setup published a pipeline');copy.destroy();cancelled.push(action);
+    }
+    const retry=createNoOpPostProcessPass('retry-copy');let compileRejected=false;
+    try{await retry.setup({...copyContext,pipelineCache:{getOrCreateAsync:async()=>{throw new Error('injected-identity-compile');}}});}
+    catch(error){compileRejected=error.code===GeoForgeErrorCode.SHADER_COMPILE_FAILED&&error.cause?.message==='injected-identity-compile';}
+    check(compileRejected,'Identity compile error lost its structured cause');await retry.setup(copyContext);retry.destroy();
+    cases.push({name:'noop-patterns-and-lifecycle',patternSizes,cancelled,compileRetry:true,unknownUniform,destroyedRejected});
     globe.remove();check(resources.memoryTracker.totalBytes===0,'Device-generation resources leaked');
     check(errors.length===11&&errors.filter(e=>e.cause==='injected-EP5-update').length===5&&errors.filter(e=>e.cause==='injected-EP5-encoding').length===5&&
       errors.filter(e=>e.cause==='injected-setup').length===1,'Unexpected cleanup or stale-generation errors: '+JSON.stringify(errors));

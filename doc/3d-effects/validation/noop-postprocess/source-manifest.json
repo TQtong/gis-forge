@@ -1,0 +1,23 @@
+{
+  "baseline": "59dd13b",
+  "createdAt": "2026-09-14T19:24:16.183766+00:00",
+  "lineEndings": "SHA-256 of UTF-8 source normalized to LF",
+  "files": [
+    {
+      "path": "src/packages/extensions/src/custom-postprocess.ts",
+      "sha256": "b8d3a4b756a7efe14d15a0f5e5073a605999e6285d5af5d089d0fc42e7bb3114"
+    },
+    {
+      "path": "src/packages/extensions/src/noop-postprocess.ts",
+      "sha256": "ee56b2451f4a9183ed234e30af5e650c63954894aa0227ce22bf87b6d9bd5705"
+    },
+    {
+      "path": "tests/browser/globe-postprocess.html",
+      "sha256": "44db39ab1a763cb06ff51637057ccffd6d8a3b8d20349976874051ad6534ae4b"
+    },
+    {
+      "path": "tests/browser/verify-globe-postprocess.cjs",
+      "sha256": "0f4e8a274de70cc0d8cd2aec45c594571e97063fb6cb488c6b2f865ac59bed09"
+    }
+  ]
+}

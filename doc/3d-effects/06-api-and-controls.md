@@ -103,6 +103,7 @@
 | L2 `PickingEngine` | 保留工厂二参数和原拾取方法；可选注入 TextureManager 和 CSS 视口尺寸，新增帧绑定的 `readWorldAt` 与幂等 `destroy`。通用 `raycast` 明确拒绝未支持操作；[实际验证](../bug-fixes/2026-09-14-picking-engine-readback.md) |
 | 真实地形、3D Tiles、模型/通用实体 | 继续保持未实现能力的明确错误，示例几何不能改变其状态 |
 | EP5 后处理 | 旧 execute 签名保持；生产注册与 HDR 接线已通过验证，完整逐帧 update 已接入且与 execute 共用错误隔离；真实附件、失败/注销与历史验证见 [共享帧验收](./validation/s1-frame-context.md) |
+| `createNoOpPostProcessPass` | 保留工厂名称、导入路径、默认禁用和四参数 execute；启用时真实复制 RGBA。宿主须注入 shaderAssembler/pipelineCache 并等待 setup；非法尺寸、销毁后访问、未知 Uniform 和缺失服务明确报错 |
 
 ### 3.4 面板与应用数据流
 
