@@ -124,15 +124,15 @@ window.probeDepth = async () => {
     mat4.perspectiveReversedZ(projection, Math.PI / 2, 1, 1, 1000000);
     const uniforms = new Float32Array(24);
     uniforms.set(projection); uniforms[22] = 1;
-    device.queue.writeBuffer(refs.cameraUniformBuffer, 0, uniforms);
-    device.queue.writeBuffer(refs.tileParamsBuffer, 0, new Float32Array([0,0,1,1,1,0,0,0]));
+    device.queue.writeBuffer(refs.cameraUniformHandle.buffer, 0, uniforms);
+    device.queue.writeBuffer(refs.tileParamsHandle.buffer, 0, new Float32Array([0,0,1,1,1,0,0,0]));
     const inverse = mat4d.create();
     mat4d.invert(inverse, new Float64Array(projection));
     const skyData = new Float32Array(24);
     skyData.set(inverse); skyData[16] = 0;
-    device.queue.writeBuffer(refs.skyUniformBuffer, 0, skyData);
+    device.queue.writeBuffer(refs.skyUniformHandle.buffer, 0, skyData);
     const skyGroup = device.createBindGroup({ layout: sky.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: refs.skyUniformBuffer } },
+      { binding: 0, resource: { buffer: refs.skyUniformHandle.buffer } },
     ] });
     const color = keep(device.createTexture({ size: [64,64], format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));

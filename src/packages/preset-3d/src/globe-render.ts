@@ -121,7 +121,7 @@ let _rteScratch = new Float32Array(4096 * 8);
  * @param device - GPU 设备
  * @param pass - 已开始的主 color+depth pass
  * @param gc - 含 `inverseVP_RTE`、`altitude`
- * @param refs - 需含 `skyPipeline`、`skyUniformBuffer`
+ * @param refs - 需含天空管线、Uniform 句柄及 L1 服务
  */
 export function renderSkyDome(
     device: GPUDevice,
@@ -129,7 +129,7 @@ export function renderSkyDome(
     gc: GlobeCamera,
     refs: GlobeGPURefs,
 ): void {
-    if (!refs.skyPipeline || !refs.skyUniformBuffer) { return; }
+    if (!refs.skyPipeline || !refs.skyUniformHandle || !refs.resources) { return; }
 
     _skyUniformData.set(gc.inverseVP_RTE, 0);
     _skyUniformData[16] = gc.altitude;
@@ -137,13 +137,13 @@ export function renderSkyDome(
     _skyUniformData[18] = 0;
     _skyUniformData[19] = 0;
 
-    device.queue.writeBuffer(refs.skyUniformBuffer, 0, _skyUniformData);
+    refs.resources.uploader.writeUniform(refs.skyUniformHandle, _skyUniformData);
 
     const skyBG = device.createBindGroup({
         layout: refs.skyPipeline.getBindGroupLayout(0),
         entries: [{
             binding: 0,
-            resource: { buffer: refs.skyUniformBuffer },
+            resource: { buffer: refs.skyUniformHandle.buffer },
         }],
         label: 'Globe3D:skyBG',
     });
@@ -300,25 +300,19 @@ export function renderAtmosphere(
     refs: GlobeGPURefs,
 ): void {
     if (!refs.atmoPipeline || !refs.cameraBindGroup
-        || !refs.atmoMesh || !refs.atmoIndexBuffer || !refs.atmoVertexBuffer) {
+        || !refs.atmoMesh || !refs.atmoIndexHandle || !refs.atmoVertexHandle || !refs.resources) {
         return;
     }
 
     const rteVerts = meshToRTE(refs.atmoMesh, gc.cameraECEF);
 
-    device.queue.writeBuffer(
-        refs.atmoVertexBuffer,
-        0,
-        rteVerts.buffer as ArrayBuffer,
-        rteVerts.byteOffset,
-        rteVerts.byteLength,
-    );
+    refs.resources.uploader.updateBuffer(refs.atmoVertexHandle, rteVerts);
 
     pass.setPipeline(refs.atmoPipeline);
     pass.setBindGroup(0, refs.cameraBindGroup);
 
-    pass.setVertexBuffer(0, refs.atmoVertexBuffer);
-    pass.setIndexBuffer(refs.atmoIndexBuffer, 'uint32');
+    pass.setVertexBuffer(0, refs.atmoVertexHandle.buffer);
+    pass.setIndexBuffer(refs.atmoIndexHandle.buffer, 'uint32');
 
     pass.drawIndexed(refs.atmoMesh.indexCount);
 }

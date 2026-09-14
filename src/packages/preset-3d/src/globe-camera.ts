@@ -123,11 +123,11 @@ export function computeGlobeCamera(
 }
 
 /**
- * 将 `GlobeCamera` 与仿真时间写入 `_cameraUniformData` 并 `writeBuffer` 到 GPU。
+ * 将 `GlobeCamera` 与仿真时间写入复用数组，经 L1 Uploader 更新相机 Uniform。
  *
- * @param device - 用于 `queue.writeBuffer`
+ * @param device - 当前 GPU 设备，保留既有调用签名
  * @param gc - 本帧 `computeGlobeCamera` 结果
- * @param refs - 需含 `cameraUniformBuffer`
+ * @param refs - 需含相机 Uniform 句柄及本设备代次的 L1 服务
  * @param dateTime - 用于简化太阳方向（时角）
  *
  * @remarks
@@ -139,7 +139,7 @@ export function updateGlobeCameraUniforms(
     refs: GlobeGPURefs,
     dateTime: Date,
 ): void {
-    if (!refs.cameraUniformBuffer) { return; }
+    if (!refs.cameraUniformHandle || !refs.resources) { return; }
 
     // ─── 太阳方向：基于真实天文算法计算 ECEF 方向 ───────────
     // 使用简化 Meeus 算法计算太阳赤经/赤纬 + GMST，得到太阳在 ECEF 坐标系中的归一化方向。
@@ -157,5 +157,5 @@ export function updateGlobeCameraUniforms(
     _cameraUniformData[22] = sunDir[2];
     _cameraUniformData[23] = 0;
 
-    device.queue.writeBuffer(refs.cameraUniformBuffer, 0, _cameraUniformData);
+    refs.resources.uploader.writeUniform(refs.cameraUniformHandle, _cameraUniformData);
 }

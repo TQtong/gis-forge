@@ -9,7 +9,7 @@
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
 import type { TileSource } from '../../core/src/geo/index.ts';
-import type { BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker } from '../../gpu/src/index.ts';
+import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker } from '../../gpu/src/index.ts';
 
 /**
  * 构造 {@link import('./globe-3d.ts').Globe3D} 时的选项。
@@ -304,9 +304,9 @@ export function createEmptyPolarCapState(): PolarCapState {
  * 生命周期：`_bootstrapAsync` 填充 → `remove` / `destroyGlobeGPUResources` 清空。
  */
 export interface GlobeGPURefs {
-    /** 本设备代次的 L1 服务；用于托管附件、读回和计量。 */
+    /** 本设备代次的 L1 服务；托管常驻缓冲、纹理、附件及读回。 */
     resources: {
-        /** 附件及暂存资源计量。 */
+        /** 托管资源计量；缓存资源迁移后也使用同一跟踪器。 */
         memoryTracker: GPUMemoryTracker;
         /** GPU 缓冲分配与释放。 */
         bufferPool: BufferPool;
@@ -337,22 +337,22 @@ export interface GlobeGPURefs {
     skyPipeline: GPURenderPipeline | null;
     /** 大气加性混合 pipeline */
     atmoPipeline: GPURenderPipeline | null;
-    /** 96B camera uniform */
-    cameraUniformBuffer: GPUBuffer | null;
-    /** 16B tile UV uniform */
-    tileParamsBuffer: GPUBuffer | null;
-    /** 96B sky uniform */
-    skyUniformBuffer: GPUBuffer | null;
+    /** 96B 相机 Uniform 的 L1 所有权句柄。 */
+    cameraUniformHandle: BufferHandle | null;
+    /** TILE_PARAMS_SIZE 字节的极区 UV/覆盖 Uniform 句柄。 */
+    tileParamsHandle: BufferHandle | null;
+    /** SKY_UNIFORM_SIZE 字节的天空 Uniform 句柄。 */
+    skyUniformHandle: BufferHandle | null;
     /** 大气壳 CPU 网格（R×1.025） */
     atmoMesh: GlobeTileMesh | null;
-    /** 大气索引缓冲（静态） */
-    atmoIndexBuffer: GPUBuffer | null;
-    /** 大气交错顶点缓冲（每帧 RTE 更新） */
-    atmoVertexBuffer: GPUBuffer | null;
+    /** 大气静态索引缓冲的 L1 句柄。 */
+    atmoIndexHandle: BufferHandle | null;
+    /** 大气交错顶点缓冲的 L1 句柄，每帧更新 RTE 数据。 */
+    atmoVertexHandle: BufferHandle | null;
     /** 瓦片与占位纹理共用的线性采样器 */
     sampler: GPUSampler | null;
-    /** 1×1 深蓝占位纹理 */
-    fallbackTexture: GPUTexture | null;
+    /** 1×1 纯白基础纹理的 L1 句柄；无影像时用于地表着色。 */
+    fallbackHandle: TextureHandle | null;
     /** 占位 bind group（group1） */
     fallbackBindGroup: GPUBindGroup | null;
     /** group0：相机 */
@@ -361,9 +361,9 @@ export interface GlobeGPURefs {
     tileBindGroupLayout: GPUBindGroupLayout | null;
     /** group2：tile params */
     tileParamsBindGroupLayout: GPUBindGroupLayout | null;
-    /** 预绑 `cameraUniformBuffer` */
+    /** 预绑 `cameraUniformHandle` */
     cameraBindGroup: GPUBindGroup | null;
-    /** 预绑 `tileParamsBuffer` */
+    /** 预绑 `tileParamsHandle` */
     tileParamsBindGroup: GPUBindGroup | null;
 
     // ─── 地形管线（Phase 3）──────────────────────────────────
@@ -371,16 +371,16 @@ export interface GlobeGPURefs {
     /** 地形瓦片渲染管线（terrain_vs + terrain_fs，含 group(3) terrain data） */
     terrainPipeline: GPURenderPipeline | null;
     /** group(2): DrapingParams（跨 scheme 纹理投影参数） */
-    drapingParamsBuffer: GPUBuffer | null;
+    drapingParamsHandle: BufferHandle | null;
     /** group(2) bind group layout */
     drapingBindGroupLayout: GPUBindGroupLayout | null;
     /** group(3): heightMap texture + sampler + TerrainParams uniform */
     terrainBindGroupLayout: GPUBindGroupLayout | null;
     /** 地形参数 uniform：exaggeration + heightScale + heightOffset + pad */
-    terrainParamsBuffer: GPUBuffer | null;
+    terrainParamsHandle: BufferHandle | null;
     /** 地形高程纹理采样器（双线性插值） */
     terrainSampler: GPUSampler | null;
-    /** 预绑 drapingParamsBuffer 的 bind group */
+    /** 预绑 drapingParamsHandle 的 bind group */
     drapingBindGroup: GPUBindGroup | null;
 }
 
@@ -402,14 +402,14 @@ export function createEmptyGlobeGPURefs(): GlobeGPURefs {
         globePipeline: null,
         skyPipeline: null,
         atmoPipeline: null,
-        cameraUniformBuffer: null,
-        tileParamsBuffer: null,
-        skyUniformBuffer: null,
+        cameraUniformHandle: null,
+        tileParamsHandle: null,
+        skyUniformHandle: null,
         atmoMesh: null,
-        atmoIndexBuffer: null,
-        atmoVertexBuffer: null,
+        atmoIndexHandle: null,
+        atmoVertexHandle: null,
         sampler: null,
-        fallbackTexture: null,
+        fallbackHandle: null,
         fallbackBindGroup: null,
         cameraBindGroupLayout: null,
         tileBindGroupLayout: null,
@@ -417,10 +417,10 @@ export function createEmptyGlobeGPURefs(): GlobeGPURefs {
         cameraBindGroup: null,
         tileParamsBindGroup: null,
         terrainPipeline: null,
-        drapingParamsBuffer: null,
+        drapingParamsHandle: null,
         drapingBindGroupLayout: null,
         terrainBindGroupLayout: null,
-        terrainParamsBuffer: null,
+        terrainParamsHandle: null,
         terrainSampler: null,
         drapingBindGroup: null,
     };

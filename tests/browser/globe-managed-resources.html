@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Managed Globe resources</title><link rel="icon" href="data:,"></head>
+<body><script type="module">
+import { Globe3D } from '/src/packages/preset-3d/src/index.ts';
+
+const bufferNames=['cameraUniformHandle','tileParamsHandle','skyUniformHandle','atmoIndexHandle',
+  'atmoVertexHandle','drapingParamsHandle','terrainParamsHandle'];
+const records=new WeakMap(), allocations=[], gpuErrors=[];
+const createBuffer=GPUDevice.prototype.createBuffer,createTexture=GPUDevice.prototype.createTexture;
+const createBindGroup=GPUDevice.prototype.createBindGroup;
+const destroyBuffer=GPUBuffer.prototype.destroy,destroyTexture=GPUTexture.prototype.destroy;
+let active=null, fault=null, faultResources=null, adapterInfo=null;
+
+/** Inject a synchronous allocation/assembly failure after the real owner has been installed. */
+function checkFault(kind,descriptor){
+  if(fault?.kind===kind&&fault.label===descriptor.label){
+    faultResources=active._gpuRefs.resources;
+    throw new Error('Injected managed-resource failure: '+descriptor.label);
+  }
+}
+GPUDevice.prototype.createBuffer=function(descriptor){
+  checkFault('buffer',descriptor);
+  const value=createBuffer.call(this,descriptor),record={label:descriptor.label,size:value.size,destroyCalls:0};
+  records.set(value,record);allocations.push(record);return value;
+};
+GPUDevice.prototype.createTexture=function(descriptor){
+  checkFault('texture',descriptor);
+  const value=createTexture.call(this,descriptor),record={label:descriptor.label,destroyCalls:0};
+  records.set(value,record);allocations.push(record);return value;
+};
+GPUDevice.prototype.createBindGroup=function(descriptor){checkFault('bindGroup',descriptor);return createBindGroup.call(this,descriptor);};
+GPUBuffer.prototype.destroy=function(){const record=records.get(this);if(record)record.destroyCalls++;return destroyBuffer.call(this);};
+GPUTexture.prototype.destroy=function(){const record=records.get(this);if(record)record.destroyCalls++;return destroyTexture.call(this);};
+const requestDevice=GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice=async function(...args){
+  adapterInfo={vendor:this.info.vendor,architecture:this.info.architecture,device:this.info.device,
+    description:this.info.description,isFallbackAdapter:this.info.isFallbackAdapter??this.isFallbackAdapter};
+  const device=await requestDevice.apply(this,args);
+  device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));return device;
+};
+
+/** Observe the production frame counter, never replace rendering or fabricate a ready state. */
+async function waitFor(predicate){
+  const start=performance.now();
+  while(!predicate()){
+    if(performance.now()-start>15000)throw new Error('Managed Globe frame wait timed out');
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+}
+function make(){
+  const container=document.createElement('div');container.style.cssText='width:128px;height:128px';document.body.append(container);
+  active=new Globe3D({container,imagery:{url:'/NaturalEarthII/{z}/{x}/{y}.jpg',scheme:'geographic',tmsFlipY:true,maximumLevel:0}});
+  return{container,globe:active};
+}
+function accounting(resources){return{bytes:resources.memoryTracker.totalBytes,entries:resources.memoryTracker.entryCount,
+  buffers:resources.bufferPool.stats.totalAllocated,textures:resources.textureManager.stats.textureCount};}
+function snapshot(globe){
+  const refs=globe._gpuRefs,resources=refs.resources;
+  const handles=bufferNames.map(name=>({name,handle:refs[name],raw:refs[name].buffer}));
+  handles.push({name:'fallbackHandle',handle:refs.fallbackHandle,raw:refs.fallbackHandle.texture});
+  return{frame:globe._frameCount,width:refs.depthW,height:refs.depthH,accounting:accounting(resources),
+    handles:handles.map(({name,handle,raw})=>({name,id:handle.id,tracked:resources.memoryTracker.entries.get(handle.id),
+      allocation:records.get(raw),bytes:raw instanceof GPUBuffer?raw.size:raw.width*raw.height*4}))};
+}
+
+window.probeManagedResources=async()=>{
+  const result={normal:{},failures:[]};
+  let instance=make();
+  try{
+    await instance.globe.ready();await waitFor(()=>instance.globe._frameCount>=4);
+    const resources=instance.globe._gpuRefs.resources,device=instance.globe._gpuRefs.device;
+    result.normal.frames=[];
+    for(const [width,height] of [[128,128],[191,97],[320,180],[97,191],[128,128]]){
+      const first=instance.globe._frameCount;
+      instance.container.style.width=width+'px';instance.container.style.height=height+'px';
+      await waitFor(()=>instance.globe._frameCount>=first+8&&instance.globe._gpuRefs.depthW===width&&instance.globe._gpuRefs.depthH===height);
+      result.normal.frames.push(structuredClone(snapshot(instance.globe)));
+    }
+    result.normal.adapter=adapterInfo;
+    const owned=bufferNames.map(name=>records.get(instance.globe._gpuRefs[name].buffer));
+    owned.push(records.get(instance.globe._gpuRefs.fallbackHandle.texture));
+    instance.globe.remove();instance.globe.remove();await device.lost;
+    result.normal.after=accounting(resources);result.normal.destroyCalls=owned.map(record=>record.destroyCalls);
+    result.normal.refsCleared=!instance.globe._gpuRefs.resources&&bufferNames.every(name=>instance.globe._gpuRefs[name]===null)&&instance.globe._gpuRefs.fallbackHandle===null;
+  }finally{instance.globe.remove();instance.container.remove();}
+
+  for(const injected of [{kind:'buffer',label:'Globe3D:skyUniforms'},
+    {kind:'texture',label:'Globe3D:fallbackTexture'}, {kind:'bindGroup',label:'Globe3D:drapingBG'}]){
+    fault=injected;faultResources=null;const first=allocations.length;instance=make();
+    try{
+      const failure=await instance.globe.ready().then(()=>null,error=>({message:error.message,code:error.code??null,cause:error.cause?.message??null}));
+      instance.globe.remove();instance.globe.remove();
+      result.failures.push({injected,failure,after:faultResources?accounting(faultResources):null,
+        allocations:allocations.slice(first).map(record=>({...record})),refsCleared:instance.globe._gpuRefs.resources===null});
+    }finally{fault=null;instance.globe.remove();instance.container.remove();}
+  }
+  await new Promise(resolve=>setTimeout(resolve,100));
+  return{...result,gpuErrors,canvases:document.querySelectorAll('canvas').length};
+};
+window.managedResourcesReady=true;
+</script></body></html>

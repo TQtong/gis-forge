@@ -1,7 +1,7 @@
 /**
  * @module preset-3d/globe-gpu
  * @description
- * **L1 集中创建**：`GPUBuffer` / `GPUTexture` / `GPUBindGroupLayout` / `GPURenderPipeline` / `depth32float` 附件。
+ * **L6 组合入口**：通过 L1 服务管理常驻缓冲、纹理和深度附件，组装现有绑定与渲染管线。
  * 与 {@link import('./globe-types.ts').GlobeGPURefs} 配合，由调用方传入同一 `refs` 对象以**可测、可销毁**。
  *
  * **不负责**：瓦片纹理 LRU、网格缓存（见 `globe-tiles`）；相机数学（见 `globe-camera`）。
@@ -47,45 +47,25 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
     const textureManager = createTextureManager(device, memoryTracker);
     refs.resources = { memoryTracker, bufferPool, textureManager,
         uploader: createGPUUploader(device, bufferPool, textureManager), readbackAbort: new AbortController() };
-    refs.cameraUniformBuffer = device.createBuffer({
-        size: CAMERA_UNIFORM_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        label: 'Globe3D:cameraUniforms',
-    });
+    const uploader = refs.resources.uploader;
+    // 保留 L1 句柄直到本设备代次结束；绘制时只借用其中的 GPUBuffer。
+    refs.cameraUniformHandle = bufferPool.acquire(CAMERA_UNIFORM_SIZE,
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:cameraUniforms');
 
-    refs.tileParamsBuffer = device.createBuffer({
-        size: TILE_PARAMS_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        label: 'Globe3D:tileParams',
-    });
+    refs.tileParamsHandle = bufferPool.acquire(TILE_PARAMS_SIZE,
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:tileParams');
 
-    refs.skyUniformBuffer = device.createBuffer({
-        size: SKY_UNIFORM_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        label: 'Globe3D:skyUniforms',
-    });
+    refs.skyUniformHandle = bufferPool.acquire(SKY_UNIFORM_SIZE,
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:skyUniforms');
 
     refs.atmoMesh = tessellateAtmosphereShell(ATMO_SPHERE_SEGMENTS);
 
-    refs.atmoIndexBuffer = device.createBuffer({
-        size: refs.atmoMesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        label: 'Globe3D:atmoIndexBuffer',
-    });
-    device.queue.writeBuffer(
-        refs.atmoIndexBuffer,
-        0,
-        refs.atmoMesh.indices.buffer as ArrayBuffer,
-        refs.atmoMesh.indices.byteOffset,
-        refs.atmoMesh.indices.byteLength,
-    );
+    refs.atmoIndexHandle = uploader.uploadBuffer(refs.atmoMesh.indices,
+        GPUBufferUsage.INDEX, 'Globe3D:atmoIndexBuffer');
 
     const atmoVertBufSize = refs.atmoMesh.vertexCount * VERTEX_FLOATS * 4;
-    refs.atmoVertexBuffer = device.createBuffer({
-        size: atmoVertBufSize,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        label: 'Globe3D:atmoVertexBuffer',
-    });
+    refs.atmoVertexHandle = bufferPool.acquire(atmoVertBufSize,
+        GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'Globe3D:atmoVertexBuffer');
 
     refs.sampler = device.createSampler({
         magFilter: 'linear',
@@ -130,28 +110,19 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
         }],
     });
 
-    refs.fallbackTexture = device.createTexture({
-        size: { width: 1, height: 1 },
-        format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        label: 'Globe3D:fallbackTexture',
-    });
     // 纯白 fallback：用户偏好白色地球。
     // 视觉上能否区分地面与天空取决于：
     //   (1) 着色器 atmoFactor 的 smoothstep 范围（已收紧到 0.05）
     //   (2) sky 着色器的渐变颜色与白色形成的对比
-    device.queue.writeTexture(
-        { texture: refs.fallbackTexture },
-        new Uint8Array([255, 255, 255, 255]),
-        { bytesPerRow: 4 },
-        { width: 1, height: 1 },
-    );
+    refs.fallbackHandle = uploader.uploadTextureFromBuffer(
+        new Uint8Array([255, 255, 255, 255]), 1, 1,
+        { format: 'rgba8unorm', bytesPerRow: 4, label: 'Globe3D:fallbackTexture' });
 
     refs.cameraBindGroup = device.createBindGroup({
         layout: refs.cameraBindGroupLayout,
         entries: [{
             binding: 0,
-            resource: { buffer: refs.cameraUniformBuffer },
+            resource: { buffer: refs.cameraUniformHandle.buffer },
         }],
         label: 'Globe3D:cameraBG',
     });
@@ -160,7 +131,7 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
         layout: refs.tileParamsBindGroupLayout,
         entries: [{
             binding: 0,
-            resource: { buffer: refs.tileParamsBuffer },
+            resource: { buffer: refs.tileParamsHandle.buffer },
         }],
         label: 'Globe3D:tileParamsBG',
     });
@@ -169,7 +140,7 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
         layout: refs.tileBindGroupLayout,
         entries: [
             { binding: 0, resource: refs.sampler },
-            { binding: 1, resource: refs.fallbackTexture.createView() },
+            { binding: 1, resource: refs.fallbackHandle.view },
         ],
         label: 'Globe3D:fallbackBG',
     });
@@ -369,11 +340,9 @@ export function createAtmoPipeline(device: GPUDevice, format: GPUTextureFormat, 
  */
 export function createTerrainResources(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): void {
     // DrapingParams uniform buffer (group 2)
-    refs.drapingParamsBuffer = device.createBuffer({
-        size: DRAPING_UNIFORM_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        label: 'Globe3D:drapingParams',
-    });
+    const bufferPool = refs.resources!.bufferPool;
+    refs.drapingParamsHandle = bufferPool.acquire(DRAPING_UNIFORM_SIZE,
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:drapingParams');
 
     // DrapingParams bind group layout (group 2)
     refs.drapingBindGroupLayout = device.createBindGroupLayout({
@@ -390,17 +359,14 @@ export function createTerrainResources(device: GPUDevice, format: GPUTextureForm
         layout: refs.drapingBindGroupLayout,
         entries: [{
             binding: 0,
-            resource: { buffer: refs.drapingParamsBuffer },
+            resource: { buffer: refs.drapingParamsHandle.buffer },
         }],
         label: 'Globe3D:drapingBG',
     });
 
     // TerrainParams uniform buffer (inside group 3)
-    refs.terrainParamsBuffer = device.createBuffer({
-        size: TERRAIN_UNIFORM_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        label: 'Globe3D:terrainParams',
-    });
+    refs.terrainParamsHandle = bufferPool.acquire(TERRAIN_UNIFORM_SIZE,
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:terrainParams');
 
     // 地形高程纹理采样器——双线性插值 + clamp-to-edge
     refs.terrainSampler = device.createSampler({
@@ -528,32 +494,15 @@ export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     refs.depthHandle = null;
     refs.depthTexture = null;
 
-    if (refs.cameraUniformBuffer) {
-        refs.cameraUniformBuffer.destroy();
-        refs.cameraUniformBuffer = null;
-    }
-    if (refs.tileParamsBuffer) {
-        refs.tileParamsBuffer.destroy();
-        refs.tileParamsBuffer = null;
-    }
-    if (refs.skyUniformBuffer) {
-        refs.skyUniformBuffer.destroy();
-        refs.skyUniformBuffer = null;
-    }
-    if (refs.atmoIndexBuffer) {
-        refs.atmoIndexBuffer.destroy();
-        refs.atmoIndexBuffer = null;
-    }
-    if (refs.atmoVertexBuffer) {
-        refs.atmoVertexBuffer.destroy();
-        refs.atmoVertexBuffer = null;
-    }
+    // 所有底层资源已由 L1 的 destroyAll 释放；这里只清除借用和所有权句柄。
+    refs.cameraUniformHandle = null;
+    refs.tileParamsHandle = null;
+    refs.skyUniformHandle = null;
+    refs.atmoIndexHandle = null;
+    refs.atmoVertexHandle = null;
     refs.atmoMesh = null;
 
-    if (refs.fallbackTexture) {
-        refs.fallbackTexture.destroy();
-        refs.fallbackTexture = null;
-    }
+    refs.fallbackHandle = null;
     refs.fallbackBindGroup = null;
 
     refs.globePipeline = null;
@@ -569,14 +518,8 @@ export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     refs.sampler = null;
 
     // 地形资源
-    if (refs.drapingParamsBuffer) {
-        refs.drapingParamsBuffer.destroy();
-        refs.drapingParamsBuffer = null;
-    }
-    if (refs.terrainParamsBuffer) {
-        refs.terrainParamsBuffer.destroy();
-        refs.terrainParamsBuffer = null;
-    }
+    refs.drapingParamsHandle = null;
+    refs.terrainParamsHandle = null;
     refs.terrainPipeline = null;
     refs.drapingBindGroupLayout = null;
     refs.terrainBindGroupLayout = null;

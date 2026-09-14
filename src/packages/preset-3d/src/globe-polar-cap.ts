@@ -724,7 +724,7 @@ export function renderPolarCaps(
     _tileParamsData[5] = 0;
     _tileParamsData[6] = 0;
     _tileParamsData[7] = 0;
-    device.queue.writeBuffer(refs.tileParamsBuffer!, 0, _tileParamsData);
+    refs.resources!.uploader.writeUniform(refs.tileParamsHandle!, _tileParamsData);
 
     let drawCalls = 0;
 

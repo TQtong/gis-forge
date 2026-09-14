@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：待实现
+> 实施状态：实施中；常驻资源已托管，完整离屏管线仍待实现
 >
 > 对应阶段：S1；依赖 S0 独立验收
 
@@ -27,6 +27,8 @@
 ## 2. 当前实现与需要修正的问题
 
 [Globe3D](../../src/packages/preset-3d/src/globe-3d.ts) 在一个主通道中直接绘制到 swapchain，缺少后处理需要的 HDR、中间纹理及历史。Globe preset 内部还持有 GPU 创建细节；新增效果应把受影响的资源创建下沉到 L1，不能继续复制此模式。
+
+S1 首步已将 `globe-gpu.ts` 中七个常驻缓冲及基础白纹理改为 L1 所有权句柄；相机、天空、极区参数及大气数据上传经过 GPUUploader，销毁通过所属服务统一释放。[原生验证](./validation/s1-managed-resources.md) 已覆盖显存计量、尺寸变化和部分初始化失败。瓦片/极区缓存的独立分配、ShaderAssembler 接线与离屏图仍需继续迁移，不以本步代替 S1 退出条件。
 
 [RenderGraph](../../src/packages/gpu/src/l2/render-graph.ts) 和 [FrameGraphBuilder](../../src/packages/gpu/src/l2/frame-graph-builder.ts) 已存在，但不能假定其资源描述、逐帧绑定和复用方式已经满足体积与时域需求。改造时扩展同一渲染图体系，不建立第二个独立提交循环。
 
