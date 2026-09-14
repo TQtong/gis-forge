@@ -122,6 +122,14 @@ export interface ShaderHookRegistration {
  * L2 着色器拼装器：模块注册 + 模板拼装 + Hook 注入 + 缓存。
  */
 export interface ShaderAssembler {
+  /**
+   * Assemble the shared fullscreen geometry template and a fragment module.
+   * @param fragmentWgsl Fragment source declaring fs_main and compatible VertexOutput.
+   * @returns Cached complete WGSL source with one varying declaration.
+   * @example assembler.assembleFullscreen(csmFragment);
+   * @stability experimental
+   */
+  assembleFullscreen(fragmentWgsl: string): string;
   /** 注册模块（覆盖同 type+id） */
   registerModule(definition: ShaderModuleDefinition): void;
   /** 移除模块 */

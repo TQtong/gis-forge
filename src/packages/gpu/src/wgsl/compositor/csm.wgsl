@@ -23,7 +23,7 @@
 // 级联分割距离、光空间 VP 矩阵由 TS 侧 computeCSMCascades() 计算。
 // ============================================================
 
-const NUM_CASCADES: u32 = 4u;
+
 
 struct CSMUniforms {
   // 相机矩阵
@@ -36,11 +36,11 @@ struct CSMUniforms {
   //   x = depthBias (典型 0.0005)
   //   y = normalBias (典型 0.01)
   //   z = pcfRadius (texels)
-  //   w = 相机 near 平面（米，线性深度反算用）
+  //   w = active cascade count (1 through 4)
   params: vec4<f32>,
   // 相机投影参数 xy = (near, far)，用于从 NDC 深度反算视空间 z：
-  //   viewZ = (near * far) / (far + depth * (near - far))（标准投影约定）
-  // zw = pad
+  //   Reversed-Z viewZ = near / (near/far + depth*(1-near/far))
+  // z = orthographic flag, w = reserved
   projParams: vec4<f32>,
 }
 
@@ -63,26 +63,26 @@ fn reconstructWorldPos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
   return world.xyz / world.w;
 }
 
-/// 从 NDC 深度反算视空间线性深度（绝对值，米）。
-///
-/// 标准 WebGPU 投影（非反向 Z）：
-///   z_ndc = far/(far-near) + (near·far)/((near-far)·z_view)  [z_ndc ∈ [0,1]]
-///   => z_view = (near * far) / (far + depth * (near - far))
-///
-/// 注：本函数假定非反向 Z。如果你的投影矩阵用的是 Reversed-Z（near=1, far=0），
-/// 需要把 (near, far) 参数颠倒传入。
+/// Reconstruct positive camera distance from the mandatory finite reversed depth.
 fn linearDepthFromNdc(depth: f32) -> f32 {
   let near = u.projParams.x;
   let far = u.projParams.y;
-  return (near * far) / (far + depth * (near - far));
+  if (u.projParams.z > 0.5) { return far - depth * (far - near); }
+  let ratio = near / far;
+  return near / (ratio + depth * (1.0 - ratio));
 }
 
-/// 选择当前片段所属的级联索引。
-fn selectCascade(viewZ: f32) -> u32 {
-  if (viewZ < u.cascadeSplits.x) { return 0u; }
-  if (viewZ < u.cascadeSplits.y) { return 1u; }
-  if (viewZ < u.cascadeSplits.z) { return 2u; }
-  return 3u;
+/// Bound the active count by both uniform storage and the actual array attachment.
+fn cascadeCount() -> u32 {
+  return min(min(u32(u.params.w), 4u), textureNumLayers(shadow_maps));
+}
+
+/// Select by physical view distance, with the last active cascade as the fallback.
+fn selectCascade(viewZ: f32, count: u32) -> u32 {
+  for (var i = 0u; i + 1u < count; i++) {
+    if (viewZ <= u.cascadeSplits[i]) { return i; }
+  }
+  return count - 1u;
 }
 
 /// 3×3 PCF 软阴影采样。
@@ -94,13 +94,13 @@ fn pcfShadow(layer: u32, lightUV: vec2<f32>, refDepth: f32) -> f32 {
   for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
     for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
       let offset = vec2<f32>(f32(dx), f32(dy)) * texelSize * pcfRadius;
-      sum = sum + textureSampleCompareLevel(
-        shadow_maps,
-        shadow_sampler,
-        lightUV + offset,
-        layer,
-        refDepth,
-      );
+      let uv = lightUV + offset;
+      // Missing coverage outside the light frustum is illuminated, not a repeated edge occluder.
+      if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
+        sum += 1.0;
+      } else {
+        sum += textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, layer, refDepth);
+      }
     }
   }
   return sum / 9.0;
@@ -108,37 +108,31 @@ fn pcfShadow(layer: u32, lightUV: vec2<f32>, refDepth: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) f32 {
-  // 使用 textureSampleLevel（显式 LOD 0）以保持 uniform 控制流兼容。
-  let depth = textureSampleLevel(depth_tex, depth_sampler, in.uv, 0);
-  if (depth >= 0.9999) {
-    return 1.0; // 天空 → 无阴影
-  }
-
+  let depth = textureLoad(depth_tex, vec2i(in.position.xy), 0);
   let worldPos = reconstructWorldPos(in.uv, depth);
+  // Derivatives must be computed before divergent background/cascade branches.
+  let normalVector = cross(dpdx(worldPos), dpdy(worldPos));
+  let normalLength = length(normalVector);
+  let surfaceNormal = normalVector / max(normalLength, 1e-20);
+  if (depth == 0.0) { return 1.0; }
 
-  // 选择级联：从 NDC 深度反算视空间线性距离（米），
-  // 与 cascadeSplits 的视空间单位一致
+  let count = cascadeCount();
+  if (count == 0u) { return 1.0; }
   let viewZ = linearDepthFromNdc(depth);
-  let cascade = selectCascade(viewZ);
-
-  // 变换到光空间
-  let lightClip = u.lightVP[cascade] * vec4<f32>(worldPos, 1.0);
+  if (viewZ > u.cascadeSplits[count - 1u]) { return 1.0; }
+  let cascade = selectCascade(viewZ, count);
+  let lightVP = u.lightVP[cascade];
+  // Its Z row increases towards the source. Apply intentional receiver-side normal and depth bias.
+  let lightDirection = normalize(vec3f(lightVP[0].z, lightVP[1].z, lightVP[2].z));
+  let normal = select(-surfaceNormal, surfaceNormal, dot(surfaceNormal, lightDirection) >= 0.0);
+  let receiver = worldPos + normal * u.params.y;
+  let lightClip = lightVP * vec4f(receiver, 1.0);
+  if (lightClip.w == 0.0) { return 1.0; }
   let lightNdc = lightClip.xyz / lightClip.w;
-
-  // 光空间 NDC → shadow map uv
-  let lightUV = vec2<f32>(
-    lightNdc.x * 0.5 + 0.5,
-    0.5 - lightNdc.y * 0.5,
-  );
-
-  // 边界裁剪：超出光视锥 → 认为无阴影
-  if (lightUV.x < 0.0 || lightUV.x > 1.0 ||
-      lightUV.y < 0.0 || lightUV.y > 1.0 ||
-      lightNdc.z < 0.0 || lightNdc.z > 1.0) {
+  let lightUV = vec2f(lightNdc.x * 0.5 + 0.5, 0.5 - lightNdc.y * 0.5);
+  if (any(lightUV < vec2f(0.0)) || any(lightUV > vec2f(1.0)) || lightNdc.z < 0.0 || lightNdc.z > 1.0) {
     return 1.0;
   }
-
-  let depthBias = u.params.x;
-  let refDepth = lightNdc.z - depthBias;
-  return pcfShadow(cascade, lightUV, refDepth);
+  // greater-equal keeps an empty zero map and an equal-depth receiver illuminated.
+  return pcfShadow(cascade, lightUV, lightNdc.z + u.params.x);
 }

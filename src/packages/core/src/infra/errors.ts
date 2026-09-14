@@ -11,6 +11,10 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Shadow quality, bias, or attachment configuration is invalid. */
+  INVALID_SHADOW_CONFIG: 'CONFIG_INVALID_SHADOW',
+  /** A GPU service or pass was used after its resources were released. */
+  RESOURCE_DESTROYED: 'GPU_RESOURCE_DESTROYED',
   /** The requested operation has no supported implementation in this configuration. */
   UNSUPPORTED_OPERATION: 'CONFIG_UNSUPPORTED_OPERATION',
   /** Scene rendering cannot disable reversed depth. */

@@ -18,6 +18,8 @@ import type {
   UniformLayout,
 } from './shader-types.ts';
 import { createWGSLTemplates, getDefaultPerLayerUniformsWGSL, type WGSLTemplates } from './wgsl-templates.ts';
+import fullscreenVertexWgsl from '../wgsl/compositor/fullscreen-vertex.wgsl?raw';
+import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
 
 // ---------------------------------------------------------------------------
 // 再导出类型（调用方单文件 import）
@@ -607,6 +609,7 @@ export function createShaderAssembler(uniformLayoutBuilder: UniformLayoutBuilder
   const registry = new Map<string, ShaderModuleDefinition>();
   const hooks: ShaderHookRegistration[] = [];
   const cache = new Map<string, AssembledShader>();
+  const fullscreenCache = new Map<string, string>();
   let templates: WGSLTemplates;
 
   try {
@@ -779,6 +782,23 @@ export function createShaderAssembler(uniformLayoutBuilder: UniformLayoutBuilder
   };
 
   const self: ShaderAssembler = {
+    assembleFullscreen(fragmentWgsl: string): string {
+      const cached = fullscreenCache.get(fragmentWgsl);
+      if (cached) return cached;
+      if (typeof fragmentWgsl !== 'string' || !/\bfn\s+fs_main\s*\(/.test(fragmentWgsl)) {
+        throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Fullscreen fragment requires fs_main.');
+      }
+      const varying = /struct\s+VertexOutput\s*\{[^}]*\}\s*/m;
+      const declaration = fragmentWgsl.match(varying)?.[0];
+      const canonical = fullscreenVertexWgsl.match(varying)![0];
+      if (declaration && declaration.replace(/\s/g,'') !== canonical.replace(/\s/g,'')) {
+        throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Fullscreen varying layout does not match the geometry template.');
+      }
+      // Geometry owns VertexOutput; compatible legacy declarations are removed before module assembly.
+      const code = `${fullscreenVertexWgsl}\n${fragmentWgsl.replace(varying,'')}`;
+      fullscreenCache.set(fragmentWgsl, code);
+      return code;
+    },
     registerModule(definition: ShaderModuleDefinition): void {
       validateModuleDefinition(definition);
       const k = moduleRegistryKey(definition.type, definition.id);

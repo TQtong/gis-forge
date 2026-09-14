@@ -74,6 +74,14 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:1280,height:720,deviceScaleFactor:1,mobile:false });
     await cdp.send('Page.navigate', { url: `${base}/tests/browser/globe-depth.html` });
     await waitFor('window.globeReady && globe._frameCount > 10');
+    const shadows=await evaluate('window.probeShadowDepth()');
+    for(const entry of shadows.results) {
+      assert(Math.abs(entry.visibility-(entry.expected??1))<1e-6,entry.name+': reversed shadow visibility');
+    }
+    assert.deepEqual(shadows.invalid,Array(3).fill('CONFIG_INVALID_SHADOW'));
+    assert.deepEqual(shadows.invalidUniforms,['CONFIG_INVALID_PROJECTION','CONFIG_INVALID_PROJECTION',...Array(5).fill('CONFIG_INVALID_SHADOW')]);
+    assert.equal(shadows.stale,'GPU_RESOURCE_DESTROYED');
+    shadows.resourceDelta=await evaluate('window.shadowResourceDelta');assert.equal(shadows.resourceDelta,0);
     const picking = await evaluate('window.probePickingEngine()');
     assert.equal(picking.point.featureId,7);
     assert.deepEqual(picking.region,[7,7,7,7]);
@@ -198,7 +206,7 @@ async function main() {
     assert.equal(teardown.trackedBytes,0);
     assert.equal(teardown.entries,0);
     assert.equal(await evaluate('document.querySelectorAll("canvas").length'), 0);
-    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,picking,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
+    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,shadows,picking,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
     console.log(`PASS: ${output}`);
   } finally {
     cdp.close();

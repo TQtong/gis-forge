@@ -1,0 +1,215 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": "",
+    "fallback": false
+  },
+  "shadows": {
+    "results": [
+      {
+        "name": "empty",
+        "distance": 20,
+        "empty": true,
+        "visibility": 1
+      },
+      {
+        "name": "occluded-0",
+        "distance": 20,
+        "casterDistance": 15,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "occluded-1",
+        "distance": 45,
+        "casterDistance": 40,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "occluded-2",
+        "distance": 70,
+        "casterDistance": 65,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "occluded-3",
+        "distance": 95,
+        "casterDistance": 90,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "front-0",
+        "distance": 5,
+        "casterDistance": 10,
+        "visibility": 1
+      },
+      {
+        "name": "front-1",
+        "distance": 30,
+        "casterDistance": 35,
+        "visibility": 1
+      },
+      {
+        "name": "front-2",
+        "distance": 55,
+        "casterDistance": 60,
+        "visibility": 1
+      },
+      {
+        "name": "front-3",
+        "distance": 80,
+        "casterDistance": 85,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-0",
+        "distance": 20,
+        "casterDistance": 15,
+        "onlyLayer": 0,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-0",
+        "distance": 20,
+        "casterDistance": 15,
+        "onlyLayer": 1,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-1",
+        "distance": 45,
+        "casterDistance": 40,
+        "onlyLayer": 1,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-1",
+        "distance": 45,
+        "casterDistance": 40,
+        "onlyLayer": 2,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-2",
+        "distance": 70,
+        "casterDistance": 65,
+        "onlyLayer": 2,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-2",
+        "distance": 70,
+        "casterDistance": 65,
+        "onlyLayer": 3,
+        "visibility": 1
+      },
+      {
+        "name": "selected-layer-3",
+        "distance": 95,
+        "casterDistance": 90,
+        "onlyLayer": 3,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "unselected-layer-3",
+        "distance": 95,
+        "casterDistance": 90,
+        "onlyLayer": 0,
+        "visibility": 1
+      },
+      {
+        "name": "caster-outside-camera-slice",
+        "distance": 95,
+        "casterDistance": 10,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "self-with-depth-bias",
+        "distance": 10.001,
+        "casterDistance": 10,
+        "depthBias": 0.001,
+        "visibility": 1
+      },
+      {
+        "name": "self-with-normal-bias",
+        "distance": 10.001,
+        "casterDistance": 10,
+        "normalBias": 0.01,
+        "visibility": 1
+      },
+      {
+        "name": "outside-shadow-distance",
+        "distance": 150,
+        "casterDistance": 10,
+        "visibility": 1
+      },
+      {
+        "name": "orthographic-selected-layer",
+        "distance": 70,
+        "casterDistance": 60,
+        "orthographic": true,
+        "onlyLayer": 2,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "orthographic-unselected-layer",
+        "distance": 70,
+        "casterDistance": 60,
+        "orthographic": true,
+        "onlyLayer": 0,
+        "visibility": 1
+      },
+      {
+        "name": "large-cascade",
+        "distance": 70,
+        "casterDistance": 60,
+        "scale": 100000,
+        "onlyLayer": 2,
+        "expected": 0,
+        "visibility": 0
+      },
+      {
+        "name": "sky",
+        "distance": 200,
+        "sky": true,
+        "visibility": 1
+      }
+    ],
+    "splits": [
+      25.75,
+      50.5,
+      75.25,
+      100
+    ],
+    "invalid": [
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW"
+    ],
+    "invalidUniforms": [
+      "CONFIG_INVALID_PROJECTION",
+      "CONFIG_INVALID_PROJECTION",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW",
+      "CONFIG_INVALID_SHADOW"
+    ],
+    "stale": "GPU_RESOURCE_DESTROYED",
+    "resourceDelta": 0
+  },
+  "errors": [],
+  "gpuErrors": []
+}

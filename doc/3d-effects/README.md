@@ -88,4 +88,4 @@
 
 以上仅是文档验收结果；本次文档整理未执行功能测试、GPU 渲染或性能测量，不作为任何实施阶段已完成的证据。
 
-后续工程进度：S0 已完成共享投影、三维主绘制链及通用拾取改造，验证证据见 [S0 主绘制链](./validation/s0-globe-main-path.md)、[Globe 生产读回](./validation/s0-readback.md) 和 [通用 PickingEngine](../bug-fixes/2026-09-14-picking-engine-readback.md)。阴影及跨模式专项仍需完成，S0 尚未整体验收。
+后续工程进度：S0 已完成共享投影、三维主绘制链、通用拾取及 L2 CSM 改造，验证证据见 [S0 主绘制链](./validation/s0-globe-main-path.md)、[Globe 生产读回](./validation/s0-readback.md)、[通用 PickingEngine](../bug-fixes/2026-09-14-picking-engine-readback.md) 和 [CSM 阴影](../bug-fixes/2026-09-14-csm-reversed-depth.md)。其他深度消费者、规则同步及跨模式专项仍需完成，S0 尚未整体验收。

@@ -139,6 +139,7 @@ export type {
     EDLUniforms,
     EDLExecuteInputs,
     CSMApplyEffect,
+    CSMApplyResources,
     CSMApplyUniforms,
     CSMApplyExecuteInputs,
 } from './post-effects.ts';
