@@ -1,0 +1,132 @@
+# 06 — 公共接口与中文控制面板
+
+[返回总目录](./README.md) · [前一篇：后处理](./05-postprocessing.md) · [下一篇：预设与资产](./07-presets-and-assets.md)
+
+> 设计基线：2026-09-14
+>
+> 实施状态：待实现
+>
+> 对应阶段：S1 定义共享契约，S2—S4 随能力接入，S5 完成应用闭环
+
+## 1. 目标、范围与已锁定决策
+
+为全部效果提供一套可查询、可分组更新、与实际渲染状态一致的 API 和中文面板。本篇是接口名称、字段、输入单位、更新和兼容语义的唯一来源；默认配置和场景值只在 [07](./07-presets-and-assets.md) 维护。
+
+共享类型在 L0 定义一次，由 preset-3d 公开入口重导出；L4 管理状态，L6 的 Globe3D 负责外观接口。API 不暴露 GPU 资源的所有权，不要求调用者了解内部通道。新增接口标记 experimental 并提供完整字段注释。
+
+## 2. 当前实现与需要修正的问题
+
+[Globe3DOptions](../../src/packages/preset-3d/src/globe-types.ts) 当前只有部分环境开关，阴影和雾显式不支持。扩展选项必须基于真实渲染闭环逐项开放。
+
+[App](../../src/App.tsx) 当前在 effect 内创建引擎，模式切换重建实例；[RightPanel](../../src/components/layout/RightPanel.tsx) 目前只有属性、样式和图例空状态。接入需要持有当前实例引用、处理 ready/teardown 竞态和参数保存，不能让每次滑块变化触发引擎销毁重建。
+
+现有时间接口使用 Date 对象，实施时复制输入/输出，避免调用者修改同一个 Date 后绕过历史失效通知。时间和时钟仍复用现有 API，不在 effects 配置内另建一套时钟。
+
+## 3. 实现方案、接口与数据流
+
+### 3.1 类型与方法
+
+| 名称 | 契约 |
+| --- | --- |
+| `GlobeEffectsQuality` | `'low' \| 'medium' \| 'high'` |
+| `CloudLayerOptions` | `id: string`；`channel: 'r' \| 'g' \| 'b' \| 'a'`；`altitude: number` 米、非负；`height: number` 米、正数；`densityScale: number` 非负；`coverageScale: number`，范围 `[0,1]` |
+| `GlobeEffectsOptions` | 下表中的完整归一化配置，所有分组存在；嵌套对象及数组对外只读 |
+| `GlobeEffectsUpdate` | 对完整配置按对象递归可选；数组整体替换，不按下标合并；不能用未声明字段传内部参数 |
+| `GlobeEffectsStats` | 请求与实际档位、效果生命周期、耗时、内存、通道状态的只读快照 |
+| `Globe3DOptions.effects?: GlobeEffectsUpdate` | 初始化特效配置；与旧选项的优先级见兼容表 |
+| `setEffects(update: GlobeEffectsUpdate): void` | 同步验证并保存有效更新；无需资源重建的更新在下一帧生效，资源型更新异步准备 |
+| `getEffects(): GlobeEffectsOptions` | 返回独立只读快照，不能通过修改返回对象影响引擎；返回用户目标配置 |
+| `getEffectsStats(): GlobeEffectsStats` | 返回实际状态；无 GPU 计时能力时 GPU 耗时为 null，不伪造为 0 |
+| `setDemoScene(enabled: boolean): void` | 只管理内置地表/建筑效果验证场景，不替代通用实体 API |
+
+### 3.2 配置字段
+
+以下路径均相对 `GlobeEffectsOptions`，默认值见 07。所有数字必须有限，数组内 id 唯一，未知枚举和无效结构以统一配置错误拒绝。
+
+| 字段 | 类型、单位与含义 |
+| --- | --- |
+| `enabled` | boolean，特效总开关，保留基础地球 |
+| `quality` | GlobeEffectsQuality，用户请求档位 |
+| `atmosphere.enabled` | boolean，大气散射总开关 |
+| `atmosphere.densityScale` | number，`[0,5]`，物理密度倍率 |
+| `atmosphere.aerialPerspective` | boolean，场景物体的空气透视 |
+| `sky.enabled` | boolean，可见天空天体背景 |
+| `sky.sun` / `sky.moon` / `sky.stars` | boolean，各天体可见性，不删除它们的照明计算输入 |
+| `clouds.enabled` | boolean，体积云总开关 |
+| `clouds.coverage` | number，`[0,1]`，全局覆盖率 |
+| `clouds.windDirection` | number，弧度，从当地正北顺时针；规范化到 `[0,2π)` |
+| `clouds.windSpeed` | number，`[0,200]` 米/秒 |
+| `clouds.layers` | readonly CloudLayerOptions[]，0—4 层，整体替换 |
+| `clouds.lightShafts` | boolean，沿云/物体遮挡积分光束 |
+| `fog.enabled` | boolean，额外稀薄介质开关 |
+| `fog.density` | number，`[0,0.01]` 每米，额外消光密度 |
+| `shadows.enabled` | boolean，场景阴影总开关 |
+| `shadows.objects` / `shadows.clouds` / `shadows.contact` | boolean，分别控制 CSM、云影、接触阴影 |
+| `postprocessing.taa` | boolean，场景时域抗锯齿 |
+| `postprocessing.bloom` | 对象：`enabled: boolean`、`strength: number [0,5]`、`threshold: number [0,20]` 线性亮度、`radius: number [0,2]` 相对半径 |
+| `postprocessing.lensFlare` | 对象：`enabled/ghosts/halo/glare: boolean`，`strength: number [0,5]` |
+| `postprocessing.exposureEV` | number，`[-10,10]` EV |
+| `postprocessing.toneMapping` | `'aces' \| 'none'` |
+| `postprocessing.colorGrading` | 对象：`enabled: boolean`、`lutUrl: string \| null`、`strength: number [0,1]`；null 使用 identity |
+| `postprocessing.dithering` | boolean，最终去色带 |
+| `postprocessing.filter` | 对象：`mode: 'none' \| 'threshold' \| 'gaussian' \| 'kawase' \| 'mipmap' \| 'surface'`、`radius: number [0,32]` 物理像素、`threshold: number [0,20]` |
+| `debug.view` | `'none' \| 'color' \| 'depth' \| 'normal' \| 'velocity' \| 'shadow' \| 'atmosphere-lut'` |
+| `debug.depthMode` | `'raw' \| 'linear'`，深度显示方式 |
+| `debug.shadowSource` | `'objects' \| 'clouds' \| 'contact'` |
+| `debug.cascadeIndex` | 非负整数；超出当前实际级联数时显示无该级数据，不采样越界纹理 |
+| `debug.lutTexture` | `'transmittance' \| 'multipleScattering' \| 'irradiance' \| 'scattering' \| 'singleMieScattering' \| 'higherOrderScattering'` |
+| `debug.lutSlice` | number，`[0,1]`，3D LUT 的归一化切片位置；2D LUT 忽略 |
+
+`GlobeEffectsStats` 至少包含 `status`（initializing/ready/disabled/error）、`requestedQuality`、`effectiveQuality`、`disabledByBudget`、`cpuFrameTimeMs`、`gpuFrameTimeMs: number | null`、`effectsGpuMemoryBytes`、`effectDrawCalls`、`frameIndex`，以及 `passes` 列表。每项 pass 记录 id、生命周期状态、CPU 耗时、可用的 GPU 耗时及失败/降级原因。CPU 编码耗时不能标为 GPU 耗时。
+
+### 3.3 更新、失败与兼容
+
+- 初始化顺序为基础默认 → 旧选项映射 → `effects` 显式字段。只覆盖显式字段，旧 `atmosphere:false` 与新配置中无关的云字段不能互相覆盖。
+- `setEffects` 按对象递归合并；`clouds.layers` 整体替换。`undefined` 不覆盖，只有 `lutUrl` 允许 null。先验证完整候选配置，失败不改变原状态。
+- 枚举、非有限数值、非法层结构和范围错误通过 L0 集中定义的效果配置错误上报；不得静默钳制所有坏输入以掩盖调用错误。合法风向允许规范化。
+- 总开关关闭保留各子组目标配置；重新启用恢复它们。修改子组不会偷偷开启总开关。质量档位只改变采样预算，不清空艺术参数。
+- 异步准备期间 `getEffects` 返回最新目标配置，`getEffectsStats` 报 initializing 或 error；失败时仍可查询明确原因，不能用最后有效画面掩盖新配置尚未生效。
+
+| 既有入口 | 兼容策略 |
+| --- | --- |
+| `atmosphere` / `setAtmosphereEnabled()` | 映射到 `atmosphere.enabled` |
+| `skybox` / `setSkyboxEnabled()` | 映射到 `sky.enabled` |
+| `fog` / `setFogEnabled()` | 实现闭环后映射到 `fog.enabled` |
+| `shadows` / `setShadowsEnabled()` | 实现闭环后映射到 `shadows.enabled`；子阴影选择保留 |
+| `setDateTime()` / `getDateTime()` | 复用 UTC 时间语义，复制 Date，日期跳变通知历史失效 |
+| `setClockMultiplier()` | 0 暂停，非负倍率；不另设冲突的 effects 时钟 |
+| `antialias` | 保留 MSAA 原含义，不将 TAA 冒充 MSAA；尚未实现的 true 继续显式报错 |
+| `reversedZ` | 固定 true，false 按 01 拒绝；此项是强制约束收敛，不保留普通深度兼容模式 |
+| 真实地形、3D Tiles、模型/通用实体 | 继续保持未实现能力的明确错误，示例几何不能改变其状态 |
+| EP5 后处理 | 旧 execute 签名保持；逐帧 update 和服务扩展见 02 |
+
+### 3.4 面板与应用数据流
+
+App 保存模式、目标效果配置、仿真时间、预设选择及示例开关；当前实例用 ref 持有，ready 后读取最新状态。滑块只调用 `setEffects`，不能放入创建引擎 effect 的重建依赖。销毁时清空引用并取消订阅；异步 ready 必须确认仍是当前实例。
+
+右侧增加“三维特效”标签，仅三维时显示并默认选中。分组为天空与时间、大气、云与天气、阴影、镜头与调色、质量、滤镜与调试。滑块配数字输入和单位，开关配中文名称；键盘操作和焦点状态沿用普通 HTML 控件，不以 DOM 绘制地图几何。
+
+提供六个预设、低/中/高档、恢复默认和关闭全部。恢复默认重新应用默认预设，包括相机、时间和示例状态；关闭全部只改总开关，保留相机、时间及子组参数。修改预设参数后显示“自定义”，不将其错误保存为原预设。
+
+时间 UI 显示明确时区，使用 Asia/Shanghai 展示并转为 UTC 时间戳；速度控制提供暂停、实时及加速值。实际档位低于请求档位时显示降级原因；参数加载失败显示受影响效果和可重试操作。
+
+状态采样按低频 UI 更新，不每帧 setState。切换到 2D/2.5D 后保持配置；返回三维恢复参数和时间。默认只保存本次应用会话，不新增 localStorage 版本迁移或账户同步。
+
+## 4. 边界处理与资源生命周期
+
+- 未 ready 的有效更新进入最新目标状态，ready 后应用一次；销毁实例上的方法维持原有已销毁错误。
+- 高频输入合并同一帧更新；资源型变化按版本取消旧构建。旧请求失败不能覆盖新请求成功的状态。
+- 预设应用将参数、时间和相机作为一次协调操作，重置对应历史；不在画面中间短暂组合新云与旧时间。
+- 非三维模式隐藏特效标签而保留其他面板标签；加载失败保持可操作的模式切换和重试。
+- 本任务请求的中间缓冲查看在产品构建可用，内部 DevTools 遵守开发构建隔离要求。
+- 界面只展示效果相关信息，管线、绑定组和内存布局等细节留在文档和开发诊断中。
+
+## 5. 实施清单与验收标准
+
+- [ ] 待实现：共享配置/统计类型、公开导出和原子更新语义。
+- [ ] 待实现：旧开关映射、Date 复制、MSAA 与未实现能力边界测试。
+- [ ] 待实现：实例 ref、异步 ready 保护、中文面板及会话状态恢复。
+- [ ] 待实现：预设、质量、默认恢复、关闭全部、加载/错误/降级状态。
+- [ ] 待实现：验证每个控件调用真实渲染能力，无无效开关。
+
+验收覆盖分组更新不丢兄弟字段、数组替换、无效配置不生效、克隆结果不可改内部状态、异步加载失败、快速切模式、StrictMode 二次挂载、键盘操作、恢复默认和关闭全部。所有 API 输入的效果变化必须在真实 GPU 画面中观察到；正式门禁见 [08](./08-implementation-and-validation.md)。
