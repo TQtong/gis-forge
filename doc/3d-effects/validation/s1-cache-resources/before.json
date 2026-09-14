@@ -1,0 +1,25 @@
+{
+  "before": 1688764,
+  "after": 1688764,
+  "records": [
+    {
+      "label": "Globe3D:tileTex:probe-failure",
+      "destroyCalls": 0
+    },
+    {
+      "label": "Globe3D:indexBuf:1:0/0/0",
+      "destroyCalls": 0
+    },
+    {
+      "label": "Globe3D:vertBuf:1:0/0/0",
+      "destroyCalls": 0
+    },
+    {
+      "label": "Globe3D:tileParams:1:0/0/0",
+      "destroyCalls": 0
+    }
+  ],
+  "meshError": "Injected cache binding failure",
+  "meshCacheSize": 0,
+  "tileError": true
+}

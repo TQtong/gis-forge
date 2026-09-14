@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Globe cache ownership</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:256px;height:256px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {loadTileTexture,getOrCreateTileMesh,clearTileCache,clearMeshCache,evictTileCache,flushPendingDestroys} from '/src/packages/preset-3d/src/globe-tiles.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const wait=async predicate=>{const start=performance.now();while(!predicate()){
+  check(performance.now()-start<15000,'Cache probe wait timed out');await new Promise(resolve=>setTimeout(resolve,20));}};
+const gate=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
+const globe=new Globe3D({container:document.getElementById('map'),imagery:{url:'/NaturalEarthII/{z}/{x}/{y}.jpg',scheme:'geographic',tmsFlipY:true,maximumLevel:0}});
+await globe.ready();await wait(()=>globe._frameCount>5&&[...globe._tileState.tileCache.values()].every(tile=>tile.textureReady));
+cancelAnimationFrame(globe._rafId);globe._rafId=0;
+const refs=globe._gpuRefs,device=refs.device,resources=refs.resources,gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+const state={tileCache:new Map(),tileLRU:[],meshCache:new Map(),tileSource:globe._tileState.tileSource,imageryEnabled:true,
+  requestGeneration:0,pendingDestroyTextures:[],pendingDestroyBuffers:[]};
+const records=[],bitmaps=[],byResource=new WeakMap();
+let fault=null,hold=null;
+const createBuffer=device.createBuffer.bind(device),createTexture=device.createTexture.bind(device);
+const createGroup=device.createBindGroup.bind(device),copyImage=device.queue.copyExternalImageToTexture.bind(device.queue);
+const decode=window.createImageBitmap.bind(window);
+function observe(raw){const record={label:raw.label,destroyCalls:0},destroy=raw.destroy.bind(raw);
+  raw.destroy=()=>{record.destroyCalls++;destroy();};records.push(record);byResource.set(raw,record);return raw;}
+device.createBuffer=descriptor=>{if(fault==='vertex'&&descriptor.label.startsWith('Globe3D:vertBuf:'))throw new Error('Injected cache vertex failure');return observe(createBuffer(descriptor));};
+device.createTexture=descriptor=>observe(createTexture(descriptor));
+device.createBindGroup=descriptor=>{
+  if(fault==='tile-bind'&&descriptor.label.startsWith('Globe3D:tileBG:')||fault==='mesh-bind'&&descriptor.label.startsWith('Globe3D:tileParamsBG:'))throw new Error('Injected cache binding failure');
+  return createGroup(descriptor);
+};
+device.queue.copyExternalImageToTexture=(...args)=>{if(fault==='upload')throw new Error('Injected cache upload failure');return copyImage(...args);};
+window.createImageBitmap=async(...args)=>{
+  const bitmap=await decode(...args),record={closeCalls:0},close=bitmap.close.bind(bitmap);bitmaps.push(record);
+  bitmap.close=()=>{record.closeCalls++;close();};
+  if(hold){const current=hold;hold=null;current.entered.resolve(record);await current.release.promise;}
+  return bitmap;
+};
+const accounting=()=>({bytes:resources.memoryTracker.totalBytes,count:resources.memoryTracker.entryCount});
+const baseline=accounting();
+const atBaseline=()=>check(JSON.stringify(accounting())===JSON.stringify(baseline),'Cache resources did not return to baseline');
+const load=key=>loadTileTexture(key,0,0,0,device,refs,state,()=>globe._destroyed);
+const mesh=x=>getOrCreateTileMesh(device,18,x,123,state.meshCache,state.tileSource.scheme,refs.tileParamsBindGroupLayout,resources,state.pendingDestroyBuffers);
+const cleanup=()=>{clearTileCache(state,resources);clearMeshCache(state.meshCache,resources);};
+
+window.probeCacheResources=async()=>{
+  const result={baseline,failures:[]};
+  try{
+    for(const stage of ['tile-bind','upload']){
+      fault=stage;const first=records.length,decoded=bitmaps.length;load('failure-'+stage);
+      await wait(()=>state.tileCache.get('failure-'+stage)?.loadError);fault=null;
+      const created=records.slice(first);check(created.length===1,'Expected one real temporary texture');
+      check(created[0].destroyCalls===1,'Failed texture was not released exactly once');
+      check(bitmaps.length===decoded+1&&bitmaps[decoded].closeCalls===1,'Failed upload left an ImageBitmap open');
+      check(state.tileCache.get('failure-'+stage).textureHandle===null,'Failed resource was published');
+      cleanup();atBaseline();result.failures.push({stage,allocations:created.map(record=>({...record}))});
+    }
+    for(const stage of ['mesh-bind','vertex']){
+      fault=stage;const first=records.length;let failure=null;
+      try{mesh(900);}catch(error){failure={code:error.code,cause:error.cause?.message};}finally{fault=null;}
+      check(failure?.code==='GPU_RESOURCE_CREATE','Mesh creation lost structured error');
+      check(failure.cause===(stage==='vertex'?'Injected cache vertex failure':'Injected cache binding failure'),'Mesh failure lost cause');
+      const created=records.slice(first);check(created.length===(stage==='vertex'?1:3),'Unexpected partial mesh allocation');
+      check(created.every(record=>record.destroyCalls===1),'Mesh failure did not roll back every buffer');
+      check(state.meshCache.size===0,'Incomplete mesh was published');atBaseline();
+      result.failures.push({stage,failure,allocations:created.map(record=>({...record}))});
+    }
+
+    // Use actual decoded HTTP imagery and verify its managed ownership through a normal clear.
+    load('normal');await wait(()=>state.tileCache.get('normal')?.textureReady);
+    const texture=state.tileCache.get('normal').textureHandle;
+    check(resources.memoryTracker.entries.get(texture.id)?.size===texture.width*texture.height*4,'Ready imagery is not accounted');
+    check(byResource.get(texture.texture).destroyCalls===0,'Live imagery was destroyed');
+    const drawMesh=mesh(4096),color=resources.textureManager.create({size:[1,1],format:refs.surfaceFormat,usage:GPUTextureUsage.RENDER_ATTACHMENT}),
+      depth=resources.textureManager.create({size:[1,1],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT});
+    const textureEncoder=device.createCommandEncoder(),pass=textureEncoder.beginRenderPass({
+      colorAttachments:[{view:color.view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}],
+      depthStencilAttachment:{view:depth.view,depthLoadOp:'clear',depthStoreOp:'store',depthClearValue:0}});
+    pass.setPipeline(refs.globePipeline);pass.setBindGroup(0,refs.cameraBindGroup);
+    pass.setBindGroup(1,state.tileCache.get('normal').bindGroup);pass.setBindGroup(2,drawMesh.tileParamsBindGroup);
+    pass.setVertexBuffer(0,drawMesh.vertexHandle.buffer);pass.setIndexBuffer(drawMesh.indexHandle.buffer,'uint32');pass.drawIndexed(drawMesh.mesh.indexCount);pass.end();
+    for(let i=0;i<200;i++){const key='texture-capacity-'+i;
+      state.tileCache.set(key,{textureHandle:null,bindGroup:null,loading:false,loadError:true,textureReady:false,retryCount:3,retryAfter:0});state.tileLRU.push(key);}
+    evictTileCache(state);
+    check(state.pendingDestroyTextures.length===1&&byResource.get(texture.texture).destroyCalls===0,'Encoded imagery was released before submit');
+    device.queue.submit([textureEncoder.finish()]);flushPendingDestroys(state,resources);await device.queue.onSubmittedWorkDone();
+    check(byResource.get(texture.texture).destroyCalls===1&&!resources.memoryTracker.entries.has(texture.id),'Submitted imagery was not released');
+    resources.textureManager.release(color);resources.textureManager.release(depth);cleanup();atBaseline();
+    result.normalTexture={width:texture.width,height:texture.height,bytes:texture.width*texture.height*4};
+
+    // Hold a real decoded bitmap across same-key eviction and replacement in the same source generation.
+    const delayed={entered:gate(),release:gate()};hold=delayed;const first=records.length;
+    load('same-key');const oldEntry=state.tileCache.get('same-key'),oldBitmap=await delayed.entered.promise;
+    for(let i=0;i<200;i++){const key='previously-failed-'+i;
+      state.tileCache.set(key,{textureHandle:null,bindGroup:null,loading:false,loadError:true,textureReady:false,retryCount:3,retryAfter:0});state.tileLRU.push(key);}
+    evictTileCache(state);check(!state.tileCache.has('same-key'),'LRU did not evict the old request');
+    load('same-key');await wait(()=>state.tileCache.get('same-key')?.textureReady);
+    const replacement=state.tileCache.get('same-key'),replacementHandle=replacement.textureHandle;
+    check(replacement!==oldEntry,'Replacement must have a distinct cache identity');
+    delayed.release.resolve();await wait(()=>oldBitmap.closeCalls===1);
+    check(state.tileCache.get('same-key')===replacement&&replacement.textureHandle===replacementHandle,'Old request overwrote replacement');
+    check(records.length===first+1,'Stale bitmap allocated an unnecessary texture');
+    cleanup();atBaseline();result.sameKeyReplacement={staleBitmapClosed:oldBitmap.closeCalls,createdTextures:1};
+
+    // Encode a command referencing the oldest real mesh, then exceed the actual 300-entry limit.
+    const oldest=mesh(0),oldHandles=[oldest.indexHandle,oldest.vertexHandle,oldest.tileParamsHandle];
+    const encoder=device.createCommandEncoder();encoder.clearBuffer(oldest.vertexHandle.buffer);
+    for(let i=1;i<=300;i++)mesh(i);
+    check(state.meshCache.size===300&&state.pendingDestroyBuffers.length===3,'Mesh cache limit or retirement list is incorrect');
+    check(oldHandles.every(handle=>resources.memoryTracker.entries.has(handle.id)&&byResource.get(handle.buffer).destroyCalls===0),'Encoded buffers retired before submit');
+    device.queue.submit([encoder.finish()]);flushPendingDestroys(state,resources);await device.queue.onSubmittedWorkDone();
+    check(oldHandles.every(handle=>!resources.memoryTracker.entries.has(handle.id)&&byResource.get(handle.buffer).destroyCalls===1),'Submitted buffers were not released');
+    const retained=accounting();cleanup();cleanup();atBaseline();
+    result.meshEviction={createdMeshes:301,retainedMeshes:300,retiredBuffers:3,retained};
+
+    // Actual owner destruction while a decoded result is held must discard that result safely.
+    const cancelled={entered:gate(),release:gate()};hold=cancelled;load('cancelled');
+    const cancelledBitmap=await cancelled.entered.promise,allocationCount=records.length;
+    cleanup();globe.remove();cancelled.release.resolve();await wait(()=>cancelledBitmap.closeCalls===1);
+    check(records.length===allocationCount,'Destroyed owner received a late texture');
+    check(resources.memoryTracker.totalBytes===0&&resources.memoryTracker.entryCount===0,'Destroyed owner kept managed cache resources');
+    check(records.every(record=>record.destroyCalls===1),'A captured cache allocation leaked or was destroyed twice');
+    check(bitmaps.every(record=>record.closeCalls===1),'A decoded bitmap leaked or was closed twice');
+    await new Promise(resolve=>setTimeout(resolve,50));check(gpuErrors.length===0,'Native GPU validation failed');
+    result.cancelled={bitmapCloseCalls:cancelledBitmap.closeCalls,after:accounting()};
+    return{...result,allocationCount:records.length,bitmapCount:bitmaps.length,bitmapCloseCalls:bitmaps.map(record=>record.closeCalls),gpuErrors};
+  }finally{
+    fault=null;hold=null;cleanup();globe.remove();
+    device.createBuffer=createBuffer;device.createTexture=createTexture;device.createBindGroup=createGroup;
+    device.queue.copyExternalImageToTexture=copyImage;window.createImageBitmap=decode;
+  }
+};
+window.cacheResourcesReady=true;
+</script></body></html>

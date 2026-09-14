@@ -159,8 +159,8 @@ export interface ImageryLayerRecord {
  * 单个瓦片在 CPU/GPU 侧的缓存项：纹理、bind group、加载状态。
  */
 export interface CachedTile {
-    /** GPU 纹理；加载中或失败时为 `null` */
-    texture: GPUTexture | null;
+    /** L1 纹理所有权句柄；加载中或失败时为 null。 */
+    textureHandle: TextureHandle | null;
     /** group(1) 采样器+纹理；与 `fallbackBindGroup` 布局一致 */
     bindGroup: GPUBindGroup | null;
     /** 是否已发起异步请求且尚未结束 */
@@ -184,13 +184,13 @@ export interface CachedTile {
 export interface CachedMesh {
     /** CPU 侧拓扑与 Float64 顶点，供每帧 `meshToRTEInto` 写入 RTE 再上传 */
     mesh: GlobeTileMesh;
-    /** 上传后的 `GPUBuffer`，`INDEX` 用途 */
-    indexBuffer: GPUBuffer;
+    /** 索引缓冲的 L1 句柄，INDEX 用途。 */
+    indexHandle: BufferHandle;
     /** RTE 交错顶点（每顶点 8×float32），每帧 `writeBuffer` 更新，不每帧 `createBuffer` */
-    vertexBuffer: GPUBuffer;
+    vertexHandle: BufferHandle;
     /** 此网格独占的 UV 参数 uniform，避免一帧多 draw 共享写入造成参数串扰 */
-    tileParamsBuffer: GPUBuffer;
-    /** 预绑定 {@link tileParamsBuffer} 的 group(2) */
+    tileParamsHandle: BufferHandle;
+    /** 预绑定 {@link tileParamsHandle} 的 group(2) */
     tileParamsBindGroup: GPUBindGroup;
 }
 
@@ -456,9 +456,9 @@ export interface TileManagerState {
      * 修复：本帧的淘汰只把资源**移出 Map**并 push 到此列表；
      * 在 `device.queue.submit()` 之后由 `flushPendingDestroys()` 真销毁。
      */
-    pendingDestroyTextures: GPUTexture[];
-    /** 待销毁缓冲列表（mesh cache 淘汰，与 pendingDestroyTextures 同理） */
-    pendingDestroyBuffers: GPUBuffer[];
+    pendingDestroyTextures: TextureHandle[];
+    /** 待交还 L1 的缓冲句柄（网格淘汰，与纹理一样保留到提交之后）。 */
+    pendingDestroyBuffers: BufferHandle[];
 }
 
 /**

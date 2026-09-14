@@ -11,8 +11,9 @@ import {
     getSegments,
     tessellateGlobeTile,
 } from '../../globe/src/index.ts';
-import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
-import { tileUrl } from '../../core/src/geo/index.ts';
+import type { BufferHandle, TextureHandle } from '../../gpu/src/index.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/index.ts';
+import { tileUrl, type TilingScheme } from '../../core/src/geo/index.ts';
 import {
     MAX_CONCURRENT_TILE_FETCHES,
     MAX_MESH_CACHE_SIZE,
@@ -93,7 +94,8 @@ export function loadTileTexture(
     isDestroyed: () => boolean,
 ): void {
     // ⚠ imageryEnabled === false 时直接 return：避免 CORS 失败、网络洪水、CPU 占用
-    if (!tileState.imageryEnabled || !tileState.tileSource?.urlTemplate) {
+    const resources = refs.resources;
+    if (!resources || !tileState.imageryEnabled || !tileState.tileSource?.urlTemplate) {
         return;
     }
 
@@ -120,7 +122,7 @@ export function loadTileTexture(
     } else if (!existing) {
         // 全新条目
         tileState.tileCache.set(key, {
-            texture: null,
+            textureHandle: null,
             bindGroup: null,
             loading: true,
             loadError: false,
@@ -135,73 +137,68 @@ export function loadTileTexture(
     // 缓存及几何仍使用北向起算的内部坐标；仅在请求边界按数据源转换 TMS 行号。
     const url = tileUrl(tileState.tileSource, z, x, y);
     const requestGeneration = tileState.requestGeneration;
+    const entry = tileState.tileCache.get(key)!;
+    // 同 key 在同一源代次内也可能淘汰后重建；旧请求不能写进新的条目。
+    const isCurrent = (): boolean => !isDestroyed() && refs.resources === resources
+        && requestGeneration === tileState.requestGeneration && tileState.tileCache.get(key) === entry;
 
     scheduleTileFetch(() => {
-        if (isDestroyed() || requestGeneration !== tileState.requestGeneration) {
+        if (!isCurrent()) {
             return Promise.resolve();
         }
         return fetchTileImage(url)
             .then((bitmap) => {
-                if (
-                    isDestroyed()
-                    || requestGeneration !== tileState.requestGeneration
-                    || !tileState.tileCache.has(key)
-                ) {
+                let handle: TextureHandle | null = null;
+                try {
+                    if (!isCurrent()) return;
+                    // 成功创建纹理、上传并绑定之后才转交缓存；此前由本次请求负责回滚。
+                    handle = resources.textureManager.create({
+                        size: { width: bitmap.width, height: bitmap.height },
+                        format: 'rgba8unorm',
+                        usage: GPUTextureUsage.TEXTURE_BINDING
+                            | GPUTextureUsage.COPY_DST
+                            | GPUTextureUsage.RENDER_ATTACHMENT,
+                    }, `Globe3D:tileTex:${key}`);
+
+                    device.queue.copyExternalImageToTexture(
+                        { source: bitmap },
+                        { texture: handle.texture },
+                        { width: bitmap.width, height: bitmap.height },
+                    );
+
+                    const bindGroup = device.createBindGroup({
+                        layout: refs.tileBindGroupLayout!,
+                        entries: [
+                            { binding: 0, resource: refs.sampler! },
+                            { binding: 1, resource: handle.view },
+                        ],
+                        label: `Globe3D:tileBG:${key}`,
+                    });
+
+                    entry.textureHandle = handle;
+                    entry.bindGroup = bindGroup;
+                    entry.loading = false;
+                    entry.loadError = false;
+                    entry.retryCount = 0;
+                    entry.retryAfter = 0;
+                    entry.textureReady = true;
+                    handle = null;
+                } finally {
+                    if (handle) resources.textureManager.release(handle);
                     bitmap.close();
-                    return;
-                }
-
-                const texture = device.createTexture({
-                    size: { width: bitmap.width, height: bitmap.height },
-                    format: 'rgba8unorm',
-                    usage: GPUTextureUsage.TEXTURE_BINDING
-                        | GPUTextureUsage.COPY_DST
-                        | GPUTextureUsage.RENDER_ATTACHMENT,
-                    label: `Globe3D:tileTex:${key}`,
-                });
-
-                device.queue.copyExternalImageToTexture(
-                    { source: bitmap },
-                    { texture },
-                    { width: bitmap.width, height: bitmap.height },
-                );
-
-                bitmap.close();
-
-                const bindGroup = device.createBindGroup({
-                    layout: refs.tileBindGroupLayout!,
-                    entries: [
-                        { binding: 0, resource: refs.sampler! },
-                        { binding: 1, resource: texture.createView() },
-                    ],
-                    label: `Globe3D:tileBG:${key}`,
-                });
-
-                const cached = tileState.tileCache.get(key);
-                if (cached) {
-                    cached.texture = texture;
-                    cached.bindGroup = bindGroup;
-                    cached.loading = false;
-                    cached.loadError = false;
-                    cached.retryCount = 0;
-                    cached.retryAfter = 0;
-                    cached.textureReady = true;
                 }
             })
-            .catch((err) => {
-                if (isDestroyed() || requestGeneration !== tileState.requestGeneration) {
+            .catch((cause: unknown) => {
+                if (!isCurrent()) {
                     return;
                 }
-                devWarn(`[Globe3D] Failed to load tile ${key} (retry ${
-                    tileState.tileCache.get(key)?.retryCount ?? 0
-                }/${MAX_TILE_RETRIES}):`, err);
-                const cached = tileState.tileCache.get(key);
-                if (cached) {
-                    cached.loading = false;
-                    cached.loadError = true;
-                    // 安排下一次重试时间（指数退避）
-                    cached.retryAfter = performance.now() + _computeBackoff(cached.retryCount);
-                }
+                const err = new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED,
+                    'Globe imagery tile could not be loaded.', { key, url, retryCount: entry.retryCount },
+                    cause instanceof Error ? cause : undefined);
+                devWarn(`[Globe3D] Failed to load tile ${key} (retry ${entry.retryCount}/${MAX_TILE_RETRIES}):`, err);
+                entry.loading = false;
+                entry.loadError = true;
+                entry.retryAfter = performance.now() + _computeBackoff(entry.retryCount);
             });
     });
 }
@@ -243,10 +240,19 @@ export async function fetchTileImage(url: string): Promise<ImageBitmap> {
 }
 
 /**
- * 按 `z/x/y` 键缓存 `GlobeTileMesh` 与对应索引/顶点 `GPUBuffer`（常驻显存，顶点缓冲每帧 CPU 写回 RTE）。
- *
- * @param meshCache - `Globe3D` 的 `_tileState.meshCache`
- * @returns 新建或已存在的 {@link CachedMesh}
+ * 获取曲面网格，通过 L1 装配资源，全部成功后才发布到缓存。
+ * @param device - 当前设备，仅用于装配绑定组
+ * @param z - 瓦片层级
+ * @param x - 瓦片列号
+ * @param y - 瓦片行号
+ * @param meshCache - 本设备代次的网格缓存
+ * @param scheme - 生成网格的 L0 瓦片方案
+ * @param tileParamsBindGroupLayout - 每 draw 的 UV/覆盖参数布局
+ * @param resources - 本设备代次的 L1 服务
+ * @param pendingDestroyBuffers - 淘汰资源，必须在本帧提交之后释放
+ * @returns 完整装配的缓存条目
+ * @stability internal
+ * @example const mesh = getOrCreateTileMesh(device, z, x, y, cache, scheme, layout, resources, pending);
  */
 export function getOrCreateTileMesh(
     device: GPUDevice,
@@ -256,75 +262,53 @@ export function getOrCreateTileMesh(
     meshCache: Map<string, CachedMesh>,
     scheme: TilingScheme,
     tileParamsBindGroupLayout: GPUBindGroupLayout,
-    pendingDestroyBuffers?: GPUBuffer[],
-): CachedMesh | null {
+    resources: NonNullable<GlobeGPURefs['resources']>,
+    pendingDestroyBuffers: BufferHandle[],
+): CachedMesh {
     const key = `${scheme.id}:${z}/${x}/${y}`;
 
     const existing = meshCache.get(key);
     if (existing) { return existing; }
 
-    // 条目数有上限：缩放会遍历大量不同 `z/x/y`，FIFO 淘汰最旧项。
-    // ⚠ **两阶段淘汰**：本帧只移出 Map 并把缓冲推到 pendingDestroyBuffers，
-    //   实际 .destroy() 由调用方在 device.queue.submit() 之后执行。
-    //   原因：被淘汰的缓冲可能已经在本帧的 command encoder 里被引用，
-    //   立即销毁会导致 "used in submit while destroyed" → 整帧丢弃 → 黑屏。
-    while (meshCache.size >= MAX_MESH_CACHE_SIZE) {
-        const oldestKey = meshCache.keys().next().value as string | undefined;
-        if (oldestKey === undefined) { break; }
-        const evicted = meshCache.get(oldestKey);
-        if (evicted) {
-            if (pendingDestroyBuffers) {
-                pendingDestroyBuffers.push(evicted.indexBuffer);
-                pendingDestroyBuffers.push(evicted.vertexBuffer);
-                pendingDestroyBuffers.push(evicted.tileParamsBuffer);
-            } else {
-                // 后向兼容：destroy 立即生效（仅用于 clearMeshCache 等非渲染路径）
-                evicted.indexBuffer.destroy();
-                evicted.vertexBuffer.destroy();
-                evicted.tileParamsBuffer.destroy();
-            }
-        }
-        meshCache.delete(oldestKey);
-    }
-
     const segments = getSegments(z);
     const mesh = tessellateGlobeTile(z, x, y, segments, undefined, scheme);
-
-    const indexBuffer = device.createBuffer({
-        size: mesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        label: `Globe3D:indexBuf:${key}`,
-    });
-    device.queue.writeBuffer(indexBuffer, 0, mesh.indices.buffer as ArrayBuffer, mesh.indices.byteOffset, mesh.indices.byteLength);
-
-    const vertexByteLength = mesh.vertexCount * 8 * 4;
-    const vertexBuffer = device.createBuffer({
-        size: vertexByteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        label: `Globe3D:vertBuf:${key}`,
-    });
-
-    const tileParamsBuffer = device.createBuffer({
-        size: TILE_PARAMS_SIZE,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        label: `Globe3D:tileParams:${key}`,
-    });
-    const tileParamsBindGroup = device.createBindGroup({
-        layout: tileParamsBindGroupLayout,
-        entries: [{ binding: 0, resource: { buffer: tileParamsBuffer } }],
-        label: `Globe3D:tileParamsBG:${key}`,
-    });
-
-    const entry: CachedMesh = {
-        mesh,
-        indexBuffer,
-        vertexBuffer,
-        tileParamsBuffer,
-        tileParamsBindGroup,
-    };
-    meshCache.set(key, entry);
-
-    return entry;
+    const pool = resources.bufferPool;
+    let indexHandle: BufferHandle | null = null;
+    let vertexHandle: BufferHandle | null = null;
+    let tileParamsHandle: BufferHandle | null = null;
+    try {
+        // 先保存句柄再上传，writeBuffer 或下一项分配失败时也能回滚。
+        indexHandle = pool.acquire(mesh.indices.byteLength,
+            GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST, `Globe3D:indexBuf:${key}`);
+        resources.uploader.updateBuffer(indexHandle, mesh.indices);
+        vertexHandle = pool.acquire(mesh.vertexCount * 8 * 4,
+            GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, `Globe3D:vertBuf:${key}`);
+        tileParamsHandle = pool.acquire(TILE_PARAMS_SIZE,
+            GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, `Globe3D:tileParams:${key}`);
+        const tileParamsBindGroup = device.createBindGroup({
+            layout: tileParamsBindGroupLayout,
+            entries: [{ binding: 0, resource: { buffer: tileParamsHandle.buffer } }],
+            label: `Globe3D:tileParamsBG:${key}`,
+        });
+        const entry: CachedMesh = { mesh, indexHandle, vertexHandle, tileParamsHandle, tileParamsBindGroup };
+        // 新资源完整就绪才淘汰旧缓存；旧资源可能已进入本帧命令，延迟到提交之后销毁。
+        while (meshCache.size >= MAX_MESH_CACHE_SIZE) {
+            const oldestKey = meshCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            const old = meshCache.get(oldestKey)!;
+            pendingDestroyBuffers.push(old.indexHandle, old.vertexHandle, old.tileParamsHandle);
+            meshCache.delete(oldestKey);
+        }
+        meshCache.set(key, entry);
+        return entry;
+    } catch (cause) {
+        if (indexHandle) pool.destroy(indexHandle);
+        if (vertexHandle) pool.destroy(vertexHandle);
+        if (tileParamsHandle) pool.destroy(tileParamsHandle);
+        throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED,
+            'Globe tile mesh resources could not be created.', { key },
+            cause instanceof Error ? cause : undefined);
+    }
 }
 
 /**
@@ -356,8 +340,8 @@ export function evictTileCache(tileState: TileManagerState): void {
         const cached = tileState.tileCache.get(oldKey);
 
         if (cached) {
-            if (cached.texture) {
-                tileState.pendingDestroyTextures.push(cached.texture);
+            if (cached.textureHandle) {
+                tileState.pendingDestroyTextures.push(cached.textureHandle);
             }
             tileState.tileCache.delete(oldKey);
         }
@@ -371,17 +355,22 @@ export function evictTileCache(tileState: TileManagerState): void {
  * 销毁底层资源不再产生 "used in submit while destroyed" 错误。
  *
  * @param tileState - 可变状态
+ * @param resources - 本设备代次 L1 服务，初始化前或设备整体销毁后为 null
+ * @returns 无返回值
+ * @stability internal
+ * @example flushPendingDestroys(state, refs.resources);
  */
-export function flushPendingDestroys(tileState: TileManagerState): void {
+export function flushPendingDestroys(tileState: TileManagerState, resources: GlobeGPURefs['resources']): void {
     const tx = tileState.pendingDestroyTextures;
     for (let i = 0; i < tx.length; i++) {
-        try { tx[i].destroy(); } catch { /* 已被回收等 */ }
+        resources?.textureManager.release(tx[i]);
     }
     tx.length = 0;
 
     const buf = tileState.pendingDestroyBuffers;
     for (let i = 0; i < buf.length; i++) {
-        try { buf[i].destroy(); } catch { /* */ }
+        // 真正销毁以遵守缓存预算，不把仍在途的资源放回可复用空闲池。
+        resources?.bufferPool.destroy(buf[i]);
     }
     buf.length = 0;
 }
@@ -390,14 +379,18 @@ export function flushPendingDestroys(tileState: TileManagerState): void {
  * 销毁所有瓦片纹理并清空 `tileCache` / `tileLRU`（切换影像图层时调用）。
  *
  * @param tileState - 目标状态
+ * @param resources - 本设备代次 L1 服务，初始化前或设备整体销毁后为 null
+ * @returns 无返回值
+ * @stability internal
+ * @example clearTileCache(state, refs.resources);
  */
-export function clearTileCache(tileState: TileManagerState): void {
+export function clearTileCache(tileState: TileManagerState, resources: GlobeGPURefs['resources']): void {
     tileState.requestGeneration++;
     // 先 flush 上一帧 pending（避免泄漏），再销毁 cache 自身的纹理
-    flushPendingDestroys(tileState);
+    flushPendingDestroys(tileState, resources);
     for (const cached of tileState.tileCache.values()) {
-        if (cached.texture) {
-            cached.texture.destroy();
+        if (cached.textureHandle) {
+            resources?.textureManager.release(cached.textureHandle);
         }
     }
     tileState.tileCache.clear();
@@ -408,12 +401,16 @@ export function clearTileCache(tileState: TileManagerState): void {
  * 销毁 `meshCache` 中全部索引缓冲并 `clear` Map（Globe 销毁流程的一部分）。
  *
  * @param meshCache - `z/x/y` → {@link CachedMesh}
+ * @param resources - 本设备代次 L1 服务，初始化前或设备整体销毁后为 null
+ * @returns 无返回值
+ * @stability internal
+ * @example clearMeshCache(state.meshCache, refs.resources);
  */
-export function clearMeshCache(meshCache: Map<string, CachedMesh>): void {
+export function clearMeshCache(meshCache: Map<string, CachedMesh>, resources: GlobeGPURefs['resources']): void {
     for (const entry of meshCache.values()) {
-        entry.indexBuffer.destroy();
-        entry.vertexBuffer.destroy();
-        entry.tileParamsBuffer.destroy();
+        resources?.bufferPool.destroy(entry.indexHandle);
+        resources?.bufferPool.destroy(entry.vertexHandle);
+        resources?.bufferPool.destroy(entry.tileParamsHandle);
     }
     meshCache.clear();
 }

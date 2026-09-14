@@ -76,7 +76,7 @@
 
 文档编号是阅读顺序；几何、接口等支撑工作按上表的实际依赖提前落地。阶段验收与最终验收均通过才算整体完成，详细任务清单见 [08](./08-implementation-and-validation.md)。
 
-S1 已开始：相机、天空、大气及地形参数的七个常驻缓冲和基础白纹理已迁移到 L1 句柄，上传与释放也已接通。真实 GPU 计量、Resize、初始化失败和七场景回归见 [常驻资源验证](./validation/s1-managed-resources.md)。缓存迁移、HDR/MRT、帧上下文和完整特效图仍未完成。
+S1 已开始：七个常驻缓冲和基础白纹理已完成 [L1 托管与验证](./validation/s1-managed-resources.md)；瓦片纹理、曲面网格、淘汰和失败回滚也已完成 [缓存迁移与验证](../bug-fixes/2026-09-14-globe-cache-resources.md)。极区资源迁移、ShaderAssembler、HDR/MRT、帧上下文和完整特效图仍未完成。
 
 ## 6. 文档维护与验收
 

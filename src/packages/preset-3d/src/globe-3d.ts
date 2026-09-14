@@ -991,7 +991,7 @@ export class Globe3D {
         this._imageryOpacity = normalizeImageryOpacity(options.alpha);
 
         // 清空缓存以加载新瓦片
-        clearTileCache(this._tileState);
+        clearTileCache(this._tileState, this._gpuRefs.resources);
 
         this._emit('imageryLayer:added', { id });
         return id;
@@ -1035,7 +1035,7 @@ export class Globe3D {
             this._imageryOpacity = 1;
         }
 
-        clearTileCache(this._tileState);
+        clearTileCache(this._tileState, this._gpuRefs.resources);
         this._emit('imageryLayer:removed', { id });
     }
 
@@ -1976,7 +1976,7 @@ export class Globe3D {
         // ── 两阶段淘汰：submit 之后才真销毁本帧推入的待销毁 mesh 缓冲 / 纹理 ──
         // 必须放在 submit 之后；放在 submit 之前会复现
         // "Buffer used in submit while destroyed" 错误，导致整帧被丢弃 → 黑屏。
-        flushPendingDestroys(this._tileState);
+        flushPendingDestroys(this._tileState, this._gpuRefs.resources);
 
         // ── 更新统计 ──
         this._statsTilesRendered = tilesRendered;
@@ -2089,8 +2089,8 @@ export class Globe3D {
         const context = this._gpuRefs.gpuContext;
         try {
             destroyPolarCapResources(this._polarCapState);
-            clearTileCache(this._tileState);
-            clearMeshCache(this._tileState.meshCache);
+            clearTileCache(this._tileState, this._gpuRefs.resources);
+            clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources);
             destroyGlobeGPUResources(this._gpuRefs);
         } finally {
             // Release the presentation surface and device even when earlier cleanup fails.

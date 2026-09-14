@@ -1,0 +1,560 @@
+{
+  "cases": [
+    {
+      "name": "constructor",
+      "capture": {
+        "status": "ready",
+        "startedAt": 2071.7000000476837,
+        "quietSince": 2156.900000035763,
+        "signature": "{\"tiles\":[{\"key\":\"0/1/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"0/0/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 14,
+        "readyAt": 2659.400000035763,
+        "completedAt": 3048.100000023842,
+        "resources": {
+          "tiles": [
+            {
+              "key": "0/1/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "0/0/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{y}.jpg",
+            "tmsFlipY": true,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 184
+      },
+      "requests": [
+        "/NaturalEarthII/0/1/0.jpg",
+        "/NaturalEarthII/0/0/0.jpg",
+        "/NaturalEarthII/2/6/2.jpg",
+        "/NaturalEarthII/2/6/3.jpg",
+        "/NaturalEarthII/2/7/2.jpg",
+        "/NaturalEarthII/2/5/2.jpg"
+      ],
+      "generation": 0
+    },
+    {
+      "name": "tms",
+      "capture": {
+        "status": "ready",
+        "startedAt": 3192,
+        "quietSince": 3309.100000023842,
+        "signature": "{\"tiles\":[{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg?case=tms\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 20,
+        "readyAt": 3812,
+        "completedAt": 4199.900000035763,
+        "resources": {
+          "tiles": [
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{y}.jpg?case=tms",
+            "tmsFlipY": true,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 351
+      },
+      "requests": [
+        "/NaturalEarthII/2/6/2.jpg?case=tms",
+        "/NaturalEarthII/2/6/3.jpg?case=tms",
+        "/NaturalEarthII/2/7/2.jpg?case=tms",
+        "/NaturalEarthII/2/5/2.jpg?case=tms"
+      ],
+      "generation": 1
+    },
+    {
+      "name": "xyz",
+      "capture": {
+        "status": "ready",
+        "startedAt": 4300.300000011921,
+        "quietSince": 4671.100000023842,
+        "signature": "{\"tiles\":[{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg?case=xyz\",\"tmsFlipY\":false,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 63,
+        "readyAt": 5174.800000011921,
+        "completedAt": 5568.100000023842,
+        "resources": {
+          "tiles": [
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{y}.jpg?case=xyz",
+            "tmsFlipY": false,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 560
+      },
+      "requests": [
+        "/NaturalEarthII/2/6/1.jpg?case=xyz",
+        "/NaturalEarthII/2/6/0.jpg?case=xyz",
+        "/NaturalEarthII/2/7/1.jpg?case=xyz",
+        "/NaturalEarthII/2/5/1.jpg?case=xyz"
+      ],
+      "generation": 2
+    },
+    {
+      "name": "negative",
+      "capture": {
+        "status": "ready",
+        "startedAt": 5698.700000047684,
+        "quietSince": 5770.400000035763,
+        "signature": "{\"tiles\":[{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{-y}.jpg?case=negative\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 13,
+        "readyAt": 6273.400000035763,
+        "completedAt": 6659.400000035763,
+        "resources": {
+          "tiles": [
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{-y}.jpg?case=negative",
+            "tmsFlipY": true,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 720
+      },
+      "requests": [
+        "/NaturalEarthII/2/6/2.jpg?case=negative",
+        "/NaturalEarthII/2/6/3.jpg?case=negative",
+        "/NaturalEarthII/2/7/2.jpg?case=negative",
+        "/NaturalEarthII/2/5/2.jpg?case=negative"
+      ],
+      "generation": 3
+    },
+    {
+      "name": "restore-xyz",
+      "capture": {
+        "status": "ready",
+        "startedAt": 6776.900000035763,
+        "quietSince": 6816.900000035763,
+        "signature": "{\"tiles\":[{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg?case=xyz\",\"tmsFlipY\":false,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 8,
+        "readyAt": 7320.200000047684,
+        "completedAt": 7708.600000023842,
+        "resources": {
+          "tiles": [
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{y}.jpg?case=xyz",
+            "tmsFlipY": false,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 875
+      },
+      "requests": [
+        "/NaturalEarthII/2/6/1.jpg?case=xyz",
+        "/NaturalEarthII/2/6/0.jpg?case=xyz",
+        "/NaturalEarthII/2/7/1.jpg?case=xyz",
+        "/NaturalEarthII/2/5/1.jpg?case=xyz"
+      ],
+      "generation": 4
+    },
+    {
+      "name": "restore-tms",
+      "capture": {
+        "status": "ready",
+        "startedAt": 7846.600000023842,
+        "quietSince": 7884.600000023842,
+        "signature": "{\"tiles\":[{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg?case=tms\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 7,
+        "readyAt": 8387.300000011921,
+        "completedAt": 8774.700000047684,
+        "resources": {
+          "tiles": [
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{y}.jpg?case=tms",
+            "tmsFlipY": true,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 1029
+      },
+      "requests": [
+        "/NaturalEarthII/2/6/2.jpg?case=tms",
+        "/NaturalEarthII/2/6/3.jpg?case=tms",
+        "/NaturalEarthII/2/7/2.jpg?case=tms",
+        "/NaturalEarthII/2/5/2.jpg?case=tms"
+      ],
+      "generation": 5
+    },
+    {
+      "name": "replacement",
+      "capture": {
+        "status": "ready",
+        "startedAt": 8940.100000023842,
+        "quietSince": 8980.100000023842,
+        "signature": "{\"tiles\":[{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg?case=replacement\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 7,
+        "readyAt": 9495.100000023842,
+        "completedAt": 9877.800000011921,
+        "resources": {
+          "tiles": [
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{y}.jpg?case=replacement",
+            "tmsFlipY": true,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 1196
+      },
+      "requests": [
+        "/NaturalEarthII/2/6/2.jpg?case=replacement",
+        "/NaturalEarthII/2/6/3.jpg?case=replacement",
+        "/NaturalEarthII/2/7/2.jpg?case=replacement",
+        "/NaturalEarthII/2/5/2.jpg?case=replacement"
+      ],
+      "generation": 7
+    },
+    {
+      "name": "after-stale-completion",
+      "capture": {
+        "status": "ready",
+        "startedAt": 9973,
+        "quietSince": 9974.100000023842,
+        "signature": "{\"tiles\":[{\"key\":\"2/6/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/6/0\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/7/1\",\"loading\":false,\"ready\":true,\"error\":false},{\"key\":\"2/5/1\",\"loading\":false,\"ready\":true,\"error\":false}],\"source\":{\"url\":\"/NaturalEarthII/{z}/{x}/{y}.jpg?case=replacement\",\"tmsFlipY\":true,\"scheme\":\"Geographic\"},\"position\":{\"lon\":116.3974,\"lat\":39.9093,\"alt\":1000,\"bearing\":-1.8072806547110107e-11,\"pitch\":-29.99999999998169,\"roll\":0},\"width\":1280,\"height\":720}",
+        "captureFrame": 64,
+        "resets": 1,
+        "readyAt": 10477.200000047684,
+        "completedAt": 10872.900000035763,
+        "resources": {
+          "tiles": [
+            {
+              "key": "2/6/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/6/0",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/7/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            },
+            {
+              "key": "2/5/1",
+              "loading": false,
+              "ready": true,
+              "error": false
+            }
+          ],
+          "source": {
+            "url": "/NaturalEarthII/{z}/{x}/{y}.jpg?case=replacement",
+            "tmsFlipY": true,
+            "scheme": "Geographic"
+          },
+          "position": {
+            "lon": 116.3974,
+            "lat": 39.9093,
+            "alt": 1000,
+            "bearing": -1.8072806547110107e-11,
+            "pitch": -29.99999999998169,
+            "roll": 0
+          },
+          "width": 1280,
+          "height": 720
+        },
+        "submittedFrame": 1344
+      },
+      "requests": [
+        "/NaturalEarthII/2/6/2.jpg?case=replacement",
+        "/NaturalEarthII/2/6/3.jpg?case=replacement",
+        "/NaturalEarthII/2/7/2.jpg?case=replacement",
+        "/NaturalEarthII/2/5/2.jpg?case=replacement"
+      ],
+      "generation": 7
+    }
+  ],
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": "",
+    "fallback": false
+  },
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "Edg/153.0.4234.32",
+    "revision": "@9aab8632678bdbd60c393455e1394ee523ba682d",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0",
+    "jsVersion": "15.3.12.4"
+  },
+  "invalid": {
+    "code": "CONFIG_INVALID_LAYER",
+    "unchanged": true
+  },
+  "held": {
+    "count": 1,
+    "generation": 6
+  },
+  "empty": {
+    "source": null,
+    "enabled": false,
+    "cache": 0,
+    "requests": []
+  },
+  "errors": [],
+  "gpuErrors": []
+}

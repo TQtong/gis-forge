@@ -1,0 +1,44 @@
+[
+  {
+    "scene": "space",
+    "previous": "79a5f2e342ae1d7db5ac911863b03306b35c1201b6870ef23f16eeec520ffbf2",
+    "current": "79a5f2e342ae1d7db5ac911863b03306b35c1201b6870ef23f16eeec520ffbf2",
+    "identical": true
+  },
+  {
+    "scene": "orbit",
+    "previous": "19a65a27f6ebe76214efa1be4044e43b605afcf1358ca59c0c53bd36c1c9fcf0",
+    "current": "19a65a27f6ebe76214efa1be4044e43b605afcf1358ca59c0c53bd36c1c9fcf0",
+    "identical": true
+  },
+  {
+    "scene": "low",
+    "previous": "a6769ae90ff1662651a48336142b09523af6a53d36ea9947fe1a978df17c2a11",
+    "current": "a6769ae90ff1662651a48336142b09523af6a53d36ea9947fe1a978df17c2a11",
+    "identical": true
+  },
+  {
+    "scene": "tilted",
+    "previous": "9619e99583f9b80eeffc765d356038d8139f089063247a6bc83db20f15216263",
+    "current": "9619e99583f9b80eeffc765d356038d8139f089063247a6bc83db20f15216263",
+    "identical": true
+  },
+  {
+    "scene": "dateline",
+    "previous": "9b0378a573291860fddc7c66b72820d48ec6f04a783d4cfa26a63fd60aea242b",
+    "current": "9b0378a573291860fddc7c66b72820d48ec6f04a783d4cfa26a63fd60aea242b",
+    "identical": true
+  },
+  {
+    "scene": "north",
+    "previous": "ade4890612d86cca1ae582ed5784b54f133d0df8de84798030f0a72c529da22b",
+    "current": "ade4890612d86cca1ae582ed5784b54f133d0df8de84798030f0a72c529da22b",
+    "identical": true
+  },
+  {
+    "scene": "south",
+    "previous": "c88b2d663afe6b2edf14bcf4293ba0701efaa6146279482d3f08a966e2c36b82",
+    "current": "c88b2d663afe6b2edf14bcf4293ba0701efaa6146279482d3f08a966e2c36b82",
+    "identical": true
+  }
+]

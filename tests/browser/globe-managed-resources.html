@@ -67,7 +67,8 @@ window.probeManagedResources=async()=>{
   const result={normal:{},failures:[]};
   let instance=make();
   try{
-    await instance.globe.ready();await waitFor(()=>instance.globe._frameCount>=4);
+    await instance.globe.ready();await waitFor(()=>instance.globe._frameCount>=4
+      && [...instance.globe._tileState.tileCache.values()].every(tile=>tile.textureReady));
     const resources=instance.globe._gpuRefs.resources,device=instance.globe._gpuRefs.device;
     result.normal.frames=[];
     for(const [width,height] of [[128,128],[191,97],[320,180],[97,191],[128,128]]){

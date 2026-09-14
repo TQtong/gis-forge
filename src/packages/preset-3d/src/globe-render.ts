@@ -47,7 +47,7 @@ function _findReadyAncestor(
         cx >>= 1;
         cy >>= 1;
         const cached = tileState.tileCache.get(`${cz}/${cx}/${cy}`);
-        if (cached && cached.textureReady && cached.bindGroup && cached.texture) {
+        if (cached && cached.textureReady && cached.bindGroup && cached.textureHandle) {
             return { ancestorZ: cz, ancestorX: cx, ancestorY: cy, cached };
         }
     }
@@ -166,7 +166,7 @@ export function renderSkyDome(
  * @returns 统计本遍绘制的瓦片数与 draw call 增量
  *
  * @remarks
- * 顶点缓冲来自 {@link CachedMesh.vertexBuffer}，每帧仅 `writeBuffer` 更新 RTE。
+ * 顶点缓冲来自 {@link CachedMesh.vertexHandle}，每帧仅 `writeBuffer` 更新 RTE。
  */
 export function renderGlobeTiles(
     device: GPUDevice,
@@ -202,7 +202,7 @@ export function renderGlobeTiles(
 
         const tileHasTexture = cached !== undefined
             && cached.textureReady
-            && cached.texture !== null
+            && cached.textureHandle !== null
             && cached.bindGroup !== null;
 
         // ─── Phase C-3: 父级回退 ───
@@ -242,6 +242,7 @@ export function renderGlobeTiles(
             tileState.meshCache,
             scheme,
             refs.tileParamsBindGroupLayout,
+            refs.resources!,
             tileState.pendingDestroyBuffers,
         );
         if (!meshData) { continue; }
@@ -254,7 +255,7 @@ export function renderGlobeTiles(
         meshToRTEInto(_rteScratch, meshData.mesh, gc.cameraECEF);
         const rteBytes = rteFloats * 4;
         device.queue.writeBuffer(
-            meshData.vertexBuffer,
+            meshData.vertexHandle.buffer,
             0,
             _rteScratch.buffer as ArrayBuffer,
             _rteScratch.byteOffset,
@@ -269,13 +270,13 @@ export function renderGlobeTiles(
         _tileParamsData[5] = 0;
         _tileParamsData[6] = 0;
         _tileParamsData[7] = 0;
-        device.queue.writeBuffer(meshData.tileParamsBuffer, 0, _tileParamsData);
+        refs.resources!.uploader.writeUniform(meshData.tileParamsHandle, _tileParamsData);
 
         pass.setBindGroup(1, tileBG);
         pass.setBindGroup(2, meshData.tileParamsBindGroup);
 
-        pass.setVertexBuffer(0, meshData.vertexBuffer);
-        pass.setIndexBuffer(meshData.indexBuffer, 'uint32');
+        pass.setVertexBuffer(0, meshData.vertexHandle.buffer);
+        pass.setIndexBuffer(meshData.indexHandle.buffer, 'uint32');
         pass.drawIndexed(meshData.mesh.indexCount);
 
         tilesRendered++;

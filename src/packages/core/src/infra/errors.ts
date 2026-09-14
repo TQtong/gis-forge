@@ -31,6 +31,8 @@ export const GeoForgeErrorCode = {
   INVALID_SHADOW_CONFIG: 'CONFIG_INVALID_SHADOW',
   /** A GPU service or pass was used after its resources were released. */
   RESOURCE_DESTROYED: 'GPU_RESOURCE_DESTROYED',
+  /** A group of GPU resources could not be fully allocated, uploaded or bound. */
+  RESOURCE_CREATE_FAILED: 'GPU_RESOURCE_CREATE',
   /** The requested operation has no supported implementation in this configuration. */
   UNSUPPORTED_OPERATION: 'CONFIG_UNSUPPORTED_OPERATION',
   /** Scene rendering cannot disable reversed depth. */
