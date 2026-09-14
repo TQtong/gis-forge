@@ -16,7 +16,7 @@
 
 | 类别 | 完整交付内容 | 实施状态 |
 | --- | --- | --- |
-| 深度基础 | 强制 Reversed-Z，覆盖相机、几何、拾取、阴影与后处理 | 实施中 |
+| 深度基础 | 强制 Reversed-Z，覆盖相机、几何、拾取、阴影与后处理 | [S0 已独立验收](./validation/s0-acceptance.md)；新增通道必须沿用 |
 | 大气与天体 | 预计算散射、空气透视、天空照明、昼夜、太阳、月相、星空 | 待实现 |
 | 云与天气 | 多层体积云、密度与覆盖、风、细节噪声、薄雾、时域重建 | 待实现 |
 | 阴影与光束 | 云影、级联物体阴影、接触阴影、体积阴影、光束 | 待实现 |
@@ -86,6 +86,10 @@
 
 2026-09-14 初次文档交付时的验收结果：9 份文件齐全，108 处相对链接目标均存在；八篇专题均包含五部分结构及返回总目录入口，61 项实施清单初始均为“待实现”。已核对工程命令与 `package.json` 脚本一致，并保留 283 项测试基线、反向深度专项、真实 GPU、固定截图、50 次模式切换及三档性能的验收要求。
 
-以上仅是文档验收结果；本次文档整理未执行功能测试、GPU 渲染或性能测量，不作为任何实施阶段已完成的证据。
+本次复核确认：初始提交 `7a669f7` 中九份文件的 61 项任务全部未勾选，符合“初始待实现”的要求；当前文件保留后续代码实施和验收产生的真实进度，不因再次整理文档而重置。总目录、专题和阶段清单中的 S0 状态现已统一，S1—S6 仍为待实现。
+
+2026-09-14 再次文档验收：九份主文档的 159 处相对链接目标均存在，八篇专题的五部分结构及双向导航完整，工程命令与实际脚本一致。接口字段、默认值、深度约定和阶段依赖已按各自负责文档复核。
+
+以上仅是文档验收结果；本次文档整理未重新执行功能测试、GPU 渲染或性能测量，不作为新增功能已经完成的证据。
 
 后续工程进度：S0 已完成共享投影、三维主绘制链、通用拾取、L2 CSM 及 DepthManager 改造，验证证据见 [S0 主绘制链](./validation/s0-globe-main-path.md)、[Globe 生产读回](./validation/s0-readback.md)、[通用 PickingEngine](../bug-fixes/2026-09-14-picking-engine-readback.md)、[CSM 阴影](../bug-fixes/2026-09-14-csm-reversed-depth.md) 和 [DepthManager 与有限深度重建](../bug-fixes/2026-09-14-depth-manager-contract.md)。[有限视锥](../bug-fixes/2026-09-14-reversed-frustum.md)、[2D/2.5D 深度附件与跨模式回归](../bug-fixes/2026-09-14-planar-depth-format.md) 及 [Globe 设备释放](../bug-fixes/2026-09-14-globe-device-lifecycle.md) 也已修复并留下真实 GPU 证据。[现行规则与历史资料的深度约定](../bug-fixes/2026-09-14-depth-document-contract.md) 已同步；[L2 合成器的有限深度、透明遮挡与提交资源](../bug-fixes/2026-09-14-compositor-reversed-depth.md) 也已通过 27 个真实 GPU 用例。[Fog 的有限距离重建与颜色输入](../bug-fixes/2026-09-14-fog-reversed-depth.md) 已通过 30 个真实 GPU 用例。[SSAO](../bug-fixes/2026-09-14-ssao-reversed-depth.md)、[EDL](../bug-fixes/2026-09-14-edl-reversed-depth.md) 和 [帧图的深度附件与提交交接](../bug-fixes/2026-09-14-render-graph-depth-resources.md) 已通过合计 44 个 GPU 用例；[浮点模板附件与消费者联动](../bug-fixes/2026-09-14-stencil-reversed-depth.md) 已通过 30 个专项和 142 个普通/联合深度消费者回归用例。[平面资源稳定后的固定帧视觉验证](../bug-fixes/2026-09-14-planar-visual-readiness.md) 已完成；[三维连续滚轮锚点修复](../bug-fixes/2026-09-14-globe-wheel-anchor.md) 已通过 204 次滚轮和 80 次中键步骤，另验光标换位及天空回退；[三维资源稳定后的固定帧截图](./validation/s0-globe-ready.md) 也已完成；[最终一致性审计与独立验收](./validation/s0-acceptance.md) 已完成，S0 通过；基础引擎的 50 次切换不替代 S6 全部特效开启后的验收。
