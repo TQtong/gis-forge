@@ -1,0 +1,350 @@
+{
+  "reports": [
+    {
+      "frames": 358,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 1051,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 1707,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 2346,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 2976,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 3613,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 4249,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 4882,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 5524,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 6138,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 6782,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 7422,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 8048,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 8682,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    },
+    {
+      "frames": 9327,
+      "terrain": {
+        "cachedTiles": 156,
+        "cacheBytes": 11729322,
+        "loadingCount": 0,
+        "scheduledTiles": 156,
+        "providerReady": true,
+        "surfaceOnly": true
+      },
+      "imagery": {
+        "cachedTiles": 211,
+        "loadingCount": 0,
+        "visibleCount": 141,
+        "cacheBytes": 56622888
+      },
+      "network": {
+        "started": 330,
+        "ended": 330,
+        "pending": [],
+        "errors": []
+      }
+    }
+  ],
+  "errors": []
+}

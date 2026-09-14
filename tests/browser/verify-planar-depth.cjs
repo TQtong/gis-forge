@@ -90,22 +90,24 @@ async function main(){
     await evaluate('window.planarFrames=0;map.on("postrender",()=>window.planarFrames++)');
     for(const [name,pitch,bearing,zoom] of [['terrain65',65,0,13],['terrain85',85,180,13],['terrain-low',0,270,15]]){
       await evaluate(`map.jumpTo({center:[115.96,40.46],zoom:${zoom}});map.setPitch(${pitch});map.setBearing(${bearing});window.planarFrames=0;`);
-      await waitFor('window.planarFrames>64 && map._layerInstances.get("terrain").getData().loadingCount===0');
+      await evaluate('window.planarCapture=window.beginPlanarVisualCapture(map)');
+      await waitFor('window.planarCapture.status==="ready"');
       const state=await evaluate(`(async()=>{
         const {createBufferPool,createTextureManager,createGPUMemoryTracker,createGPUUploader}=await import('/src/packages/gpu/src/l1/index.ts');
         const tracker=createGPUMemoryTracker(),pool=createBufferPool(map._device,tracker),textures=createTextureManager(map._device,tracker);
         const uploader=createGPUUploader(map._device,pool,textures);
         try{return {depth:new Float32Array(await uploader.readbackTexture(map._depthTexture,640,360,1,1))[0],format:map._depthTexture.format,
           near:map._cameraState.near,far:map._cameraState.far,altitude:map._cameraState.altitude,targetElevation:map._cameraState.targetElevation,
-          terrain:map._layerInstances.get('terrain').getData(),imagery:map._layerInstances.get('imagery').getData(),errors:depthAudit.errors};}
+          terrain:map._layerInstances.get('terrain').getData(),imagery:map._layerInstances.get('imagery').getData(),capture:window.planarCapture,errors:depthAudit.errors};}
         finally{pool.destroyAll();textures.destroyAll();}
       })()`);
       assert.equal(state.format,'depth32float');assert(state.depth>0&&state.depth<=1,'terrain writes actual reversed depth');
       assert.deepEqual(state.errors,[]);assert(state.terrain.surfaceOnly);assert(state.imagery.visibleCount>0);
+      assert.equal(state.terrain.loadingCount,0);assert.equal(state.imagery.loadingCount,0);assert.equal(state.capture.captureFrame,64);
       report.terrain.push({name,...state});await screenshot(name);console.log(name+': depth '+state.depth);
     }
     await cdp.send('Emulation.setDeviceMetricsOverride',{width:960,height:600,deviceScaleFactor:1,mobile:false});
-    await evaluate('map.resize()');
+    await evaluate('map._startFrameLoop();map.resize()');
     await waitFor('map._depthTexture.width===960 && map._depthTexture.height===600');
     report.resize=await evaluate('({width:map._depthTexture.width,height:map._depthTexture.height,format:map._depthTexture.format})');
     await evaluate('map.remove()');
@@ -148,7 +150,7 @@ async function main(){
     await fs.writeFile(path.join(output,phase+'-results.json'),JSON.stringify(report,null,2));
     console.log('PASS: '+output);
   }catch(error){
-    const diagnostics=await evaluate('({frames:window.planarFrames,terrain:window.map?._layerInstances?.get("terrain")?.getData(),imagery:window.map?._layerInstances?.get("imagery")?.getData(),audit:window.depthAudit})').catch(()=>null);
+    const diagnostics=await evaluate('({frames:window.planarFrames,capture:window.planarCapture,terrain:window.map?._layerInstances?.get("terrain")?.getData(),imagery:window.map?._layerInstances?.get("imagery")?.getData(),audit:window.depthAudit})').catch(()=>null);
     await fs.writeFile(path.join(output,phase+'-failure.json'),JSON.stringify({message:error.message,report,diagnostics,errors:cdp.errors},null,2));
     throw error;
   }finally{
