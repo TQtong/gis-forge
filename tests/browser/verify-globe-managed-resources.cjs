@@ -18,7 +18,7 @@ async function main(){
     const result=await evaluate('window.probeManagedResources()');
     assert.equal(result.normal.adapter.isFallbackAdapter,false);
     const frames=result.normal.frames,ids=frames[0].handles.map(handle=>handle.id);
-    assert.equal(frames.length,5);assert.equal(ids.length,8);assert.equal(new Set(ids).size,8);
+    assert.equal(frames.length,5);assert.equal(ids.length,6);assert.equal(new Set(ids).size,6);assert.equal(result.normal.terrainUnused,true);
     for(const frame of frames){
       assert.deepEqual(frame.handles.map(handle=>handle.id),ids,'Resize reallocated a persistent resource');
       for(const handle of frame.handles){
@@ -31,7 +31,7 @@ async function main(){
     assert.deepEqual(frames[4].accounting,frames[0].accounting,'Round-trip Resize leaked managed memory');
     const empty={bytes:0,entries:0,buffers:0,textures:0};
     assert.deepEqual(result.normal.after,empty);assert.equal(result.normal.refsCleared,true);
-    assert.deepEqual(result.normal.destroyCalls,Array(8).fill(1));
+    assert.deepEqual(result.normal.destroyCalls,Array(6).fill(1));
     assert.equal(result.failures.length,3);
     for(const failed of result.failures){
       const expected='Injected managed-resource failure: '+failed.injected.label;
@@ -46,7 +46,7 @@ async function main(){
     const directory=path.resolve(__dirname,'../../artifacts/s1-managed-resources.local');await fs.mkdir(directory,{recursive:true});
     const browser=await(await fetch(endpoint+'/json/version')).json();
     await fs.writeFile(path.join(directory,'results.json'),JSON.stringify({browser:browser.Browser,result,expectedConsoleErrors:cdp.errors},null,2));
-    console.log('PASS: eight managed persistent resources, five rendered sizes, three partial boot failures and idempotent teardown');
+    console.log('PASS: six managed persistent resources, unused terrain unallocated, five rendered sizes, three partial boot failures and idempotent teardown');
   }finally{cdp.close();await fetch(endpoint+'/json/close/'+target.id);}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

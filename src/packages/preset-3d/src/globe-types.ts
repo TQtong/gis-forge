@@ -9,7 +9,7 @@
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
 import type { TileSource } from '../../core/src/geo/index.ts';
-import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler } from '../../gpu/src/index.ts';
+import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler, PipelineCache } from '../../gpu/src/index.ts';
 
 /**
  * 构造 {@link import('./globe-3d.ts').Globe3D} 时的选项。
@@ -318,6 +318,8 @@ export function createEmptyPolarCapState(): PolarCapState {
 export interface GlobeGPURefs {
     /** 本设备代次的 L2 着色器模块与模板服务，销毁后清除引用。 */
     shaderAssembler: ShaderAssembler | null;
+    /** 本设备代次的异步管线缓存；销毁时先取消 pending 编译再释放 L1 资源。 */
+    pipelineCache: PipelineCache | null;
     /** 本设备代次的 L1 服务；托管常驻缓冲、纹理、附件及读回。 */
     resources: {
         /** 托管资源计量；缓存资源迁移后也使用同一跟踪器。 */
@@ -406,6 +408,7 @@ export interface GlobeGPURefs {
 export function createEmptyGlobeGPURefs(): GlobeGPURefs {
     return {
         shaderAssembler: null,
+        pipelineCache: null,
         resources: null,
         depthHandle: null,
         device: null,

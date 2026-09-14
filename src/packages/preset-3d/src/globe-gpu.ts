@@ -9,6 +9,7 @@
  * @stability experimental
  */
 
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/index.ts';
 import { TERRAIN_TILE_WGSL } from './globe-shaders.ts';
 import {
     ATMO_SPHERE_SEGMENTS,
@@ -18,15 +19,14 @@ import {
     TERRAIN_UNIFORM_SIZE,
     TERRAIN_VERTEX_BYTES,
     TILE_PARAMS_SIZE,
-    VERTEX_BYTES,
     VERTEX_FLOATS,
 } from './globe-constants.ts';
 import { tessellateAtmosphereShell } from './globe-atmosphere.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
 import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/index.ts';
 import { createGPUMemoryTracker, createBufferPool, createTextureManager, createGPUUploader,
-    createShaderAssembler, createUniformLayoutBuilder, registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT,
-    registerGlobeEnvironmentShaders, GLOBE_SKY_VARIANT, GLOBE_ATMOSPHERE_VARIANT } from '../../gpu/src/index.ts';
+    createShaderAssembler, createUniformLayoutBuilder, registerGlobeSurfaceShaders,
+    registerGlobeEnvironmentShaders, createPipelineCache, createGlobePipelineDescriptor } from '../../gpu/src/index.ts';
 
 /**
  * 一次性分配地球渲染所需的常驻资源，并写入 `refs`。
@@ -39,6 +39,7 @@ import { createGPUMemoryTracker, createBufferPool, createTextureManager, createG
  */
 export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): void {
     // L6 只组合公开 L1 服务；附件与异步读回不再自行创建或释放 GPU 资源。
+    refs.device = device;
     const memoryTracker = createGPUMemoryTracker();
     const bufferPool = createBufferPool(device, memoryTracker);
     const textureManager = createTextureManager(device, memoryTracker);
@@ -48,6 +49,7 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
     refs.shaderAssembler = createShaderAssembler(createUniformLayoutBuilder());
     registerGlobeSurfaceShaders(refs.shaderAssembler);
     registerGlobeEnvironmentShaders(refs.shaderAssembler);
+    refs.pipelineCache = createPipelineCache(device, refs.shaderAssembler);
     // 保留 L1 句柄直到本设备代次结束；绘制时只借用其中的 GPUBuffer。
     refs.cameraUniformHandle = bufferPool.acquire(CAMERA_UNIFORM_SIZE,
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:cameraUniforms');
@@ -76,39 +78,11 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
         label: 'Globe3D:tileSampler',
     });
 
-    refs.cameraBindGroupLayout = device.createBindGroupLayout({
-        label: 'Globe3D:cameraLayout',
-        entries: [{
-            binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-            buffer: { type: 'uniform' },
-        }],
-    });
-
-    refs.tileBindGroupLayout = device.createBindGroupLayout({
-        label: 'Globe3D:tileLayout',
-        entries: [
-            {
-                binding: 0,
-                visibility: GPUShaderStage.FRAGMENT,
-                sampler: { type: 'filtering' },
-            },
-            {
-                binding: 1,
-                visibility: GPUShaderStage.FRAGMENT,
-                texture: { sampleType: 'float', viewDimension: '2d' },
-            },
-        ],
-    });
-
-    refs.tileParamsBindGroupLayout = device.createBindGroupLayout({
-        label: 'Globe3D:tileParamsLayout',
-        entries: [{
-            binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-            buffer: { type: 'uniform' },
-        }],
-    });
+    // Resource bind groups and cached pipelines use the same L2 descriptor source.
+    const layouts = createGlobePipelineDescriptor('surface', refs.surfaceFormat).bindGroupLayouts!;
+    refs.cameraBindGroupLayout = device.createBindGroupLayout({ ...layouts[0]!, label: 'Globe3D:cameraLayout' });
+    refs.tileParamsBindGroupLayout = device.createBindGroupLayout({ ...layouts[2]!, label: 'Globe3D:tileParamsLayout' });
+    refs.tileBindGroupLayout = device.createBindGroupLayout({ ...layouts[3]!, label: 'Globe3D:tileLayout' });
 
     // 纯白 fallback：用户偏好白色地球。
     // 视觉上能否区分地面与天空取决于：
@@ -147,194 +121,48 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
 }
 
 /**
- * 经 L2 模板、RTC 投影、几何和样式模块组装主表面着色器，创建三角列表管线。
- *
- * @param device - GPU 设备
- * @param format - swapchain 颜色格式（如 `bgra8unorm`）
- * @param refs - 已含三个 bind group layout
- * @returns 背面剔除 + `depth32float` + `greater` 深度测试
+ * Compile the 32-byte RTC surface pipeline using the owning cache.
+ * @param device Device of the owning generation.
+ * @param format Color target format.
+ * @param refs Initialized resources and shader/pipeline services.
+ * @returns Native asynchronous pipeline result; rejects if initialization was cancelled.
+ * @stability internal
+ * @example const pipeline = await createGlobePipeline(device, format, refs);
  */
-export function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): GPURenderPipeline {
-    const assembled = refs.shaderAssembler!.assemble(GLOBE_SURFACE_VARIANT);
-    const vertexModule = device.createShaderModule({
-        code: assembled.vertexCode, label: 'Globe3D:globeShader:vertex',
-    });
-    const fragmentModule = device.createShaderModule({
-        code: assembled.fragmentCode, label: 'Globe3D:globeShader:fragment',
-    });
-
-    const pipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: [
-            refs.cameraBindGroupLayout!,
-            device.createBindGroupLayout({ entries: [], label: 'Globe3D:unusedLayerLayout' }),
-            refs.tileParamsBindGroupLayout!,
-            refs.tileBindGroupLayout!,
-        ],
-        label: 'Globe3D:globePipelineLayout',
-    });
-
-    return device.createRenderPipeline({
-        layout: pipelineLayout,
-        vertex: {
-            module: vertexModule,
-            entryPoint: 'vs_main',
-            buffers: [{
-                arrayStride: VERTEX_BYTES,
-                stepMode: 'vertex',
-                attributes: [
-                    { shaderLocation: 0, offset: 0, format: 'float32x3' },
-                    { shaderLocation: 1, offset: 12, format: 'float32x3' },
-                    { shaderLocation: 2, offset: 24, format: 'float32x2' },
-                ],
-            }],
-        },
-        fragment: {
-            module: fragmentModule,
-            entryPoint: 'fs_main',
-            targets: [{
-                format,
-                blend: {
-                    color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-                    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-                },
-            }],
-        },
-        primitive: {
-            topology: 'triangle-list',
-            frontFace: 'ccw',
-            cullMode: 'back',
-        },
-        depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: true,
-            depthCompare: REVERSED_DEPTH_COMPARE,
-        },
-        label: 'Globe3D:globePipeline',
-    });
+export async function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): Promise<GPURenderPipeline> {
+    if (refs.device !== device || !refs.pipelineCache) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+        'Globe pipeline services are unavailable for this device.');
+    return refs.pipelineCache.getOrCreateAsync(createGlobePipelineDescriptor('surface', format));
 }
 
 /**
- * 天穹：无顶点缓冲、全屏三角形，始终通过测试且不写深度。
- *
- * @param device - GPU 设备
- * @param format - 颜色格式
- * @param refs - 已注册环境模块的设备代次资源
- * @returns 内置独立 `skyUniformLayout` 的 pipeline（不写入 `refs` 中的 layout 字段）
+ * Compile the fullscreen sky pipeline without vertex buffers or depth writes.
+ * @param device Device of the owning generation.
+ * @param format Color target format.
+ * @param refs Initialized resources and shader/pipeline services.
+ * @returns Native asynchronous pipeline result; rejects if initialization was cancelled.
  * @stability internal
- * @example refs.skyPipeline = createSkyPipeline(device, format, refs);
+ * @example const pipeline = await createSkyPipeline(device, format, refs);
  */
-export function createSkyPipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): GPURenderPipeline {
-    const assembled = refs.shaderAssembler!.assemble(GLOBE_SKY_VARIANT);
-    const vertexModule = device.createShaderModule({ code: assembled.vertexCode, label: 'Globe3D:skyShader:vertex' });
-    const fragmentModule = device.createShaderModule({ code: assembled.fragmentCode, label: 'Globe3D:skyShader:fragment' });
-
-    const skyLayout = device.createBindGroupLayout({
-        label: 'Globe3D:skyUniformLayout',
-        entries: [{
-            binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-            buffer: { type: 'uniform' },
-        }],
-    });
-
-    const pipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: [skyLayout],
-        label: 'Globe3D:skyPipelineLayout',
-    });
-
-    return device.createRenderPipeline({
-        layout: pipelineLayout,
-        vertex: {
-            module: vertexModule,
-            entryPoint: 'vs_main',
-            buffers: [],
-        },
-        fragment: {
-            module: fragmentModule,
-            entryPoint: 'fs_main',
-            targets: [{ format }],
-        },
-        primitive: {
-            topology: 'triangle-list',
-            frontFace: 'ccw',
-            cullMode: 'none',
-        },
-        depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            // Background color does not write depth; clear stays at the reversed far value.
-            depthWriteEnabled: false,
-            depthCompare: 'always',
-        },
-        label: 'Globe3D:skyPipeline',
-    });
+export async function createSkyPipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): Promise<GPURenderPipeline> {
+    if (refs.device !== device || !refs.pipelineCache) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+        'Globe pipeline services are unavailable for this device.');
+    return refs.pipelineCache.getOrCreateAsync(createGlobePipelineDescriptor('sky', format));
 }
 
 /**
- * 大气：复用 `cameraBindGroupLayout`，片元加性混合、不写深度。
- *
- * @param device - GPU 设备
- * @param format - 颜色格式
- * @param refs - 需已创建相机布局并注册环境模块
- * @returns 基础大气壳管线
+ * Compile the additive RTC atmosphere shell using the owning cache.
+ * @param device Device of the owning generation.
+ * @param format Color target format.
+ * @param refs Initialized resources and shader/pipeline services.
+ * @returns Native asynchronous pipeline result; rejects if initialization was cancelled.
  * @stability internal
- * @example refs.atmoPipeline = createAtmoPipeline(device, format, refs);
+ * @example const pipeline = await createAtmoPipeline(device, format, refs);
  */
-export function createAtmoPipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): GPURenderPipeline {
-    const assembled = refs.shaderAssembler!.assemble(GLOBE_ATMOSPHERE_VARIANT);
-    const vertexModule = device.createShaderModule({ code: assembled.vertexCode, label: 'Globe3D:atmoShader:vertex' });
-    const fragmentModule = device.createShaderModule({ code: assembled.fragmentCode, label: 'Globe3D:atmoShader:fragment' });
-
-    const pipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: [refs.cameraBindGroupLayout!],
-        label: 'Globe3D:atmoPipelineLayout',
-    });
-
-    return device.createRenderPipeline({
-        layout: pipelineLayout,
-        vertex: {
-            module: vertexModule,
-            entryPoint: 'vs_main',
-            buffers: [{
-                arrayStride: VERTEX_BYTES,
-                stepMode: 'vertex',
-                attributes: [
-                    { shaderLocation: 0, offset: 0, format: 'float32x3' as GPUVertexFormat },
-                    { shaderLocation: 1, offset: 12, format: 'float32x3' as GPUVertexFormat },
-                    { shaderLocation: 2, offset: 24, format: 'float32x2' as GPUVertexFormat },
-                ],
-            }],
-        },
-        fragment: {
-            module: fragmentModule,
-            entryPoint: 'fs_main',
-            targets: [{
-                format,
-                blend: {
-                    color: {
-                        srcFactor: 'one',
-                        dstFactor: 'one',
-                        operation: 'add',
-                    },
-                    alpha: {
-                        srcFactor: 'one',
-                        dstFactor: 'one',
-                        operation: 'add',
-                    },
-                },
-            }],
-        },
-        primitive: {
-            topology: 'triangle-list',
-            frontFace: 'ccw',
-            cullMode: 'back',
-        },
-        depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: false,
-            depthCompare: 'always',
-        },
-        label: 'Globe3D:atmoPipeline',
-    });
+export async function createAtmoPipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): Promise<GPURenderPipeline> {
+    if (refs.device !== device || !refs.pipelineCache) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+        'Globe pipeline services are unavailable for this device.');
+    return refs.pipelineCache.getOrCreateAsync(createGlobePipelineDescriptor('atmosphere', format));
 }
 
 /**
@@ -495,6 +323,8 @@ export function ensureGlobeDepthTexture(device: GPUDevice, w: number, h: number,
  */
 export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     // 先同步取消 mapAsync，随后释放服务；晚到的 finally 允许幂等释放。
+    refs.pipelineCache?.clear();
+    refs.pipelineCache = null;
     refs.resources?.readbackAbort.abort();
     refs.resources?.textureManager.destroyAll();
     refs.resources?.bufferPool.destroyAll();

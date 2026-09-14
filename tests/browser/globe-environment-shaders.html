@@ -22,7 +22,8 @@ window.probeEnvironmentModules=async()=>{
   const samples=[];
   const render=async(name,kind,expected,clearDepth=0)=>{
     resources.uploader.writeUniform(refs.skyUniformHandle,sky);
-    const pipeline=kind==='sky'?createSkyPipeline(device,'rgba8unorm',refs):createAtmoPipeline(device,'rgba8unorm',refs);
+    refs.pipelineCache.clear();
+    const pipeline=await (kind==='sky'?createSkyPipeline(device,'rgba8unorm',refs):createAtmoPipeline(device,'rgba8unorm',refs));
     const binding=kind==='sky'?device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:refs.skyUniformHandle.buffer}}]}):refs.cameraBindGroup;
     const encoder=device.createCommandEncoder(),pass=encoder.beginRenderPass({
       colorAttachments:[{view:color.view,clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],

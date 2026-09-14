@@ -8,6 +8,7 @@
 
 import type { ShaderAssembler, ShaderVariantKey } from './shader-assembler.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
+import { snapshotPipelineInputLayouts, type PipelineInputLayouts } from './pipeline-layouts.ts';
 
 /** 开发构建时由打包器注入；未定义时按 false 处理，避免 `if (__DEV__)` 引用未声明全局量。 */
 declare const __DEV__: boolean | undefined;
@@ -80,7 +81,7 @@ function hashStringDjb2(input: string): string {
  * 渲染管线描述：着色器变体 + 固定功能状态 + 颜色/深度格式与 MSAA。
  * 全字段参与缓存键序列化；`blendState` 为 undefined 时表示不透明替换写入。
  */
-export interface PipelineDescriptor {
+export interface PipelineDescriptor extends PipelineInputLayouts {
   /** 着色器变体键（由 ShaderAssembler 拼装）。 */
   readonly shaderVariant: ShaderVariantKey;
 
@@ -319,6 +320,8 @@ function serializePipelineDescriptor(descriptor: PipelineDescriptor): string {
       sampleCount: descriptor.sampleCount,
       colorFormat: descriptor.colorFormat,
       depthFormat: descriptor.depthFormat,
+      vertexBuffers: descriptor.vertexBuffers,
+      bindGroupLayouts: descriptor.bindGroupLayouts,
     };
     return JSON.stringify(payload);
   } catch (err) {
@@ -363,6 +366,19 @@ function validatePipelineDescriptor(descriptor: PipelineDescriptor): void {
   if (typeof descriptor.depthFormat !== 'string' || descriptor.depthFormat.length === 0) {
     throw new TypeError('PipelineDescriptor.depthFormat must be a non-empty string.');
   }
+}
+
+/**
+ * Capture the exact descriptor used for both cache identity and native creation.
+ * @param descriptor Caller-owned pipeline configuration.
+ * @returns Detached input layouts, variant features and blend dictionaries.
+ * @example const captured = snapshotPipelineDescriptor(descriptor);
+ */
+function snapshotPipelineDescriptor(descriptor: PipelineDescriptor): PipelineDescriptor {
+  validatePipelineDescriptor(descriptor);
+  return { ...descriptor, ...snapshotPipelineInputLayouts(descriptor),
+    shaderVariant: { ...descriptor.shaderVariant, features: [...descriptor.shaderVariant.features] },
+    blendState: descriptor.blendState ? { color: { ...descriptor.blendState.color }, alpha: { ...descriptor.blendState.alpha } } : undefined };
 }
 
 /**
@@ -531,13 +547,14 @@ function parsePipelineDescriptorFromSerializedKey(serialized: string): PipelineD
     sampleCount,
     colorFormat: colorFormat as GPUTextureFormat,
     depthFormat: depthFormat as GPUTextureFormat,
+    vertexBuffers: root['vertexBuffers'] as PipelineInputLayouts['vertexBuffers'],
+    bindGroupLayouts: root['bindGroupLayouts'] as PipelineInputLayouts['bindGroupLayouts'],
   };
   try {
-    validatePipelineDescriptor(descriptor);
+    return snapshotPipelineDescriptor(descriptor);
   } catch {
     return null;
   }
-  return descriptor;
 }
 
 /**
@@ -619,13 +636,15 @@ function writePipelineWarmupStatsToStorage(keys: readonly string[]): void {
  *
  * @param device - GPU 设备
  * @param bindGroupLayouts - BindGroup 布局描述数组
+ * @param explicit - 空数组是否明确表示零绑定组，而不是自动推导
  * @returns `GPUPipelineLayout` 或字面量 `'auto'`
  */
 function createRenderPipelineLayout(
   device: GPUDevice,
   bindGroupLayouts: readonly GPUBindGroupLayoutDescriptor[],
+  explicit = false,
 ): GPUPipelineLayout | 'auto' {
-  if (bindGroupLayouts.length === 0) {
+  if (bindGroupLayouts.length === 0 && !explicit) {
     return 'auto';
   }
   try {
@@ -814,7 +833,8 @@ export function createPipelineCache(
 
     let pipelineLayout: GPUPipelineLayout | 'auto';
     try {
-      pipelineLayout = createRenderPipelineLayout(device, assembled.bindGroupLayouts);
+      pipelineLayout = createRenderPipelineLayout(device, descriptor.bindGroupLayouts ?? assembled.bindGroupLayouts,
+        descriptor.bindGroupLayouts !== undefined);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`createRenderPipelineLayout failed: ${msg}`);
@@ -843,7 +863,7 @@ export function createPipelineCache(
         vertex: {
           module: vertexModule,
           entryPoint: VERTEX_ENTRY_POINT,
-          buffers: [STANDARD_VERTEX_BUFFER_LAYOUT],
+          buffers: descriptor.vertexBuffers ?? [STANDARD_VERTEX_BUFFER_LAYOUT],
         },
         fragment: {
           module: fragmentModule,
@@ -974,7 +994,8 @@ export function createPipelineCache(
 
     let pipelineLayout: GPUPipelineLayout | 'auto';
     try {
-      pipelineLayout = createRenderPipelineLayout(device, assembled.bindGroupLayouts);
+      pipelineLayout = createRenderPipelineLayout(device, descriptor.bindGroupLayouts ?? assembled.bindGroupLayouts,
+        descriptor.bindGroupLayouts !== undefined);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, `createRenderPipelineLayout failed: ${msg}`, {}, err instanceof Error ? err : undefined);
@@ -991,7 +1012,7 @@ export function createPipelineCache(
       vertex: {
         module: vertexModule,
         entryPoint: VERTEX_ENTRY_POINT,
-        buffers: [STANDARD_VERTEX_BUFFER_LAYOUT],
+        buffers: descriptor.vertexBuffers ?? [STANDARD_VERTEX_BUFFER_LAYOUT],
       },
       fragment: {
         module: fragmentModule,
@@ -1138,7 +1159,7 @@ export function createPipelineCache(
 
   const api: PipelineCache = {
     getOrCreate(descriptor: PipelineDescriptor): GPURenderPipeline {
-      validatePipelineDescriptor(descriptor);
+      descriptor = snapshotPipelineDescriptor(descriptor);
       let key: string;
       try {
         key = serializePipelineDescriptor(descriptor);
@@ -1167,7 +1188,7 @@ export function createPipelineCache(
     async getOrCreateAsync(descriptor: PipelineDescriptor): Promise<GPURenderPipeline> {
       let key: string;
       try {
-        validatePipelineDescriptor(descriptor);
+        descriptor = snapshotPipelineDescriptor(descriptor);
         key = serializePipelineDescriptor(descriptor);
       } catch (err) {
         throw err instanceof GeoForgeError ? err : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
@@ -1200,7 +1221,7 @@ export function createPipelineCache(
 
     has(descriptor: PipelineDescriptor): boolean {
       try {
-        validatePipelineDescriptor(descriptor);
+        descriptor = snapshotPipelineDescriptor(descriptor);
         const key = serializePipelineDescriptor(descriptor);
         return renderCache.has(key);
       } catch {

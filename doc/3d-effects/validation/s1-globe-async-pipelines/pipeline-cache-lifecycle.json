@@ -1,0 +1,204 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "cases": [
+    {
+      "kind": "render",
+      "nativeCompilations": 5,
+      "deduplicated": {
+        "cacheSize": 1,
+        "cacheHits": 2,
+        "cacheMisses": 1,
+        "compilationTimeMs": 6.599999964237213,
+        "compilationQueue": 0
+      },
+      "cancelCode": "GPU_RESOURCE_DESTROYED",
+      "afterCancellation": {
+        "cacheSize": 1,
+        "cacheHits": 1,
+        "cacheMisses": 1,
+        "compilationTimeMs": 1.300000011920929,
+        "compilationQueue": 0
+      },
+      "failure": {
+        "code": "GPU_SHADER_COMPILE",
+        "causeName": "GPUPipelineError",
+        "causeMessage": "Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"native-project|native-triangle|native-color||template:\"native-cache\"-vertex\"].\n - While validating vertex stage ([ShaderModule \"native-project|native-triangle|native-color||template:\"native-cache\"-vertex\"], entryPoint: \"missing_entry\").\n - While validating vertex state.\n"
+      },
+      "firstPixels": {
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "pixelCount": 16,
+        "depth": 0.5
+      },
+      "currentPixels": {
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "pixelCount": 16,
+        "depth": 0.5
+      },
+      "retryPixels": {
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "pixelCount": 16,
+        "depth": 0.5
+      },
+      "events": [
+        {
+          "type": "start",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}"
+        },
+        {
+          "type": "done",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}",
+          "elapsed": 5.5
+        },
+        {
+          "type": "start",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}"
+        },
+        {
+          "type": "start",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}"
+        },
+        {
+          "type": "done",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}",
+          "elapsed": 1.0999999642372131
+        },
+        {
+          "type": "start",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}"
+        },
+        {
+          "type": "error",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}",
+          "elapsed": 0.3999999761581421
+        },
+        {
+          "type": "start",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}"
+        },
+        {
+          "type": "done",
+          "key": "{\"shaderVariant\":{\"template\":\"native-cache\",\"projection\":\"native-project\",\"geometry\":\"native-triangle\",\"style\":\"native-color\",\"features\":[]},\"topology\":\"triangle-list\",\"cullMode\":\"none\",\"depthCompare\":\"greater\",\"depthWriteEnabled\":true,\"sampleCount\":1,\"colorFormat\":\"rgba8unorm\",\"depthFormat\":\"depth32float\"}",
+          "elapsed": 0.699999988079071
+        }
+      ]
+    },
+    {
+      "kind": "compute",
+      "nativeCompilations": 5,
+      "deduplicated": {
+        "cacheSize": 1,
+        "cacheHits": 2,
+        "cacheMisses": 1,
+        "compilationTimeMs": 1.199999988079071,
+        "compilationQueue": 0
+      },
+      "cancelCode": "GPU_RESOURCE_DESTROYED",
+      "afterCancellation": {
+        "cacheSize": 1,
+        "cacheHits": 1,
+        "cacheMisses": 1,
+        "compilationTimeMs": 0.9000000357627869,
+        "compilationQueue": 0
+      },
+      "failure": {
+        "code": "GPU_SHADER_COMPILE",
+        "causeName": "GPUPipelineError",
+        "causeMessage": "Entry point \"\"missing_entry\"\" doesn't exist in the shader module [ShaderModule \"compute-shader\"].\n - While validating compute stage ([ShaderModule \"compute-shader\"], entryPoint: \"missing_entry\").\n"
+      },
+      "firstPixels": {
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "pixelCount": 16,
+        "depth": null
+      },
+      "currentPixels": {
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "pixelCount": 16,
+        "depth": null
+      },
+      "retryPixels": {
+        "pixel": [
+          51,
+          102,
+          153,
+          255
+        ],
+        "pixelCount": 16,
+        "depth": null
+      },
+      "events": [
+        {
+          "type": "start",
+          "key": "djb2_efadc4e1_dc"
+        },
+        {
+          "type": "done",
+          "key": "djb2_efadc4e1_dc",
+          "elapsed": 1.100000023841858
+        },
+        {
+          "type": "start",
+          "key": "djb2_efadc4e1_dc"
+        },
+        {
+          "type": "start",
+          "key": "djb2_efadc4e1_dc"
+        },
+        {
+          "type": "done",
+          "key": "djb2_efadc4e1_dc",
+          "elapsed": 0.800000011920929
+        },
+        {
+          "type": "start",
+          "key": "djb2_efadc4e1_dc"
+        },
+        {
+          "type": "error",
+          "key": "djb2_efadc4e1_dc",
+          "elapsed": 0.2999999523162842
+        },
+        {
+          "type": "start",
+          "key": "djb2_efadc4e1_dc"
+        },
+        {
+          "type": "done",
+          "key": "djb2_efadc4e1_dc",
+          "elapsed": 0.699999988079071
+        }
+      ]
+    }
+  ],
+  "gpuErrors": [],
+  "after": 0
+}

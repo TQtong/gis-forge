@@ -4,7 +4,7 @@
 import { Globe3D } from '/src/packages/preset-3d/src/index.ts';
 
 const bufferNames=['cameraUniformHandle','tileParamsHandle','skyUniformHandle','atmoIndexHandle',
-  'atmoVertexHandle','drapingParamsHandle','terrainParamsHandle'];
+  'atmoVertexHandle'];
 const records=new WeakMap(), allocations=[], gpuErrors=[];
 const createBuffer=GPUDevice.prototype.createBuffer,createTexture=GPUDevice.prototype.createTexture;
 const createBindGroup=GPUDevice.prototype.createBindGroup;
@@ -78,6 +78,8 @@ window.probeManagedResources=async()=>{
       result.normal.frames.push(structuredClone(snapshot(instance.globe)));
     }
     result.normal.adapter=adapterInfo;
+    result.normal.terrainUnused=['terrainPipeline','drapingParamsHandle','terrainParamsHandle','terrainSampler','drapingBindGroup']
+      .every(name=>instance.globe._gpuRefs[name]===null);
     const owned=bufferNames.map(name=>records.get(instance.globe._gpuRefs[name].buffer));
     owned.push(records.get(instance.globe._gpuRefs.fallbackHandle.texture));
     instance.globe.remove();instance.globe.remove();await device.lost;
@@ -86,7 +88,7 @@ window.probeManagedResources=async()=>{
   }finally{instance.globe.remove();instance.container.remove();}
 
   for(const injected of [{kind:'buffer',label:'Globe3D:skyUniforms'},
-    {kind:'texture',label:'Globe3D:fallbackTexture'}, {kind:'bindGroup',label:'Globe3D:drapingBG'}]){
+    {kind:'texture',label:'Globe3D:fallbackTexture'}, {kind:'bindGroup',label:'Globe3D:tileParamsBG'}]){
     fault=injected;faultResources=null;const first=allocations.length;instance=make();
     try{
       const failure=await instance.globe.ready().then(()=>null,error=>({message:error.message,code:error.code??null,cause:error.cause?.message??null}));

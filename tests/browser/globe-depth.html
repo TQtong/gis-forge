@@ -118,8 +118,8 @@ window.probeDepth = async () => {
   const keep = resource => { owned.push(resource); return resource; };
   try {
     createGlobeGPUResources(device, refs);
-    const pipeline = createGlobePipeline(device, 'rgba8unorm', refs);
-    const sky = createSkyPipeline(device, 'rgba8unorm', refs);
+    const pipeline = await createGlobePipeline(device, 'rgba8unorm', refs);
+    const sky = await createSkyPipeline(device, 'rgba8unorm', refs);
     const projection = mat4.create();
     mat4.perspectiveReversedZ(projection, Math.PI / 2, 1, 1, 1000000);
     const uniforms = new Float32Array(24);

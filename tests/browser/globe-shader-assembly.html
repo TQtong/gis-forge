@@ -3,7 +3,7 @@
 <body><div id="map" style="width:128px;height:128px"></div><script type="module">
 import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
 import {createGlobePipeline} from '/src/packages/preset-3d/src/globe-gpu.ts';
-import {GLOBE_SURFACE_VARIANT,createPipelineCache} from '/src/packages/gpu/src/index.ts';
+import {GLOBE_SURFACE_VARIANT,createPipelineCache,createGlobePipelineDescriptor} from '/src/packages/gpu/src/index.ts';
 import uniformCode from '/src/packages/gpu/src/wgsl/templates/globe-surface-uniforms.wgsl?raw';
 import vertexCode from '/src/packages/gpu/src/wgsl/templates/globe-surface-vertex.wgsl?raw';
 import fragmentCode from '/src/packages/gpu/src/wgsl/templates/globe-surface-fragment.wgsl?raw';
@@ -24,7 +24,9 @@ window.probeGlobeModules=async()=>{
   resources.uploader.writeUniform(refs.tileParamsHandle,new Float32Array([0,0,1,1,1,0,0,0]));
   const original=assembler.getModule('style','globe-raster');
   const render=async(name,expected,expectedDepth=.5)=>{
-    const pipeline=createGlobePipeline(device,'rgba8unorm',refs),encoder=device.createCommandEncoder();
+    // Explicit rebuild after changing modules/Hooks: existing native pipelines retain their compiled program.
+    refs.pipelineCache.clear();
+    const pipeline=await createGlobePipeline(device,'rgba8unorm',refs),encoder=device.createCommandEncoder();
     const pass=encoder.beginRenderPass({colorAttachments:[{view:color.view,clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],
       depthStencilAttachment:{view:depth.view,depthClearValue:0,depthLoadOp:'clear',depthStoreOp:'store'}});
     pass.setPipeline(pipeline);pass.setBindGroup(0,refs.cameraBindGroup);pass.setBindGroup(2,refs.tileParamsBindGroup);
@@ -64,14 +66,17 @@ window.probeTemplatePipelineCache=async()=>{
   let restored;
   try{
     for(const id of ['globe-copy-a','globe-copy-b'])assembler.registerRenderTemplate({id,vertexCode:uniformCode+'\n'+vertexCode,fragmentCode:uniformCode+'\n'+fragmentCode});
-    const descriptor=template=>({shaderVariant:{...GLOBE_SURFACE_VARIANT,template},topology:'triangle-list',cullMode:'back',depthCompare:'greater',
-      depthWriteEnabled:true,sampleCount:1,colorFormat:'rgba8unorm',depthFormat:'depth32float'});
+    const descriptor=template=>({...createGlobePipelineDescriptor('surface','rgba8unorm'),shaderVariant:{...GLOBE_SURFACE_VARIANT,template}});
     const a=descriptor('globe-copy-a'),b=descriptor('globe-copy-b');
     try{await cache.getOrCreateAsync(descriptor(''));throw new Error('Invalid pipeline template accepted');}
     catch(error){check(error.code==='GPU_SHADER_COMPILE','Pipeline template validation lost its structured error');}
     const p1=await cache.getOrCreateAsync(a),p2=await cache.getOrCreateAsync(b);
     check(p1!==p2&&await cache.getOrCreateAsync(a)===p1,'Pipeline cache ignored template identity');
     const names=Object.keys(cache.sessionStats).map(key=>JSON.parse(key).shaderVariant.template).sort();
+    for(const key of Object.keys(cache.sessionStats)){
+      const stored=JSON.parse(key);check(stored.vertexBuffers[0].arrayStride===32&&stored.bindGroupLayouts.length===4
+        &&stored.bindGroupLayouts[1].entries.length===0,'Session descriptors lost the actual Globe input ABI');
+    }
     check(JSON.stringify(names)===JSON.stringify(['globe-copy-a','globe-copy-b']),'Session descriptors lost template identity');
     cache.saveSessionStats();restored=createPipelineCache(device,assembler);await restored.autoWarmup();
     check(restored.has(a)&&restored.has(b)&&restored.stats.cacheSize===2,'Warmup restored the wrong templates');

@@ -62,7 +62,6 @@ import {
     createGlobeGPUResources,
     createGlobePipeline,
     createSkyPipeline,
-    createTerrainResources,
     destroyGlobeGPUResources,
     ensureGlobeDepthTexture,
 } from './globe-gpu.ts';
@@ -1750,13 +1749,17 @@ export class Globe3D {
             // ── 创建 GPU 资源 ──
             createGlobeGPUResources(device, this._gpuRefs);
 
-            // ── 创建渲染管线 ──
-            this._gpuRefs.globePipeline = createGlobePipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs);
-            this._gpuRefs.skyPipeline = createSkyPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs);
-            this._gpuRefs.atmoPipeline = createAtmoPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs);
-
-            // ── 创建地形管线 GPU 资源（Phase 3）──
-            createTerrainResources(device, this._gpuRefs.surfaceFormat, this._gpuRefs);
+            // Compile concurrently, then publish the complete set only while this owner is still alive.
+            const pipelineCache = this._gpuRefs.pipelineCache;
+            const [globePipeline, skyPipeline, atmoPipeline] = await Promise.all([
+                createGlobePipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs),
+                createSkyPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs),
+                createAtmoPipeline(device, this._gpuRefs.surfaceFormat, this._gpuRefs),
+            ]);
+            if (this._destroyed || this._gpuRefs.device !== device || this._gpuRefs.pipelineCache !== pipelineCache) { return; }
+            this._gpuRefs.globePipeline = globePipeline;
+            this._gpuRefs.skyPipeline = skyPipeline;
+            this._gpuRefs.atmoPipeline = atmoPipeline;
 
             // ── 创建极地冰盖 GPU 资源（程序化 Natural Earth 纹理）──
             if (this._polarCapsEnabled) {
@@ -1778,6 +1781,8 @@ export class Globe3D {
             this._emit('load', undefined);
 
         } catch (err) {
+            // remove() already rejected ready and cancelled the owning cache; obsolete work stays silent.
+            if (this._destroyed) { return; }
             // A failed boot owns any partial resources and the device it requested.
             this._destroyGPUResources();
             devError('[Globe3D] _bootstrapAsync error:', err);

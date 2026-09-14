@@ -65,6 +65,7 @@ export type {
 export { createShaderAssembler } from './shader-assembler.ts';
 export { registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT } from './globe-surface-shaders.ts';
 export { registerGlobeEnvironmentShaders, GLOBE_SKY_VARIANT, GLOBE_ATMOSPHERE_VARIANT } from './globe-environment-shaders.ts';
+export { createGlobePipelineDescriptor } from './globe-pipeline-descriptors.ts';
 
 // --- Module 8: PipelineCache ---
 export type {
@@ -75,6 +76,7 @@ export type {
   PipelineCache,
 } from './pipeline-cache.ts';
 export { createPipelineCache } from './pipeline-cache.ts';
+export type { PipelineVertexLayout, PipelineBindingLayout, PipelineInputLayouts } from './pipeline-layouts.ts';
 
 // --- Module 9: ComputePassManager ---
 export type {

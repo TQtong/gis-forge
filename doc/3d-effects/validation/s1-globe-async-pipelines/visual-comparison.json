@@ -1,0 +1,57 @@
+[
+  {
+    "baseline": "doc/3d-effects/validation/s0-globe-ready/space.png",
+    "sha256": "79a5f2e342ae1d7db5ac911863b03306b35c1201b6870ef23f16eeec520ffbf2",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s0-globe-ready/orbit.png",
+    "sha256": "19a65a27f6ebe76214efa1be4044e43b605afcf1358ca59c0c53bd36c1c9fcf0",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s0-globe-ready/low.png",
+    "sha256": "a6769ae90ff1662651a48336142b09523af6a53d36ea9947fe1a978df17c2a11",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s0-globe-ready/tilted.png",
+    "sha256": "9619e99583f9b80eeffc765d356038d8139f089063247a6bc83db20f15216263",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s0-globe-ready/dateline.png",
+    "sha256": "9b0378a573291860fddc7c66b72820d48ec6f04a783d4cfa26a63fd60aea242b",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s0-globe-ready/north.png",
+    "sha256": "ade4890612d86cca1ae582ed5784b54f133d0df8de84798030f0a72c529da22b",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s0-globe-ready/south.png",
+    "sha256": "c88b2d663afe6b2edf14bcf4293ba0701efaa6146279482d3f08a966e2c36b82",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s1-polar-resources/north-enabled.png",
+    "sha256": "b95e67491b5d862854741092af1271ee2ddcd738a390dba8366d2cc334d71f41",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s1-polar-resources/north-disabled.png",
+    "sha256": "ade4890612d86cca1ae582ed5784b54f133d0df8de84798030f0a72c529da22b",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s1-polar-resources/south-enabled.png",
+    "sha256": "9b36ebed548a7ae769bd71f48013d38ce79c6fe19563d280520789df08a4fd44",
+    "identical": true
+  },
+  {
+    "baseline": "doc/3d-effects/validation/s1-polar-resources/south-disabled.png",
+    "sha256": "c88b2d663afe6b2edf14bcf4293ba0701efaa6146279482d3f08a966e2c36b82",
+    "identical": true
+  }
+]
