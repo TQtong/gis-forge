@@ -1056,7 +1056,7 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
       name: depthName,
       type: 'texture',
       usage: 'read',
-      format: DEFAULT_SCENE_DEPTH_FORMAT,
+      // Inherit the producer's depth aspect format, including floating stencil attachments.
     };
     const normalRef: ResourceReference = {
       name: normalName,
@@ -1130,7 +1130,7 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
       name: inputDepthName,
       type: 'texture',
       usage: 'read',
-      format: DEFAULT_SCENE_DEPTH_FORMAT,
+      // Inherit the producer's depth aspect format, including floating stencil attachments.
     };
     const node: RenderPassNode = {
       id,
@@ -1197,7 +1197,7 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
       name: sceneDepthName,
       type: 'texture',
       usage: 'read',
-      format: DEFAULT_SCENE_DEPTH_FORMAT,
+      // Inherit the producer's depth aspect format, including floating stencil attachments.
     };
     const node: RenderPassNode = {
       id,
@@ -1206,7 +1206,7 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
       inputs: [depthRef],
       outputs: [outRef],
       execute: (ctx) => {
-        const depthView = ctx.getTextureView(sceneDepthName);
+        const depthView = ctx.getTexture(sceneDepthName).createView({ aspect: 'depth-only' });
         const outView = ctx.getTextureView(outName);
         const shadowArrayView = shadowMapArray.view();
         effect.updateUniforms(updateUniforms());

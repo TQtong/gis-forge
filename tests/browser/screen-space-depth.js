@@ -3,13 +3,15 @@ import { createBufferPool, createTextureManager, createGPUMemoryTracker, createG
 import { perspectiveReversedZ, ortho, invert } from '/src/packages/core/src/math/mat4.ts';
 
 /** Production SSAO/EDL shaders, managed resources and actual graph submission tests. */
-window.probeScreenSpace = async () => {
-  const adapter = await navigator.gpu.requestAdapter(), device = await adapter.requestDevice();
+window.probeScreenSpace = async ({ stencil = false } = {}) => {
+  const adapter = await navigator.gpu.requestAdapter(), device = await adapter.requestDevice({ requiredFeatures: stencil ? ['depth32float-stencil8'] : [] });
+  const depthFormat = stencil ? 'depth32float-stencil8' : 'depth32float';
+  const stencilClear = stencil ? { stencilLoadOp: 'clear', stencilStoreOp: 'store', stencilClearValue: 0 } : {};
   const tracker = createGPUMemoryTracker(), pool = createBufferPool(device, tracker), textures = createTextureManager(device, tracker);
   const uploader = createGPUUploader(device, pool, textures), assembler = createShaderAssembler(createUniformLayoutBuilder());
   const services = { bufferPool: pool, textureManager: textures, uploader, shaderAssembler: assembler };
   const ssao = createSSAOEffect(device, services), edl = createEDLEffect(device, services);
-  const report = { adapter: { vendor: adapter.info.vendor, architecture: adapter.info.architecture, fallback: adapter.info.isFallbackAdapter }, cases: [], errors: [] };
+  const report = { depthFormat, adapter: { vendor: adapter.info.vendor, architecture: adapter.info.architecture, fallback: adapter.info.isFallbackAdapter }, cases: [], errors: [] };
   device.addEventListener('uncapturederror', event => report.errors.push(event.error.message));
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
   const close = (actual, expected, name, tolerance = .00002) => {
@@ -46,16 +48,16 @@ window.probeScreenSpace = async () => {
     await Promise.all([ssao.warmup('r32float'),ssao.warmup('rgba32float'),ssao.warmup('rgba16float'),edl.warmup('rgba32float'),edl.warmup('rgba16float')]);
     const geometryPipeline = await device.createRenderPipelineAsync({ layout:'auto', vertex:{module:geometryModule,entryPoint:'vs_main'},
       fragment:{module:geometryModule,entryPoint:'fs_main',targets:[{format:'rgba32float'},{format:'rgba32float'}]},
-      depthStencil:{format:'depth32float',depthCompare:'greater',depthWriteEnabled:true} });
+      depthStencil:{format:depthFormat,depthCompare:'greater',depthWriteEnabled:true} });
     /** Create known surfaces with real geometry-written color, normals and finite raw depth. */
     const fixture = async (depths, normal = [0,0,1,1], width=3, height=3, color=sourceColor, noise=[1,0,0,0]) => {
-      const c=allocate('rgba32float',width,height),n=allocate('rgba32float',width,height),d=allocate('depth32float',width,height),noiseHandle=allocate('rgba32float',1,1);
+      const c=allocate('rgba32float',width,height),n=allocate('rgba32float',width,height),d=allocate(depthFormat,width,height),noiseHandle=allocate('rgba32float',1,1);
       device.queue.writeTexture({texture:noiseHandle.texture},new Float32Array(noise),{bytesPerRow:16},[1,1]);
       const data = new Float32Array(4+width*height*12); data[0]=width;
       for(let i=0;i<width*height;i++){data.set(color,4+i*12);data.set(normal,8+i*12);data[12+i*12]=Array.isArray(depths)?depths[i]:depths;}
       const buffer=pool.acquire(data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);uploader.writeUniform(buffer,data);
       const encoder=device.createCommandEncoder(),pass=encoder.beginRenderPass({colorAttachments:[c,n].map((handle,index)=>({view:handle.view,loadOp:'clear',storeOp:'store',clearValue:index===0?color:[0,0,0,0]})),
-        depthStencilAttachment:{view:d.view,depthLoadOp:'clear',depthStoreOp:'store',depthClearValue:0}});
+        depthStencilAttachment:{view:d.view,depthLoadOp:'clear',depthStoreOp:'store',depthClearValue:0,...stencilClear}});
       pass.setPipeline(geometryPipeline);pass.setBindGroup(0,device.createBindGroup({layout:geometryPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:buffer.buffer}}]}));pass.draw(3);pass.end();device.queue.submit([encoder.finish()]);
       await device.queue.onSubmittedWorkDone();pool.destroy(buffer);
       return {c,n,d,noise:noiseHandle,release(){for(const handle of [c,n,d,noiseHandle])textures.release(handle);}};
@@ -180,7 +182,7 @@ window.probeScreenSpace = async () => {
     const graphBuffer=pool.acquire(graphData.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);uploader.writeUniform(graphBuffer,graphData);
     const graphPipeline=await device.createRenderPipelineAsync({layout:'auto',vertex:{module:geometryModule,entryPoint:'vs_main'},
       fragment:{module:geometryModule,entryPoint:'fs_main',targets:[{format:'rgba16float'},{format:'rgba16float'}]},
-      depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'greater'}});
+      depthStencil:{format:depthFormat,depthWriteEnabled:true,depthCompare:'greater'}});
     const graphGroup=device.createBindGroup({layout:graphPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:graphBuffer.buffer}}]});
     const graphNoise=allocate('rgba32float',1,1);device.queue.writeTexture({texture:graphNoise.texture},new Float32Array([1,0,0,0]),{bytesPerRow:16},[1,1]);
     const graphA=allocate(),graphB=allocate(),graphAO=allocate('r32float');
@@ -188,9 +190,9 @@ window.probeScreenSpace = async () => {
     const cameraState={projectionMatrix:ef.proj,viewMatrix:new Float32Array(16),vpMatrix:ef.proj,inverseVPMatrix:ef.invProj,
       center:[0,0],position:new Float32Array(3),zoom:5,bearing:0,pitch:0,roll:0,altitude:2,fov:Math.PI/2};
     const ref=(name,format,usage='write')=>({name,type:'texture',format,usage,size:{width:3,height:3}});
-    const producer=()=>({id:'producer',type:'render',dependencies:[],inputs:[],outputs:[ref('scene-producer-color','rgba16float'),ref('scene-producer-depth','depth32float'),ref('normals','rgba16float')],execute(ctx){
+    const producer=()=>({id:'producer',type:'render',dependencies:[],inputs:[],outputs:[ref('scene-producer-color','rgba16float'),ref('scene-producer-depth',depthFormat),ref('normals','rgba16float')],execute(ctx){
       const pass=ctx.encoder.beginRenderPass({colorAttachments:['scene-producer-color','normals'].map(name=>({view:ctx.getTextureView(name),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]})),
-        depthStencilAttachment:{view:ctx.getTextureView('scene-producer-depth'),depthLoadOp:'clear',depthStoreOp:'store',depthClearValue:0}});
+        depthStencilAttachment:{view:ctx.getTextureView('scene-producer-depth'),depthLoadOp:'clear',depthStoreOp:'store',depthClearValue:0,...stencilClear}});
       pass.setPipeline(graphPipeline);pass.setBindGroup(0,graphGroup);pass.draw(3);pass.end();
     }});
     const buildGraph=(fail=false)=>{
@@ -228,10 +230,10 @@ window.probeScreenSpace = async () => {
       const validationErrors=[expectError(()=>createRenderGraph(device,{}),'incomplete graph services'),expectError(()=>createEDLEffect(device,{}),'incomplete effect services')];
       for(const override of [{format:'rgba32float'},{type:'buffer'},{size:{width:2,height:3}},{size:{width:NaN,height:3}},{storage:'yes'}]){
         const invalid=createRenderGraph(device,{bufferPool:pool,textureManager:textures});invalid.bindFrame(cameraState,{width:3,height:3,physicalWidth:3,physicalHeight:3,pixelRatio:1},0);invalid.addPass(producer());
-        invalid.addPass({id:'conflict',type:'postprocess',dependencies:['producer'],inputs:[{...ref('scene-producer-depth','depth32float','read'),...override}],outputs:[],execute(){throw new Error('Invalid graph executed');}});
+        invalid.addPass({id:'conflict',type:'postprocess',dependencies:['producer'],inputs:[{...ref('scene-producer-depth',depthFormat,'read'),...override}],outputs:[],execute(){throw new Error('Invalid graph executed');}});
         validationErrors.push(expectError(()=>invalid.compile(),'conflicting graph resource'));
       }
-      for(const bad of [{format:'depth32float',storage:true},{format:'depth24plus'},{format:'rgba8unorm-srgb',storage:true}]){
+      for(const bad of [{format:depthFormat,storage:true},{format:'depth24plus'},{format:'rgba8unorm-srgb',storage:true}]){
         const invalid=createRenderGraph(device,{bufferPool:pool,textureManager:textures});invalid.bindFrame(cameraState,{width:3,height:3,physicalWidth:3,physicalHeight:3,pixelRatio:1},0);
         invalid.addPass({id:'bad',type:'render',dependencies:[],inputs:[],outputs:[{...ref('bad',bad.format),...bad}],execute(){throw new Error('Invalid attachment executed');}});
         validationErrors.push(expectError(()=>invalid.compile().execute(device.queue),'invalid texture storage/depth policy'));

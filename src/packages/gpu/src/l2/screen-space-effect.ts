@@ -1,6 +1,6 @@
 /** Shared L2 execution support for depth-consuming fullscreen effects. */
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
-import { assertClipDistances } from '../../../core/src/math/depth.ts';
+import { assertClipDistances, isSceneDepthFormat } from '../../../core/src/math/depth.ts';
 import { createBufferPool, type BufferPool, type BufferHandle } from '../l1/buffer-pool.ts';
 import { createTextureManager, type TextureManager } from '../l1/texture-manager.ts';
 import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
@@ -71,11 +71,11 @@ export function validateEffectClips(depth: ScreenSpaceDepthParameters): void {
 export function validateEffectNumber(value: number, name: string, min: number, max = Infinity): void {
   if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || value < min || value > max) invalidEffect('Invalid finite effect uniform.', { name, value, min, max });
 }
-/** @param texture - Actual attachment, not an opaque view. @param output - Output extent to match. @param depth - Whether depth32float is required. @example validateEffectTexture(depthTexture, output, true); */
+/** @param texture - Actual attachment, not an opaque view. @param output - Output extent to match. @param depth - Whether a floating depth aspect is required. @example validateEffectTexture(depthTexture, output, true); */
 export function validateEffectTexture(texture: GPUTexture, output: GPUTexture, depth = false): void {
   if (!texture || texture === output || texture.dimension !== '2d' || texture.depthOrArrayLayers !== 1 || texture.sampleCount !== 1 ||
       texture.width !== output.width || texture.height !== output.height || !(texture.usage & GPUTextureUsage.TEXTURE_BINDING) ||
-      (depth ? texture.format !== 'depth32float' : !['rgba8unorm','rgba8unorm-srgb','bgra8unorm','bgra8unorm-srgb','rgba16float','rgba32float'].includes(texture.format))) {
+      (depth ? !isSceneDepthFormat(texture.format) : !['rgba8unorm','rgba8unorm-srgb','bgra8unorm','bgra8unorm-srgb','rgba16float','rgba32float'].includes(texture.format))) {
     invalidEffect('Effect input must be a distinct, compatible, sampleable single-sample 2D texture at the output extent.', { format: texture?.format, depth });
   }
 }
@@ -126,7 +126,11 @@ export function createFullscreenEffect(device: GPUDevice, services: ScreenSpaceE
     /** @see FullscreenEffectHost.view */
     view(texture) {
       assertAlive(); let view = views.get(texture);
-      if (!view) { view = texture.createView(); views.set(texture, view); } return view;
+      if (!view) {
+        // A combined attachment's default view includes stencil and cannot bind as texture_depth_2d.
+        view = texture.createView(isSceneDepthFormat(texture.format) ? { aspect: 'depth-only' } : {});
+        views.set(texture, view);
+      } return view;
     },
     /** @see ScreenSpaceEffectLifecycle.pendingSubmissionCount */
     get pendingSubmissionCount() { return pending.size; },

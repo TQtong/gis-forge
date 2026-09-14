@@ -22,6 +22,7 @@ import type { TextureHandle, TextureManager } from './texture-manager.ts';
 import type { Mat4f } from '../../../core/src/types/math-types.ts';
 import { splitDoubleArray } from '../../../core/src/precision/split-double.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
+import { isSceneDepthFormat } from '../../../core/src/math/depth.ts';
 import mipmapGenWgsl from '../wgsl/mipmap-gen.wgsl?raw';
 
 // ===================== GPUUploader 接口 =====================
@@ -885,7 +886,7 @@ export function createGPUUploader(
   }
 
   /**
-   * 异步读取颜色或 depth32float 纹理，返回指定矩形的紧凑字节数据。
+   * 异步读取颜色或浮点深度纹理；联合深度模板仅返回 depth-only 的每像素 4 字节。
    * 深度复制覆盖整个子资源后再截取，兼容 WebGPU 深度附件复制限制。
    * @param texture - 带 COPY_SRC 用途的单采样纹理句柄
    * @param x - 起始物理像素 X，非负整数
@@ -905,8 +906,9 @@ export function createGPUUploader(
       throw new GeoForgeError(GeoForgeErrorCode.READBACK_CANCELLED, 'GPU texture readback cancelled.', context);
     }
     const source = texture?.texture;
-    const bpp = FORMAT_BYTES_PER_PIXEL[texture?.format];
-    const depth = texture?.format === 'depth32float';
+    const depth = isSceneDepthFormat(texture?.format);
+    // A combined attachment costs 8 bytes in memory, but its copied depth aspect is 4 bytes.
+    const bpp = depth ? 4 : FORMAT_BYTES_PER_PIXEL[texture?.format];
     // 验证真实源资源；不能让越界、隐式格式猜测或缺少用途变成假背景值。
     if (!source || ![x,y,width,height].every(Number.isInteger) || x < 0 || y < 0
       || width <= 0 || height <= 0 || x + width > source.width || y + height > source.height

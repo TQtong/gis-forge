@@ -41,7 +41,7 @@
 | 场景基础颜色 | `rgba8unorm`，物理视口 | 线性 albedo 与影像覆盖信息；sRGB 影像在采样时正确解码 |
 | 场景法线 | `rgba16float`，物理视口 | 相机相对 ECEF 轴下的单位法线；解码后重归一化 |
 | 场景运动向量 | `rg16float`，物理视口 | 上一帧未抖动 UV 减当前帧未抖动 UV；历史采样位置为当前 UV 加运动向量 |
-| 几何深度 | `depth32float`，物理视口 | 深度唯一契约见 01；支持采样和必要读回 |
+| 几何深度 | 物理视口，格式由 [01](./01-reversed-z.md) 定义 | 区分完整渲染附件与深度采样 aspect；支持采样和必要读回 |
 | HDR 颜色 A/B | `rgba16float`，物理视口 | 照明、体积、TAA 和镜头的读写交替目标 |
 | 云颜色与透射 | `rgba16float`，按质量缩放 | RGB 辐亮度与 A 透射率，附属云距离用于重投影 |
 | 历史资源 | 与对应效果目标兼容 | TAA 颜色/深度与云历史分开管理，不共用有效标记 |
@@ -90,6 +90,8 @@ Context 增加类型化资源、上传、着色器和管线服务，禁止新通
 WGSL 按投影、几何、样式和共享功能模块组织；compute 与 fullscreen pass 的组装也经过 ShaderAssembler。Uniform 对齐、矩阵布局与绑定组定义共享，管线异步编译与预热不放入每帧热路径。
 
 ## 4. 边界处理与资源生命周期
+
+S0 的 StencilManager 已接入共享或私有 L1 TextureManager。`createStencilTexture` 返回独立句柄，兼容的 `getStencilTexture` 返回借用缓存纹理；Resize 成功后保留旧附件，直到调用方提交或放弃所有引用命令，再调用 `releaseStencilTexture`。`destroy` 释放全部所属附件，不销毁借用的设备和共享分配器。`getStencilAttachment` 提供缓存且不可变的 clear/load 描述，完整深度/模板视图仅用于 Render Pass。格式和 aspect 约定由 [01](./01-reversed-z.md) 维护，真实 GPU、MSAA 和异常路径见 [模板修复记录](../bug-fixes/2026-09-14-stencil-reversed-depth.md)。
 
 已有 L2 Compositor 返回的 `CompositorSubmission` 由提交拥有者管理：queue.submit 之后调用 submitted，确认完成后才复用资源；丢弃未提交的编码时调用 discard。S1 的渲染图提交点须接通该生命周期，不得以计时器猜测完成或忽略返回值。相同提交中的多次合成、Resize 和失败清理已有专项记录，但不代表整条特效图已经接通。
 

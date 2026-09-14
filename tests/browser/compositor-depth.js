@@ -1,14 +1,16 @@
-import { createCompositor, createDepthManager, createBlendPresets, createShaderAssembler, createUniformLayoutBuilder } from '/src/packages/gpu/src/l2/index.ts';
+import { createCompositor, createDepthManager, createStencilManager, createBlendPresets, createShaderAssembler, createUniformLayoutBuilder } from '/src/packages/gpu/src/l2/index.ts';
 import { createBufferPool, createTextureManager, createGPUMemoryTracker, createGPUUploader } from '/src/packages/gpu/src/l1/index.ts';
 
 /** Run production compositor shaders, actual depth attachments, and queue-retirement assertions. */
-window.probeCompositor = async () => {
-  const adapter = await navigator.gpu.requestAdapter(), device = await adapter.requestDevice();
+window.probeCompositor = async ({ stencil = false } = {}) => {
+  const adapter = await navigator.gpu.requestAdapter(), device = await adapter.requestDevice({ requiredFeatures: stencil ? ['depth32float-stencil8'] : [] });
+  const depthFormat = stencil ? 'depth32float-stencil8' : 'depth32float';
   const tracker = createGPUMemoryTracker(), pool = createBufferPool(device, tracker), textures = createTextureManager(device, tracker);
   const uploader = createGPUUploader(device, pool, textures), shaderAssembler = createShaderAssembler(createUniformLayoutBuilder());
   const depth = createDepthManager(device, { antialias: false, reversedZ: true }, textures); depth.updateClipPlanes(1, 100);
+  const stencilManager = createStencilManager(device, textures);
   const compositor = createCompositor(device, depth, createBlendPresets(), { bufferPool: pool, textureManager: textures, uploader, shaderAssembler });
-  const report = { adapter: { ...adapter.info.toJSON?.(), vendor: adapter.info.vendor, architecture: adapter.info.architecture, fallback: adapter.info.isFallbackAdapter },
+  const report = { depthFormat, adapter: { ...adapter.info.toJSON?.(), vendor: adapter.info.vendor, architecture: adapter.info.architecture, fallback: adapter.info.isFallbackAdapter },
     maxSampledTexturesPerShaderStage: device.limits.maxSampledTexturesPerShaderStage, cases: [], errors: [] };
   device.addEventListener('uncapturederror', event => report.errors.push(event.error.message));
   const assert = (condition, label) => { if (!condition) throw new Error(label); };
@@ -34,14 +36,14 @@ window.probeCompositor = async () => {
     }`) });
   const geometryPipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module: geometry, entryPoint: 'vs_main' },
     fragment: { module: geometry, entryPoint: 'fs_main', targets: [{ format: 'rgba16float' }] },
-    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' } });
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: 'always' } });
   const input = (color, raw, options = {}, w = 1, h = 1) => {
-    const c = colorTarget(w, h), d = depth.createDepthTexture(w, h), data = new Float32Array(4 + w * h * 8); data[0] = w;
+    const c = colorTarget(w, h), d = stencil ? stencilManager.createStencilTexture(w, h) : depth.createDepthTexture(w, h), data = new Float32Array(4 + w * h * 8); data[0] = w;
     for (let i = 0; i < w * h; i++) { data.set(Array.isArray(color[0]) ? color[i] : color, 4 + i * 8); data[8 + i * 8] = Array.isArray(raw) ? raw[i] : raw; }
     const buffer = pool.acquire(data.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST); uploader.writeUniform(buffer, data);
     const group = device.createBindGroup({ layout: geometryPipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buffer.buffer } }] });
     const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass({ colorAttachments: [{ view: c.view, loadOp: 'clear', storeOp: 'store', clearValue: [0,0,0,0] }],
-      depthStencilAttachment: { view: d.view, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 } });
+      depthStencilAttachment: stencil ? stencilManager.getStencilAttachment(d) : { view: d.view, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 } });
     pass.setPipeline(geometryPipeline); pass.setBindGroup(0, group); pass.draw(3); pass.end(); device.queue.submit([encoder.finish()]);
     return { colorTexture: c.texture, depthTexture: d.texture, projection: 'fixture', priority: 0, hasTransparentContent: false,
       depthSpace: 'reversed-z', nearPlane: 1, farPlane: 100, ...options };
@@ -174,7 +176,7 @@ window.probeCompositor = async () => {
     const scope = await device.popErrorScope(); if (scope) report.errors.push(scope.message);
     assert(report.errors.length === 0, JSON.stringify(report.errors));
   } finally {
-    compositor.destroy(); depth.destroy(); textures.destroyAll(); pool.destroyAll();
+    compositor.destroy(); depth.destroy(); stencilManager.destroy(); textures.destroyAll(); pool.destroyAll();
     report.finalBytes = tracker.totalBytes; assert(report.finalBytes === 0, 'all fixture resources released');
     device.destroy();
   }

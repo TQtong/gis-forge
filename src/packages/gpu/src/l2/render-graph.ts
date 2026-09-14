@@ -14,6 +14,7 @@
 
 import type { CameraState, Viewport } from '../../../core/src/types/viewport.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
+import { isSceneDepthFormat, STENCIL_DEPTH_FORMAT } from '../../../core/src/math/depth.ts';
 import { createBufferPool, type BufferPool, type BufferHandle } from '../l1/buffer-pool.ts';
 import { createTextureManager, type TextureManager, type TextureHandle } from '../l1/texture-manager.ts';
 import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
@@ -1047,11 +1048,15 @@ function compileInternal(args: {
           continue;
         }
         if (desc.kind === 'texture') {
-          // Storage usage requires both explicit opt-in and a supported format; scene depth remains depth32float.
+          // Both depth formats keep floating precision; a combined attachment requires its native feature.
           const depthFormat = desc.format.startsWith('depth') || desc.format === 'stencil8';
           const storageFormat = ['rgba8unorm','rgba8snorm','rgba8uint','rgba8sint','rgba16float','rgba16uint','rgba16sint','r32float','r32uint','r32sint','rg32float','rg32uint','rg32sint','rgba32float','rgba32uint','rgba32sint'].includes(desc.format);
-          if ((desc.storage && !storageFormat) || (depthFormat && desc.format !== 'depth32float')) {
+          if ((desc.storage && !storageFormat) || (depthFormat && !isSceneDepthFormat(desc.format))) {
             throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Unsupported graph texture format or storage usage.', { name, format: desc.format, storage: desc.storage });
+          }
+          if (desc.format === STENCIL_DEPTH_FORMAT && !device.features.has(STENCIL_DEPTH_FORMAT)) {
+            throw new GeoForgeError(GeoForgeErrorCode.UNSUPPORTED_OPERATION,
+              'Combined floating depth/stencil requires the depth32float-stencil8 device feature.', { name, format: desc.format });
           }
           const handle = args.resources.textureManager.create({
             label: `RenderGraph:${name}`, size: [desc.width, desc.height], format: desc.format,

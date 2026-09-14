@@ -16,7 +16,7 @@ export * as mat4d from './mat4d.ts';
 export { unprojectNormalized } from './unproject.ts';
 export { writeCascadeLightVP, writeCascadeSplits, type CascadeProjection } from './csm.ts';
 export { assertReversedZ, assertClipDistances, hasGeometryDepth, linearizeReversedDepth,
-    REVERSED_DEPTH_CLEAR, REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from './depth.ts';
+    REVERSED_DEPTH_CLEAR, REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT, STENCIL_DEPTH_FORMAT, isSceneDepthFormat } from './depth.ts';
 export * as quat from './quat.ts';
 export * as bbox from './bbox.ts';
 export * as frustum from './frustum.ts';

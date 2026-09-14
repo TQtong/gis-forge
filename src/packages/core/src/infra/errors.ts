@@ -11,6 +11,8 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Stencil attachment options, ownership or pass load operation is invalid. */
+  INVALID_STENCIL_CONFIG: 'CONFIG_INVALID_STENCIL',
   /** Render graph resource descriptions or queue ownership conflict. */
   INVALID_RENDER_GRAPH: 'CONFIG_INVALID_RENDER_GRAPH',
   /** A depth-consuming post effect has invalid inputs or lifecycle state. */

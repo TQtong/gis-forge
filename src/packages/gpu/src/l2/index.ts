@@ -43,7 +43,7 @@ export type { DepthConfig, DepthManager } from './depth-manager.ts';
 export { createDepthManager } from './depth-manager.ts';
 
 // --- Module 5: StencilManager ---
-export type { StencilManager } from './stencil-manager.ts';
+export type { StencilManager, StencilOptions } from './stencil-manager.ts';
 export { createStencilManager } from './stencil-manager.ts';
 
 // --- Module 6: RenderStats ---
@@ -256,7 +256,7 @@ export function initializeL2(l1: L1Context): L2Context {
   }, l1.textureManager);
 
   // 3. StencilManager — 依赖 device
-  const stencilManager = createStencilManager(device);
+  const stencilManager = createStencilManager(device, l1.textureManager);
 
   // 4. UniformLayoutBuilder — 无状态工厂
   const uniformLayoutBuilder = createUniformLayoutBuilder();

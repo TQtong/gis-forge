@@ -7,6 +7,19 @@ export const REVERSED_DEPTH_CLEAR = 0 as const;
 export const REVERSED_DEPTH_COMPARE = 'greater' as const;
 /** Floating depth is required to preserve the precision benefit of Reversed-Z. */
 export const SCENE_DEPTH_FORMAT = 'depth32float' as const;
+/** Combined attachment requires the identically named native WebGPU feature. */
+export const STENCIL_DEPTH_FORMAT = 'depth32float-stencil8' as const;
+
+/**
+ * Identify formats whose depth aspect preserves floating Reversed-Z precision.
+ * @param format - Native texture format, before resolving a depth-only view.
+ * @returns Whether the texture has a 32-bit floating depth aspect.
+ * @example isSceneDepthFormat('depth32float-stencil8');
+ * @stability internal
+ */
+export function isSceneDepthFormat(format: string): format is typeof SCENE_DEPTH_FORMAT | typeof STENCIL_DEPTH_FORMAT {
+  return format === SCENE_DEPTH_FORMAT || format === STENCIL_DEPTH_FORMAT;
+}
 
 /**
  * Reject ordinary depth at configuration boundaries, including JavaScript callers.

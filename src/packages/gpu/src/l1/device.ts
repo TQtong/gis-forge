@@ -410,6 +410,8 @@ export function createDeviceManager(): DeviceManager {
       'float32-filterable',
       'timestamp-query',
       'indirect-first-instance',
+      // Combined stencil attachments must retain the scene's floating depth precision.
+      'depth32float-stencil8',
     ];
 
     // 过滤出适配器实际支持的子集

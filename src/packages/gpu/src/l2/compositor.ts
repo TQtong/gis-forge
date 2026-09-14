@@ -7,7 +7,7 @@ import { createBufferPool, type BufferPool, type BufferHandle } from '../l1/buff
 import { createTextureManager, type TextureManager, type TextureHandle } from '../l1/texture-manager.ts';
 import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
 import { createGPUUploader, type GPUUploader } from '../l1/uploader.ts';
-import { assertClipDistances, SCENE_DEPTH_FORMAT } from '../../../core/src/math/depth.ts';
+import { assertClipDistances, isSceneDepthFormat } from '../../../core/src/math/depth.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
 import linearizeWgsl from '../wgsl/depth/linearize-depth.wgsl?raw';
 import depthWgsl from '../wgsl/compositor/depth-unification.wgsl?raw';
@@ -31,7 +31,7 @@ const COLOR_FORMATS = new Set<GPUTextureFormat>(['rgba8unorm', 'rgba8unorm-srgb'
 export interface CompositorInput {
   /** Single-sampled RGBA color. */
   readonly colorTexture: GPUTexture;
-  /** Single-sampled depth32float, exactly zero for background. */
+  /** Single-sampled floating depth, optionally combined with stencil; exactly zero for background. */
   readonly depthTexture: GPUTexture;
   /** Logical label, never used to guess a depth encoding. */
   readonly projection: string;
@@ -262,7 +262,7 @@ export function createCompositor(device: GPUDevice, depthManager: DepthManager,
             texture.width !== output.width || texture.height !== output.height || !(texture.usage & GPUTextureUsage.TEXTURE_BINDING)) invalid('Inputs must be sampled 2D textures matching the single-sampled output.');
         if (texture === output) invalid('Cannot read and write the same texture.');
       }
-      if (input.depthTexture.format !== SCENE_DEPTH_FORMAT) invalid('Compositor depth must be depth32float.');
+      if (!isSceneDepthFormat(input.depthTexture.format)) invalid('Compositor requires a 32-bit floating depth aspect.');
       if (!COLOR_FORMATS.has(input.colorTexture.format)) invalid('Unsupported color input format.');
     }
   }

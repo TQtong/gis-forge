@@ -1,0 +1,11 @@
+{
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "feature": true,
+  "format": "depth24plus-stencil8",
+  "hasDestroy": false,
+  "resizeError": "Destroyed texture [Texture \"GIS-Forge.stencil.2x2\"] used in a submit.\n - While calling [Queue].Submit([[CommandBuffer]])\n"
+}

@@ -17,9 +17,11 @@
 | 裁剪空间 | WebGPU NDC 深度范围 `[0, 1]` |
 | 近平面 / 远平面 | 分别映射到 `1` / `0` |
 | 场景及阴影深度附件 | `depth32float` |
+| 需要联合模板的场景附件 | 原生 `depth32float-stencil8`，仅在设备启用同名 feature 时分配；不回退到 D24 格式 |
 | 清屏 | `depthClearValue: 0` |
 | 不透明几何 | 写深度，`depthCompare: 'greater'` |
 | 同深度覆盖 / 接收面 | 仅在确有覆盖语义时采用 `greater-equal`，不能作为解决精度问题的全局替代 |
+| 严格共面模板叠盖 | 地形写入采用 `greater`；叠盖采用深度 `equal` 且模板 `equal`，不接受更近或更远的非共面片段 |
 | 天空 / 全屏合成 | 不写深度；可用 `always` 或不挂深度附件，不能遮盖后绘制几何 |
 | 配置 | `reversedZ` 固定为 `true`；运行时拒绝 `false`，不静默回退 |
 | 矩阵和精度 | Column-Major；CPU ECEF / 反投影使用 Float64，相机相对数据再上传 GPU |
@@ -76,7 +78,7 @@
 
 DepthManager 已统一有限反向深度辅助函数，旧 logDepth 名称仅保留兼容入口；其纹理经 L1 托管，并提供 `releaseDepthTexture` / `destroy`。CPU/WGSL 重建显式处理近远端点，真实 GPU 与多采样结果见 [DepthManager 修复记录](../bug-fixes/2026-09-14-depth-manager-contract.md)。
 
-L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。L2 FogManager 也已强制接收实际投影和裁剪参数，移除原始深度补数近似，保留天空和预乘颜色；接口迁移与 30 个真实 GPU 用例见 [Fog 修复记录](../bug-fixes/2026-09-14-fog-reversed-depth.md)。[SSAO](../bug-fixes/2026-09-14-ssao-reversed-depth.md) 与 [EDL](../bug-fixes/2026-09-14-edl-reversed-depth.md) 也已修正背景、距离/采样和独立 Uniform 快照，并通过真实 FrameGraphBuilder 路径验证；合计 44 个 GPU 用例见关联记录。模板附件及资源稳定后的视觉专项尚需继续检查，不能据此提前关闭 S0。
+L2 Compositor 已按每个输入的有限裁剪参数及透视/正交类型重建距离，并修正真实深度纹理绑定、透明遮挡和提交资源生命周期；27 个真实 GPU 用例见 [合成器修复记录](../bug-fixes/2026-09-14-compositor-reversed-depth.md)。L2 FogManager 也已强制接收实际投影和裁剪参数，移除原始深度补数近似，保留天空和预乘颜色；接口迁移与 30 个真实 GPU 用例见 [Fog 修复记录](../bug-fixes/2026-09-14-fog-reversed-depth.md)。[SSAO](../bug-fixes/2026-09-14-ssao-reversed-depth.md) 与 [EDL](../bug-fixes/2026-09-14-edl-reversed-depth.md) 也已修正背景、距离/采样和独立 Uniform 快照，并通过真实 FrameGraphBuilder 路径验证；合计 44 个 GPU 用例见关联记录。模板附件已完成浮点格式、预设、Resize 所有权以及消费者联动，详见 [模板修复记录](../bug-fixes/2026-09-14-stencil-reversed-depth.md)。联合附件的渲染视图包含两个 aspect，所有深度采样和读回显式选择 `depth-only`；L1 读回返回每像素 4 字节浮点深度，不包含模板值。设备未启用所需 feature 时允许创建惰性管理器，但实际申请联合附件报结构化不支持错误。资源稳定后的视觉专项及最终审计尚未完成，不能据此提前关闭 S0。
 
 有限视锥提取已统一到 L0 `writeReversedFrustumPlanes`，Globe 使用同一函数；修正物理近远顺序、有效小法线归一化和输出复用，见 [视锥修复记录](../bug-fixes/2026-09-14-reversed-frustum.md)。
 
