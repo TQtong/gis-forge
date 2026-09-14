@@ -121,6 +121,8 @@ export {
 // --- Module 15: Fog ---
 export type { FogConfig, FogDepthParameters, FogManager, FogUniforms } from './fog-config.ts';
 export { createFogManager, FOG_UNIFORM_SIZE } from './fog-config.ts';
+export type { ScreenSpaceEffectServices, ScreenSpaceDepthParameters, PostEffectSubmission } from './screen-space-effect.ts';
+export type { RenderGraphServices } from './render-graph.ts';
 
 // --- Module 16: CSM Cascades helper (stateless) ---
 export type { CSMParams, CSMCascades } from './csm-cascades.ts';
@@ -280,7 +282,7 @@ export function initializeL2(l1: L1Context): L2Context {
   const pickingEngine = createPickingEngine(device, l1.uploader, l1.textureManager);
 
   // 11. RenderGraph — 依赖 device
-  const renderGraph = createRenderGraph(device);
+  const renderGraph = createRenderGraph(device, { bufferPool: l1.bufferPool, textureManager: l1.textureManager });
 
   // 12. FrameGraphBuilder — 依赖 RenderGraph + device
   const frameGraphBuilder = createFrameGraphBuilder(renderGraph, device);

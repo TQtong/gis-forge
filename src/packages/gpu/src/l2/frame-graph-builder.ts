@@ -289,7 +289,7 @@ export interface FrameGraphBuilder {
 
   /**
    * 添加 SSAO 后处理 Pass。每帧重建 bind group；uniform 在
-   * `updateUniforms` 回调里写入。
+   * `updateUniforms` 回调里验证快照。添加前先 await effect.warmup(outputFormat)。
    *
    * @param options ssao 效果实例 + 输入纹理来源
    * @returns 新建 Pass id
@@ -299,14 +299,14 @@ export interface FrameGraphBuilder {
     effect: SSAOEffect;
     depthTextureName: string;
     normalTextureName: string;
-    noiseView: GPUTextureView;
+    noiseTexture: GPUTexture;
     outputFormat?: GPUTextureFormat;
     dependencies?: string[];
     updateUniforms: () => SSAOUniforms;
   }): string;
 
   /**
-   * 添加 Eye-Dome Lighting 后处理 Pass。
+   * 添加 Eye-Dome Lighting 后处理 Pass；添加前先 await effect.warmup(outputFormat)。
    *
    * @param options edl 效果实例 + 场景颜色/深度来源
    * @returns 新建 Pass id
@@ -1024,7 +1024,7 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
     effect: SSAOEffect;
     depthTextureName: string;
     normalTextureName: string;
-    noiseView: GPUTextureView;
+    noiseTexture: GPUTexture;
     outputFormat?: GPUTextureFormat;
     dependencies?: string[];
     updateUniforms: () => SSAOUniforms;
@@ -1041,7 +1041,7 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
     const effect = options.effect;
     const depthName = options.depthTextureName;
     const normalName = options.normalTextureName;
-    const noiseView = options.noiseView;
+    const noiseTexture = options.noiseTexture;
     const outputFormat = options.outputFormat ?? DEFAULT_POST_OUTPUT_FORMAT;
     const updateUniforms = options.updateUniforms;
     const deps = [...(options.dependencies ?? [])];
@@ -1071,17 +1071,16 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
       inputs: [depthRef, normalRef],
       outputs: [outRef],
       execute: (ctx) => {
-        const depthView = ctx.getTextureView(depthName);
-        const normalView = ctx.getTextureView(normalName);
-        const outView = ctx.getTextureView(outName);
+        const depthTexture = ctx.getTexture(depthName);
+        const normalTexture = ctx.getTexture(normalName);
+        const outputTexture = ctx.getTexture(outName);
         effect.updateUniforms(updateUniforms());
-        effect.execute(ctx.encoder, {
-          depthView,
-          normalView,
-          noiseView,
-          outputView: outView,
-          outputFormat,
-        });
+        ctx.trackSubmission(effect.execute(ctx.encoder, {
+          depthTexture,
+          normalTexture,
+          noiseTexture,
+          outputTexture,
+        }));
       },
     };
     this._graph.addPass(node);
@@ -1140,16 +1139,15 @@ class FrameGraphBuilderImpl implements FrameGraphBuilder {
       inputs: [colorRef, depthRef],
       outputs: [outRef],
       execute: (ctx) => {
-        const colorView = ctx.getTextureView(inputColorName);
-        const depthView = ctx.getTextureView(inputDepthName);
-        const outView = ctx.getTextureView(outName);
+        const colorTexture = ctx.getTexture(inputColorName);
+        const depthTexture = ctx.getTexture(inputDepthName);
+        const outputTexture = ctx.getTexture(outName);
         effect.updateUniforms(updateUniforms());
-        effect.execute(ctx.encoder, {
-          colorView,
-          depthView,
-          outputView: outView,
-          outputFormat,
-        });
+        ctx.trackSubmission(effect.execute(ctx.encoder, {
+          colorTexture,
+          depthTexture,
+          outputTexture,
+        }));
       },
     };
     this._graph.addPass(node);

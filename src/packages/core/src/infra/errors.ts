@@ -11,6 +11,10 @@
  * 值字符串为稳定标识符，可用于遥测与国际化 key。
  */
 export const GeoForgeErrorCode = {
+  /** Render graph resource descriptions or queue ownership conflict. */
+  INVALID_RENDER_GRAPH: 'CONFIG_INVALID_RENDER_GRAPH',
+  /** A depth-consuming post effect has invalid inputs or lifecycle state. */
+  INVALID_POST_EFFECT: 'CONFIG_INVALID_POST_EFFECT',
   /** Distance fog configuration or frame depth metadata is invalid. */
   INVALID_FOG_CONFIG: 'CONFIG_INVALID_FOG',
   /** Compositor inputs, attachments or submission lifecycle is invalid. */

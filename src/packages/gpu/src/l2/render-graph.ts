@@ -13,6 +13,17 @@
 // ============================================================
 
 import type { CameraState, Viewport } from '../../../core/src/types/viewport.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
+import { createBufferPool, type BufferPool, type BufferHandle } from '../l1/buffer-pool.ts';
+import { createTextureManager, type TextureManager, type TextureHandle } from '../l1/texture-manager.ts';
+import { createGPUMemoryTracker } from '../l1/memory-tracker.ts';
+import type { PostEffectSubmission } from './screen-space-effect.ts';
+
+/** Injected L1 ownership for transient graph attachments. @stability experimental */
+export interface RenderGraphServices {
+  /** Buffer allocation/retirement service. */ bufferPool: BufferPool;
+  /** Texture allocation/retirement service. */ textureManager: TextureManager;
+}
 
 /** 构建期开发模式；生产构建中 `false` 以 tree-shake 调试分支。 */
 declare const __DEV__: boolean;
@@ -104,6 +115,9 @@ export interface ResourceReference {
    */
   readonly format?: GPUTextureFormat;
 
+  /** Opt in to a storage texture binding; depth/stencil and sRGB formats cannot request it. */
+  readonly storage?: boolean;
+
   /**
    * 纹理像素尺寸；buffer 时可用于某些打包描述（可选）。
    * 未指定时使用当前 Viewport 的物理像素尺寸。
@@ -170,6 +184,8 @@ export interface PassExecutionContext {
    * 当前帧命令编码器（所有 Pass 共享）。
    */
   readonly encoder: GPUCommandEncoder;
+  /** Register encoded resources with the graph's actual submit/discard point. @param submission - Encoding lease. */
+  readonly trackSubmission: (submission: PostEffectSubmission) => void;
 
   /**
    * 按逻辑名解析纹理；swapchain 名由内部映射到当前帧纹理。
@@ -220,8 +236,9 @@ export interface CompiledRenderGraph {
    * 典型实现：createCommandEncoder → 顺序执行各 Pass → finish → queue.submit。
    *
    * @param queue - GPU 队列
+   * @returns 提交完成 Promise；调用方必须观察失败，资源在完成或失败后释放。
    */
-  execute(queue: GPUQueue): void;
+  execute(queue: GPUQueue): Promise<void>;
 
   /**
    * 编译期统计：Pass 数、合并数、分配纹理数、command buffer 数。
@@ -358,6 +375,9 @@ interface CompiledResourceDesc {
 
   /** 像素格式（纹理）。 */
   readonly format: GPUTextureFormat;
+
+  /** Whether any pass explicitly requested a storage texture binding. */
+  readonly storage: boolean;
 
   /** buffer 字节大小（buffer）。 */
   readonly bufferByteSize: number;
@@ -506,7 +526,7 @@ function kahnTopologicalSort(nodes: ReadonlyMap<string, RenderPassNode>): string
 }
 
 /**
- * 收集资源描述：合并同名资源的尺寸与格式（保守取最大面积与更高精度格式优先）。
+ * 收集资源描述：同名资源必须具有一致的类型、显式格式和显式尺寸。
  *
  * @param orderedIds - 拓扑序 Pass id
  * @param passes - Pass 映射
@@ -527,6 +547,10 @@ function collectResourceDesc(
     }
     const refs = [...node.inputs, ...node.outputs];
     for (const r of refs) {
+      if ((r.storage !== undefined && typeof r.storage !== 'boolean') || (r.size !== undefined &&
+          (!Number.isInteger(r.size?.width) || !Number.isInteger(r.size?.height) || r.size.width <= 0 || r.size.height <= 0))) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Graph texture sizes must be positive integer pixels and storage must be boolean.', { name: r.name });
+      }
       if (r.name === SWAPCHAIN_TEXTURE_NAME) {
         // swapchain 由 execute 动态绑定，不参与预分配
         continue;
@@ -543,18 +567,22 @@ function collectResourceDesc(
           width: sz.width,
           height: sz.height,
           format: fmt,
+          storage: r.storage === true,
           bufferByteSize: r.type === 'buffer' ? DEFAULT_PLACEHOLDER_BUFFER_BYTES : 0,
         });
       } else {
-        // 合并：取更大分辨率与「更宽」格式（此处简化：后者覆盖前者 format）
-        const mergedW = Math.max(prev.width, sz.width);
-        const mergedH = Math.max(prev.height, sz.height);
+        // A consumer cannot silently change the producer's format, extent or resource kind.
+        if (r.type !== prev.kind || (r.format !== undefined && r.format !== prev.format) ||
+            (r.size !== undefined && (sz.width !== prev.width || sz.height !== prev.height))) {
+          throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Conflicting render graph resource descriptions.', { name: r.name });
+        }
         map.set(r.name, {
           name: r.name,
           kind: r.type,
-          width: mergedW,
-          height: mergedH,
-          format: fmt,
+          width: prev.width,
+          height: prev.height,
+          format: prev.format,
+          storage: prev.storage || r.storage === true,
           bufferByteSize:
             r.type === 'buffer'
               ? Math.max(prev.bufferByteSize, DEFAULT_PLACEHOLDER_BUFFER_BYTES)
@@ -637,9 +665,16 @@ export class RenderGraphImpl implements RenderGraph {
    *
    * @param device - WebGPU 设备
    */
-  constructor(device: GPUDevice) {
+  constructor(device: GPUDevice, services?: RenderGraphServices) {
+    if (!device || (services && (!services.bufferPool || !services.textureManager))) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'RenderGraph requires a device and complete shared L1 services.');
+    }
     this._device = device;
+    const tracker = services ? undefined : createGPUMemoryTracker();
+    this._resources = services ?? { bufferPool: createBufferPool(device, tracker!), textureManager: createTextureManager(device, tracker!) };
   }
+  /** Shared or private L1 managers; every execute releases its own handles after completion. */
+  private readonly _resources: RenderGraphServices;
 
   /**
    * @inheritdoc
@@ -914,8 +949,9 @@ export class RenderGraphImpl implements RenderGraph {
 
     const compiled = compileInternal({
       device: this._device,
+      resources: this._resources,
       order,
-      passes: this._passes,
+      passes: new Map(this._passes),
       resourceDesc,
       mergedPassCount: this._mergedPassCount,
       camera,
@@ -956,6 +992,7 @@ export class RenderGraphImpl implements RenderGraph {
  */
 function compileInternal(args: {
   readonly device: GPUDevice;
+  readonly resources: RenderGraphServices;
   readonly order: readonly string[];
   readonly passes: ReadonlyMap<string, RenderPassNode>;
   readonly resourceDesc: ReadonlyMap<string, CompiledResourceDesc>;
@@ -985,11 +1022,20 @@ function compileInternal(args: {
    *
    * @param queue - 队列
    */
-  const execute = (queue: GPUQueue): void => {
+  const execute = (queue: GPUQueue): Promise<void> => {
     if (!queue) {
       throw new Error('CompiledRenderGraph.execute: queue 不能为空');
     }
 
+    if (queue !== device.queue) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'RenderGraph requires the owning device queue.');
+    const textureHandles: TextureHandle[] = [], bufferHandles: BufferHandle[] = [], submissions: PostEffectSubmission[] = [];
+    const completions: Promise<void>[] = [];
+    /** Release exactly this execution's transient resources, never borrowed effect inputs. */
+    const release = (): void => {
+      for (const handle of textureHandles) args.resources.textureManager.release(handle);
+      for (const handle of bufferHandles) args.resources.bufferPool.destroy(handle);
+      textureHandles.length = 0; bufferHandles.length = 0;
+    };
     const textures = new Map<string, GPUTexture>();
     const textureViews = new Map<string, GPUTextureView>();
     const buffers = new Map<string, GPUBuffer>();
@@ -1001,40 +1047,28 @@ function compileInternal(args: {
           continue;
         }
         if (desc.kind === 'texture') {
-          const tex = device.createTexture({
-            label: `RenderGraph:${name}`,
-            size: { width: desc.width, height: desc.height, depthOrArrayLayers: 1 },
-            format: desc.format,
-            usage:
-              GPUTextureUsage.RENDER_ATTACHMENT |
-              GPUTextureUsage.TEXTURE_BINDING |
-              GPUTextureUsage.STORAGE_BINDING |
-              GPUTextureUsage.COPY_SRC |
-              GPUTextureUsage.COPY_DST,
+          // Storage usage requires both explicit opt-in and a supported format; scene depth remains depth32float.
+          const depthFormat = desc.format.startsWith('depth') || desc.format === 'stencil8';
+          const storageFormat = ['rgba8unorm','rgba8snorm','rgba8uint','rgba8sint','rgba16float','rgba16uint','rgba16sint','r32float','r32uint','r32sint','rg32float','rg32uint','rg32sint','rgba32float','rgba32uint','rgba32sint'].includes(desc.format);
+          if ((desc.storage && !storageFormat) || (depthFormat && desc.format !== 'depth32float')) {
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Unsupported graph texture format or storage usage.', { name, format: desc.format, storage: desc.storage });
+          }
+          const handle = args.resources.textureManager.create({
+            label: `RenderGraph:${name}`, size: [desc.width, desc.height], format: desc.format,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC |
+              GPUTextureUsage.COPY_DST | (desc.storage ? GPUTextureUsage.STORAGE_BINDING : 0),
           });
-          textures.set(name, tex);
-          textureViews.set(name, tex.createView({ label: `RenderGraphView:${name}` }));
+          textureHandles.push(handle); textures.set(name, handle.texture); textureViews.set(name, handle.view);
         } else {
-          const buf = device.createBuffer({
-            label: `RenderGraphBuffer:${name}`,
-            size: Math.max(4, desc.bufferByteSize),
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-          });
-          buffers.set(name, buf);
+          const handle = args.resources.bufferPool.acquire(Math.max(4, desc.bufferByteSize),
+            GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC, `RenderGraphBuffer:${name}`);
+          bufferHandles.push(handle); buffers.set(name, handle.buffer);
         }
       }
-    } catch (e) {
-      // 失败时清理已分配对象
-      for (const t of textures.values()) {
-        t.destroy();
-      }
-      for (const b of buffers.values()) {
-        b.destroy();
-      }
-      throw e instanceof Error ? e : new Error(String(e));
-    }
-
-    const encoder = device.createCommandEncoder({ label: 'RenderGraphFrame' });
+    } catch (error) { release(); throw error; }
+    let encoder: GPUCommandEncoder;
+    try { encoder = device.createCommandEncoder({ label: 'RenderGraphFrame' }); }
+    catch (error) { release(); throw error; }
 
     /**
      * 解析 swapchain 纹理视图（延迟到执行期）。
@@ -1113,6 +1147,7 @@ function compileInternal(args: {
     const passCtx: PassExecutionContext = {
       device,
       encoder,
+      trackSubmission: submission => submissions.push(submission),
       getTexture,
       getTextureView,
       getBuffer,
@@ -1132,26 +1167,23 @@ function compileInternal(args: {
 
       const cb = encoder.finish({ label: 'RenderGraphCommandBuffer' });
       queue.submit([cb]);
-    } catch (e) {
-      // 出错释放本帧纹理
-      for (const t of textures.values()) {
-        t.destroy();
-      }
-      for (const b of buffers.values()) {
-        b.destroy();
-      }
-      throw e instanceof Error ? e : new Error(String(e));
+    } catch (error) {
+      for (const submission of submissions) submission.discard();
+      release(); throw error;
     }
-
-    // 成功路径：销毁瞬时资源（下一帧重新 compile/build）
-    for (const t of textures.values()) {
-      t.destroy();
+    // The graph owns queue.submit, so only this point can acknowledge each pass's snapshot.
+    // Promise settlement keeps failures observable to the execute caller while always releasing attachments.
+    for (const submission of submissions) {
+      try { completions.push(submission.submitted()); } catch (error) { completions.push(Promise.reject(error)); }
     }
-    for (const b of buffers.values()) {
-      b.destroy();
-    }
+    completions.push(queue.onSubmittedWorkDone());
+    return Promise.allSettled(completions).then(results => {
+      release();
+      const rejected = results.find(result => result.status === 'rejected');
+      if (rejected?.status === 'rejected') throw new GeoForgeError(GeoForgeErrorCode.SUBMISSION_FAILED,
+        'RenderGraph GPU submission failed.', { frameIndex }, rejected.reason instanceof Error ? rejected.reason : undefined);
+    });
   };
-
   return {
     execute,
     stats: {
@@ -1168,6 +1200,7 @@ function compileInternal(args: {
  * 返回实例同时支持 `bindFrame`（由 FrameGraphBuilder 在 compile 前注入帧状态）。
  *
  * @param device - WebGPU 设备
+ * @param services - 可选共享 L1 资源服务；省略时使用私有管理器。
  * @returns RenderGraph 实现
  *
  * @example
@@ -1176,9 +1209,9 @@ function compileInternal(args: {
  * const compiled = rg.compile();
  * compiled.execute(device.queue);
  */
-export function createRenderGraph(device: GPUDevice): RenderGraph {
+export function createRenderGraph(device: GPUDevice, services?: RenderGraphServices): RenderGraph {
   if (!device) {
-    throw new Error('createRenderGraph: device 不能为空');
+    throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'RenderGraph requires a GPU device.');
   }
-  return new RenderGraphImpl(device);
+  return new RenderGraphImpl(device, services);
 }

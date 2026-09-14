@@ -93,6 +93,8 @@ WGSL 按投影、几何、样式和共享功能模块组织；compute 与 fullsc
 
 已有 L2 Compositor 返回的 `CompositorSubmission` 由提交拥有者管理：queue.submit 之后调用 submitted，确认完成后才复用资源；丢弃未提交的编码时调用 discard。S1 的渲染图提交点须接通该生命周期，不得以计时器猜测完成或忽略返回值。相同提交中的多次合成、Resize 和失败清理已有专项记录，但不代表整条特效图已经接通。
 
+S0 的现有 SSAO/EDL 消费者已使用同样的提交约定：`execute` 返回 `PostEffectSubmission`，FrameGraphBuilder 通过 `trackSubmission` 交给图；`CompiledRenderGraph.execute` 返回可观察完成/失败的 Promise。调用者须在使用前 `await effect.warmup(format)`。当前图附件已通过 L1 创建，storage 用途显式申请并验证，完成或失败后释放，详见 [帧图修复记录](../bug-fixes/2026-09-14-render-graph-depth-resources.md)。这不代表 S1 的持续附件复用、帧相机快照、HDR 主场景或 Compositor 正式接线已经完成。
+
 - 初始化大气/LUT/云期间保留已经可用的地球画面，状态显示“加载中”；成功准备所需资源后才切换完整效果通道。
 - CPU/GPU 分配、编译和资产加载失败以结构化错误上报。单个特效不可用时禁用相关节点并重连基础输出；不得把失败标成 ready。
 - 按设备代次与请求版本判断异步结果，防止 StrictMode、设备重建、快速参数更新后复活旧资源。
