@@ -53,9 +53,11 @@ export interface ShaderModuleDefinition {
 }
 
 /**
- * 管线变体键：四元组唯一确定一组投影/几何/样式/特性组合。
+ * 管线变体键：模板身份及投影/几何/样式/特性组合共同确定完整程序。
  */
 export interface ShaderVariantKey {
+  /** 注册的渲染模板 id；省略时使用现有通用模板。 */
+  readonly template?: string;
   /** 投影模块 id */
   readonly projection: string;
   /** 几何模块 id */
@@ -64,6 +66,16 @@ export interface ShaderVariantKey {
   readonly style: string;
   /** 特性模块 id 列表（顺序无关，缓存键会排序） */
   readonly features: readonly string[];
+}
+
+/** 渲染阶段的输入/输出及入口外壳；实际算法仍由投影、几何和样式模块提供。 */
+export interface ShaderRenderTemplate {
+  /** 非空模板标识；覆盖或注销时失效相关的拼装缓存。 */
+  readonly id: string;
+  /** 顶点外壳，必须包含 PROJECTION_MODULE、GEOMETRY_MODULE 占位。 */
+  readonly vertexCode: string;
+  /** 片元外壳，必须包含 STYLE_MODULE 占位；可定义 MRT 输出结构。 */
+  readonly fragmentCode: string;
 }
 
 /**
@@ -122,6 +134,22 @@ export interface ShaderHookRegistration {
  * L2 着色器拼装器：模块注册 + 模板拼装 + Hook 注入 + 缓存。
  */
 export interface ShaderAssembler {
+  /**
+   * 注册并快照渲染模板；验证失败时保留已有模板与缓存。
+   * @param definition 顶点与片元阶段外壳。
+   * @returns 无返回值。
+   * @stability experimental
+   * @example assembler.registerRenderTemplate(template);
+   */
+  registerRenderTemplate(definition: ShaderRenderTemplate): void;
+  /**
+   * 移除模板并失效缓存；随后使用该 id 拼装会明确报错。
+   * @param id 模板标识。
+   * @returns 无返回值。
+   * @stability experimental
+   * @example assembler.unregisterRenderTemplate('globe-surface');
+   */
+  unregisterRenderTemplate(id: string): void;
   /**
    * Assemble the shared fullscreen geometry template and a fragment module.
    * @param fragmentWgsl Fragment source declaring fs_main and compatible VertexOutput.

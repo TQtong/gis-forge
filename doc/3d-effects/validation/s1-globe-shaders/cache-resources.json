@@ -1,0 +1,99 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "result": {
+    "baseline": {
+      "bytes": 1498660,
+      "count": 17
+    },
+    "failures": [
+      {
+        "stage": "tile-bind",
+        "allocations": [
+          {
+            "label": "Globe3D:tileTex:failure-tile-bind",
+            "destroyCalls": 1
+          }
+        ]
+      },
+      {
+        "stage": "upload",
+        "allocations": [
+          {
+            "label": "Globe3D:tileTex:failure-upload",
+            "destroyCalls": 1
+          }
+        ]
+      },
+      {
+        "stage": "mesh-bind",
+        "failure": {
+          "code": "GPU_RESOURCE_CREATE",
+          "cause": "Injected cache binding failure"
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:indexBuf:1:18/900/123",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:vertBuf:1:18/900/123",
+            "destroyCalls": 1
+          },
+          {
+            "label": "Globe3D:tileParams:1:18/900/123",
+            "destroyCalls": 1
+          }
+        ]
+      },
+      {
+        "stage": "vertex",
+        "failure": {
+          "code": "GPU_RESOURCE_CREATE",
+          "cause": "Injected cache vertex failure"
+        },
+        "allocations": [
+          {
+            "label": "Globe3D:indexBuf:1:18/900/123",
+            "destroyCalls": 1
+          }
+        ]
+      }
+    ],
+    "normalTexture": {
+      "width": 256,
+      "height": 256,
+      "bytes": 262144
+    },
+    "sameKeyReplacement": {
+      "staleBitmapClosed": 1,
+      "createdTextures": 1
+    },
+    "meshEviction": {
+      "createdMeshes": 301,
+      "retainedMeshes": 300,
+      "retiredBuffers": 3,
+      "retained": {
+        "bytes": 2170660,
+        "count": 917
+      }
+    },
+    "cancelled": {
+      "bitmapCloseCalls": 1,
+      "after": {
+        "bytes": 0,
+        "count": 0
+      }
+    },
+    "allocationCount": 916,
+    "bitmapCount": 6,
+    "bitmapCloseCalls": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "gpuErrors": []
+  }
+}

@@ -11,7 +11,6 @@
 
 import {
     ATMOSPHERE_WGSL,
-    GLOBE_TILE_WGSL,
     SKY_DOME_WGSL,
     TERRAIN_TILE_WGSL,
 } from './globe-shaders.ts';
@@ -29,7 +28,8 @@ import {
 import { tessellateAtmosphereShell } from './globe-atmosphere.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
 import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/index.ts';
-import { createGPUMemoryTracker, createBufferPool, createTextureManager, createGPUUploader } from '../../gpu/src/index.ts';
+import { createGPUMemoryTracker, createBufferPool, createTextureManager, createGPUUploader,
+    createShaderAssembler, createUniformLayoutBuilder, registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT } from '../../gpu/src/index.ts';
 
 /**
  * 一次性分配地球渲染所需的常驻资源，并写入 `refs`。
@@ -48,6 +48,8 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
     refs.resources = { memoryTracker, bufferPool, textureManager,
         uploader: createGPUUploader(device, bufferPool, textureManager), readbackAbort: new AbortController() };
     const uploader = refs.resources.uploader;
+    refs.shaderAssembler = createShaderAssembler(createUniformLayoutBuilder());
+    registerGlobeSurfaceShaders(refs.shaderAssembler);
     // 保留 L1 句柄直到本设备代次结束；绘制时只借用其中的 GPUBuffer。
     refs.cameraUniformHandle = bufferPool.acquire(CAMERA_UNIFORM_SIZE,
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:cameraUniforms');
@@ -147,7 +149,7 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
 }
 
 /**
- * 编译 {@link import('./globe-shaders.ts').GLOBE_TILE_WGSL} 并创建三角列表管线。
+ * 经 L2 模板、RTC 投影、几何和样式模块组装主表面着色器，创建三角列表管线。
  *
  * @param device - GPU 设备
  * @param format - swapchain 颜色格式（如 `bgra8unorm`）
@@ -155,16 +157,20 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
  * @returns 背面剔除 + `depth32float` + `greater` 深度测试
  */
 export function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat, refs: GlobeGPURefs): GPURenderPipeline {
-    const shaderModule = device.createShaderModule({
-        code: GLOBE_TILE_WGSL,
-        label: 'Globe3D:globeShader',
+    const assembled = refs.shaderAssembler!.assemble(GLOBE_SURFACE_VARIANT);
+    const vertexModule = device.createShaderModule({
+        code: assembled.vertexCode, label: 'Globe3D:globeShader:vertex',
+    });
+    const fragmentModule = device.createShaderModule({
+        code: assembled.fragmentCode, label: 'Globe3D:globeShader:fragment',
     });
 
     const pipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [
             refs.cameraBindGroupLayout!,
-            refs.tileBindGroupLayout!,
+            device.createBindGroupLayout({ entries: [], label: 'Globe3D:unusedLayerLayout' }),
             refs.tileParamsBindGroupLayout!,
+            refs.tileBindGroupLayout!,
         ],
         label: 'Globe3D:globePipelineLayout',
     });
@@ -172,8 +178,8 @@ export function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat,
     return device.createRenderPipeline({
         layout: pipelineLayout,
         vertex: {
-            module: shaderModule,
-            entryPoint: 'globe_vs',
+            module: vertexModule,
+            entryPoint: 'vs_main',
             buffers: [{
                 arrayStride: VERTEX_BYTES,
                 stepMode: 'vertex',
@@ -185,8 +191,8 @@ export function createGlobePipeline(device: GPUDevice, format: GPUTextureFormat,
             }],
         },
         fragment: {
-            module: shaderModule,
-            entryPoint: 'globe_fs',
+            module: fragmentModule,
+            entryPoint: 'fs_main',
             targets: [{
                 format,
                 blend: {
@@ -506,6 +512,7 @@ export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     refs.fallbackBindGroup = null;
 
     refs.globePipeline = null;
+    refs.shaderAssembler = null;
     refs.skyPipeline = null;
     refs.atmoPipeline = null;
 

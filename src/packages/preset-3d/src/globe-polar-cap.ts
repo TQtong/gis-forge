@@ -21,7 +21,7 @@
  * ## 与瓦片 pipeline 的复用
  * 极地冰盖复用 `globePipeline`（相同的 vertex layout、bind group layout）：
  * - group(0): 相机 uniform（已由 renderGlobeTiles 设置）
- * - group(1): sampler + texture2d（冰盖纹理）
+ * - group(3): sampler + texture2d（冰盖纹理）
  * - group(2): tile params（冰盖 UV offset=0, scale=1）
  *
  * @stability experimental
@@ -708,8 +708,8 @@ function renderSinglePolarCap(
     // 上传 RTE 顶点数据到预分配的缓冲
     resources.uploader.updateBuffer(vertexBuffer, rteVerts);
 
-    // 绑定冰盖纹理（group 1）
-    pass.setBindGroup(1, bindGroup);
+    // 纹理统一放在 group(3)，与 Globe 表面模块保持相同 ABI。
+    pass.setBindGroup(3, bindGroup);
 
     // 绑定顶点与索引缓冲
     pass.setVertexBuffer(0, vertexBuffer.buffer);

@@ -9,7 +9,7 @@
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
 import type { TileSource } from '../../core/src/geo/index.ts';
-import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker } from '../../gpu/src/index.ts';
+import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler } from '../../gpu/src/index.ts';
 
 /**
  * 构造 {@link import('./globe-3d.ts').Globe3D} 时的选项。
@@ -161,7 +161,7 @@ export interface ImageryLayerRecord {
 export interface CachedTile {
     /** L1 纹理所有权句柄；加载中或失败时为 null。 */
     textureHandle: TextureHandle | null;
-    /** group(1) 采样器+纹理；与 `fallbackBindGroup` 布局一致 */
+    /** 主表面 group(3) 采样器+纹理；与 `fallbackBindGroup` 布局一致 */
     bindGroup: GPUBindGroup | null;
     /** 是否已发起异步请求且尚未结束 */
     loading: boolean;
@@ -265,7 +265,7 @@ export interface PolarCapState {
     northTextureHandle: TextureHandle | null;
     /** 南极冰盖纹理 */
     southTextureHandle: TextureHandle | null;
-    /** 北极 bind group（group1：sampler + texture，与瓦片共用 layout） */
+    /** 北极 bind group（group3：sampler + texture，与主表面瓦片共用 layout） */
     northBindGroup: GPUBindGroup | null;
     /** 南极 bind group */
     southBindGroup: GPUBindGroup | null;
@@ -312,10 +312,12 @@ export function createEmptyPolarCapState(): PolarCapState {
 }
 
 /**
- * 单例聚合 Globe3D 在 **L1** 持有的 WebGPU 句柄，便于 `create*` / `destroy*` 成对传递。
+ * 聚合 Globe3D 的 L1 所有权句柄及 L2 着色器服务，便于创建与销毁成对传递。
  * 生命周期：`_bootstrapAsync` 填充 → `remove` / `destroyGlobeGPUResources` 清空。
  */
 export interface GlobeGPURefs {
+    /** 本设备代次的 L2 着色器模块与模板服务，销毁后清除引用。 */
+    shaderAssembler: ShaderAssembler | null;
     /** 本设备代次的 L1 服务；托管常驻缓冲、纹理、附件及读回。 */
     resources: {
         /** 托管资源计量；缓存资源迁移后也使用同一跟踪器。 */
@@ -365,11 +367,11 @@ export interface GlobeGPURefs {
     sampler: GPUSampler | null;
     /** 1×1 纯白基础纹理的 L1 句柄；无影像时用于地表着色。 */
     fallbackHandle: TextureHandle | null;
-    /** 占位 bind group（group1） */
+    /** 主表面占位纹理 bind group（group3） */
     fallbackBindGroup: GPUBindGroup | null;
     /** group0：相机 */
     cameraBindGroupLayout: GPUBindGroupLayout | null;
-    /** group1：sampler + texture2d */
+    /** sampler + texture2d；主表面 group3，未迁移的地形原型仍使用 group1。 */
     tileBindGroupLayout: GPUBindGroupLayout | null;
     /** group2：tile params */
     tileParamsBindGroupLayout: GPUBindGroupLayout | null;
@@ -403,6 +405,7 @@ export interface GlobeGPURefs {
  */
 export function createEmptyGlobeGPURefs(): GlobeGPURefs {
     return {
+        shaderAssembler: null,
         resources: null,
         depthHandle: null,
         device: null,

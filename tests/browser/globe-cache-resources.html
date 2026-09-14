@@ -75,7 +75,7 @@ window.probeCacheResources=async()=>{
       colorAttachments:[{view:color.view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}],
       depthStencilAttachment:{view:depth.view,depthLoadOp:'clear',depthStoreOp:'store',depthClearValue:0}});
     pass.setPipeline(refs.globePipeline);pass.setBindGroup(0,refs.cameraBindGroup);
-    pass.setBindGroup(1,state.tileCache.get('normal').bindGroup);pass.setBindGroup(2,drawMesh.tileParamsBindGroup);
+    pass.setBindGroup(3,state.tileCache.get('normal').bindGroup);pass.setBindGroup(2,drawMesh.tileParamsBindGroup);
     pass.setVertexBuffer(0,drawMesh.vertexHandle.buffer);pass.setIndexBuffer(drawMesh.indexHandle.buffer,'uint32');pass.drawIndexed(drawMesh.mesh.indexCount);pass.end();
     for(let i=0;i<200;i++){const key='texture-capacity-'+i;
       state.tileCache.set(key,{textureHandle:null,bindGroup:null,loading:false,loadError:true,textureReady:false,retryCount:3,retryAfter:0});state.tileLRU.push(key);}

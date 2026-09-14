@@ -54,6 +54,7 @@ export { createRenderStats } from './render-stats.ts';
 export type {
   ShaderModuleType,
   ShaderModuleDefinition,
+  ShaderRenderTemplate,
   ShaderUniformDeclaration,
   ShaderVariantKey,
   AssembledShader,
@@ -62,6 +63,7 @@ export type {
   ShaderAssembler,
 } from './shader-assembler.ts';
 export { createShaderAssembler } from './shader-assembler.ts';
+export { registerGlobeSurfaceShaders, GLOBE_SURFACE_VARIANT } from './globe-surface-shaders.ts';
 
 // --- Module 8: PipelineCache ---
 export type {

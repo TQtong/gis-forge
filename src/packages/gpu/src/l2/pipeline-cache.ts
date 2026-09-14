@@ -7,6 +7,7 @@
 // ============================================================
 
 import type { ShaderAssembler, ShaderVariantKey } from './shader-assembler.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
 
 /** 开发构建时由打包器注入；未定义时按 false 处理，避免 `if (__DEV__)` 引用未声明全局量。 */
 declare const __DEV__: boolean | undefined;
@@ -296,6 +297,7 @@ function serializePipelineDescriptor(descriptor: PipelineDescriptor): string {
   try {
     const payload = {
       shaderVariant: {
+        template: descriptor.shaderVariant.template,
         projection: descriptor.shaderVariant.projection,
         geometry: descriptor.shaderVariant.geometry,
         style: descriptor.shaderVariant.style,
@@ -339,6 +341,9 @@ function validatePipelineDescriptor(descriptor: PipelineDescriptor): void {
   }
   if (!Array.isArray(sv.features)) {
     throw new TypeError('PipelineDescriptor.shaderVariant.features must be an array.');
+  }
+  if (sv.template !== undefined && (typeof sv.template !== 'string' || !sv.template.trim())) {
+    throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Pipeline render template id must be non-empty.');
   }
   const sc = descriptor.sampleCount;
   if (!Number.isFinite(sc) || sc <= 0 || !Number.isInteger(sc)) {
@@ -443,6 +448,8 @@ function parsePipelineDescriptorFromSerializedKey(serialized: string): PipelineD
   const geometry = sv['geometry'];
   const style = sv['style'];
   const features = sv['features'];
+  const template = sv['template'];
+  if (template !== undefined && (typeof template !== 'string' || !template.trim())) return null;
   if (typeof projection !== 'string' || projection.length === 0) {
     return null;
   }
@@ -500,6 +507,7 @@ function parsePipelineDescriptorFromSerializedKey(serialized: string): PipelineD
     blendState = blendStateRaw as GPUBlendState;
   }
   const shaderVariant: ShaderVariantKey = {
+    template,
     projection,
     geometry,
     style,

@@ -13,6 +13,7 @@ import type {
   ShaderHookRegistration,
   ShaderModuleDefinition,
   ShaderModuleType,
+  ShaderRenderTemplate,
   ShaderUniformDeclaration,
   ShaderVariantKey,
   UniformLayout,
@@ -32,6 +33,7 @@ export type {
   ShaderHookRegistration,
   ShaderModuleDefinition,
   ShaderModuleType,
+  ShaderRenderTemplate,
   ShaderUniformDeclaration,
   ShaderVariantKey,
   UniformLayout,
@@ -105,7 +107,12 @@ export function variantKeyToString(key: ShaderVariantKey): string {
     throw new Error('ShaderAssembler: ShaderVariantKey.features must be an array.');
   }
   const feats = key.features.slice().sort((a, b) => a.localeCompare(b));
-  return `${key.projection}|${key.geometry}|${key.style}|${feats.join(',')}`;
+  const legacy = `${key.projection}|${key.geometry}|${key.style}|${feats.join(',')}`;
+  if (key.template === undefined) return legacy;
+  if (typeof key.template !== 'string' || key.template.trim().length === 0) {
+    throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Render template id must be non-empty.');
+  }
+  return `${legacy}|template:${JSON.stringify(key.template)}`;
 }
 
 /**
@@ -606,6 +613,7 @@ function dedupeModulesByKey(modules: readonly ShaderModuleDefinition[]): ShaderM
  * asm.registerModule({ type: 'style', id: 'custom', wgslCode: 'fn computeColor(){}' });
  */
 export function createShaderAssembler(uniformLayoutBuilder: UniformLayoutBuilder): ShaderAssembler {
+  const renderTemplates = new Map<string, ShaderRenderTemplate>();
   const registry = new Map<string, ShaderModuleDefinition>();
   const hooks: ShaderHookRegistration[] = [];
   const cache = new Map<string, AssembledShader>();
@@ -662,18 +670,24 @@ export function createShaderAssembler(uniformLayoutBuilder: UniformLayoutBuilder
       resolveModule(registry, 'feature', fid, templates),
     );
 
-    let vertex = templates.vertexTemplate;
-    let fragment = templates.fragmentTemplate;
+    const custom = key.template === undefined ? undefined : renderTemplates.get(key.template);
+    if (key.template !== undefined && !custom) {
+      throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
+        'Unknown render template.', { template: key.template });
+    }
+    let vertex = custom?.vertexCode ?? templates.vertexTemplate;
+    let fragment = custom?.fragmentCode ?? templates.fragmentTemplate;
 
-    vertex = replacePlaceholder(vertex, PLACEHOLDER_EXTRA_VARYINGS, '');
-    fragment = replacePlaceholder(fragment, PLACEHOLDER_EXTRA_VARYINGS, '');
+    vertex = vertex.split(PLACEHOLDER_EXTRA_VARYINGS).join('');
+    fragment = fragment.split(PLACEHOLDER_EXTRA_VARYINGS).join('');
 
     vertex = replacePlaceholder(vertex, PLACEHOLDER_PROJECTION, projectionCode);
     vertex = replacePlaceholder(vertex, PLACEHOLDER_GEOMETRY, geometryCode);
-    vertex = replacePlaceholder(vertex, PLACEHOLDER_FEATURE, featureCode);
+    vertex = vertex.split(PLACEHOLDER_FEATURE).join(featureCode);
+    fragment = fragment.split(PLACEHOLDER_FEATURE).join(featureCode);
 
     const perLayerBlock = getDefaultPerLayerUniformsWGSL();
-    fragment = replacePlaceholder(fragment, PLACEHOLDER_PER_LAYER, perLayerBlock);
+    fragment = fragment.split(PLACEHOLDER_PER_LAYER).join(perLayerBlock);
     fragment = replacePlaceholder(fragment, PLACEHOLDER_STYLE, styleCode);
 
     vertex = injectHooksAtMarkers(vertex, hooks);
@@ -782,6 +796,36 @@ export function createShaderAssembler(uniformLayoutBuilder: UniformLayoutBuilder
   };
 
   const self: ShaderAssembler = {
+    registerRenderTemplate(definition: ShaderRenderTemplate): void {
+      if (!definition || typeof definition.id !== 'string' || !definition.id.trim()
+        || typeof definition.vertexCode !== 'string' || typeof definition.fragmentCode !== 'string'
+        || !definition.vertexCode.includes(PLACEHOLDER_PROJECTION)
+        || !definition.vertexCode.includes(PLACEHOLDER_GEOMETRY)
+        || !definition.fragmentCode.includes(PLACEHOLDER_STYLE)) {
+        throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
+          'Render template requires an id and projection, geometry and style insertion points.');
+      }
+      // 阶段外壳只接受本拼装器实际处理的占位，避免留下未替换的 WGSL。
+      for (const [code, allowed] of [
+        [definition.vertexCode, [PLACEHOLDER_PROJECTION, PLACEHOLDER_GEOMETRY, PLACEHOLDER_FEATURE, PLACEHOLDER_EXTRA_VARYINGS]],
+        [definition.fragmentCode, [PLACEHOLDER_STYLE, PLACEHOLDER_FEATURE, PLACEHOLDER_EXTRA_VARYINGS, PLACEHOLDER_PER_LAYER]],
+      ] as const) {
+        for (const token of code.match(/\{\{[A-Z_]+\}\}/g) ?? []) {
+          if (!(allowed as readonly string[]).includes(token)) {
+            throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
+              'Render template contains an unsupported stage insertion point.', { template: definition.id, token });
+          }
+        }
+      }
+      // 保存字符串快照，外部修改定义对象不会绕过缓存失效规则。
+      renderTemplates.set(definition.id, Object.freeze({ id: definition.id,
+        vertexCode: definition.vertexCode, fragmentCode: definition.fragmentCode }));
+      cache.clear();
+    },
+    unregisterRenderTemplate(id: string): void {
+      renderTemplates.delete(id);
+      cache.clear();
+    },
     assembleFullscreen(fragmentWgsl: string): string {
       const cached = fullscreenCache.get(fragmentWgsl);
       if (cached) return cached;

@@ -272,7 +272,7 @@ export function renderGlobeTiles(
         _tileParamsData[7] = 0;
         refs.resources!.uploader.writeUniform(meshData.tileParamsHandle, _tileParamsData);
 
-        pass.setBindGroup(1, tileBG);
+        pass.setBindGroup(3, tileBG);
         pass.setBindGroup(2, meshData.tileParamsBindGroup);
 
         pass.setVertexBuffer(0, meshData.vertexHandle.buffer);

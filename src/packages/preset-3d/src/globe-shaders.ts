@@ -1,84 +1,17 @@
 /**
  * @module preset-3d/globe-shaders
  * @description
- * Globe3D 使用的 **WGSL 源码字符串**，由 {@link import('./globe-gpu.ts').createGlobePipeline} 等编译为 `GPUShaderModule`。
+ * 尚待迁移的天空、大气和地形原型 WGSL，由 {@link import('./globe-gpu.ts').createSkyPipeline} 等编译。
  *
- * **Bind group 约定（地球瓦片）**
+ * **保留原型与已迁移主表面的绑定说明**
  * - group(0)：相机 `CameraUniforms`（vp、ECEF 位置、太阳、深度布局填充）
- * - group(1)：瓦片 `sampler` + `texture_2d`
+ * - 主表面纹理现由 L2 模块在 group(3) 绑定；本文件仅保留尚待迁移的天空、大气和地形原型。
  * - group(2)：瓦片 UV `TileParams`
  *
  * **深度**：所有几何直接使用有限远平面 Reversed-Z 投影，禁止额外对数深度写入。
  *
  * @stability experimental
  */
-
-/**
- * 地球表面瓦片栅格化着色器。
- *
- * @remarks
- * - Vertex：`globe_vs`，RTE 位置 × 反向深度 VP。
- * - Fragment：`globe_fs`，纹理 × 简易日照 × 边缘蓝色大气 tint。
- * - 深度由共享投影矩阵直接产生，近 1 远 0。
- */
-export const GLOBE_TILE_WGSL = /* wgsl */`
-struct CameraUniforms {
-  vpMatrix: mat4x4<f32>,
-  cameraPosition: vec3<f32>,
-  altitude: f32,
-  sunDirection: vec3<f32>,
-  _depthPadding: f32,
-};
-
-struct TileParams {
-  uvOffset: vec2<f32>,
-  uvScale: vec2<f32>,
-  opacity: f32,
-  _padding0: f32,
-  _padding1: f32,
-  _padding2: f32,
-};
-
-@group(0) @binding(0) var<uniform> camera: CameraUniforms;
-@group(1) @binding(0) var tileSampler: sampler;
-@group(1) @binding(1) var tileTexture: texture_2d<f32>;
-@group(2) @binding(0) var<uniform> tile: TileParams;
-
-struct VsIn {
-  @location(0) posRTE: vec3<f32>,
-  @location(1) normal: vec3<f32>,
-  @location(2) uv: vec2<f32>,
-};
-struct VsOut {
-  @builtin(position) clipPos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-  @location(1) normal: vec3<f32>,
-  @location(2) viewDir: vec3<f32>,
-};
-
-// Homogeneous clipping uses the unmodified reversed projection, including w <= 0 vertices.
-
-@vertex fn globe_vs(in: VsIn) -> VsOut {
-  var out: VsOut;
-  out.clipPos = camera.vpMatrix * vec4<f32>(in.posRTE, 1.0);
-  out.uv = tile.uvOffset + in.uv * tile.uvScale;
-  out.normal = in.normal;
-  out.viewDir = -normalize(in.posRTE);
-  return out;
-}
-
-@fragment fn globe_fs(in: VsOut) -> @location(0) vec4<f32> {
-  var color = textureSample(tileTexture, tileSampler, in.uv);
-  let N = normalize(in.normal);
-
-  // Diffuse lighting from sun (ECEF space)
-  let nDotL = max(dot(N, camera.sunDirection), 0.0);
-  let ambient = 0.3;
-  let diffuse = nDotL * 0.7;
-  let lighting = ambient + diffuse;
-  return vec4<f32>(color.rgb * lighting, color.a * tile.opacity);
-}
-`;
 
 /**
  * 天穹背景：全屏 3 顶点，逆 VP 求视线，高度渐变模拟地平线—天顶—太空。
@@ -186,7 +119,7 @@ fn applyLogDepth(clipPos: vec4<f32>, logDepthBufFC: f32) -> vec4<f32> {
 /**
  * 地形瓦片栅格化着色器（v3 Phase 3）。
  *
- * 与 {@link GLOBE_TILE_WGSL} 的区别：
+ * 与 L2 Globe 表面模块的区别：
  * - group(2) 为 DrapingParams（跨 scheme 纹理投影参数），替代 TileParams 的简单 UV offset/scale
  * - group(3) 为 TerrainData（heightMap 纹理 + 采样器 + TerrainParams uniform）
  * - 顶点额外包含 lngDeg / latDeg 属性（location 3/4）

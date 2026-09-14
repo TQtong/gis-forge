@@ -70,7 +70,7 @@ export const _ecefCenter64 = new Float64Array(3);
 
 /**
  * 相机 WGSL `CameraUniforms` 的 CPU 镜像：6×vec4 = 24 个 float（96 bytes）。
- * 布局与 `GLOBE_TILE_WGSL` / `ATMOSPHERE_WGSL` 中 struct 一致。
+ * 布局与 `globe-surface-uniforms.wgsl` / `ATMOSPHERE_WGSL` 中 struct 一致。
  */
 export const _cameraUniformData = new Float32Array(24);
 

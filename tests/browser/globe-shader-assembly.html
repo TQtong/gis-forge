@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Globe shader assembly</title><link rel="icon" href="data:,"></head>
+<body><div id="map" style="width:128px;height:128px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createGlobePipeline} from '/src/packages/preset-3d/src/globe-gpu.ts';
+import {GLOBE_SURFACE_VARIANT,createPipelineCache} from '/src/packages/gpu/src/index.ts';
+import uniformCode from '/src/packages/gpu/src/wgsl/templates/globe-surface-uniforms.wgsl?raw';
+import vertexCode from '/src/packages/gpu/src/wgsl/templates/globe-surface-vertex.wgsl?raw';
+import fragmentCode from '/src/packages/gpu/src/wgsl/templates/globe-surface-fragment.wgsl?raw';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const globe=new Globe3D({container:document.getElementById('map')});await globe.ready();
+cancelAnimationFrame(globe._rafId);globe._rafId=0;
+const refs=globe._gpuRefs,resources=refs.resources,device=refs.device,assembler=refs.shaderAssembler,gpuErrors=[];
+device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));
+
+/** Real forward surface pipeline must consume the active assembler's style and Hook definitions. */
+window.probeGlobeModules=async()=>{
+  const before=resources.memoryTracker.totalBytes;
+  const color=resources.textureManager.create({size:[4,4],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+  const depth=resources.textureManager.create({size:[4,4],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+  const vertices=resources.uploader.uploadBuffer(new Float32Array([-1,-1,.5,0,0,1,.5,.5,3,-1,.5,0,0,1,.5,.5,-1,3,.5,0,0,1,.5,.5]),GPUBufferUsage.VERTEX,'assembly:triangle');
+  const uniforms=new Float32Array(24);uniforms[0]=uniforms[5]=uniforms[10]=uniforms[15]=uniforms[22]=1;
+  resources.uploader.writeUniform(refs.cameraUniformHandle,uniforms);
+  resources.uploader.writeUniform(refs.tileParamsHandle,new Float32Array([0,0,1,1,1,0,0,0]));
+  const original=assembler.getModule('style','globe-raster');
+  const render=async(name,expected,expectedDepth=.5)=>{
+    const pipeline=createGlobePipeline(device,'rgba8unorm',refs),encoder=device.createCommandEncoder();
+    const pass=encoder.beginRenderPass({colorAttachments:[{view:color.view,clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],
+      depthStencilAttachment:{view:depth.view,depthClearValue:0,depthLoadOp:'clear',depthStoreOp:'store'}});
+    pass.setPipeline(pipeline);pass.setBindGroup(0,refs.cameraBindGroup);pass.setBindGroup(2,refs.tileParamsBindGroup);
+    pass.setBindGroup(3,refs.fallbackBindGroup);pass.setVertexBuffer(0,vertices.buffer);pass.draw(3);pass.end();device.queue.submit([encoder.finish()]);
+    const bytes=new Uint8Array(await resources.uploader.readbackTexture(color,0,0,4,4));
+    check(bytes.length===64,'Expected all 16 RGBA pixels in the native readback');
+    for(let i=0;i<bytes.length;i++)check(Math.abs(bytes[i]-expected[i%4])<=1,name+' did not reach real GPU pixels');
+    const d=await resources.uploader.readbackTexture(depth,0,0,4,4),values=Array.from(new Float32Array(d));
+    check(values.length===16&&values.every(value=>Math.abs(value-expectedDepth)<1e-7),name+' produced incorrect projected depth');
+    return{name,pixel:Array.from(bytes.slice(0,4)),depth:values[0]};
+  };
+  try{
+    const samples=[await render('original',[255,255,255,255])];
+    assembler.registerHook({id:'native-position',hookPoint:'vertex_position_before_projection',wgslCode:'worldPos.z = 0.75;'});
+    samples.push(await render('position-before-projection',[255,255,255,255],.75));
+    assembler.unregisterHook('native-position');
+    assembler.registerHook({id:'native-clip',hookPoint:'vertex_position_after_projection',wgslCode:'output.clipPosition.z = 0.25;'});
+    samples.push(await render('position-after-projection',[255,255,255,255],.25));
+    assembler.unregisterHook('native-clip');samples.push(await render('position-hooks-removed',[255,255,255,255]));
+    assembler.registerModule({...original,wgslCode:'fn computeColor(input: FragmentInput) -> vec4<f32> { return vec4<f32>(0.2,0.4,0.6,1.0); }'});
+    samples.push(await render('registered-style',[51,102,153,255]));
+    assembler.registerHook({id:'native-tint',hookPoint:'fragment_color_after_style',wgslCode:'color = vec4<f32>(0.0,1.0,0.0,1.0);'});
+    samples.push(await render('registered-hook',[0,255,0,255]));
+    assembler.unregisterHook('native-tint');samples.push(await render('hook-removed',[51,102,153,255]));
+    assembler.registerModule(original);samples.push(await render('style-restored',[255,255,255,255]));
+    return{samples,modules:assembler.listModules().map(module=>({id:module.id,type:module.type})),before};
+  }finally{
+    assembler.unregisterHook('native-tint');assembler.unregisterHook('native-position');assembler.unregisterHook('native-clip');assembler.registerModule(original);
+    resources.bufferPool.destroy(vertices);resources.textureManager.release(color);resources.textureManager.release(depth);
+    check(resources.memoryTracker.totalBytes===before,'Shader pixel probe leaked resources');
+  }
+};
+
+/** Template identity must survive real pipeline caching and existing persisted warmup descriptors. */
+window.probeTemplatePipelineCache=async()=>{
+  const storageKey='gis-forge:pipeline-warmup-stats',previous=localStorage.getItem(storageKey),cache=createPipelineCache(device,assembler);
+  let restored;
+  try{
+    for(const id of ['globe-copy-a','globe-copy-b'])assembler.registerRenderTemplate({id,vertexCode:uniformCode+'\n'+vertexCode,fragmentCode:uniformCode+'\n'+fragmentCode});
+    const descriptor=template=>({shaderVariant:{...GLOBE_SURFACE_VARIANT,template},topology:'triangle-list',cullMode:'back',depthCompare:'greater',
+      depthWriteEnabled:true,sampleCount:1,colorFormat:'rgba8unorm',depthFormat:'depth32float'});
+    const a=descriptor('globe-copy-a'),b=descriptor('globe-copy-b');
+    try{await cache.getOrCreateAsync(descriptor(''));throw new Error('Invalid pipeline template accepted');}
+    catch(error){check(error.code==='GPU_SHADER_COMPILE','Pipeline template validation lost its structured error');}
+    const p1=await cache.getOrCreateAsync(a),p2=await cache.getOrCreateAsync(b);
+    check(p1!==p2&&await cache.getOrCreateAsync(a)===p1,'Pipeline cache ignored template identity');
+    const names=Object.keys(cache.sessionStats).map(key=>JSON.parse(key).shaderVariant.template).sort();
+    check(JSON.stringify(names)===JSON.stringify(['globe-copy-a','globe-copy-b']),'Session descriptors lost template identity');
+    cache.saveSessionStats();restored=createPipelineCache(device,assembler);await restored.autoWarmup();
+    check(restored.has(a)&&restored.has(b)&&restored.stats.cacheSize===2,'Warmup restored the wrong templates');
+    return{names,cached:{...cache.stats},restored:{...restored.stats}};
+  }finally{
+    cache.clear();restored?.clear();assembler.unregisterRenderTemplate('globe-copy-a');assembler.unregisterRenderTemplate('globe-copy-b');
+    if(previous===null)localStorage.removeItem(storageKey);else localStorage.setItem(storageKey,previous);
+  }
+};
+window.finishShaderProbe=async()=>{await device.queue.onSubmittedWorkDone();globe.remove();
+  const loss=await device.lost;check(loss.reason==='destroyed','Unexpected native device loss');
+  check(resources.memoryTracker.totalBytes===0&&refs.shaderAssembler===null,'Device teardown retained shader or GPU resources');
+  check(gpuErrors.length===0,'Native GPU validation failed');return{gpuErrors,after:resources.memoryTracker.totalBytes};};
+window.shaderAssemblyReady=true;
+</script></body></html>

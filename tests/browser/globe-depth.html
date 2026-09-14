@@ -166,7 +166,7 @@ window.probeDepth = async () => {
       pass.setPipeline(sky); pass.setBindGroup(0, skyGroup); pass.draw(3);
       pass.setPipeline(pipeline); pass.setBindGroup(0, refs.cameraBindGroup);
       pass.setBindGroup(2, refs.tileParamsBindGroup); pass.setVertexBuffer(0, vertices);
-      for (const index of order) { pass.setBindGroup(1, groups[index]); pass.draw(3,1,index*3); }
+      for (const index of order) { pass.setBindGroup(3, groups[index]); pass.draw(3,1,index*3); }
       pass.end();
       // Depth copies use the complete attachment. Row pitch is 64 * 4 = 256 bytes.
       encoder.copyTextureToBuffer({ texture: color }, { buffer: readback, bytesPerRow: 256 }, [64,64]);
