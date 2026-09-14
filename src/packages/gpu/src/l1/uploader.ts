@@ -21,6 +21,7 @@ import type { BufferHandle, BufferPool } from './buffer-pool.ts';
 import type { TextureHandle, TextureManager } from './texture-manager.ts';
 import type { Mat4f } from '../../../core/src/types/math-types.ts';
 import { splitDoubleArray } from '../../../core/src/precision/split-double.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
 import mipmapGenWgsl from '../wgsl/mipmap-gen.wgsl?raw';
 
 // ===================== GPUUploader 接口 =====================
@@ -203,6 +204,7 @@ export interface GPUUploader {
    * @param y - 起始 Y 坐标
    * @param width - 读取宽度
    * @param height - 读取高度
+   * @param signal - 可选取消信号；取消、失败与成功都释放托管暂存缓冲
    * @returns Promise<ArrayBuffer> 读取到的像素数据
    */
   readbackTexture(
@@ -210,7 +212,8 @@ export interface GPUUploader {
     x: number,
     y: number,
     width: number,
-    height: number
+    height: number,
+    signal?: AbortSignal
   ): Promise<ArrayBuffer>;
 }
 
@@ -881,81 +884,93 @@ export function createGPUUploader(
   }
 
   /**
-   * 异步读取纹理像素数据。
+   * 异步读取颜色或 depth32float 纹理，返回指定矩形的紧凑字节数据。
+   * 深度复制覆盖整个子资源后再截取，兼容 WebGPU 深度附件复制限制。
+   * @param texture - 带 COPY_SRC 用途的单采样纹理句柄
+   * @param x - 起始物理像素 X，非负整数
+   * @param y - 起始物理像素 Y，非负整数
+   * @param width - 输出宽度，正整数
+   * @param height - 输出高度，正整数
+   * @param signal - 可选的生命周期取消信号
+   * @returns 独立 ArrayBuffer，不包含行对齐填充
+   * @example await uploader.readbackTexture(depth, 4, 8, 1, 1, controller.signal)
    */
   async function readbackTexture(
-    texture: TextureHandle,
-    x: number,
-    y: number,
-    width: number,
-    height: number
+    texture: TextureHandle, x: number, y: number, width: number, height: number,
+    signal?: AbortSignal,
   ): Promise<ArrayBuffer> {
-    if (!texture || !texture.texture) {
-      throw new Error('[GPUUploader] readbackTexture: texture must be valid');
+    const context = { x, y, width, height, format: texture?.format };
+    if (signal?.aborted) {
+      throw new GeoForgeError(GeoForgeErrorCode.READBACK_CANCELLED, 'GPU texture readback cancelled.', context);
+    }
+    const source = texture?.texture;
+    const bpp = FORMAT_BYTES_PER_PIXEL[texture?.format];
+    const depth = texture?.format === 'depth32float';
+    // 验证真实源资源；不能让越界、隐式格式猜测或缺少用途变成假背景值。
+    if (!source || ![x,y,width,height].every(Number.isInteger) || x < 0 || y < 0
+      || width <= 0 || height <= 0 || x + width > source.width || y + height > source.height
+      || source.sampleCount !== 1 || source.dimension !== '2d' || source.format !== texture.format
+      || !(source.usage & GPUTextureUsage.COPY_SRC) || !bpp
+      || (texture.format.startsWith('depth') && !depth)) {
+      throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'Unsupported texture or invalid readback rectangle.', context);
+    }
+    const copyWidth = depth ? source.width : width;
+    const copyHeight = depth ? source.height : height;
+    const bytesPerRow = alignBytesPerRow(copyWidth * bpp);
+    const totalSize = bytesPerRow * copyHeight;
+    if (!Number.isSafeInteger(totalSize) || totalSize > gpuDevice.limits.maxBufferSize) {
+      throw new GeoForgeError(GeoForgeErrorCode.BUFFER_OOM, 'Texture readback exceeds the device buffer limit.', { ...context, totalSize });
     }
 
-    if (width <= 0 || height <= 0) {
-      throw new Error(`[GPUUploader] readbackTexture: invalid dimensions ${width}×${height}`);
-    }
-
-    const bpp = getBytesPerPixel(texture.format);
-    const rawBytesPerRow = width * bpp;
-    const alignedBytesPerRow = alignBytesPerRow(rawBytesPerRow);
-    const totalSize = alignedBytesPerRow * height;
-
-    // 创建 MAP_READ staging buffer
-    const stagingBuffer = gpuDevice.createBuffer({
-      label: 'gis-forge-readback-texture-staging',
-      size: totalSize,
-      usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-    });
-
-    // 编码纹理→buffer 拷贝
-    const encoder = gpuDevice.createCommandEncoder({
-      label: 'gis-forge-readback-texture-encoder',
-    });
-
-    encoder.copyTextureToBuffer(
-      {
-        texture: texture.texture,
-        origin: { x, y },
-      },
-      {
-        buffer: stagingBuffer,
-        bytesPerRow: alignedBytesPerRow,
-        rowsPerImage: height,
-      },
-      { width, height }
-    );
-
-    gpuDevice.queue.submit([encoder.finish()]);
-
-    // 异步映射
-    await stagingBuffer.mapAsync(GPUMapMode.READ);
-    const mappedRange = stagingBuffer.getMappedRange();
-
-    // 如果有 padding，去除每行末尾的填充
-    let result: ArrayBuffer;
-    if (alignedBytesPerRow !== rawBytesPerRow) {
-      // 需要去除行末填充
-      const compacted = new Uint8Array(rawBytesPerRow * height);
-      const source = new Uint8Array(mappedRange);
-      for (let row = 0; row < height; row++) {
-        compacted.set(
-          source.subarray(row * alignedBytesPerRow, row * alignedBytesPerRow + rawBytesPerRow),
-          row * rawBytesPerRow
-        );
+    let staging: BufferHandle | undefined;
+    let released = false;
+    /**
+     * Release the lease once, including an abort during mapAsync.
+     * @returns Nothing; repeated calls leave the pool unchanged.
+     * @example cleanup()
+     */
+    const cleanup = (): void => {
+      if (released || !staging) return;
+      released = true;
+      if (staging.buffer.mapState !== 'unmapped') staging.buffer.unmap();
+      bufferPool.destroy(staging);
+    };
+    try {
+      // L1 BufferPool 持有并计量资源；异步调用各自拥有独立 lease，不能互相覆盖。
+      staging = bufferPool.acquire(totalSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, 'texture-readback');
+      signal?.addEventListener('abort', cleanup, { once: true });
+      const encoder = gpuDevice.createCommandEncoder({ label: 'texture-readback' });
+      encoder.copyTextureToBuffer(
+        { texture: source, origin: depth ? { x:0,y:0 } : { x,y }, aspect: depth ? 'depth-only' : 'all' },
+        { buffer: staging.buffer, bytesPerRow, rowsPerImage: copyHeight },
+        { width:copyWidth,height:copyHeight },
+      );
+      // 提交发生在首次 await 之前，调用者可将 CPU 帧快照绑定到这个读取点。
+      gpuDevice.queue.submit([encoder.finish()]);
+      await staging.buffer.mapAsync(GPUMapMode.READ);
+      if (signal?.aborted) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_CANCELLED, 'GPU texture readback cancelled.', context);
       }
-      result = compacted.buffer;
-    } else {
-      result = mappedRange.slice(0);
+      const mapped = new Uint8Array(staging.buffer.getMappedRange());
+      const rowBytes = width * bpp;
+      const compact = new Uint8Array(rowBytes * height);
+      const firstByte = depth ? y * bytesPerRow + x * bpp : 0;
+      for (let row = 0; row < height; row++) {
+        const offset = firstByte + row * bytesPerRow;
+        compact.set(mapped.subarray(offset, offset + rowBytes), row * rowBytes);
+      }
+      return compact.buffer;
+    } catch (cause) {
+      if (signal?.aborted) {
+        throw new GeoForgeError(GeoForgeErrorCode.READBACK_CANCELLED, 'GPU texture readback cancelled.', context);
+      }
+      if (cause instanceof GeoForgeError) throw cause;
+      throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, 'GPU texture readback failed.', context,
+        cause instanceof Error ? cause : undefined);
+    } finally {
+      signal?.removeEventListener('abort', cleanup);
+      cleanup();
     }
-
-    // 清理
-    stagingBuffer.unmap();
-    stagingBuffer.destroy();
-
-    return result;
   }
 
   // ==================== 返回公开接口 ====================

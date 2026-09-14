@@ -8,6 +8,7 @@
  */
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
+import type { BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker } from '../../gpu/src/index.ts';
 
 /**
  * 构造 {@link import('./globe-3d.ts').Globe3D} 时的选项。
@@ -300,6 +301,21 @@ export function createEmptyPolarCapState(): PolarCapState {
  * 生命周期：`_bootstrapAsync` 填充 → `remove` / `destroyGlobeGPUResources` 清空。
  */
 export interface GlobeGPURefs {
+    /** 本设备代次的 L1 服务；用于托管附件、读回和计量。 */
+    resources: {
+        /** 附件及暂存资源计量。 */
+        memoryTracker: GPUMemoryTracker;
+        /** GPU 缓冲分配与释放。 */
+        bufferPool: BufferPool;
+        /** GPU 纹理分配与释放。 */
+        textureManager: TextureManager;
+        /** GPU 上传及异步读回。 */
+        uploader: GPUUploader;
+        /** 实例销毁时取消尚未完成的读回。 */
+        readbackAbort: AbortController;
+    } | null;
+    /** 深度纹理的 L1 所有权句柄；depthTexture 只是借用引用。 */
+    depthHandle: TextureHandle | null;
     /** 当前逻辑设备；未初始化或销毁后为 `null` */
     device: GPUDevice | null;
     /** `canvas.getContext('webgpu')`；与 `device` 同时置空 */
@@ -372,6 +388,8 @@ export interface GlobeGPURefs {
  */
 export function createEmptyGlobeGPURefs(): GlobeGPURefs {
     return {
+        resources: null,
+        depthHandle: null,
         device: null,
         gpuContext: null,
         surfaceFormat: 'bgra8unorm',

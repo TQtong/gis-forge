@@ -61,8 +61,9 @@ window.probeDepth = async () => {
     ] });
     const color = keep(device.createTexture({ size: [64,64], format: 'rgba8unorm',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));
-    const depth = keep(device.createTexture({ size: [64,64], format: 'depth32float',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }));
+    const depthHandle = refs.resources.textureManager.create({ size: [64,64], format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = depthHandle.texture;
     const readback = keep(device.createBuffer({ size: 32768, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }));
     const vertices = keep(device.createBuffer({ size: 3 * 3 * 32, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }));
     const distances = [2,20,1 / (0.00001 * (1 - 0.000001) + 0.000001)];
@@ -104,6 +105,8 @@ window.probeDepth = async () => {
       results.push({ order, color: Array.from(bytes.slice((32*64+32)*4,(32*64+32)*4+4)),
         depth: values[32*64+32], backgroundDepth: values[0], backgroundColor:Array.from(bytes.slice(0,4)) });
       readback.unmap();
+      const sampled = await refs.resources.uploader.readbackTexture(depthHandle,32,32,1,1);
+      results.at(-1).sampledDepth = new Float32Array(sampled)[0];
     }
     return results;
   } finally {
@@ -136,5 +139,42 @@ window.inspectGlobeDepth = async () => {
     return { center:values[Math.floor(height/2)*bytesPerRow/4+Math.floor(width/2)],
       geometryFraction:geometry/(width*height), min,max };
   } finally { buffer.destroy(); }
+};
+
+/**
+ * Exercise production readback validation and its pool cleanup without mocking GPU work.
+ * @returns Error codes, color subrectangle, and memory balance.
+ * @example await window.verifyReadbackResources()
+ */
+window.verifyReadbackResources = async () => {
+  const { resources, depthHandle, device } = globe._gpuRefs;
+  const before = resources.bufferPool.stats.totalAllocated;
+  const codes = [];
+  // Reproduce the original single-pixel depth-copy command inside an error scope.
+  const original = resources.bufferPool.acquire(256,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+  device.pushErrorScope('validation');
+  const oldEncoder=device.createCommandEncoder();
+  oldEncoder.copyTextureToBuffer({texture:depthHandle.texture,origin:{x:1,y:1}},
+    {buffer:original.buffer,bytesPerRow:256},[1,1]);
+  oldEncoder.finish();
+  const originalError=(await device.popErrorScope())?.message ?? null;
+  resources.bufferPool.destroy(original);
+  for (const rect of [[-1,0,1,1],[0.5,0,1,1],[0,0,0,1],[NaN,0,1,1],[depthHandle.width,0,1,1]]) {
+    try { await resources.uploader.readbackTexture(depthHandle,...rect); codes.push('unexpected-success'); }
+    catch (error) { codes.push(error.code); }
+  }
+  const controller = new AbortController();
+  const cancelled = resources.uploader.readbackTexture(depthHandle,0,0,1,1,controller.signal)
+    .then(() => 'unexpected-success', error => error.code);
+  controller.abort();
+  codes.push(await cancelled);
+  const color = resources.textureManager.create({ size:[3,2],format:'rgba8unorm',
+    usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.COPY_SRC });
+  try {
+    const pixels = new Uint8Array(Array.from({length:24},(_,i)=>i));
+    device.queue.writeTexture({texture:color.texture},pixels,{bytesPerRow:12},[3,2]);
+    const subrectangle = Array.from(new Uint8Array(await resources.uploader.readbackTexture(color,1,0,2,2)));
+    return { codes,subrectangle,originalError,before,after:resources.bufferPool.stats.totalAllocated };
+  } finally { resources.textureManager.release(color); }
 };
 </script></body></html>

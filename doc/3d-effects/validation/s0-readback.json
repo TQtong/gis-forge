@@ -1,0 +1,377 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "device": "",
+    "description": "",
+    "fallback": false
+  },
+  "probes": [
+    {
+      "order": [
+        0,
+        1
+      ],
+      "color": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "depth": 0.499999463558197,
+      "backgroundDepth": 0,
+      "backgroundColor": [
+        178,
+        217,
+        255,
+        255
+      ],
+      "sampledDepth": 0.499999463558197
+    },
+    {
+      "order": [
+        1,
+        0
+      ],
+      "color": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "depth": 0.499999463558197,
+      "backgroundDepth": 0,
+      "backgroundColor": [
+        178,
+        217,
+        255,
+        255
+      ],
+      "sampledDepth": 0.499999463558197
+    },
+    {
+      "order": [
+        2
+      ],
+      "color": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "depth": 0.000009999999747378752,
+      "backgroundDepth": 0,
+      "backgroundColor": [
+        178,
+        217,
+        255,
+        255
+      ],
+      "sampledDepth": 0.000009999999747378752
+    }
+  ],
+  "results": [
+    {
+      "name": "space",
+      "hit": [
+        116.39740005665075,
+        39.90930033942375,
+        0
+      ],
+      "roundTrip": [
+        640.000000210501,
+        359.999998362271
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 2,
+        "drawCalls": 4,
+        "frameTimeMs": 1.199999988079071
+      },
+      "gpuErrors": [],
+      "near": 1000000,
+      "far": 71190838.24279496,
+      "attachment": {
+        "center": 0.03646010905504227,
+        "geometryFraction": 0.159580078125,
+        "min": 0.02633952535688877,
+        "max": 0.03646285831928253
+      },
+      "pick": [
+        116.53181763663625,
+        39.80554957340539,
+        -2093.7331009786576
+      ]
+    },
+    {
+      "name": "orbit",
+      "hit": [
+        116.39739999598022,
+        39.90929999856592,
+        0
+      ],
+      "roundTrip": [
+        639.9999998506341,
+        360.00000006919555
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 2,
+        "drawCalls": 4,
+        "frameTimeMs": 1.9000000357627869
+      },
+      "gpuErrors": [],
+      "near": 100000.00000000006,
+      "far": 12865090.519641336,
+      "attachment": {
+        "center": 0.04250179976224899,
+        "geometryFraction": 1,
+        "min": 0.03583226725459099,
+        "max": 0.04253372550010681
+      },
+      "pick": [
+        116.41087381285398,
+        39.898921407747835,
+        -2225.973881722428
+      ]
+    },
+    {
+      "name": "low",
+      "hit": [
+        116.397399999998,
+        39.909299999999256,
+        0
+      ],
+      "roundTrip": [
+        639.999999850636,
+        360.0000000723436
+      ],
+      "tiles": {
+        "tilesRendered": 6,
+        "tilesCached": 8,
+        "drawCalls": 8,
+        "frameTimeMs": 1.199999988079071
+      },
+      "gpuErrors": [],
+      "near": 50,
+      "far": 226896.2062541113,
+      "attachment": {
+        "center": 0.030080905184149742,
+        "geometryFraction": 1,
+        "min": 0.02993047796189785,
+        "max": 0.0302310548722744
+      },
+      "pick": [
+        116.39741110554498,
+        39.909291447584444,
+        -650.4568977383897
+      ]
+    },
+    {
+      "name": "tilted",
+      "hit": [
+        116.39740000000415,
+        39.9249030980956,
+        0
+      ],
+      "roundTrip": [
+        640.0000001543899,
+        359.99999998013703
+      ],
+      "tiles": {
+        "tilesRendered": 4,
+        "tilesCached": 8,
+        "drawCalls": 6,
+        "frameTimeMs": 1.199999988079071
+      },
+      "gpuErrors": [],
+      "near": 50,
+      "far": 226896.2062541113,
+      "attachment": {
+        "center": 0.014868808910250664,
+        "geometryFraction": 1,
+        "min": 0.003867069259285927,
+        "max": 0.025840124115347862
+      },
+      "pick": [
+        116.39742230994004,
+        39.93514506005462,
+        -658.1809758562595
+      ]
+    },
+    {
+      "name": "dateline",
+      "hit": [
+        179.99899999999985,
+        0,
+        0
+      ],
+      "roundTrip": [
+        639.9999999999939,
+        360
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 8,
+        "drawCalls": 4,
+        "frameTimeMs": 0.9000000357627869
+      },
+      "gpuErrors": [],
+      "near": 99999.99999999996,
+      "far": 12865090.519641329,
+      "attachment": {
+        "center": 0.04255647212266922,
+        "geometryFraction": 1,
+        "min": 0.03583650663495064,
+        "max": 0.04255647212266922
+      },
+      "pick": [
+        -179.9906636799693,
+        -0.010405982044458334,
+        -53.604343391023576
+      ]
+    },
+    {
+      "name": "north",
+      "hit": [
+        0,
+        89.98999999999958,
+        0
+      ],
+      "roundTrip": [
+        640,
+        360.0000000000204
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 8,
+        "drawCalls": 4,
+        "frameTimeMs": 1.2000000476837158
+      },
+      "gpuErrors": [],
+      "near": 100000,
+      "far": 12865090.519641334,
+      "attachment": {
+        "center": 0.04255625978112221,
+        "geometryFraction": 1,
+        "min": 0.03589335456490517,
+        "max": 0.04255710914731026
+      },
+      "pick": [
+        26.90464650386588,
+        89.97723411931433,
+        -62.03386586345732
+      ]
+    },
+    {
+      "name": "south",
+      "hit": [
+        0,
+        -89.98999999999958,
+        0
+      ],
+      "roundTrip": [
+        640,
+        359.9999999999796
+      ],
+      "tiles": {
+        "tilesRendered": 2,
+        "tilesCached": 8,
+        "drawCalls": 4,
+        "frameTimeMs": 1.600000023841858
+      },
+      "gpuErrors": [],
+      "near": 100000,
+      "far": 12865090.519641334,
+      "attachment": {
+        "center": 0.04255710914731026,
+        "geometryFraction": 1,
+        "min": 0.03589335456490517,
+        "max": 0.04255710914731026
+      },
+      "pick": [
+        91.6763931015089,
+        -89.98969409613515,
+        -28.32177751790732
+      ]
+    }
+  ],
+  "resources": {
+    "codes": [
+      "GPU_READBACK_FAILED",
+      "GPU_READBACK_FAILED",
+      "GPU_READBACK_FAILED",
+      "GPU_READBACK_FAILED",
+      "GPU_READBACK_FAILED",
+      "GPU_READBACK_CANCELLED"
+    ],
+    "subrectangle": [
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+    ],
+    "originalError": "Copy origin ([Origin3D x:1, y:1, z:0]) and size ([Extent3D width:1, height:1, depthOrArrayLayers:1]) does not cover the entire subresource (origin: [x: 0, y: 0], size: [Extent3D width:1280, height:720, depthOrArrayLayers:1]) of [Texture \"Globe3D:depthTexture\"]. The entire subresource must be copied when the format (TextureFormat::Depth32Float) is a depth/stencil format or the sample count (1) is > 1.\n - While [Failed to format error message: \"encoding %s.CopyTextureToBuffer(%s, %s, %s).\"].\n - While finishing [CommandEncoder (unlabeled)].\n",
+    "before": 0,
+    "after": 0
+  },
+  "frameBinding": {
+    "original": [
+      55.85131493340578,
+      -89.9972389921434,
+      -7.53787209559232
+    ],
+    "delayed": [
+      55.85131493340578,
+      -89.9972389921434,
+      -7.53787209559232
+    ]
+  },
+  "resizeBinding": {
+    "original": [
+      -73.83853916678952,
+      39.8754853140151,
+      -1968.501556144096
+    ],
+    "delayed": [
+      -73.83853916678952,
+      39.8754853140151,
+      -1968.501556144096
+    ],
+    "width": 840
+  },
+  "skippedFrame": {
+    "original": [
+      -73.8385391667895,
+      39.87548531401507,
+      -1968.501556149684
+    ],
+    "after": [
+      -73.8385391667895,
+      39.87548531401507,
+      -1968.501556149684
+    ],
+    "sameFrame": true,
+    "sameCount": true
+  },
+  "teardown": {
+    "code": "GPU_READBACK_CANCELLED",
+    "bytes": 0,
+    "trackedBytes": 0,
+    "entries": 0
+  },
+  "errors": []
+}

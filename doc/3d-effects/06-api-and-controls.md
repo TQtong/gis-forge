@@ -97,6 +97,7 @@
 | `setClockMultiplier()` | 0 暂停，非负倍率；不另设冲突的 effects 时钟 |
 | `antialias` | 保留 MSAA 原含义，不将 TAA 冒充 MSAA；尚未实现的 true 继续显式报错 |
 | `reversedZ` | 固定 true，false 按 01 拒绝；此项是强制约束收敛，不保留普通深度兼容模式 |
+| `pickGlobe()` / `screenToCartographic()` | 前者维持异步经纬高返回类型并读取实际几何深度，高程反映渲染网格；后者保留同步椭球求交、表面高程 0 的交互语义 |
 | 真实地形、3D Tiles、模型/通用实体 | 继续保持未实现能力的明确错误，示例几何不能改变其状态 |
 | EP5 后处理 | 旧 execute 签名保持；逐帧 update 和服务扩展见 02 |
 

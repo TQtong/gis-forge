@@ -88,4 +88,4 @@
 
 以上仅是文档验收结果；本次文档整理未执行功能测试、GPU 渲染或性能测量，不作为任何实施阶段已完成的证据。
 
-后续工程进度：S0 已完成共享投影及三维主绘制链改造，验证证据见 [S0 主绘制链](./validation/s0-globe-main-path.md)。生产读回、阴影及其他专项仍需完成，S0 尚未整体验收。
+后续工程进度：S0 已完成共享投影及三维主绘制链改造，验证证据见 [S0 主绘制链](./validation/s0-globe-main-path.md) 和 [Globe 生产读回](./validation/s0-readback.md)。通用 PickingEngine、阴影及跨模式专项仍需完成，S0 尚未整体验收。

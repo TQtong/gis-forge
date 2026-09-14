@@ -15,6 +15,10 @@ export const GeoForgeErrorCode = {
   REVERSED_Z_REQUIRED: 'CONFIG_REVERSED_Z_REQUIRED',
   /** Projection inputs or depth values cannot produce a valid matrix/position. */
   INVALID_PROJECTION: 'CONFIG_INVALID_PROJECTION',
+  /** GPU readback failed or its source/range cannot be copied. */
+  READBACK_FAILED: 'GPU_READBACK_FAILED',
+  /** A pending GPU readback was explicitly cancelled by its owner. */
+  READBACK_CANCELLED: 'GPU_READBACK_CANCELLED',
   /** WebGPU 设备丢失（上下文需重建） */
   DEVICE_LOST: 'GPU_DEVICE_LOST',
   /** WGSL 或管线编译失败 */

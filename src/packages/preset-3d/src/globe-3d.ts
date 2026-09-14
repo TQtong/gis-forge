@@ -18,9 +18,12 @@ import { uniqueId } from '../../core/src/infra/id.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../preset-2d/src/map-2d.ts';
 import {
     geodeticToECEF,
+    ecefToGeodetic,
     WGS84_A,
 } from '../../core/src/geo/ellipsoid.ts';
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
+import { vec3d, hasGeometryDepth } from '../../core/src/math/index.ts';
+import { GeoForgeError as CoreError, GeoForgeErrorCode as CoreErrorCode } from '../../core/src/infra/errors.ts';
 import { createCamera3D, type Camera3D } from '../../camera-3d/src/index.ts';
 import {
     coveringTilesGlobe,
@@ -1402,112 +1405,62 @@ export class Globe3D {
     // ════════════════════════════════════════════════════════════
 
     /**
-     * 屏幕像素坐标 → 地球表面 ECEF 位置（异步）。
-     *
-     * 当前实现使用 ray-ellipsoid intersection（screenToGlobe）；
-     * 后续可通过 `_readDepthAtPixel` 读取 GPU 深度缓冲获得精确
-     * 三维交点（含地形高程）。
-     *
-     * @param screenX - 屏幕 X（CSS 像素）
-     * @param screenY - 屏幕 Y（CSS 像素）
-     * @returns [lng, lat, altitude] 度/米，或 null（射线不与地球相交）
-     *
+     * 异步拾取最后绘制帧的真实几何位置，返回经纬度与高程。
+     * 使用像素中心的反向深度，包括地球网格的实际曲面逼近误差。
+     * 同步球面交互仍使用 screenToCartographic，不等待 GPU。
+     * @param screenX - CSS 像素 X
+     * @param screenY - CSS 像素 Y
+     * @returns [经度, 纬度, 米制高程]，背景或越界返回 null；读取失败抛结构化错误
+     * @example const hit = await globe.pickGlobe(400, 300);
      * @stability experimental
-     *
-     * @example
-     * const result = await globe.pickGlobe(400, 300);
-     * if (result) { console.log(`lng=${result[0]}, lat=${result[1]}, alt=${result[2]}`); }
      */
     public async pickGlobe(screenX: number, screenY: number): Promise<[number, number, number] | null> {
         this._ensureAlive();
+        const frame = this._lastGlobeCam;
+        const texture = this._gpuRefs.depthTexture;
+        if (!frame || !texture) return null;
+        // 异步任务只复制小型 CPU 快照，不能持有会在后续帧复用的矩阵。
+        const inverseVP = new Float64Array(frame.inverseVP_RTE);
+        const origin = new Float64Array(frame.cameraECEF);
+        const width = texture.width, height = texture.height;
+        // Resize/DPR 变化后、下一帧绘制前仍按源附件和其帧的 CSS 尺寸定位。
+        const px = Math.floor(screenX * width / frame.viewportWidth);
+        const py = Math.floor(screenY * height / frame.viewportHeight);
+        const depth = await this._readDepthAtPixel(screenX, screenY);
+        if (depth === null) return null;
 
-        // 需要至少渲染过一帧才能获取 GlobeCamera
-        if (!this._lastGlobeCam) { return null; }
-
-        const gc = this._lastGlobeCam;
-
-        // 射线-椭球求交（screenToGlobe 返回 [lng, lat] 度 或 null）
-        const hit = screenToGlobe(
-            screenX, screenY,
-            gc.inverseVP_ECEF,
-            gc.viewportWidth, gc.viewportHeight,
-        );
-
-        if (!hit) { return null; }
-
-        // 返回 [lng, lat, altitude=0]（地表交点，无地形高程）
-        return [hit[0], hit[1], 0];
+        // 反投影来自同一 GPU 帧与像素中心；全部 ECEF 运算保持 Float64 精度。
+        const position = vec3d.create(2 * (px + 0.5) / width - 1, 1 - 2 * (py + 0.5) / height, depth);
+        vec3d.transformMat4(position, position, inverseVP);
+        vec3d.add(position, position, origin);
+        if (!position.every(Number.isFinite)) {
+            throw new CoreError(CoreErrorCode.READBACK_FAILED, 'Depth unprojection produced an invalid position.');
+        }
+        ecefToGeodetic(position as Vec3d, position[0], position[1], position[2]);
+        return [position[0] * RAD2DEG, position[1] * RAD2DEG, position[2]];
     }
 
     /**
-     * 读取深度缓冲中指定像素的深度值（GPU → CPU 异步读回）。
-     *
-     * 流程：
-     * 1. 创建 1×1 staging buffer（256 字节，WebGPU 最小映射尺寸）
-     * 2. 将深度纹理 (x,y) 处 1×1 像素复制到 staging buffer
-     * 3. mapAsync 映射 → 读取 depth32float 值
-     * 4. 返回深度值（0~1 范围；Reversed-Z 下 0.0=远平面，1.0=近平面）
-     *
-     * @param x - 屏幕 X（CSS 像素）
-     * @param y - 屏幕 Y（CSS 像素）
-     * @returns 深度值（0~1），或 null（坐标越界/无深度/背景像素）
-     *
-     * @stability experimental
-     *
-     * @example
-     * const depth = await this._readDepthAtPixel(400, 300);
-     * if (depth !== null) { console.log(`depth = ${depth}`); }
+     * 经 L1 读取当前帧深度；只把严格的清屏零值判定为背景。
+     * @param x - CSS 像素 X
+     * @param y - CSS 像素 Y
+     * @returns 有效深度或 null；失败与销毁取消以结构化错误拒绝
+     * @example const depth = await this._readDepthAtPixel(400, 300);
+     * @stability internal
      */
     private async _readDepthAtPixel(x: number, y: number): Promise<number | null> {
-        const device = this._gpuRefs.device;
-
-        // GPU 设备或深度纹理不可用
-        if (!device || !this._gpuRefs.depthTexture) { return null; }
-
-        // CSS 像素 → 物理像素（考虑设备像素比）
-        const px = Math.round(x * this._viewport.pixelRatio);
-        const py = Math.round(y * this._viewport.pixelRatio);
-
-        // 边界检查：物理坐标必须在深度纹理范围内
-        if (px < 0 || px >= this._gpuRefs.depthTexture.width || py < 0 || py >= this._gpuRefs.depthTexture.height) {
-            return null;
+        const { resources, depthHandle } = this._gpuRefs;
+        const frame = this._lastGlobeCam;
+        if (!resources || !depthHandle || !frame || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+        const px = Math.floor(x * depthHandle.width / frame.viewportWidth);
+        const py = Math.floor(y * depthHandle.height / frame.viewportHeight);
+        if (px < 0 || py < 0 || px >= depthHandle.width || py >= depthHandle.height) return null;
+        const bytes = await resources.uploader.readbackTexture(depthHandle, px, py, 1, 1, resources.readbackAbort.signal);
+        const depth = new Float32Array(bytes)[0];
+        if (!Number.isFinite(depth) || depth < 0 || depth > 1) {
+            throw new CoreError(CoreErrorCode.READBACK_FAILED, 'GPU depth is outside the reversed depth range.', { depth });
         }
-
-        // WebGPU 要求 buffer mapping 最小 256 字节，depth32float = 4 bytes/pixel
-        const STAGING_BUFFER_SIZE = 256;
-
-        // 创建临时 staging buffer（MAP_READ 用于 CPU 回读）
-        const stagingBuffer = device.createBuffer({
-            size: STAGING_BUFFER_SIZE,
-            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-            label: 'Globe3D:depthReadback',
-        });
-
-        // 编码 GPU 命令：深度纹理 → staging buffer（1×1 像素拷贝）
-        const encoder = device.createCommandEncoder({ label: 'Globe3D:depthCopy' });
-        encoder.copyTextureToBuffer(
-            { texture: this._gpuRefs.depthTexture, origin: { x: px, y: py } },
-            { buffer: stagingBuffer, bytesPerRow: STAGING_BUFFER_SIZE },
-            { width: 1, height: 1 },
-        );
-        device.queue.submit([encoder.finish()]);
-
-        // 等待 GPU → CPU 传输完成
-        await stagingBuffer.mapAsync(GPUMapMode.READ);
-
-        // 读取第一个 float32（depth 值）
-        const data = new Float32Array(stagingBuffer.getMappedRange(0, 4));
-        const depth = data[0];
-
-        // 释放 staging buffer 资源
-        stagingBuffer.unmap();
-        stagingBuffer.destroy();
-
-        // Reversed-Z: depth ≈ 0.0 表示远平面（背景/天空），无有效几何体
-        // 此处阈值 0.0001 过滤掉背景像素
-        if (depth <= 0.0001) { return null; }
-
-        return depth;
+        return hasGeometryDepth(depth) ? depth : null;
     }
 
     // ════════════════════════════════════════════════════════════
@@ -1861,13 +1814,9 @@ export class Globe3D {
 
         // ── 更新相机 ──
         const camState = this._camera3D.update(dt, this._viewport);
-        this._lastCamState = camState;
 
         // ── 计算 Globe 相机（自定义投影） ──
         const globeCam = computeGlobeCamera(this._camera3D, camState, this._viewport);
-
-        // 缓存 GlobeCamera 供异步查询（pickGlobe / _readDepthAtPixel）
-        this._lastGlobeCam = globeCam;
 
         // ── 获取 surface texture ──
         let surfaceTexture: GPUTexture;
@@ -1881,7 +1830,10 @@ export class Globe3D {
         const targetView = surfaceTexture.createView();
 
         // ── 确保深度纹理尺寸匹配 ──
+        const previousDepth = this._gpuRefs.depthTexture;
         ensureGlobeDepthTexture(device, surfaceTexture.width, surfaceTexture.height, this._gpuRefs);
+        // 新附件在提交前没有可拾取的帧；后续编码失败时也不能配用旧矩阵。
+        if (previousDepth !== this._gpuRefs.depthTexture) this._lastGlobeCam = null;
         const depthView = this._gpuRefs.depthTexture!.createView();
 
         // ── 计算可见瓦片 ──
@@ -1981,6 +1933,9 @@ export class Globe3D {
         // ── 结束渲染通道并提交 ──
         pass.end();
         device.queue.submit([encoder.finish()]);
+        // 只有已经提交的几何和相机才能对外查询，取不到 Surface 的帧保留旧快照。
+        this._lastCamState = camState;
+        this._lastGlobeCam = globeCam;
 
         // ── 两阶段淘汰：submit 之后才真销毁本帧推入的待销毁 mesh 缓冲 / 纹理 ──
         // 必须放在 submit 之后；放在 submit 之前会复现

@@ -29,6 +29,7 @@ import {
 import { tessellateAtmosphereShell } from './globe-atmosphere.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
 import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/index.ts';
+import { createGPUMemoryTracker, createBufferPool, createTextureManager, createGPUUploader } from '../../gpu/src/index.ts';
 
 /**
  * 一次性分配地球渲染所需的常驻资源，并写入 `refs`。
@@ -40,6 +41,12 @@ import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/
  * 大气顶点缓冲仅预分配容量；每帧 RTE 数据由 {@link import('./globe-render.ts').renderAtmosphere} 写入。
  */
 export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): void {
+    // L6 只组合公开 L1 服务；附件与异步读回不再自行创建或释放 GPU 资源。
+    const memoryTracker = createGPUMemoryTracker();
+    const bufferPool = createBufferPool(device, memoryTracker);
+    const textureManager = createTextureManager(device, memoryTracker);
+    refs.resources = { memoryTracker, bufferPool, textureManager,
+        uploader: createGPUUploader(device, bufferPool, textureManager), readbackAbort: new AbortController() };
     refs.cameraUniformBuffer = device.createBuffer({
         size: CAMERA_UNIFORM_SIZE,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -488,18 +495,17 @@ export function createTerrainResources(device: GPUDevice, format: GPUTextureForm
  */
 export function ensureGlobeDepthTexture(device: GPUDevice, w: number, h: number, refs: GlobeGPURefs): void {
     if (refs.depthTexture && refs.depthW === w && refs.depthH === h) { return; }
-
-    if (refs.depthTexture) {
-        refs.depthTexture.destroy();
-    }
-
-    refs.depthTexture = device.createTexture({
+    const manager = refs.resources!.textureManager;
+    // 先创建替代附件，成功后再交还旧句柄；已经提交的读回使用其独立暂存缓冲。
+    const next = manager.create({
         size: { width: w, height: h },
         format: SCENE_DEPTH_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
         label: 'Globe3D:depthTexture',
     });
-
+    if (refs.depthHandle) manager.release(refs.depthHandle);
+    refs.depthHandle = next;
+    refs.depthTexture = next.texture;
     refs.depthW = w;
     refs.depthH = h;
 }
@@ -514,10 +520,13 @@ export function ensureGlobeDepthTexture(device: GPUDevice, w: number, h: number,
  * 必须先调用 `clearTileCache` / `clearMeshCache` 等销毁瓦片/网格独占缓冲，再本函数，避免 use-after-free。
  */
 export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
-    if (refs.depthTexture) {
-        refs.depthTexture.destroy();
-        refs.depthTexture = null;
-    }
+    // 先同步取消 mapAsync，随后释放服务；晚到的 finally 允许幂等释放。
+    refs.resources?.readbackAbort.abort();
+    refs.resources?.textureManager.destroyAll();
+    refs.resources?.bufferPool.destroyAll();
+    refs.resources = null;
+    refs.depthHandle = null;
+    refs.depthTexture = null;
 
     if (refs.cameraUniformBuffer) {
         refs.cameraUniformBuffer.destroy();

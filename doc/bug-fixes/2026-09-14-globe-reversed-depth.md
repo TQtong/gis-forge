@@ -16,6 +16,7 @@
 2. 传入 `reversedZ:false` 到配置合并和 DepthManager，预期结构化拒绝；旧代码接受。
 3. 向反向投影函数传入零 FOV、无效裁剪面等参数，预期在写输出前拒绝；旧代码会生成无效矩阵。首次执行新增用例，9 项全部失败，均为预期异常未抛出。
 4. `tests/camera/globe-depth.test.ts` 初次验证公开相机与实际绘制矩阵：4 项失败，原投影在指定近端得到约 -4 至 -9，而非 1；其余 5 项拾取用例通过。改造投影时未同步射线端点的中间状态曾导致拾取失败，随后同步处理，保留联动测试。
+5. 第三步通过真实 GPU error scope 重放旧 1×1 深度复制命令，设备报告复制没有覆盖完整 depth32float 子资源。该命令不仅缺少资源托管，也不满足深度纹理复制要求；原始错误保存于读回验收数据。
 
 源码证据：[公开相机](../../src/packages/camera-3d/src/Camera3D.ts) 和 [Globe 相机](../../src/packages/preset-3d/src/globe-camera.ts) 调用普通 perspective；[管线](../../src/packages/preset-3d/src/globe-gpu.ts) 使用 less-equal；[常量](../../src/packages/preset-3d/src/globe-constants.ts) 清屏为 1；[读回](../../src/packages/preset-3d/src/globe-3d.ts) 却把小于等于 0.0001 当背景。
 
@@ -33,6 +34,12 @@
 
 屏幕投影和同步拾取改用最后实际绘制帧的 Float64 相机，而不是重新混合当前姿态与旧相机参数；拒绝无效视口、非有限坐标、奇异矩阵及裁剪范围之外的交点。新增可重复运行的真实浏览器用例，验证生产管线中的遮挡、天空射线、极小深度以及主场景附件。
 
+第三步将 Globe 深度附件交由 L1 TextureManager，异步暂存交由 BufferPool / GPUUploader。深度读回复制完整子资源后提取指定矩形，颜色读回保留局部复制并去掉行填充；拒绝非法范围、格式、用途和多采样输入，所有失败与取消均返回结构化错误。缓冲释放改为幂等，使异步 finally 晚于实例销毁也不会重复扣减计量。
+
+`pickGlobe` 接通真实深度附件，以源像素中心及其帧的 Float64 逆 VP/ECEF 原点重建位置，维持 Promise 和经纬高返回类型；`screenToCartographic` 保留同步椭球语义。帧快照在首次 await 前复制，Resize/DPR 改变时仍按源附件对应的 CSS 视口映射，避免把新视口参数用于旧深度。实例移除首先取消读回，再销毁资源服务。
+
+同批检查发现 `_renderFrame` 在获取 Surface 前就发布新相机。现在提交后才发布帧，新建但未提交的深度附件不可拾取。真实浏览器注入 Surface 获取失败后，帧计数及相机快照不变，拾取仍与旧帧逐项一致。
+
 ## 6. 修复验证与回归
 
 第一步实际执行：新增复现测试先为 9 项失败；扩展并修复后 `npm test` 为 30 文件 / 312 项通过（新增深度测试 29 项），`npx tsc --noEmit` 和 `npm run check:deps` 通过。覆盖 Float32/Float64 投影、输入拒绝、精度溢出、极小有效深度、正交/透视重建及共享地球视距。
@@ -44,6 +51,8 @@
 第二步生产构建 `npm run build -- --outDir dist-depth.local` 通过，JS gzip 162.34 kB，保留 500 kB chunk 提示。使用独立输出路径保护运行中的测试浏览器配置，没有变更构建预算。
 
 包体检查首次因独立测试浏览器占用 dist 内配置文件而失败；关闭该已核实的测试浏览器后，重新执行 `npm run check:bundle` 通过，全 JS gzip 162.3、CSS gzip 5.4，低于既有应用预算。此为环境文件占用，未通过改预算或删断言处理。
+
+第三步真实 GPU 验证通过：生产读回与直接附件值完全一致，包括约 1e-5；五类非法矩形均被拒绝，取消与销毁后托管字节及条目均为 0；相机变化和 Resize 期间的挂起拾取仍返回原帧结果，七视角 GPU 拾取能回到源像素中心。测试首次读取 Resize 的失效缓存字段得到 0，改为检查实际附件宽度后验证通过；保留该观察差异，没有将缓存标记当作 GPU 资源状态。详见 [读回专项记录](../3d-effects/validation/s0-readback.md)。
 
 ## 7. 结论与后续状态
 

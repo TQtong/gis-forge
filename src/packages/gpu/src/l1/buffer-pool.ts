@@ -624,9 +624,8 @@ export function createBufferPool(
    * @param handle - 要销毁的句柄
    */
   function destroyHandle(handle: BufferHandle): void {
-    assertNotDestroyed();
-
-    if (!handle || !handle.id) return;
+    // 异步读回的 finally 可能晚于 destroyAll；重复释放不能抛错或重复扣减计量。
+    if (destroyed || !handle || !allBuffers.has(handle.id)) return;
 
     // 从 GPU 销毁
     try {

@@ -80,12 +80,19 @@ async function main() {
       assert.deepEqual(probe.color, [0,255,0,255], 'nearest green triangle wins in both draw orders');
       assert(Math.abs(probe.depth - (0.5 - 0.000001) / (1 - 0.000001)) < 1e-6);
       assert.equal(probe.backgroundDepth, 0, 'sky never writes geometry depth');
+      assert.equal(probe.sampledDepth, probe.depth, 'production readback preserves the actual attachment value');
       for (const [channel,expected] of [179,217,255,255].entries()) {
         assert(Math.abs(probe.backgroundColor[channel]-expected) <= 1, 'sky ray follows the forward view direction');
       }
     }
     assert.deepEqual(probes[2].color, [0,0,255,255]);
     assert(Math.abs(probes[2].depth - 0.00001) < 1e-10);
+    assert.equal(probes[2].sampledDepth, probes[2].depth, 'production readback retains tiny geometry depth');
+    const resources = await evaluate('window.verifyReadbackResources()');
+    assert.match(resources.originalError,/entire subresource/,'the original partial depth copy must reproduce the validation failure');
+    assert.deepEqual(resources.codes, Array(5).fill('GPU_READBACK_FAILED').concat('GPU_READBACK_CANCELLED'));
+    assert.deepEqual(resources.subrectangle, [4,5,6,7,8,9,10,11,16,17,18,19,20,21,22,23]);
+    assert.equal(resources.before,resources.after,'temporary readback memory must be released after failure and cancellation');
     for (const [name,lon,lat,alt,pitch] of [
       ['space',116.3974,39.9093,20000000,-90], ['orbit',116.3974,39.9093,2000000,-90],
       ['low',116.3974,39.9093,1000,-90], ['tilted',116.3974,39.9093,1000,-30],
@@ -105,6 +112,10 @@ async function main() {
       assert.deepEqual(sample.gpuErrors, []);
       sample.attachment = await evaluate('window.inspectGlobeDepth()');
       assert(sample.attachment.center > 0, `${name}: actual center pixel must contain geometry`);
+      sample.pick = await evaluate('globe.pickGlobe(640,360)');
+      assert(sample.pick && sample.pick.every(Number.isFinite), `${name}: GPU pick returns real geometry`);
+      const gpuRoundTrip = await evaluate(`globe.cartographicToScreen(...${JSON.stringify(sample.pick)})`);
+      assert(Math.abs(gpuRoundTrip[0]-640.5)<0.1 && Math.abs(gpuRoundTrip[1]-360.5)<0.1,'GPU pick reconstructs the sampled pixel center');
       const screenshot = await cdp.send('Page.captureScreenshot', { format:'png' });
       await fs.writeFile(path.join(output, `${name}.png`), Buffer.from(screenshot.data,'base64'));
       results.push({ name, ...sample });
@@ -120,11 +131,54 @@ async function main() {
     await waitFor('globe._gpuRefs.depthW===900 && globe._gpuRefs.depthH===600');
     assert.deepEqual(await evaluate('window.gpuErrors'), []);
     assert.deepEqual(cdp.errors, []);
+    const frameBinding = await evaluate(`(async () => {
+      // Drive the next frames explicitly so inertia cannot change the reference between awaits.
+      cancelAnimationFrame(globe._rafId); globe._rafId=0;
+      const original = await globe.pickGlobe(450,300);
+      const pending = globe.pickGlobe(450,300);
+      globe.setCameraPosition({lon:-74,lat:40,alt:20000000,bearing:0,pitch:-90,roll:0});
+      globe._renderFrame(0);
+      return { original, delayed: await pending };
+    })()`);
+    assert(frameBinding.original && frameBinding.delayed);
+    for (let axis=0;axis<3;axis++) assert(Math.abs(frameBinding.original[axis]-frameBinding.delayed[axis])<1e-6,'pending pick must use the captured frame');
+    const resizeBinding = await evaluate(`(async () => {
+      const original=await globe.pickGlobe(450,300);
+      const pending=globe.pickGlobe(450,300);
+      document.getElementById('map').style.width='840px';
+      globe.resize(); globe._renderFrame(0);
+      return {original,delayed:await pending,width:globe._gpuRefs.depthTexture.width};
+    })()`);
+    assert.equal(resizeBinding.width,840);
+    assert(resizeBinding.original && resizeBinding.delayed);
+    for (let axis=0;axis<3;axis++) assert(Math.abs(resizeBinding.original[axis]-resizeBinding.delayed[axis])<1e-6,'resize must preserve a submitted readback');
+    const skippedFrame = await evaluate(`(async () => {
+      const original=await globe.pickGlobe(420,300);
+      const frame=globe._lastGlobeCam, count=globe._frameCount;
+      const context=globe._gpuRefs.gpuContext, acquire=context.getCurrentTexture;
+      globe.setCameraPosition({lon:116.39,lat:39.91,alt:2000000,bearing:0,pitch:-90,roll:0});
+      // Exercise the production surface-acquisition failure branch with a controlled failure.
+      context.getCurrentTexture=() => { throw new DOMException('Unavailable surface', 'InvalidStateError'); };
+      try { globe._renderFrame(0); } finally { context.getCurrentTexture=acquire; }
+      return {original,after:await globe.pickGlobe(420,300),sameFrame:frame===globe._lastGlobeCam,sameCount:count===globe._frameCount};
+    })()`);
+    assert(skippedFrame.sameFrame && skippedFrame.sameCount,'a skipped frame must not publish a new camera');
+    assert.deepEqual(skippedFrame.original,skippedFrame.after);
     const info = await evaluate('window.adapterInfo');
     const browser = await (await fetch(`${endpoint}/json/version`)).json();
-    await evaluate('globe.remove()');
+    const teardown = await evaluate(`(async () => {
+      const pool=globe._gpuRefs.resources.bufferPool;
+      const tracker=globe._gpuRefs.resources.memoryTracker;
+      const pending=globe.pickGlobe(450,300).then(()=> 'unexpected-success',error=>error.code);
+      globe.remove();
+      return {code:await pending,bytes:pool.stats.totalAllocated,trackedBytes:tracker.totalBytes,entries:tracker.entryCount};
+    })()`);
+    assert.equal(teardown.code,'GPU_READBACK_CANCELLED');
+    assert.equal(teardown.bytes,0);
+    assert.equal(teardown.trackedBytes,0);
+    assert.equal(teardown.entries,0);
     assert.equal(await evaluate('document.querySelectorAll("canvas").length'), 0);
-    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,probes,results,errors:cdp.errors },null,2));
+    await fs.writeFile(path.join(output, 'results.json'), JSON.stringify({ browser:browser.Browser,adapter:info,probes,results,resources,frameBinding,resizeBinding,skippedFrame,teardown,errors:cdp.errors },null,2));
     console.log(`PASS: ${output}`);
   } finally {
     cdp.close();
