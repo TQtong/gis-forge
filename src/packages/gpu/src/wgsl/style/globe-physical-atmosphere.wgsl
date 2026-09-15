@@ -6,6 +6,11 @@ fn atmosphereNDC(pixel:vec2<i32>,size:vec2<f32>)->vec2<f32>{
   let base=vec2<f32>((f32(pixel.x)+0.5)/size.x*2.0-1.0,1.0-(f32(pixel.y)+0.5)/size.y*2.0);
   return base+vec2<f32>(2.0*atmosphereFrame.jitterAndViewport.x/size.x,-2.0*atmosphereFrame.jitterAndViewport.y/size.y);
 }
+fn atmosphereApplyFog(color:vec3<f32>,distanceKm:f32)->vec3<f32>{
+  let trans=exp(-max(atmosphereFrame.options.w,0.0)*max(distanceKm,0.0)*1000.0);
+  let fogColor=vec3<f32>(0.54,0.62,0.68);
+  return color*trans+fogColor*(1.0-trans);
+}
 fn computeColor(input:FragmentInput)->vec4<f32> {
   let pixel=vec2<i32>(input.position.xy);let size=vec2<f32>(textureDimensions(atmosphereDepth));
   let ndc=atmosphereNDC(pixel,size);
@@ -30,7 +35,7 @@ fn computeColor(input:FragmentInput)->vec4<f32> {
     let albedo=textureLoad(atmosphereAlbedo,pixel,0);
     let surface=albedo.rgb*(direct*atmosphereFrame.sunConversion.rgb+indirect*atmosphereFrame.skyConversion.rgb)/ATMO_PI;
     source=surface*albedo.a+source*(1.0-albedo.a);
-    if(atmosphereFrame.options.x<.5){return vec4<f32>(source,1.0);}
+    if(atmosphereFrame.options.x<.5){return vec4<f32>(atmosphereApplyFog(source,pointDistance),1.0);}
   }
   // Find the finite interval inside the optical sphere, including observers in space.
   let radius=length(camera);let b=dot(camera,direction);let top=atmosphere.radiiAndPhase.y;
@@ -50,5 +55,6 @@ fn computeColor(input:FragmentInput)->vec4<f32> {
   }
   let lengthInAir=min(pointDistance-entry,atmosphereNearestDistance(startRadius,mu,ground));
   let transfer=atmosphereAerial(start,direction,max(lengthInAir,0.0));
-  return vec4<f32>(transfer.radiance*atmosphereFrame.skyConversion.rgb+source*transfer.transmission,1.0);
+  let lit=transfer.radiance*atmosphereFrame.skyConversion.rgb+source*transfer.transmission;
+  return vec4<f32>(atmosphereApplyFog(lit,pointDistance),1.0);
 }

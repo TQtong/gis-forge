@@ -291,6 +291,17 @@ window.physicalOptics=async()=>{
  globe._effectsState.update({clouds:{enabled:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},exposureEV:0,toneMapping:'aces',dithering:true,filter:{mode:'none'}}});await tick();
  check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference};
 };
+/** Verify the optional finite-distance fog path changes HDR pixels and restores identity. */
+window.physicalFog=async()=>{
+ globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});
+ globe._effectsState.update({clouds:{enabled:false},fog:{enabled:false},postprocessing:{taa:false,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
+ const renderer=globe._gpuRefs.frameRenderer,read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
+ const clear=await read(renderer.targets.hdrB);globe._effectsState.update({fog:{enabled:true,density:.0002}});await tick();const fog=await read(renderer.targets.hdrB);
+ let difference=0;for(let i=0;i<clear.length;i++)if(i%4!==3)difference=Math.max(difference,Math.abs(half(clear[i])-half(fog[i])));
+ check(difference>.001,'Fog did not alter finite scene HDR pixels');globe._effectsState.update({fog:{enabled:false}});await tick();const restored=await read(renderer.targets.hdrB);let restoreDifference=0;
+ for(let i=0;i<restored.length;i++)if(i%4!==3)restoreDifference=Math.max(restoreDifference,Math.abs(half(clear[i])-half(restored[i])));
+ check(restoreDifference<.001,'Disabling fog did not restore the base HDR path');return {label:'fog-toggle',difference,restoreDifference};
+};
 /** Verify temporal history allocation, disable/re-enable routing and finite reprojection output. */
 window.physicalTAA=async()=>{
  globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});

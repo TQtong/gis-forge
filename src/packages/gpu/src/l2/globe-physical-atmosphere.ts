@@ -44,6 +44,7 @@ export class GlobePhysicalAtmosphere implements GlobeFrameAtmosphere {
   /** Reused native pass descriptor. */ private readonly descriptor:GPURenderPassDescriptor;
   /** Whether finite geometry receives aerial perspective. */ private aerial=true;
   /** Whether visible celestial background is enabled. */ private sky=true;
+  /** Extra participating-medium extinction in inverse metres; zero keeps the path identical. */ private fogDensity=0;
   /** Requested quality's actual finite-segment sample count. */ private samples=16;
   /** @param device Borrowed device. @param pipeline Compiled shader. @param uploader Scope uploader. @param luts Completed tables.
    * @example new GlobePhysicalAtmosphere(device,pipeline,uploader,luts); */
@@ -70,6 +71,7 @@ export class GlobePhysicalAtmosphere implements GlobeFrameAtmosphere {
   configure(options:GlobeEffectsOptions):void {
     this.aerial=options.atmosphere.aerialPerspective;this.sky=options.enabled&&options.sky.enabled;
     this.samples=options.quality==='low'?8:options.quality==='high'?32:16;
+    this.fogDensity=options.enabled&&options.fog.enabled?options.fog.density:0;
   }
   /** Encode the complete physical scene before temporal and optical postprocessing.
    * @param encoder Shared frame encoder. @param frame Borrowed coherent frame. @param albedo Linear scene surface colors.
@@ -84,7 +86,7 @@ export class GlobePhysicalAtmosphere implements GlobeFrameAtmosphere {
       this.data[16+i]=(frame.cameraOriginECEF[i]!+this.correction[i]!)*.001;
       this.data[20+i]=frame.celestial.sunDirectionECEF[i]!;
     }
-    this.data[24]=this.aerial?1:0;this.data[25]=this.sky?1:0;this.data[26]=this.samples;
+    this.data[24]=this.aerial?1:0;this.data[25]=this.sky?1:0;this.data[26]=this.samples;this.data[27]=this.fogDensity;
     this.data[36]=frame.jitter[0]!;this.data[37]=frame.jitter[1]!;this.data[38]=frame.width;this.data[39]=frame.height;
     this.uploader.writeUniform(this.uniforms,this.data);
     if(this.inputViews[0]!==frame.color||this.inputViews[1]!==albedo||this.inputViews[2]!==frame.normal||this.inputViews[3]!==frame.depth){
