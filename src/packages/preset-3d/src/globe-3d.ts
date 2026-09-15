@@ -13,7 +13,7 @@ declare const __DEV__: boolean | undefined;
 
 import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
-import type { CameraState, Viewport, GlobeEffectsFrameInput, DeviceRecoveryStatus, GlobeEffectsStats, PerformanceSample } from '../../core/src/index.ts';
+import type { CameraState, Viewport, GlobeEffectsFrameInput, DeviceRecoveryStatus, GlobeEffectsStats, PerformanceSample, GlobeEffectsOptions, GlobeEffectsUpdate } from '../../core/src/index.ts';
 import { createInternalBus } from '../../core/src/infra/internal-bus.ts';
 import { uniqueId } from '../../core/src/infra/id.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../preset-2d/src/map-2d.ts';
@@ -97,6 +97,7 @@ import {
     loadPolarCapTextureFromUrl,
     renderPolarCaps,
 } from './globe-polar-cap.ts';
+import { createGlobeDemoState, destroyGlobeDemo, ensureGlobeDemoResources, renderGlobeDemo, type GlobeDemoState } from './globe-demo.ts';
 
 function normalizeImageryMaximumLevel(value: number | undefined): number {
     return Number.isFinite(value) ? Math.max(0, Math.min(24, Math.floor(value!))) : 24;
@@ -353,6 +354,8 @@ export class Globe3D {
 
     /** L4 owns the complete target; implemented environment passes consume its existing switches. */
     private readonly _effectsState: GlobeEffectsState;
+    /** Optional deterministic ENU buildings used by effects validation and examples. */
+    private readonly _demoScene: GlobeDemoState = createGlobeDemoState();
     /** Actual host budget policy, preserved across GPU generations. */
     private readonly _performanceControl: GlobePerformanceController;
     /** Reused settled-frame input; avoids allocating public snapshots each RAF. */
@@ -460,6 +463,7 @@ export class Globe3D {
         assertSupportedGlobeOptions(options);
         // Validate legacy environment inputs before mounting a canvas; undefined keeps the documented defaults.
         this._effectsState = new GlobeEffectsState({ atmosphere: { enabled: options.atmosphere }, sky: { enabled: options.skybox } });
+        if (options.effects !== undefined) this._effectsState.update(options.effects);
         this._performanceControl = new GlobePerformanceController({
             canDisablePostprocess: () => this._postprocessing?.hasEnabledPasses ?? false,
             setPostprocessBudgetEnabled: enabled => this._postprocessing?.setBudgetEnabled(enabled),
@@ -1338,6 +1342,48 @@ export class Globe3D {
     }
 
     /**
+     * Enable or disable the deterministic ENU building sample used by effects scenes.
+     * @param enabled Whether to render sample buildings with real depth.
+     * @returns No value.
+     * @stability experimental
+     * @example globe.setDemoScene(true);
+     */
+    public setDemoScene(enabled: boolean): void {
+        this._ensureAlive();
+        if (typeof enabled !== 'boolean') throw new CoreError(CoreErrorCode.INVALID_EFFECTS_CONFIG,
+            'Demo scene enabled state must be boolean.', { enabled });
+        if (this._demoScene.enabled === enabled) return;
+        this._demoScene.enabled = enabled;
+        this._gpuRefs.sceneVersion++;
+        this._gpuRefs.frameRenderer?.invalidateHistory('scene');
+    }
+
+    /**
+     * Apply a validated partial effects target without rebuilding the engine.
+     * @param update Recursive effects patch; arrays replace complete layer lists.
+     * @returns No value.
+     * @stability experimental
+     * @example globe.setEffects({ clouds: { coverage: 0.6 } });
+     */
+    public setEffects(update: GlobeEffectsUpdate): void {
+        this._ensureAlive();
+        if (this._effectsState.update(update)) {
+            this._gpuRefs.frameRenderer?.invalidateHistory('scene');
+            this._physicalAtmosphere?.configure(this._effectsState.current);
+            const effects = this._effectsState.current;
+            this._moonTexture?.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.moon);
+            this._starCatalog?.setEnabled(effects.enabled && effects.sky.enabled && effects.sky.stars);
+        }
+    }
+
+    /** Return a deeply independent effects target snapshot.
+     * @returns Complete normalized effects configuration.
+     * @stability experimental
+     * @example const effects = globe.getEffects();
+     */
+    public getEffects(): GlobeEffectsOptions { this._ensureAlive(); return this._effectsState.snapshot(); }
+
+    /**
      * 启动自定义极区纹理加载，供首次初始化及延迟启用共享。
      * 完整上传后才替换程序纹理，失败保留已可用的绘制资源。
      * @returns 无返回值；异步加载故障由原有诊断入口报告
@@ -1895,6 +1941,7 @@ export class Globe3D {
                         this._gpuRefs, this._tileState, this._imageryScheme, this._imageryOpacity, this._isDestroyed);
                     this._frameTilesRendered = result.tilesRendered;
                     if (this._polarCapsEnabled) renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
+                    renderGlobeDemo(pass, camera, this._gpuRefs, this._demoScene);
                 },
                 sky: pass => {
                     const effects = this._effectsState.current;
@@ -1918,6 +1965,7 @@ export class Globe3D {
         this._gpuRefs.atmoPipeline = pipelines.atmosphere;
 
         const resources = this._gpuRefs.resources!;
+        ensureGlobeDemoResources(this._gpuRefs, this._demoScene);
         const assembler = this._gpuRefs.shaderAssembler!;
         this._stopExtensionErrors();
         this._extensionLifecycle = createExtensionLifecycle(this._extensions);
@@ -2273,6 +2321,7 @@ export class Globe3D {
         release(() => this._moonTexture?.destroy()); this._moonTexture = null;
         release(() => this._starCatalog?.destroy()); this._starCatalog = null;
         release(() => this._physicalAtmosphere?.destroy()); this._physicalAtmosphere=null;
+        release(() => destroyGlobeDemo(this._gpuRefs, this._demoScene));
         release(() => destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources));
         release(() => clearTileCache(this._tileState, this._gpuRefs.resources));
         release(() => clearMeshCache(this._tileState.meshCache, this._gpuRefs.resources));

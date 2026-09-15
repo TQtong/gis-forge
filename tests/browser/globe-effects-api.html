@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Globe effects API</title>
+<body style="margin:0;background:#000"><div id="map" style="width:640px;height:360px"></div>
+<script type="module">
+import { Globe3D } from '/src/packages/preset-3d/src/index.ts';
+const check=(value,message)=>{if(!value)throw new Error(message);};
+const wait=()=>new Promise(resolve=>requestAnimationFrame(()=>resolve()));
+const container=document.getElementById('map');
+let globe;
+window.runEffectsApi=async()=>{
+  globe=new Globe3D({container,center:[116.3974,39.9093],altitude:20000000,atmosphere:false,skybox:false,polarCaps:false,clockMultiplier:0});
+  await globe.ready(); await wait();
+  const initial=globe.getEffects();
+  check(initial.enabled&&initial.quality==='medium','Default effects target missing');
+  check(initial!==globe.getEffects()&&Object.isFrozen(initial)&&Object.isFrozen(initial.clouds),'Effects snapshot aliases mutable state');
+  const versionBefore=globe._effectsState.version;
+  globe.setEffects({clouds:{coverage:.72},postprocessing:{exposureEV:1}});
+  const updated=globe.getEffects();
+  check(updated.clouds.coverage===.72&&updated.postprocessing.exposureEV===1&&updated.clouds.enabled,'Recursive effects update lost siblings');
+  let rejected=false;try{globe.setEffects({clouds:{coverage:2}});}catch(error){rejected=error.code==='CONFIG_INVALID_EFFECTS';}
+  check(rejected&&globe._effectsState.version===versionBefore+1&&globe.getEffects().clouds.coverage===.72,'Invalid update changed published target');
+  globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:1500,bearing:30,pitch:-30,roll:0});
+  await wait();const baseDraws=globe.renderer.drawCalls;
+  globe.setDemoScene(true);await wait();await wait();const demoDraws=globe.renderer.drawCalls;
+  check(demoDraws>baseDraws,'Demo scene did not encode a depth-tested draw');
+  globe.setDemoScene(false);await wait();await wait();await wait();const restoredDraws=globe.renderer.drawCalls;
+  check(restoredDraws<demoDraws,'Disabling demo scene retained geometry draw');
+  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,snapshotFrozen:Object.isFrozen(snapshot)};
+};
+window.effectsApiReady=true;
+</script>

@@ -77,6 +77,8 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
         pitch: -90,
         atmosphere: true,
         skybox: true,
+        dateTime: new Date('2026-06-21T04:00:00Z'),
+        clockMultiplier: 0,
         imagery: {
             url: '/NaturalEarthII/{z}/{x}/{y}.jpg',
             type: 'xyz',
@@ -456,7 +458,8 @@ export function App(): React.ReactElement {
     const leftPanelRef = React.useRef<ImperativePanelHandle>(null);
     const rightPanelRef = React.useRef<ImperativePanelHandle>(null);
 
-    const [viewMode, setViewMode] = React.useState<MapViewMode>('2.5d');
+    const [viewMode, setViewMode] = React.useState<MapViewMode>('globe');
+    const [activeGlobe, setActiveGlobe] = React.useState<Globe3D | null>(null);
 
     const [engineStatus, setEngineStatus] = React.useState<'loading' | 'ready'>('loading');
     const [engineProgress, setEngineProgress] = React.useState(0);
@@ -525,9 +528,16 @@ export function App(): React.ReactElement {
             return;
         }
 
+        if (result.engine instanceof Globe3D) {
+            setActiveGlobe(result.engine);
+        } else {
+            setActiveGlobe(null);
+        }
+
         const { teardown } = result;
 
         return () => {
+            if (result?.engine instanceof Globe3D) setActiveGlobe((current) => current === result?.engine ? null : current);
             teardown();
         };
     }, [viewMode]);
@@ -562,7 +572,7 @@ export function App(): React.ReactElement {
                         collapsible
                         className="min-w-0"
                     >
-                        <RightPanel />
+                        <RightPanel globe={activeGlobe} />
                     </Panel>
                 </PanelGroup>
                 <StatusBar

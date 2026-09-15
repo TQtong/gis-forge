@@ -64,6 +64,8 @@ export interface Globe3DOptions {
         readonly alpha?: number;
     };
 
+    /** Initial partial effects target; explicit fields take precedence over legacy switches. */
+    readonly effects?: import('../../core/src/types/globe-effects.ts').GlobeEffectsUpdate;
     /** `false` 关闭大气 pass；默认 `true` */
     readonly atmosphere?: boolean;
     /** 阴影。当前仅支持 `false`；`true` 会抛出 FEATURE_NOT_IMPLEMENTED。 */

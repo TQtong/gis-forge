@@ -1,68 +1,45 @@
+import { RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react';
 import * as React from 'react';
+import { Globe3D } from '@/packages/preset-3d/src/globe-3d.ts';
+import { createDefaultGlobeEffectsOptions } from '@/packages/scene/src/index.ts';
+import type { GlobeEffectsOptions, GlobeEffectsQuality } from '@/packages/core/src/index.ts';
 
-type TabId = 'attributes' | 'style' | 'legend';
-
+type TabId = 'attributes' | 'style' | 'legend' | 'effects';
 const tabs: { id: TabId; label: string }[] = [
-    { id: 'attributes', label: '属性' },
-    { id: 'style', label: '样式' },
-    { id: 'legend', label: '图例' },
+    { id: 'attributes', label: '属性' }, { id: 'style', label: '样式' }, { id: 'legend', label: '图例' }, { id: 'effects', label: '三维特效' },
 ];
+const PRESETS = [
+    { id: 'space', label: '太空地球', date: '2026-06-21T04:00:00Z', camera: { alt: 20_000_000, bearing: 0, pitch: -90 }, update: { clouds: { coverage: 0.25 } } },
+    { id: 'clear', label: '晴空', date: '2026-06-21T04:00:00Z', camera: { alt: 8_000, bearing: 0, pitch: -10 }, update: { clouds: { enabled: false } } },
+    { id: 'cloudy', label: '多云', date: '2026-06-21T04:00:00Z', camera: { alt: 20_000_000, bearing: 0, pitch: -90 }, update: {} },
+    { id: 'sunset', label: '日落', date: '2026-06-21T11:35:00Z', camera: { alt: 8_000, bearing: 300, pitch: -5 }, update: { clouds: { coverage: 0.3, lightShafts: true } } },
+    { id: 'night', label: '夜景', date: '2026-06-21T16:00:00Z', camera: { alt: 8_000, bearing: 0, pitch: -5 }, update: { clouds: { coverage: 0.15 }, postprocessing: { exposureEV: 1 } } },
+    { id: 'building-shadow', label: '建筑阴影', date: '2026-06-21T08:00:00Z', camera: { alt: 1_500, bearing: 30, pitch: -30 }, update: { clouds: { coverage: 0.2, lightShafts: true }, fog: { enabled: true } }, demo: true },
+] as const;
 
-function emptyMessage(tab: TabId): string {
-    switch (tab) {
-        case 'attributes':
-            return '未选择要素。地图支持拖拽平移、滚轮缩放。';
-        case 'style':
-            return '样式编辑器将在此显示。';
-        case 'legend':
-            return '图例将在此显示。';
-        default:
-            return '';
-    }
+function emptyMessage(tab: Exclude<TabId, 'effects'>): string { if (tab === 'attributes') return '未选择要素。'; if (tab === 'style') return '样式编辑器将在此显示。'; return '图例将在此显示。'; }
+function Section({ title, children }: { title: string; children: React.ReactNode }): React.ReactElement { return <section className="border-b border-[var(--border)] px-3 py-3"><h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">{title}</h3>{children}</section>; }
+function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }): React.ReactElement { return <label className="flex cursor-pointer items-center justify-between gap-3 py-1 text-xs text-[var(--text-primary)]"><span>{label}</span><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="size-4 accent-[var(--accent)]" /></label>; }
+function Slider({ label, value, min, max, step, unit, onChange }: { label: string; value: number; min: number; max: number; step: number; unit?: string; onChange: (value: number) => void }): React.ReactElement { return <label className="block py-1"><span className="mb-1 flex items-center justify-between text-xs text-[var(--text-secondary)]"><span>{label}</span><span className="font-mono text-[var(--text-primary)]">{value.toFixed(step < 0.1 ? 2 : 1)}{unit ?? ''}</span></span><input aria-label={label} type="range" value={value} min={min} max={max} step={step} onChange={(event) => onChange(Number(event.target.value))} className="w-full accent-[var(--accent)]" /></label>; }
+
+function EffectsPanel({ globe }: { globe: Globe3D }): React.ReactElement {
+    const [effects, setEffects] = React.useState<GlobeEffectsOptions>(() => globe.getEffects());
+    const [preset, setPreset] = React.useState('cloudy'); const [demoEnabled, setDemoEnabled] = React.useState(false); const [status, setStatus] = React.useState<string | null>(null);
+    React.useEffect(() => { setEffects(globe.getEffects()); setDemoEnabled(false); setStatus(null); }, [globe]);
+    const update = React.useCallback((patch: Parameters<Globe3D['setEffects']>[0]): void => { try { globe.setEffects(patch); setEffects(globe.getEffects()); setPreset('custom'); setStatus(null); } catch (error) { setStatus(error instanceof Error ? error.message : '参数更新失败'); } }, [globe]);
+    const applyPreset = (id: string): void => { const selected = PRESETS.find((item) => item.id === id); if (!selected) return; globe.setEffects(createDefaultGlobeEffectsOptions()); if (Object.keys(selected.update).length > 0) globe.setEffects(selected.update); globe.setDateTime(new Date(selected.date)); globe.setClockMultiplier(0); globe.setCameraPosition({ lon: 116.3974, lat: 39.9093, ...selected.camera }); const demo = 'demo' in selected && selected.demo === true; globe.setDemoScene(demo); setDemoEnabled(demo); setEffects(globe.getEffects()); setPreset(id); setStatus(`${selected.label} · 已暂停`); };
+    const reset = (): void => { globe.setEffects(createDefaultGlobeEffectsOptions()); globe.setDateTime(new Date('2026-06-21T04:00:00Z')); globe.setClockMultiplier(0); globe.setCameraPosition({ lon: 116.3974, lat: 39.9093, alt: 20_000_000, bearing: 0, pitch: -90 }); globe.setDemoScene(false); setDemoEnabled(false); setEffects(globe.getEffects()); setPreset('cloudy'); setStatus('已恢复默认'); };
+    return <div className="text-xs">
+        <Section title="预设"><div className="grid grid-cols-2 gap-1.5">{PRESETS.map((item) => <button key={item.id} type="button" onClick={() => applyPreset(item.id)} className={`rounded border px-2 py-1.5 text-left transition-colors ${preset === item.id ? 'border-[var(--accent)] bg-[var(--highlight)] text-[var(--text-primary)]' : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)]'}`}>{item.label}</button>)}</div><div className="mt-2 flex gap-1.5"><button type="button" onClick={reset} className="flex flex-1 items-center justify-center gap-1 rounded border border-[var(--border)] px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)]"><RotateCcw size={13} />恢复默认</button><button type="button" onClick={() => update({ enabled: false })} className="flex-1 rounded border border-[var(--border)] px-2 py-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)]">关闭全部</button></div>{status ? <p className="mt-2 text-[11px] text-[var(--accent)]">{status}</p> : null}</Section>
+        <Section title="总开关与画质"><Toggle label="启用三维特效" checked={effects.enabled} onChange={(value) => update({ enabled: value })} /><label className="mt-1 flex items-center justify-between text-xs text-[var(--text-secondary)]"><span>采样档位</span><select value={effects.quality} onChange={(event) => update({ quality: event.target.value as GlobeEffectsQuality })} className="rounded border border-[var(--border)] bg-[var(--bg-input)] px-2 py-1 text-[var(--text-primary)]"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label><Toggle label="示例建筑与阴影" checked={demoEnabled} onChange={(value) => { globe.setDemoScene(value); setDemoEnabled(value); setPreset('custom'); }} /></Section>
+        <Section title="天空与大气"><Toggle label="天空背景" checked={effects.sky.enabled} onChange={(value) => update({ sky: { enabled: value } })} /><Toggle label="太阳" checked={effects.sky.sun} onChange={(value) => update({ sky: { sun: value } })} /><Toggle label="月亮" checked={effects.sky.moon} onChange={(value) => update({ sky: { moon: value } })} /><Toggle label="星空" checked={effects.sky.stars} onChange={(value) => update({ sky: { stars: value } })} /><Toggle label="物理大气" checked={effects.atmosphere.enabled} onChange={(value) => update({ atmosphere: { enabled: value } })} /><Slider label="大气密度" value={effects.atmosphere.densityScale} min={0} max={5} step={0.05} onChange={(value) => update({ atmosphere: { densityScale: value } })} /></Section>
+        <Section title="云与天气"><Toggle label="体积云" checked={effects.clouds.enabled} onChange={(value) => update({ clouds: { enabled: value } })} /><Slider label="云覆盖率" value={effects.clouds.coverage} min={0} max={1} step={0.01} onChange={(value) => update({ clouds: { coverage: value } })} /><Slider label="风速" value={effects.clouds.windSpeed} min={0} max={200} step={1} unit=" m/s" onChange={(value) => update({ clouds: { windSpeed: value } })} /><Toggle label="光束" checked={effects.clouds.lightShafts} onChange={(value) => update({ clouds: { lightShafts: value } })} /><Toggle label="薄雾" checked={effects.fog.enabled} onChange={(value) => update({ fog: { enabled: value } })} /></Section>
+        <Section title="阴影与后处理"><Toggle label="阴影" checked={effects.shadows.enabled} onChange={(value) => update({ shadows: { enabled: value } })} /><Toggle label="TAA 时域抗锯齿" checked={effects.postprocessing.taa} onChange={(value) => update({ postprocessing: { taa: value } })} /><Toggle label="Bloom 泛光" checked={effects.postprocessing.bloom.enabled} onChange={(value) => update({ postprocessing: { bloom: { enabled: value } } })} /><Slider label="曝光" value={effects.postprocessing.exposureEV} min={-10} max={10} step={0.1} unit=" EV" onChange={(value) => update({ postprocessing: { exposureEV: value } })} /><Toggle label="镜头光晕" checked={effects.postprocessing.lensFlare.enabled} onChange={(value) => update({ postprocessing: { lensFlare: { enabled: value } } })} /></Section>
+    </div>;
 }
 
-/**
- * 右侧属性 / 样式 / 图例（本地 tab 状态，无全局 store 依赖）。
- */
-export function RightPanel(): React.ReactElement {
-    const [tab, setTab] = React.useState<TabId>('attributes');
-
-    return (
-        <aside
-            className="flex h-full flex-col overflow-y-auto bg-[var(--bg-panel)]"
-            aria-label="属性与样式"
-        >
-            <nav
-                className="flex shrink-0 border-b border-[var(--border)] px-1"
-                role="tablist"
-                aria-label="右侧面板"
-            >
-                {tabs.map(({ id, label }) => {
-                    const active = tab === id;
-                    return (
-                        <button
-                            key={id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            onClick={() => setTab(id)}
-                            className={`flex-1 border-b-2 px-2 py-2 text-xs font-medium transition-colors ${
-                                active
-                                    ? 'border-[var(--accent)] text-[var(--accent)]'
-                                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                            }`}
-                        >
-                            {label}
-                        </button>
-                    );
-                })}
-            </nav>
-            <div
-                className="flex min-h-0 flex-1 flex-col px-3 py-6 text-center text-sm leading-relaxed text-[var(--text-secondary)]"
-                role="tabpanel"
-            >
-                <p className="mx-auto max-w-[220px]">{emptyMessage(tab)}</p>
-            </div>
-        </aside>
-    );
+/** Right-side attributes, styles, legend and the live 3D effects controls. */
+export function RightPanel({ globe = null }: { globe?: Globe3D | null }): React.ReactElement {
+    const [tab, setTab] = React.useState<TabId>(globe ? 'effects' : 'attributes'); React.useEffect(() => { setTab(globe ? 'effects' : 'attributes'); }, [globe]);
+    return <aside className="flex h-full flex-col overflow-y-auto bg-[var(--bg-panel)]" aria-label="属性与样式"><nav className="flex shrink-0 border-b border-[var(--border)] px-1" role="tablist" aria-label="右侧面板">{tabs.filter(({ id }) => id !== 'effects' || globe !== null).map(({ id, label }) => { const active = tab === id; return <button key={id} type="button" role="tab" aria-selected={active} onClick={() => setTab(id)} className={`flex-1 border-b-2 px-2 py-2 text-xs font-medium transition-colors ${active ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>{label}</button>; })}</nav>{tab === 'effects' && globe ? <div role="tabpanel"><div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2 text-[var(--text-primary)]"><Sparkles size={15} className="text-[var(--accent)]" /><span className="font-medium">三维特效</span><SlidersHorizontal size={14} className="ml-auto text-[var(--text-muted)]" /></div><EffectsPanel globe={globe} /></div> : <div className="flex min-h-0 flex-1 flex-col px-3 py-6 text-center text-sm leading-relaxed text-[var(--text-secondary)]" role="tabpanel"><p className="mx-auto max-w-[220px]">{emptyMessage(tab as Exclude<TabId, 'effects'>)}</p></div>}</aside>;
 }
