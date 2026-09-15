@@ -3,6 +3,7 @@ struct FragmentInput {
   @location(0) uv: vec2<f32>,
   @location(1) normal: vec3<f32>,
   @location(2) previousClip: vec4<f32>,
+  @location(3) @interpolate(linear) currentUV: vec2<f32>,
   {{EXTRA_VARYINGS}}
 };
 struct GBufferOutput {
@@ -30,7 +31,7 @@ struct GBufferOutput {
     let previousUV = previousNDC * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     // Offscreen history is unusable and can overflow half-float storage near the old camera plane.
     if (all(previousUV >= vec2<f32>(0.0)) && all(previousUV <= vec2<f32>(1.0))) {
-      output.velocity = previousUV - input.position.xy / camera.physicalSize;
+      output.velocity = previousUV - input.currentUV;
       output.normal.a = 1.0;
     }
   }

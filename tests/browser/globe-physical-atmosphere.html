@@ -294,14 +294,15 @@ window.physicalOptics=async()=>{
 /** Verify temporal history allocation, disable/re-enable routing and finite reprojection output. */
 window.physicalTAA=async()=>{
  globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});
- globe._effectsState.update({clouds:{enabled:false},postprocessing:{taa:true,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
- const renderer=globe._gpuRefs.frameRenderer,read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
- const first=globe.getEffectsStats(),taa=()=>first.passes.find(p=>p.id==='globe-postprocess:globe-taa'),taaOwner=()=>globe.postprocessing.getStatus().find(p=>p.id==='globe-taa');
+ globe._effectsState.update({clouds:{enabled:false},postprocessing:{taa:true,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});for(let i=0;i<6;i++)await tick();
+ const renderer=globe._gpuRefs.frameRenderer,read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height)),readDepth=async target=>new Float32Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
+ const first=globe.getEffectsStats(),jitters=[],taa=()=>first.passes.find(p=>p.id==='globe-postprocess:globe-taa'),taaOwner=()=>globe.postprocessing.getStatus().find(p=>p.id==='globe-taa');
  const firstPass=taa();check(firstPass?.status==='ready'&&firstPass.drawCallCount===1,'TAA did not publish a ready draw pass');
  const firstOwner=taaOwner();check(globe.renderer.effectDrawCalls===2&&firstOwner?.gpuMemoryBytes>0,'TAA history resources were not allocated');
- const firstPixels=await read(renderer.targets.hdr);await tick();const settledPixels=await read(renderer.targets.hdr);let staticDifference=0;
- for(let i=0;i<firstPixels.length;i++)if(i%4!==3)staticDifference=Math.max(staticDifference,Math.abs(half(firstPixels[i])-half(settledPixels[i])));
- check(Number.isFinite(staticDifference)&&staticDifference<.01,'Static TAA history produced unstable HDR output');
+ jitters.push([...globe._projectionJitter]);const firstPixels=await read(renderer.targets.hdr),firstDepth=await readDepth(renderer.targets.depth);await tick();jitters.push([...globe._projectionJitter]);const settledPixels=await read(renderer.targets.hdr),settledDepth=await readDepth(renderer.targets.depth);let staticDifference=0,stablePixels=0;
+ for(let i=0,p=0;i<firstPixels.length;i++,p=Math.floor(i/4))if(i%4!==3){const bothSky=firstDepth[p]===0&&settledDepth[p]===0;const bothFinite=firstDepth[p]>.01&&settledDepth[p]>.01;const sameCoverage=(bothSky||bothFinite)&&Math.abs(firstDepth[p]-settledDepth[p])<.001;if(sameCoverage){stablePixels++;staticDifference=Math.max(staticDifference,Math.abs(half(firstPixels[i])-half(settledPixels[i])));}}
+ check(jitters.some(sample=>Math.abs(sample[0])>0||Math.abs(sample[1])>0),'TAA projection jitter remained zero while enabled');
+ check(stablePixels>100000&&Number.isFinite(staticDifference)&&staticDifference<.01,`Static TAA history produced unstable HDR output: diff=${staticDifference}, stablePixels=${stablePixels}, jitters=${JSON.stringify(jitters)}`);
  globe._effectsState.update({postprocessing:{taa:false}});await tick();const disabled=globe.getEffectsStats(),disabledPass=disabled.passes.find(p=>p.id==='globe-postprocess:globe-taa');
  check(disabledPass?.status==='disabled'&&globe.renderer.effectDrawCalls===1,'Disabling TAA retained a render pass');
  globe._effectsState.update({postprocessing:{taa:true}});await tick();const restored=globe.getEffectsStats(),restoredPass=restored.passes.find(p=>p.id==='globe-postprocess:globe-taa');

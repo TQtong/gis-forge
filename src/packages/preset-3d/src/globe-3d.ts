@@ -59,6 +59,7 @@ import {
 } from './globe-constants.ts';
 import {
     computeGlobeCamera,
+    computeGlobeTAAJitter,
     createGlobeFrameCamera,
     updateGlobeCameraUniforms,
 } from './globe-camera.ts';
@@ -199,7 +200,7 @@ export class Globe3D {
     private readonly _globeCameraSlots = [createGlobeFrameCamera(), createGlobeFrameCamera()] as const;
     /** Stable CPU envelope; filled before each uniform upload. */
     private _effectsFrameInput: { -readonly [K in keyof GlobeEffectsFrameInput]: GlobeEffectsFrameInput[K] } | null = null;
-    /** Actual projection jitter is zero until TAA enables a jittered projection. */
+    /** Reused physical-pixel Halton offset; zero whenever TAA is unavailable or disabled. */
     private readonly _projectionJitter = new Float64Array(2);
 
     // ─── WebGPU 聚合（见 globe-types / globe-gpu）────────────
@@ -1899,9 +1900,10 @@ export class Globe3D {
                     const effects = this._effectsState.current;
                     if (effects.enabled && effects.sky.enabled) {
                         renderSkyDome(device, pass, this._frameGlobeCam!, this._gpuRefs,
-                            this._celestial, effects.sky.sun, this._moonTexture?.view ?? null,false);
+                            this._celestial, effects.sky.sun, this._moonTexture?.view ?? null,false,
+                            this._frameGlobeCam!.inverseVP_RTE);
                         const target = this._gpuRefs.frameRenderer!.targets!.hdr;
-                        this._starCatalog?.renderer?.render(pass, this._frameGlobeCam!.vpMatrix, this._celestial, target.width, target.height);
+                        this._starCatalog?.renderer?.render(pass, this._frameGlobeCam!.renderVPMatrix, this._celestial, target.width, target.height);
                     }
                 },
             });
@@ -2044,16 +2046,23 @@ export class Globe3D {
         // ── 更新相机 ──
         const camState = this._camera3D.update(dt, this._viewport);
 
+        // TAA jitter is enabled only after its history-owning pass is ready; the frame
+        // context and tile scheduler continue to receive the canonical unjittered matrices.
+        const effectsTarget = this._effectsState.current;
+        const jitterEnabled = effectsTarget.enabled && effectsTarget.postprocessing.taa &&
+            (this._postprocessing?.isReadyAndEnabled('globe-taa') ?? false);
+        computeGlobeTAAJitter(this._projectionJitter, this._frameCount,
+            this._viewport.physicalWidth, this._viewport.physicalHeight, jitterEnabled);
+
         // ── 计算 Globe 相机（自定义投影） ──
         const cameraSlot = this._lastGlobeCam === this._globeCameraSlots[0] ? this._globeCameraSlots[1] : this._globeCameraSlots[0];
-        const globeCam = computeGlobeCamera(this._camera3D, camState, this._viewport, cameraSlot);
+        const globeCam = computeGlobeCamera(this._camera3D, camState, this._viewport, cameraSlot, this._projectionJitter);
 
         // Acquire before mutating targets or encoding geometry. A lost surface keeps the last submitted pick frame.
         // WebGPU returns the same current texture again when the graph resolves its screen output below.
         try { ctx.getCurrentTexture(); } catch { frameRenderer.invalidateHistory('failure'); return; }
 
         // A replacement is published only when all G-buffer/HDR resources are prepared.
-        const effectsTarget = this._effectsState.current;
         this._postprocessing?.setEnabled('globe-clouds', effectsTarget.enabled && effectsTarget.clouds.enabled);
         this._postprocessing?.setEnabled('globe-taa', effectsTarget.enabled && effectsTarget.postprocessing.taa);
         this._postprocessing?.setEnabled('globe-optics', effectsTarget.enabled && (
@@ -2124,7 +2133,7 @@ export class Globe3D {
         input.sceneVersion = sceneVersion; input.projectionMatrix = globeCam.projectionMatrix; input.inverseVPMatrix = globeCam.inverseVP_RTE;
         input.nearPlane = globeCam.nearPlane; input.farPlane = globeCam.farPlane;
         frameRenderer.prepareEffectsFrame(camState, this._viewport, this._frameCount, input);
-        updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._celestial.sunDirectionECEF);
+        updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._celestial.sunDirectionECEF, globeCam.renderVPMatrix);
 
         this._frameGlobeCam = globeCam;
         this._frameGlobeTiles = tiles;

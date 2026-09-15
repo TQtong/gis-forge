@@ -128,6 +128,7 @@ let _rteScratch = new Float32Array(4096 * 8);
  * @param sunEnabled - 太阳盘可见性，不影响日照方向
  * @param moonTexture - 已就绪的月面颜色；null 时不显示月球
  * @param gradientEnabled - 旧渐变兼容入口；物理大气生产路径关闭此项
+ * @param renderInverseVP - Optional inverse VP matching the current jittered raster projection.
  * @returns 无返回值；向当前背景通道编码绘制。
  * @stability experimental
  * @example renderSkyDome(device, pass, camera, refs, frame.celestial, true);
@@ -141,10 +142,11 @@ export function renderSkyDome(
     sunEnabled = true,
     moonTexture: GPUTextureView | null = null,
     gradientEnabled = true,
+    renderInverseVP?: ArrayLike<number>,
 ): void {
     if (!refs.skyPipeline || !refs.skyUniformHandle || !refs.resources) { return; }
 
-    _skyUniformData.set(gc.inverseVP_RTE, 0);
+    _skyUniformData.set(renderInverseVP ?? gc.inverseVP_RTE, 0);
     _skyUniformData[16] = gc.altitude;
     _skyUniformData[17] = 0;
     _skyUniformData[18] = 0;

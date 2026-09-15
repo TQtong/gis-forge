@@ -121,7 +121,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
     data[29] = quality.samples;
     data[30] = options.clouds.lightShafts ? quality.lightSamples : 1;
     data[31] = options.fog.enabled ? Math.max(0, options.fog.density) * 1000 : 0;
-    data[32] = frame.width; data[33] = frame.height; data[34] = 0; data[35] = 0;
+    data[32] = frame.width; data[33] = frame.height; data[34] = frame.jitter[0]!; data[35] = frame.jitter[1]!;
     data.fill(0, 36);
     for (let i = 0; i < Math.min(4, layers.length); i++) {
       const packed = cloudLayerToKm(layers[i]!);

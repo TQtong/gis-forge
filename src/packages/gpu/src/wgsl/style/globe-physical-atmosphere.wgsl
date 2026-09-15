@@ -2,9 +2,13 @@
 @group(2) @binding(1) var atmosphereAlbedo:texture_2d<f32>;
 @group(2) @binding(2) var atmosphereNormal:texture_2d<f32>;
 @group(2) @binding(3) var atmosphereDepth:texture_depth_2d;
+fn atmosphereNDC(pixel:vec2<i32>,size:vec2<f32>)->vec2<f32>{
+  let base=vec2<f32>((f32(pixel.x)+0.5)/size.x*2.0-1.0,1.0-(f32(pixel.y)+0.5)/size.y*2.0);
+  return base+vec2<f32>(2.0*atmosphereFrame.jitterAndViewport.x/size.x,-2.0*atmosphereFrame.jitterAndViewport.y/size.y);
+}
 fn computeColor(input:FragmentInput)->vec4<f32> {
   let pixel=vec2<i32>(input.position.xy);let size=vec2<f32>(textureDimensions(atmosphereDepth));
-  let ndc=vec2<f32>(input.position.x/size.x*2.0-1.0,1.0-input.position.y/size.y*2.0);
+  let ndc=atmosphereNDC(pixel,size);
   // Reversed-Z near=1, far=0. Directions use the same RTE inverse VP as picking.
   let nearH=atmosphereFrame.inverseVP*vec4<f32>(ndc,1.0,1.0);
   let farH=atmosphereFrame.inverseVP*vec4<f32>(ndc,0.0,1.0);

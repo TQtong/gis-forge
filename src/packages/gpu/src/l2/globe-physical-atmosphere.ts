@@ -34,7 +34,7 @@ export class GlobePhysicalAtmosphere implements GlobeFrameAtmosphere {
   /** Ready generation pipeline. */ private readonly pipeline:GPURenderPipeline;
   /** Scope-owned upload service. */ private readonly uploader:GPUUploader;
   /** Complete physical table set. */ readonly luts:GlobeAtmosphereLUTs;
-  /** Reused mat4 and five vec4 frame inputs. */ private readonly data=new Float32Array(36);
+  /** Reused mat4 and six vec4 frame inputs, including the raster jitter in pixels. */ private readonly data=new Float32Array(40);
   /** Double precision tangent-sphere center correction. */ private readonly correction=new Float64Array(3);
   /** Scope-owned frame allocation. */ private readonly uniforms:BufferHandle;
   /** Immutable physical/frame and LUT bindings. */ private readonly fixedGroups:readonly GPUBindGroup[];
@@ -85,6 +85,7 @@ export class GlobePhysicalAtmosphere implements GlobeFrameAtmosphere {
       this.data[20+i]=frame.celestial.sunDirectionECEF[i]!;
     }
     this.data[24]=this.aerial?1:0;this.data[25]=this.sky?1:0;this.data[26]=this.samples;
+    this.data[36]=frame.jitter[0]!;this.data[37]=frame.jitter[1]!;this.data[38]=frame.width;this.data[39]=frame.height;
     this.uploader.writeUniform(this.uniforms,this.data);
     if(this.inputViews[0]!==frame.color||this.inputViews[1]!==albedo||this.inputViews[2]!==frame.normal||this.inputViews[3]!==frame.depth){
       this.inputViews=[frame.color,albedo,frame.normal,frame.depth];

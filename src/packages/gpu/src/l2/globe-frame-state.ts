@@ -140,7 +140,10 @@ export class GlobeFrameState {
       this.origin[i] = value; this.high[i] = value; this.low[i] = value - this.high[i]!;
       this.delta[i] = this.valid ? value - this.previousOrigin[i]! : 0; out[40 + i] = this.delta[i]!;
     }
-    out[43] = this.valid ? 1 : 0; out[44] = width; out[45] = height; out[46] = 0; out[47] = 0;
+    out[43] = this.valid ? 1 : 0; out[44] = width; out[45] = height;
+    // Perspective division reverses the projection-matrix translation; expose the
+    // actual raster NDC displacement consumed by the velocity vertex stage.
+    out[46] = -2 * this.jitter[0]! / Math.max(width, 1); out[47] = 2 * this.jitter[1]! / Math.max(height, 1);
     this.motionPrepared = true;
   }
 

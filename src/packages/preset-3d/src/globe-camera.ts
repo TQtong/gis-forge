@@ -25,15 +25,58 @@ import {
     _tmpVec3C,
 } from './globe-buffers.ts';
 import { computeGlobeClipPlanes } from '../../core/src/geo/index.ts';
+import { GeoForgeError as CoreError, GeoForgeErrorCode as CoreErrorCode } from '../../core/src/infra/errors.ts';
 import type { GlobeGPURefs } from './globe-types.ts';
 
 /** 同步视距计算的复用缓冲；返回的帧相机保存独立参数值。 */
 const globeClipDistances = new Float64Array(3);
+const ZERO_JITTER = [0, 0] as const;
+const TAA_JITTER_PERIOD = 8;
+
+/** Compute one radical-inverse sample without allocating a sequence table.
+ * @param index One-based sample index.
+ * @param base Prime radix, normally 2 or 3.
+ * @returns Radical inverse in [0,1).
+ * @example radicalInverse(1, 2) === 0.5;
+ */
+function radicalInverse(index: number, base: number): number {
+    let value = 0; let fraction = 1 / base; let remainder = index;
+    while (remainder > 0) { value += (remainder % base) * fraction; remainder = Math.floor(remainder / base); fraction /= base; }
+    return value;
+}
+
+/** Write the deterministic eight-sample Halton(2,3) projection offset.
+ * @param out Reused two-component physical-pixel output.
+ * @param frameIndex Zero-based submitted frame index.
+ * @param width Positive physical viewport width.
+ * @param height Positive physical viewport height.
+ * @param enabled False writes the canonical unjittered [0,0] offset.
+ * @returns The same output array.
+ * @stability internal
+ * @example computeGlobeTAAJitter(out, 3, 1280, 720, true);
+ */
+export function computeGlobeTAAJitter(out: Float64Array, frameIndex: number, width: number, height: number, enabled: boolean): Float64Array {
+    if (out.length !== 2 || !Number.isSafeInteger(frameIndex) || frameIndex < 0 || !Number.isSafeInteger(width) || width <= 0 ||
+        !Number.isSafeInteger(height) || height <= 0 || typeof enabled !== 'boolean')
+        throw new CoreError(CoreErrorCode.INVALID_RENDER_GRAPH, 'Invalid Globe TAA jitter inputs.', { frameIndex, width, height, enabled });
+    if (!enabled) { out[0] = 0; out[1] = 0; return out; }
+    const sample = frameIndex % TAA_JITTER_PERIOD + 1;
+    // Keep the reconstruction footprint well below one raster sample; this avoids
+    // moving the finite globe silhouette farther than the stable edge test can resolve.
+    const jitterScale = 0.0625;
+    out[0] = (radicalInverse(sample, 2) - 0.5) * jitterScale;
+    out[1] = (radicalInverse(sample, 3) - 0.5) * jitterScale;
+    return out;
+}
 
 /** Actual projection plus the existing Globe camera contract, reusable by the frame owner. */
 export interface GlobeFrameCamera extends GlobeCamera {
     /** Unjittered finite reversed projection, column-major Float64[16]. */
     readonly projectionMatrix: Float64Array;
+    /** Render VP with the current subpixel offset; public camera queries remain unjittered. */
+    readonly renderVPMatrix: Float64Array;
+    /** Inverse render VP used only by fullscreen background ray reconstruction. */
+    readonly renderInverseVP_RTE: Float64Array;
 }
 /**
  * Allocate one reusable camera slot; computeGlobeCamera fills it before publication.
@@ -43,7 +86,8 @@ export interface GlobeFrameCamera extends GlobeCamera {
  */
 export function createGlobeFrameCamera(): GlobeFrameCamera {
     return { projectionMatrix: mat4d.create(), vpMatrix: mat4d.create(), inverseVP_ECEF: mat4d.create(),
-        inverseVP_RTE: mat4d.create(), cameraECEF: [0, 0, 0], center: [0, 0], zoom: 0, altitude: 0,
+        renderVPMatrix: mat4d.create(), renderInverseVP_RTE: mat4d.create(), inverseVP_RTE: mat4d.create(),
+        cameraECEF: [0, 0, 0], center: [0, 0], zoom: 0, altitude: 0,
         horizonDist: 0, nearPlane: 0, farPlane: 0, fov: 0, viewportWidth: 0, viewportHeight: 0 };
 }
 
@@ -54,6 +98,7 @@ export function createGlobeFrameCamera(): GlobeFrameCamera {
  * @param camState - 帧更新结果（含 `fov`、注视中心、`altitude` 等）
  * @param vp - CSS 视口（宽高用于 aspect）
  * @param out - 可复用相机槽；生产宿主使用两个槽保护最后提交的拾取帧
+ * @param jitter - Optional physical-pixel offset, x right/y down; zero leaves the render VP unjittered.
  * @returns 含 `vpMatrix`、`inverseVP_ECEF`（拾取）、`inverseVP_RTE`（天穹）、`horizonDist` 等
  *
  * @remarks
@@ -65,6 +110,7 @@ export function computeGlobeCamera(
     camState: CameraState,
     vp: Viewport,
     out: GlobeFrameCamera = createGlobeFrameCamera(),
+    jitter: ArrayLike<number> = ZERO_JITTER,
 ): GlobeFrameCamera {
     const alt = camState.altitude;
     const fov = camState.fov;
@@ -75,6 +121,12 @@ export function computeGlobeCamera(
     const farZ = camState.farPlane ?? globeClipDistances[1];
     const horizonDist = globeClipDistances[2];
     mat4d.perspectiveReversedZ(_tmpMat4A, fov, aspect, nearZ, farZ);
+    if (jitter.length !== 2 || !Number.isFinite(jitter[0]) || !Number.isFinite(jitter[1]))
+        throw new CoreError(CoreErrorCode.INVALID_RENDER_GRAPH, 'Globe projection jitter must contain two finite values.',
+            { jitter: [jitter[0], jitter[1]] });
+    // Store the canonical projection before applying a pixel offset; picking and frame history
+    // must continue to use this unjittered matrix even while the raster pass is jittered.
+    out.projectionMatrix.set(_tmpMat4A);
 
     // ─── 从 Camera3D 读取 ECEF 向量 ─────────────────────────
     // 直接使用 Camera3D 维护的 position/direction/up 四向量，
@@ -123,8 +175,18 @@ export function computeGlobeCamera(
     const inverseVP_RTE = out.inverseVP_RTE;
     mat4d.invert(inverseVP_RTE, vpMatrix);
 
-    // Only scalar fields change; all four matrices and coordinate tuples keep their identity.
-    out.projectionMatrix.set(_tmpMat4A);
+    // Recompute the short RTE view after the ECEF inverse has borrowed the scratch view matrix.
+    // Projection offsets are specified in physical pixels and converted to NDC at the raster edge.
+    vec3d.set(_tmpVec3A, 0, 0, 0);
+    vec3d.set(_tmpVec3B, camDir[0], camDir[1], camDir[2]);
+    vec3d.set(_tmpVec3C, camUp[0], camUp[1], camUp[2]);
+    mat4d.lookAt(_tmpMat4B, _tmpVec3A, _tmpVec3B, _tmpVec3C);
+    _tmpMat4A[8] += 2 * jitter[0]! / Math.max(vp.physicalWidth, 1);
+    _tmpMat4A[9] -= 2 * jitter[1]! / Math.max(vp.physicalHeight, 1);
+    mat4d.multiply(out.renderVPMatrix, _tmpMat4A, _tmpMat4B);
+    mat4d.invert(out.renderInverseVP_RTE, out.renderVPMatrix);
+
+    // Only scalar fields change; all matrix and coordinate tuple identities stay stable.
     const target = out as { -readonly [K in keyof GlobeFrameCamera]: GlobeFrameCamera[K] };
     target.cameraECEF[0] = camECEFx; target.cameraECEF[1] = camECEFy; target.cameraECEF[2] = camECEFz;
     target.center[0] = camState.center[0]; target.center[1] = camState.center[1];
@@ -150,12 +212,13 @@ export function updateGlobeCameraUniforms(
     gc: GlobeCamera,
     refs: GlobeGPURefs,
     sunDir: ArrayLike<number>,
+    renderVP?: ArrayLike<number>,
 ): void {
     if (!refs.cameraUniformHandle || !refs.resources) { return; }
 
     // Sun/Moon/star time conversion is evaluated once by the frame owner. The
     // uploader only serializes that result, keeping all effects on one instant.
-    _cameraUniformData.set(gc.vpMatrix, 0);
+    _cameraUniformData.set(renderVP ?? gc.vpMatrix, 0);
     _cameraUniformData[16] = gc.cameraECEF[0];
     _cameraUniformData[17] = gc.cameraECEF[1];
     _cameraUniformData[18] = gc.cameraECEF[2];

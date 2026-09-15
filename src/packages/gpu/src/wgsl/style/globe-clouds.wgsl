@@ -10,6 +10,13 @@ const CLOUD_MAX_STEPS:u32=192u;
 const CLOUD_MAX_LIGHT_STEPS:u32=16u;
 const CLOUD_EMPTY_DISTANCE:f32=1.0e20;
 
+fn cloudNDC(pixel:vec2<i32>,width:f32,height:f32)->vec2<f32>{
+  let base=vec2<f32>((f32(pixel.x)+0.5)/width*2.0-1.0,1.0-(f32(pixel.y)+0.5)/height*2.0);
+  // Geometry was rasterized with a pixel-space projection offset; undo it for the
+  // unjittered inverse VP retained by the shared effects frame contract.
+  return base+vec2<f32>(2.0*cloudFrame.viewport.z/width,-2.0*cloudFrame.viewport.w/height);
+}
+
 fn cloudSphereInterval(origin:vec3<f32>,direction:vec3<f32>,radius:f32)->vec2<f32>{
   let b=dot(origin,direction);let c=dot(origin,origin)-radius*radius;let discriminant=b*b-c;
   if(discriminant<=0.0){return vec2<f32>(CLOUD_EMPTY_DISTANCE,-CLOUD_EMPTY_DISTANCE);}
@@ -70,8 +77,7 @@ fn cloudLightTransmittance(positionKm:vec3<f32>,direction:vec3<f32>,stepKm:f32)-
 
 fn cloudSceneDistance(pixel:vec2<i32>,width:f32,height:f32)->f32{
   let depth=textureLoad(cloudDepth,pixel,0);if(depth<=0.0){return CLOUD_EMPTY_DISTANCE;}
-  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/vec2<f32>(width,height);
-  let clip=vec4<f32>(vec2<f32>(uv.x*2.0-1.0,1.0-uv.y*2.0),depth,1.0);let world=cloudFrame.inverseVP*clip;
+  let clip=vec4<f32>(cloudNDC(pixel,width,height),depth,1.0);let world=cloudFrame.inverseVP*clip;
   // The inverse VP is RTE; its point is already relative to camera origin.
   return length((world.xyz/world.w)*0.001);
 }
@@ -80,8 +86,7 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
   let pixel=vec2<i32>(input.position.xy);let width=max(cloudFrame.viewport.x,1.0);let height=max(cloudFrame.viewport.y,1.0);
   let base=textureLoad(cloudColor,pixel,0);
   if(cloudFrame.options.x<=0.0||cloudFrame.global.x<=0.0001){return base;}
-  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/vec2<f32>(width,height);
-  let ndc=vec2<f32>(uv.x*2.0-1.0,1.0-uv.y*2.0);
+  let ndc=cloudNDC(pixel,width,height);
   let nearClip=cloudFrame.inverseVP*vec4<f32>(ndc,1.0,1.0);
   let farClip=cloudFrame.inverseVP*vec4<f32>(ndc,0.0,1.0);
   let nearPoint=nearClip.xyz/nearClip.w;let farPoint=farClip.xyz/farClip.w;

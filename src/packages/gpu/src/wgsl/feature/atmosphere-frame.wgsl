@@ -6,6 +6,7 @@ struct AtmosphereFrame {
   options:vec4<f32>,
   sunConversion:vec4<f32>,
   skyConversion:vec4<f32>,
+  jitterAndViewport:vec4<f32>,
 };
 @group(0) @binding(1) var<uniform> atmosphereFrame:AtmosphereFrame;
 struct AtmosphereTransfer { radiance:vec3<f32>,transmission:vec3<f32> };
