@@ -291,8 +291,14 @@ window.physicalOptics=async()=>{
  globe._effectsState.update({debug:{view:'depth',depthMode:'raw'}});await tick();const debugDepth=await read(renderer.targets.hdr);let debugDifference=0;
  for(let i=0;i<debugDepth.length;i++)if(i%4!==3)debugDifference=Math.max(debugDifference,Math.abs(half(debugDepth[i])-half(mapped[i])));
  check(debugDifference>.01,'Depth debug view did not replace optics output');globe._effectsState.update({debug:{view:'none'}});
- globe._effectsState.update({clouds:{enabled:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},exposureEV:0,toneMapping:'aces',dithering:true,filter:{mode:'none'}}});await tick();
- check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference,debugDifference};
+ const hald='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGP4z8DwHxkzkC4AADxAH+HggXe0AAAAAElFTkSuQmCC';
+ globe._effectsState.update({postprocessing:{exposureEV:0,toneMapping:'none',filter:{mode:'none'},colorGrading:{enabled:true,lutUrl:hald,strength:1}}});
+ for(let i=0;i<6;i++)await tick();
+ const lutOutput=await read(renderer.targets.hdr);let lutDifference=0,lutGreen=0,lutBlue=0,lutSamples=0;
+ for(let i=0;i<lutOutput.length;i+=4){const r=half(lutOutput[i]),g=half(lutOutput[i+1]),b=half(lutOutput[i+2]);if(Number.isFinite(r)){lutDifference=Math.max(lutDifference,Math.abs(r-g)+Math.abs(r-b));lutGreen+=g;lutBlue+=b;lutSamples++;}}
+ check(lutDifference>.1&&lutGreen/lutSamples<.2&&lutBlue/lutSamples<.2,'Custom Hald CLUT did not replace the identity LUT');
+ globe._effectsState.update({postprocessing:{colorGrading:{enabled:false,lutUrl:null,strength:1},toneMapping:'aces',filter:{mode:'none'},bloom:{enabled:true},lensFlare:{enabled:true},taa:true,dithering:true}});await tick();
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference,debugDifference,lutDifference};
 };
 /** Verify the optional finite-distance fog path changes HDR pixels and restores identity. */
 window.physicalFog=async()=>{

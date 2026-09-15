@@ -5,6 +5,7 @@ import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts
 import { registerOpticsShaders } from '../../gpu/src/index.ts';
 import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler, TextureHandle, TextureManager } from '../../gpu/src/index.ts';
 import type { PostProcessContext, PostProcessPass } from './custom-postprocess.ts';
+import { decodeHaldLut, uploadHaldLut } from './globe-lut.ts';
 
 const OPTICS_ID = 'globe-optics';
 const OPTICS_FLOATS = 24;
@@ -29,6 +30,10 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
   let lutSampler: GPUSampler | null = null;
   let frameGroup: GPUBindGroup | null = null;
   let lutGroup: GPUBindGroup | null = null;
+  let lutUrl: string | null = null;
+  let lutRequestVersion = 0;
+  let lutAbort: AbortController | null = null;
+  let lutError: GeoForgeError | null = null;
   let setupPromise: Promise<void> | null = null;
   let destroyed = false;
   let enabled = true;
@@ -50,6 +55,44 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
   };
   const clearBindings = (): void => { input = null; inputGroup = null; depthView = null; normalView = null; velocityView = null; attachment = null; descriptor = null; };
   const number = (name: string, fallback: number): number => overrides.get(name) ?? fallback;
+  const rebuildLutGroup = (): void => {
+    if (!pipeline || !context || !lut || !lutSampler) return;
+    lutGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [{ binding: 0, resource: lutSampler }, { binding: 1, resource: lut.view }] });
+  };
+  const createIdentityLut = (ctx: PostProcessContext, textures: TextureManager): TextureHandle => {
+    const rowBytes = Math.ceil(LUT_SIZE * 4 / LUT_ALIGNED_ROW_BYTES) * LUT_ALIGNED_ROW_BYTES;
+    const bytes = new Uint8Array(rowBytes * LUT_SIZE * LUT_SIZE);
+    for (let z = 0; z < LUT_SIZE; z++) for (let y = 0; y < LUT_SIZE; y++) for (let x = 0; x < LUT_SIZE; x++) {
+      const offset = z * rowBytes * LUT_SIZE + y * rowBytes + x * 4;
+      bytes[offset] = Math.round(x * 255 / (LUT_SIZE - 1)); bytes[offset + 1] = Math.round(y * 255 / (LUT_SIZE - 1)); bytes[offset + 2] = Math.round(z * 255 / (LUT_SIZE - 1)); bytes[offset + 3] = 255;
+    }
+    const identity = uploadHaldLut(textures, ctx.device, { size: LUT_SIZE, bytes, bytesPerRow: rowBytes }, `EP5:${OPTICS_ID}:identity-lut`);
+    return identity;
+  };
+  const requestLut = (url: string | null): void => {
+    if (!context || !lut || url === lutUrl) return;
+    lutUrl = url;
+    lutError = null;
+    lutRequestVersion++;
+    lutAbort?.abort(); lutAbort = null;
+    const version = lutRequestVersion;
+    if (!url) {
+      const identity = createIdentityLut(context, context.textureManager!);
+      const previous = lut; lut = identity; rebuildLutGroup(); context.textureManager!.release(previous);
+      return;
+    }
+    const controller = new AbortController(); lutAbort = controller;
+    void decodeHaldLut(url, controller.signal).then(decoded => {
+      if (destroyed || version !== lutRequestVersion || !context || !context.textureManager) return;
+      const replacement = uploadHaldLut(context.textureManager, context.device, decoded, `EP5:${OPTICS_ID}:lut:${url}`);
+      const previous = lut; lut = replacement; rebuildLutGroup(); if (previous) context.textureManager.release(previous);
+    }).catch(error => {
+      if (controller.signal.aborted || destroyed || version !== lutRequestVersion) return;
+      // Keep the last complete texture, then surface one structured error through the EP5 lifecycle boundary.
+      lutError = error instanceof GeoForgeError ? error : new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED,
+        'Hald CLUT load failed; keeping the previous LUT.', { id: OPTICS_ID, url }, error instanceof Error ? error : undefined);
+    }).finally(() => { if (lutAbort === controller) lutAbort = null; });
+  };
   const initialize = async (ctx: PostProcessContext): Promise<void> => {
     const assembler = ctx.shaderAssembler as ShaderAssembler | undefined;
     const cache = ctx.pipelineCache as PipelineCache | undefined;
@@ -75,17 +118,13 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       'Optics frame uniform allocation is smaller than its ABI.', { id: OPTICS_ID, size: uniforms.size });
     frameGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: uniforms.buffer } }] });
-    const lutBytes = new Uint8Array(LUT_ALIGNED_ROW_BYTES * LUT_SIZE * LUT_SIZE);
-    for (let z = 0; z < LUT_SIZE; z++) for (let y = 0; y < LUT_SIZE; y++) for (let x = 0; x < LUT_SIZE; x++) {
-      const offset = z * LUT_ALIGNED_ROW_BYTES * LUT_SIZE + y * LUT_ALIGNED_ROW_BYTES + x * 4;
-      lutBytes[offset] = Math.round(x * 255 / (LUT_SIZE - 1)); lutBytes[offset + 1] = Math.round(y * 255 / (LUT_SIZE - 1)); lutBytes[offset + 2] = Math.round(z * 255 / (LUT_SIZE - 1)); lutBytes[offset + 3] = 255;
-    }
-    lut = textures.create({ label: `EP5:${OPTICS_ID}:identity-lut`, size: { width: LUT_SIZE, height: LUT_SIZE, depthOrArrayLayers: LUT_SIZE }, dimension: '3d', format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }, `EP5:${OPTICS_ID}:identity-lut`);
-    ctx.device.queue.writeTexture({ texture: lut.texture }, lutBytes, { bytesPerRow: LUT_ALIGNED_ROW_BYTES, rowsPerImage: LUT_SIZE }, { width: LUT_SIZE, height: LUT_SIZE, depthOrArrayLayers: LUT_SIZE });
+    lut = createIdentityLut(ctx, textures);
     lutSampler = ctx.device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' });
-    lutGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [{ binding: 0, resource: lutSampler }, { binding: 1, resource: lut.view }] });
+    rebuildLutGroup();
+    requestLut(getOptions().postprocessing.colorGrading.lutUrl);
   };
   const updateUniforms = (frame: GlobeEffectsFrameContext): void => {
+    if (lutError) { const error = lutError; lutError = null; throw error; }
     const effects = getOptions();
     const options = effects.postprocessing;
     const bloom = options.bloom;
@@ -111,6 +150,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     if (Number.isFinite(clipW) && clipW > 0) { sunX = clipX / clipW * 0.5 + 0.5; sunY = 1 - (clipY / clipW * 0.5 + 0.5); visible = sunX >= 0 && sunX <= 1 && sunY >= 0 && sunY <= 1 ? 1 : 0; }
     data[16] = sunX; data[17] = sunY; data[18] = visible; data[19] = frame.viewport.width / Math.max(frame.viewport.height, 1);
     data[20] = frame.width; data[21] = frame.height; data[22] = 0; data[23] = 0;
+    requestLut(options.colorGrading.lutUrl);
     depthView = frame.depth; normalView = frame.normal; velocityView = frame.velocity; inputGroup = null;
   };
 
@@ -126,7 +166,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
           'Globe optics pipeline setup failed.', { id: OPTICS_ID }, error instanceof Error ? error : undefined); });
       return setupPromise;
     },
-    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; if (lut && context?.textureManager) context.textureManager.release(lut); lut = null; lutSampler = null; lutGroup = null; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clearBindings(); },
+    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; lutRequestVersion++; lutAbort?.abort(); lutAbort = null; if (lut && context?.textureManager) context.textureManager.release(lut); lut = null; lutSampler = null; lutGroup = null; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clearBindings(); },
     onResize(nextWidth: number, nextHeight: number): void {
       assertAlive(); if (!Number.isSafeInteger(nextWidth) || !Number.isSafeInteger(nextHeight) || nextWidth < 0 || nextHeight < 0)
         throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid optics pass dimensions.', { id: OPTICS_ID, width: nextWidth, height: nextHeight });
