@@ -35,7 +35,6 @@ describe('Globe3D capability contract', () => {
   it.each([
     [{ terrain: { url: '/terrain' } }, '3d-terrain'],
     [{ shadows: true }, 'shadows'],
-    [{ fog: true }, 'fog'],
     [{ targetFrameRate: 30 }, 'frame-rate-limiting'],
     [{ antialias: true }, 'msaa'],
     [{ baseColor: [0, 0, 0, 1] }, 'custom-base-color'],

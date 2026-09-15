@@ -96,7 +96,7 @@ export interface Globe3DOptions {
          */
         readonly southTextureUrl?: string;
     };
-    /** 雾效。当前仅支持 `false` 或省略；`true` 会抛出 FEATURE_NOT_IMPLEMENTED。 */
+    /** 雾效。默认关闭；启用后对有限场景深度应用指数空气透视。 */
     readonly fog?: boolean;
     /** 无影像时的地球底色；当前自定义值尚不支持，显式提供会抛错 */
     readonly baseColor?: [number, number, number, number];

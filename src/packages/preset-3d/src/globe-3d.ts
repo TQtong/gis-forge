@@ -137,9 +137,6 @@ export function assertSupportedGlobeOptions(options: Globe3DOptions): void {
     if (options.shadows === true) {
         throwUnsupportedGlobeFeature('Globe3D constructor option "shadows"', 'shadows');
     }
-    if (options.fog === true) {
-        throwUnsupportedGlobeFeature('Globe3D constructor option "fog"', 'fog');
-    }
     if (options.targetFrameRate !== undefined) {
         throwUnsupportedGlobeFeature(
             'Globe3D constructor option "targetFrameRate"',
@@ -462,7 +459,11 @@ export class Globe3D {
     constructor(options: Globe3DOptions) {
         assertSupportedGlobeOptions(options);
         // Validate legacy environment inputs before mounting a canvas; undefined keeps the documented defaults.
-        this._effectsState = new GlobeEffectsState({ atmosphere: { enabled: options.atmosphere }, sky: { enabled: options.skybox } });
+        this._effectsState = new GlobeEffectsState({
+            atmosphere: { enabled: options.atmosphere },
+            sky: { enabled: options.skybox },
+            fog: { enabled: options.fog },
+        });
         if (options.effects !== undefined) this._effectsState.update(options.effects);
         this._performanceControl = new GlobePerformanceController({
             canDisablePostprocess: () => this._postprocessing?.hasEnabledPasses ?? false,
@@ -1446,8 +1447,9 @@ export class Globe3D {
      */
     public setFogEnabled(enabled: boolean): void {
         this._ensureAlive();
-        if (enabled) {
-            throwUnsupportedGlobeFeature('Globe3D.setFogEnabled', 'fog');
+        if (this._effectsState.update({ fog: { enabled } })) {
+            this._gpuRefs.frameRenderer?.invalidateHistory('scene');
+            this._physicalAtmosphere?.configure(this._effectsState.current);
         }
     }
 
