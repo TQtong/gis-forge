@@ -78,7 +78,7 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 天体输入现由 L0 `GlobeCelestialState` 提供，Globe3D 持有复用缓冲，暂停时只更新观察者几何关系；太阳 Uniform 已使用该状态。太阳/月球/星表使用同一时间和旋转，模型与限制见 [天体来源](./validation/celestial-sources.md)。该子状态现通过 `frame.celestial` 借用；写运动 Uniform 前核对观察者原点与本帧相机一致。
 
-生产调用顺序为附件准备 → `prepareEffectsFrame(camera, viewport, frameIndex, input)` → 相机 Uniform 上传 → 同一图中的 update/execute → 成功提交后推进历史。`frame.color` 随当前 pass 的 HDR A/B 输入变化，其他附件在本帧保持一致。投影抖动单位为物理像素，X 向右、Y 向下；当前尚未启用 TAA，因此实际值为 `[0,0]`，不伪造采样序列。
+生产调用顺序为附件准备 → `prepareEffectsFrame(camera, viewport, frameIndex, input)` → 相机 Uniform 上传 → 同一图中的 update/execute → 成功提交后推进历史。`frame.color` 随当前 pass 的 HDR A/B 输入变化，其他附件在本帧保持一致。投影抖动单位为物理像素，X 向右、Y 向下；TAA 就绪且启用时使用固定 Halton `(2,3)` 序列，否则保持 `[0,0]`。
 
 `sceneVersion` 纳入当前生产链的影像/极区纹理成功发布、环境与影像源改变、扩展链和 Uniform 改变。采用保守的全帧历史失效；请求等待期间不反复失效，真正上传后才产生新的内容版本。`surfaceVersion` 同时跟踪 CSS 尺寸、物理尺寸和 DPR；`cameraCut` 只指显式相机跳转，其他原因由 `historyInvalidation` 说明。无有效历史时前帧矩阵/裁剪/原点/抖动回退为当前值，原点差为零。完整行为与局部失效的后续范围见 [验收记录](./validation/s1-frame-context.md)。
 
@@ -127,7 +127,7 @@ RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的
 
 读写同一纹理子资源的冲突必须通过 A/B 或独立目标消除。通道关闭时重连有效输入输出，不能依赖“禁用 pass 返回但下游仍读取未写入纹理”。
 
-当前 S2 生产链为 `globe-geometry → globe-lighting（天体背景） → globe-atmosphere → EP5 → globe-display`。物理通道就绪时负责完整地表照明与大气合成，避免再叠加旧照明和旧壳。首次准备未完成、禁用或预算暂停时沿用基础地表照明；旧渐变始终在生产路径关闭。物理通道写 HDR B，后续 EP5 从该结果继续 A/B 交替，最终显示的奇偶包含物理通道；EP5 预算开关不连带禁用大气。真实 0/1/2 个 EP5 的数值与深度保持见 [专项](./validation/s2-physical-atmosphere.md)。云段联合合成仍由 S3 接入。
+当前生产链为 `globe-geometry → globe-lighting（天体背景） → globe-atmosphere → globe-clouds → globe-contact-shadow（示例场景） → globe-taa → globe-optics → globe-display`。物理通道就绪时负责完整地表照明与大气合成，后续 EP5 从其 HDR 结果继续 A/B 交替；禁用通道会重连有效输入输出。TAA 仅在历史 pass ready 且目标开启时抖动并推进历史；光学 pass 现在包含曝光、ACES/none、滤镜、dithering 和运行时身份 3D LUT。CSM、完整地形和自定义 CLUT 尚未接入。真实物理通道、云段和历史结果见各专项验证记录。
 
 ### 3.4 扩展与资源服务
 

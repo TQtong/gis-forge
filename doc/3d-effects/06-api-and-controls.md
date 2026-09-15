@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：实施中；共享配置/统计契约、L4 原子更新和现有环境入口已接通，完整效果 API 与面板仍待接入
+> 实施状态：部分实现；共享配置/统计契约、L4 原子更新、effects facade、中文面板和六预设已接入，状态持久化与未完成通道仍待实现
 >
 > 对应阶段：S1 定义共享契约，S2—S4 随能力接入，S5 完成应用闭环
 
@@ -16,13 +16,13 @@
 
 ## 2. 当前实现与需要修正的问题
 
-[Globe3DOptions](../../src/packages/preset-3d/src/globe-types.ts) 当前只有部分环境开关，阴影和雾显式不支持。扩展选项必须基于真实渲染闭环逐项开放。
+[Globe3DOptions](../../src/packages/preset-3d/src/globe-types.ts) 已支持 `effects`、`fog` 和时间/倍率初始化；对象级阴影、地形和其他未接入能力仍显式报错。扩展选项必须基于真实渲染闭环逐项开放。
 
 完整 `GlobeEffectsOptions`、`GlobeEffectsUpdate`、`GlobeEffectsStats` 和相关枚举已在 [L0 共享类型](../../src/packages/core/src/types/globe-effects.ts) 定义，由 core/types、core 和 preset-3d 公开入口导出。[L4 GlobeEffectsState](../../src/packages/scene/src/globe-effects-state.ts) 负责完整默认值、原子验证、递归更新、数组替换、只读快照和目标版本；现有天空/大气构造选项与 setter、实际生产绘制和帧历史已消费该状态，见 [配置基础验收](./validation/s1-effects-target-state.md)。
 
-L4 状态保存的是用户目标，不能把其中尚未接入的字段当作已渲染。Globe3D 的 `effects` 构造选项、`setEffects/getEffects/setDemoScene` 仍须随 S2—S4 的真实通道和资源状态接通。`getEffectsStats()` 已接通真实 EP5、物理大气所有者与提交数据；已交付的大气和天体范围见 [03](./03-atmosphere-and-celestial.md)，不虚报云或其他未接入通道。
+L4 状态保存的是用户目标，不能把其中尚未接入的字段当作已渲染。Globe3D 的 `effects` 构造选项、`setEffects/getEffects/setDemoScene` 已接通真实云、雾、TAA、光学、调试和示例资源；`getEffectsStats()` 已接通真实 EP5、物理大气所有者与提交数据。CSM、天气资产、Hald CLUT 和完整地形仍不在已接入范围。
 
-[App](../../src/App.tsx) 当前在 effect 内创建引擎，模式切换重建实例；[RightPanel](../../src/components/layout/RightPanel.tsx) 目前只有属性、样式和图例空状态。接入需要持有当前实例引用、处理 ready/teardown 竞态和参数保存，不能让每次滑块变化触发引擎销毁重建。
+[App](../../src/App.tsx) 在 effect 内创建引擎，模式切换重建实例并持有当前 Globe 引用；[RightPanel](../../src/components/layout/RightPanel.tsx) 已提供中文特效面板、六个预设、总开关、三档、天空/云/雾/阴影/TAA/光学/调试控件。当前仍需补充会话持久化和完整 ready/teardown 状态提示。
 
 现有日期 API 已改为复制输入值和查询结果，内部使用 L3 时间戳时钟；日期跳转通知历史失效，连续推进与暂停不重置历史。Globe3DOptions 已接通 dateTime、clockMultiplier，getClockMultiplier 查询实际倍率；非法输入原子拒绝，推进溢出暂停并报告 error。验证见 [时钟记录](../bug-fixes/2026-09-15-globe-simulation-clock.md)。时间和时钟仍复用现有 API，不在 effects 配置内另建一套时钟；应用预设取值遵守 [07](./07-presets-and-assets.md)。
 
@@ -148,10 +148,10 @@ App 保存模式、目标效果配置、仿真时间、预设选择及示例开�
 
 ## 5. 实施清单与验收标准
 
-- [x] 已完成：共享配置/统计类型、公开导出和 L4 原子更新语义；见 [配置基础验收](./validation/s1-effects-target-state.md)。完整 Globe facade 与实际效果状态仍按上文接入。
-- [ ] 待实现：旧开关映射、Date 复制、MSAA 与未实现能力边界测试。
-- [ ] 待实现：实例 ref、异步 ready 保护、中文面板及会话状态恢复。
-- [ ] 待实现：预设、质量、默认恢复、关闭全部、加载/错误/降级状态。
-- [ ] 待实现：验证每个控件调用真实渲染能力，无无效开关。
+- [x] 已完成：共享配置/统计类型、公开导出、L4 原子更新和旧雾效入口映射；见 [配置基础验收](./validation/s1-effects-target-state.md) 与 [雾效兼容修复](../bug-fixes/2026-09-15-legacy-fog-api-mapping.md)。
+- [ ] 部分完成：日期复制、未实现能力边界和实例生命周期已有覆盖；MSAA/对象阴影等仍显式不支持。
+- [ ] 部分完成：实例 ref、中文面板和真实控件调用已接入；ready/teardown 状态和会话恢复待补。
+- [x] 已完成：六预设、三档、恢复默认、关闭全部和真实效果开关；完整错误/降级展示待补。
+- [x] 已完成：面板控件调用真实 effects 状态和生产通道；未实现 CSM/自定义 CLUT 仍显示为边界，不提供伪开关。
 
 验收覆盖分组更新不丢兄弟字段、数组替换、无效配置不生效、克隆结果不可改内部状态、异步加载失败、快速切模式、StrictMode 二次挂载、键盘操作、恢复默认和关闭全部。所有 API 输入的效果变化必须在真实 GPU 画面中观察到；正式门禁见 [08](./08-implementation-and-validation.md)。
