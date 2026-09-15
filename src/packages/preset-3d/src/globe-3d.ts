@@ -2123,7 +2123,7 @@ export class Globe3D {
             effectsTarget.postprocessing.bloom.enabled || effectsTarget.postprocessing.lensFlare.enabled ||
             effectsTarget.postprocessing.exposureEV !== 0 || effectsTarget.postprocessing.toneMapping !== 'none' ||
             effectsTarget.postprocessing.colorGrading.enabled || effectsTarget.postprocessing.dithering ||
-            effectsTarget.postprocessing.filter.mode !== 'none'));
+            effectsTarget.postprocessing.filter.mode !== 'none' || effectsTarget.debug.view !== 'none'));
         const postProcesses = this._postprocessing?.prepare(this._viewport.physicalWidth, this._viewport.physicalHeight);
         this._physicalAtmosphere?.configure(this._effectsState.current);
         if (frameRenderer.prepare(camState, this._viewport, postProcesses,this._physicalAtmosphere?.renderer??null)) this._lastGlobeCam = null;

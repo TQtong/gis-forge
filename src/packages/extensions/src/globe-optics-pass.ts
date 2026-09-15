@@ -36,6 +36,9 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
   let height = 0;
   let input: GPUTextureView | null = null;
   let inputGroup: GPUBindGroup | null = null;
+  let depthView: GPUTextureView | null = null;
+  let normalView: GPUTextureView | null = null;
+  let velocityView: GPUTextureView | null = null;
   let attachment: GPURenderPassColorAttachment | null = null;
   let descriptor: GPURenderPassDescriptor | null = null;
   const data = new Float32Array(OPTICS_FLOATS);
@@ -45,7 +48,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     if (destroyed || context?.signal?.aborted) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
       'Globe optics pass is destroyed or cancelled.', { id: OPTICS_ID });
   };
-  const clearBindings = (): void => { input = null; inputGroup = null; attachment = null; descriptor = null; };
+  const clearBindings = (): void => { input = null; inputGroup = null; depthView = null; normalView = null; velocityView = null; attachment = null; descriptor = null; };
   const number = (name: string, fallback: number): number => overrides.get(name) ?? fallback;
   const initialize = async (ctx: PostProcessContext): Promise<void> => {
     const assembler = ctx.shaderAssembler as ShaderAssembler | undefined;
@@ -62,7 +65,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       sampleCount: 1, colorFormat: ctx.format, depthFormat: null, vertexBuffers: [],
       bindGroupLayouts: [
         { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] },
-        { entries: [] }, { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }] },
+        { entries: [] }, { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }] },
         { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } }] },
       ],
     });
@@ -83,7 +86,8 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     lutGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [{ binding: 0, resource: lutSampler }, { binding: 1, resource: lut.view }] });
   };
   const updateUniforms = (frame: GlobeEffectsFrameContext): void => {
-    const options = getOptions().postprocessing;
+    const effects = getOptions();
+    const options = effects.postprocessing;
     const bloom = options.bloom;
     const lens = options.lensFlare;
     data[0] = number('exposureEV', options.exposureEV);
@@ -95,7 +99,8 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     data[8] = options.colorGrading.enabled ? 1 : 0;
     data[9] = Math.max(0, Math.min(1, options.colorGrading.strength));
     data[10] = options.toneMapping === 'aces' ? 1 : 0; data[11] = options.dithering ? 1 : 0;
-    data[12] = FILTER_MODE[options.filter.mode]; data[13] = Math.max(0, options.filter.radius); data[14] = Math.max(0, options.filter.threshold); data[15] = 0;
+    data[12] = FILTER_MODE[options.filter.mode]; data[13] = Math.max(0, options.filter.radius); data[14] = Math.max(0, options.filter.threshold);
+    data[15] = effects.debug.view === 'color' ? 0 : effects.debug.view === 'depth' ? (effects.debug.depthMode === 'raw' ? 1 : 2) : effects.debug.view === 'normal' ? 3 : effects.debug.view === 'velocity' ? 4 : effects.debug.view === 'shadow' ? 5 : effects.debug.view === 'atmosphere-lut' ? 6 : 0;
     let sunX = 0.5; let sunY = 0.5; let visible = 0;
     const sun = frame.celestial.sunPositionECEF;
     const rx = sun[0]! - frame.cameraOriginECEF[0]!; const ry = sun[1]! - frame.cameraOriginECEF[1]!; const rz = sun[2]! - frame.cameraOriginECEF[2]!;
@@ -106,6 +111,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     if (Number.isFinite(clipW) && clipW > 0) { sunX = clipX / clipW * 0.5 + 0.5; sunY = 1 - (clipY / clipW * 0.5 + 0.5); visible = sunX >= 0 && sunX <= 1 && sunY >= 0 && sunY <= 1 ? 1 : 0; }
     data[16] = sunX; data[17] = sunY; data[18] = visible; data[19] = frame.viewport.width / Math.max(frame.viewport.height, 1);
     data[20] = frame.width; data[21] = frame.height; data[22] = 0; data[23] = 0;
+    depthView = frame.depth; normalView = frame.normal; velocityView = frame.velocity; inputGroup = null;
   };
 
   return {
@@ -133,11 +139,11 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     },
     execute(encoder: GPUCommandEncoder, color: GPUTextureView, _depth: GPUTextureView, output: GPUTextureView): void {
       assertAlive(); if (!enabled || width === 0 || height === 0) return;
-      if (!pipeline || !context || !frameGroup || !lutGroup) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+      if (!pipeline || !context || !frameGroup || !lutGroup || !depthView || !normalView || !velocityView) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Await globe optics pass setup before execution.', { id: OPTICS_ID });
       if (color === output) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Globe optics pass input and output must be distinct.', { id: OPTICS_ID });
-      if (input !== color || !inputGroup) { inputGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(2), entries: [{ binding: 0, resource: color }] }); input = color; }
+      if (input !== color || !inputGroup) { inputGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(2), entries: [{ binding: 0, resource: color }, { binding: 1, resource: depthView }, { binding: 2, resource: normalView }, { binding: 3, resource: velocityView }] }); input = color; }
       if (!attachment) { attachment = { view: output, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }; descriptor = { label: `EP5:${OPTICS_ID}`, colorAttachments: [attachment] }; }
       else attachment.view = output;
       const pass = encoder.beginRenderPass(descriptor!);

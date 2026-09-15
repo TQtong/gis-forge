@@ -288,8 +288,11 @@ window.physicalOptics=async()=>{
  globe._effectsState.update({postprocessing:{filter:{mode:'threshold',threshold:.05}}});await tick();const filtered=await read(renderer.targets.hdr);let filterDifference=0;
  for(let i=0;i<filtered.length;i++)if(i%4!==3)filterDifference=Math.max(filterDifference,Math.abs(half(filtered[i])-half(mapped[i])));
  check(filterDifference>.001,'Threshold filter did not alter pixels');
+ globe._effectsState.update({debug:{view:'depth',depthMode:'raw'}});await tick();const debugDepth=await read(renderer.targets.hdr);let debugDifference=0;
+ for(let i=0;i<debugDepth.length;i++)if(i%4!==3)debugDifference=Math.max(debugDifference,Math.abs(half(debugDepth[i])-half(mapped[i])));
+ check(debugDifference>.01,'Depth debug view did not replace optics output');globe._effectsState.update({debug:{view:'none'}});
  globe._effectsState.update({clouds:{enabled:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},exposureEV:0,toneMapping:'aces',dithering:true,filter:{mode:'none'}}});await tick();
- check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference};
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference,debugDifference};
 };
 /** Verify the optional finite-distance fog path changes HDR pixels and restores identity. */
 window.physicalFog=async()=>{
