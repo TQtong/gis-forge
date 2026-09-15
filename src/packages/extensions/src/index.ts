@@ -600,5 +600,6 @@ export * from './custom-postprocess.ts';
 export { createGlobeCloudPass, getCloudQualityBudget, cloudLayerToKm } from './globe-cloud-pass.ts';
 export { createGlobeOpticsPass } from './globe-optics-pass.ts';
 export { createGlobeTAAPass } from './globe-taa-pass.ts';
+export { createGlobeContactShadowPass } from './globe-contact-shadow-pass.ts';
 export * from './custom-interaction.ts';
 export * from './interaction-manager.ts';

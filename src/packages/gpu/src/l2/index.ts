@@ -77,6 +77,7 @@ export { GlobePhysicalAtmosphere, createPhysicalAtmosphereDescriptor } from './g
 export { registerCloudShaders } from './cloud-shaders.ts';
 export { registerOpticsShaders } from './optics-shaders.ts';
 export { registerTAAShaders } from './taa-shaders.ts';
+export { registerContactShadowShaders } from './contact-shadow-shaders.ts';
 
 // --- Module 8: PipelineCache ---
 export type {

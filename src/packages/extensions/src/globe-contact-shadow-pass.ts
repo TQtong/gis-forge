@@ -1,0 +1,39 @@
+/** EP5 screen-space contact shadow using the production Reversed-Z depth attachment. */
+import type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import { registerContactShadowShaders } from '../../gpu/src/index.ts';
+import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler } from '../../gpu/src/index.ts';
+import type { PostProcessContext, PostProcessPass } from './custom-postprocess.ts';
+
+const ID = 'globe-contact-shadow';
+const BYTES = 32;
+
+/** Create a lifecycle-safe contact shadow pass. @returns EP5 pass using color and depth attachments. @stability experimental @example createGlobeContactShadowPass(); */
+export function createGlobeContactShadowPass(): PostProcessPass {
+  let context: PostProcessContext | null = null; let pipeline: GPURenderPipeline | null = null; let uniforms: BufferHandle | null = null;
+  let frameGroup: GPUBindGroup | null = null; let input: GPUTextureView | null = null; let inputGroup: GPUBindGroup | null = null;
+  let depth: GPUTextureView | null = null; let depthGroup: GPUBindGroup | null = null; let attachment: GPURenderPassColorAttachment | null = null; let descriptor: GPURenderPassDescriptor | null = null;
+  let setupPromise: Promise<void> | null = null; let destroyed = false; let enabled = true; let width = 0; let height = 0;
+  const data = new Float32Array(BYTES / 4); const assertAlive = (): void => { if (destroyed || context?.signal?.aborted) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED, 'Contact shadow pass is destroyed or cancelled.', { id: ID }); };
+  const clear = (): void => { input = null; inputGroup = null; depth = null; depthGroup = null; attachment = null; descriptor = null; };
+  const initialize = async (ctx: PostProcessContext): Promise<void> => {
+    const assembler = ctx.shaderAssembler as ShaderAssembler | undefined, cache = ctx.pipelineCache as PipelineCache | undefined, uploader = ctx.uploader as GPUUploader | undefined;
+    if (!assembler || !cache || !uploader) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Contact shadow pass requires typed GPU services.', { id: ID });
+    registerContactShadowShaders(assembler);
+    pipeline = await cache.getOrCreateAsync({ shaderVariant: { template: ID, projection: 'globe-contact-shadow-screen', geometry: 'globe-contact-shadow-fullscreen', style: ID, features: ['contact-shadow-frame'] }, topology: 'triangle-list', cullMode: 'none', depthCompare: 'always', depthWriteEnabled: false, sampleCount: 1, colorFormat: ctx.format, depthFormat: null, vertexBuffers: [], bindGroupLayouts: [{ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] }, { entries: [] }, { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }] }, { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }] }] });
+    assertAlive(); uniforms = uploader.uploadBuffer(data, GPUBufferUsage.UNIFORM, `EP5:${ID}:frame`); if (uniforms.size < BYTES) throw new GeoForgeError(GeoForgeErrorCode.BUFFER_OOM, 'Contact shadow uniform allocation is smaller than its ABI.', { id: ID });
+    frameGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms.buffer } }] });
+  };
+  return {
+    id: ID, name: 'Contact Shadows', order: 20,
+    get enabled(): boolean { return enabled; }, set enabled(value: boolean) { enabled = value; if (!value) clear(); },
+    setup(ctx: PostProcessContext): Promise<void> { assertAlive(); if (context && context !== ctx) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Contact shadow pass cannot change resource owner.', { id: ID }); if (setupPromise) return setupPromise; context = ctx; setupPromise = initialize(ctx).catch(error => { context = null; pipeline = null; uniforms = null; frameGroup = null; setupPromise = null; clear(); throw error instanceof GeoForgeError ? error : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Contact shadow pipeline setup failed.', { id: ID }, error instanceof Error ? error : undefined); }); return setupPromise; },
+    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clear(); },
+    onResize(nextWidth: number, nextHeight: number): void { assertAlive(); if (!Number.isSafeInteger(nextWidth) || !Number.isSafeInteger(nextHeight) || nextWidth < 0 || nextHeight < 0) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid contact shadow dimensions.', { id: ID, width: nextWidth, height: nextHeight }); if (width !== nextWidth || height !== nextHeight) { width = nextWidth; height = nextHeight; clear(); } },
+    update(frame: GlobeEffectsFrameContext): void { assertAlive(); if (!uniforms || !context?.uploader) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Contact shadow pass is not initialized.', { id: ID }); const m = frame.vpMatrix, sun = frame.celestial.sunDirectionECEF; const clipX = m[0]! * sun[0]! + m[4]! * sun[1]! + m[8]! * sun[2]!; const clipY = m[1]! * sun[0]! + m[5]! * sun[1]! + m[9]! * sun[2]!; const length = Math.hypot(clipX, clipY); data[0] = length > 1e-6 ? clipX / length : 1; data[1] = length > 1e-6 ? -clipY / length : 0; data[2] = 1; data[3] = .35; data[4] = frame.width; data[5] = frame.height; data[6] = 2; data[7] = .002; context.uploader.writeUniform(uniforms, data); },
+    execute(encoder: GPUCommandEncoder, color: GPUTextureView, inputDepth: GPUTextureView, output: GPUTextureView): void { assertAlive(); if (!enabled || width === 0 || height === 0) return; if (!pipeline || !context || !frameGroup) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Await contact shadow setup before execution.', { id: ID }); if (color === output) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Contact shadow input and output must be distinct.', { id: ID }); if (input !== color || !inputGroup) { inputGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(2), entries: [{ binding: 0, resource: color }] }); input = color; } if (depth !== inputDepth || !depthGroup) { depthGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [{ binding: 0, resource: inputDepth }] }); depth = inputDepth; } if (!attachment) { attachment = { view: output, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }; descriptor = { label: `EP5:${ID}`, colorAttachments: [attachment] }; } else attachment.view = output; const pass = encoder.beginRenderPass(descriptor!); try { pass.setPipeline(pipeline); pass.setBindGroup(0, frameGroup); pass.setBindGroup(2, inputGroup); pass.setBindGroup(3, depthGroup); pass.setViewport(0, 0, width, height, 0, 1); pass.setScissorRect(0, 0, width, height); pass.draw(3); } finally { pass.end(); } },
+    setUniform(name: string, value: number | readonly number[]): void { assertAlive(); if (name !== 'strength' || typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Unknown or invalid contact shadow uniform.', { id: ID, name, value }); data[3] = value; },
+    getUniform(name: string): number | readonly number[] | undefined { assertAlive(); return name === 'strength' ? data[3] : undefined; },
+    setEnabled(value: boolean): void { assertAlive(); if (typeof value !== 'boolean') throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Contact shadow enabled state must be boolean.', { id: ID, value }); enabled = value; if (!value) clear(); },
+  };
+}

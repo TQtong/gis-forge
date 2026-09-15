@@ -23,10 +23,11 @@ window.runEffectsApi=async()=>{
   globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:1500,bearing:30,pitch:-30,roll:0});
   await wait();const baseDraws=globe.renderer.drawCalls;
   globe.setDemoScene(true);await wait();await wait();const demoDraws=globe.renderer.drawCalls;
-  check(demoDraws>baseDraws,'Demo scene did not encode a depth-tested draw');
+  const contact=globe.getEffectsStats().passes.find(pass=>pass.id==='globe-postprocess:globe-contact-shadow');
+  check(demoDraws>baseDraws&&contact?.status==='ready'&&contact.drawCallCount===1,'Demo scene did not encode contact-shadow geometry');
   globe.setDemoScene(false);await wait();await wait();await wait();const restoredDraws=globe.renderer.drawCalls;
   check(restoredDraws<demoDraws,'Disabling demo scene retained geometry draw');
-  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,snapshotFrozen:Object.isFrozen(snapshot)};
+  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,contactDraws:contact?.drawCallCount??0,snapshotFrozen:Object.isFrozen(snapshot)};
 };
 window.effectsApiReady=true;
 </script>

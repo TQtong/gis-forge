@@ -42,7 +42,7 @@ import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
 import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController, GlobeMoonTexture, GlobeStarCatalog, GlobeAtmosphere,
     type GlobePerformanceControls, type SimulationClock } from '../../runtime/src/index.ts';
 import { GlobeEffectsState, collectGlobeEffectsStats } from '../../scene/src/index.ts';
-import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain, createGlobeCloudPass, createGlobeOpticsPass, createGlobeTAAPass,
+import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain, createGlobeCloudPass, createGlobeOpticsPass, createGlobeTAAPass, createGlobeContactShadowPass,
     type ExtensionRegistry, type PostProcessTarget } from '../../extensions/src/index.ts';
 import {
     DEFAULT_ALTITUDE,
@@ -1987,6 +1987,11 @@ export class Globe3D {
                 version: '1.0.0', description: 'Velocity-reprojected temporal antialiasing',
             });
         }
+        if (!this._extensions.has('postProcess', 'globe-contact-shadow')) {
+            this._extensions.registerPostProcess('globe-contact-shadow', () => createGlobeContactShadowPass(), {
+                version: '1.0.0', description: 'Depth-based contact shadow for the deterministic effects scene',
+            });
+        }
         const postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
             { device: this._gpuRefs.frameRenderer!.renderStats.instrumentDevice(device), format: 'rgba16float', depthFormat: 'depth32float' },
             () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache), this._postProcessTargets);
@@ -2112,6 +2117,7 @@ export class Globe3D {
 
         // A replacement is published only when all G-buffer/HDR resources are prepared.
         this._postprocessing?.setEnabled('globe-clouds', effectsTarget.enabled && effectsTarget.clouds.enabled);
+        this._postprocessing?.setEnabled('globe-contact-shadow', effectsTarget.enabled && effectsTarget.shadows.enabled && effectsTarget.shadows.contact && this._demoScene.enabled);
         this._postprocessing?.setEnabled('globe-taa', effectsTarget.enabled && effectsTarget.postprocessing.taa);
         this._postprocessing?.setEnabled('globe-optics', effectsTarget.enabled && (
             effectsTarget.postprocessing.bloom.enabled || effectsTarget.postprocessing.lensFlare.enabled ||
