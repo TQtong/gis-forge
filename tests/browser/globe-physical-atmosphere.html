@@ -49,7 +49,7 @@ window.physicalScene=async(name)=>{
 };
 /** Rebuild boundaries, real vacuum output, failure retention, explicit retry and budget lifetime. */
 window.physicalControls=async()=>{
- await window.physicalScene('day');globe._effectsState.update({sky:{sun:false}});
+ await window.physicalScene('day');globe._effectsState.update({sky:{sun:false},clouds:{enabled:false},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});
  const original=globe._physicalAtmosphere.renderer;globe._effectsState.update({atmosphere:{densityScale:0}});
  globe._renderFrame(1/60);check(globe._physicalAtmosphere.renderer===original,'Partial candidate replaced the complete set');
  check(globe._physicalAtmosphere.status.state==='initializing','Parameter update did not start physical preparation');await ready();await tick();
@@ -91,6 +91,7 @@ window.physicalControls=async()=>{
  globe._effectsState.update({atmosphere:{densityScale:1}});await tick();globe.setAtmosphereEnabled(false);await tick();await pause(100);
  check(owner.status.gpuMemoryBytes===0&&owner.renderer===null,'Canceled native preparation leaked resources');
  globe.setAtmosphereEnabled(true);await ready();await tick();
+ globe._effectsState.update({clouds:{enabled:true},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
  const result={label:'controls-lifetime-vacuum',compared,maxError,failed,vacuumMean:vacuum.skyMean,final:owner.status};cases.push(result);return result;
 };
 /** Record actual cost for the three distinct aerial sample budgets, with a fixed scene. */
@@ -100,7 +101,7 @@ window.physicalCost=async()=>{
  for(const quality of ['low','medium','high']){
   globe._effectsState.update({quality});for(let i=0;i<20;i++)await tick();const gpu=[],cpu=[];
   for(let i=0;i<60;i++){await tick();const stats=globe.getEffectsStats(),pass=stats.passes.find(p=>p.id==='globe-atmosphere');
-   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===2,'Actual effect quality/draw accounting is incorrect');
+   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===3,'Actual effect quality/draw accounting is incorrect');
    if(pass.gpuTimingStatus==='ready')gpu.push(pass.gpuDurationMs);cpu.push(pass.cpuDurationMs);}
   const summary=a=>{a.sort((a,b)=>a-b);return a.length?{median:a[Math.floor(a.length*.5)],p95:a[Math.floor(a.length*.95)]}:null;};
   result.qualities[quality]={gpu:summary(gpu),cpu:summary(cpu),samples:globe._physicalAtmosphere.renderer.data[26],frames:cpu.length};
@@ -136,12 +137,12 @@ function affinePass(id,order,multiply,add){
 /** Zero, one and two user transforms must all consume physical HDR with preserved reversed geometry depth. */
 window.physicalPostprocess=async()=>{
  await window.physicalScene('day');
+ globe._effectsState.update({clouds:{enabled:false},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();
  const renderer=globe._gpuRefs.frameRenderer,owner=globe._physicalAtmosphere.renderer,depth=renderer.targets.depth;
  const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
- const baseline=await read(renderer.targets.hdr);
- const physicalBaseline=await read(renderer.targets.hdrB);
+ const baseline=await read(renderer.targets.hdrB);
  globe.extensions.registerPostProcess('physical-multiply',()=>affinePass('physical-multiply',30,'0.5','0.0'));
- const waitPasses=async count=>{const started=performance.now();while(globe.postprocessing.getStatus().filter(p=>p.state==='ready').length!==count){
+ const waitPasses=async count=>{const started=performance.now();while(globe.postprocessing.getStatus().filter(p=>p.state==='ready'&&!['globe-clouds','globe-optics'].includes(p.id)).length!==count){
   check(performance.now()-started<30000,'Physical EP5 initialization failed');await pause(10);}};
  const errors=[];
  const verifyAgainst=async(base,target,multiply,add)=>{
@@ -152,15 +153,16 @@ window.physicalPostprocess=async()=>{
   errors.push(maximum);
  };
  const verify=(target,multiply,add)=>verifyAgainst(baseline,target,multiply,add);
- await waitPasses(2);await tick();await verify(renderer.targets.hdrB,.5,0);
+ await waitPasses(1);await tick();await verify(renderer.targets.hdr,.5,0);
  globe.extensions.registerPostProcess('physical-add',()=>affinePass('physical-add',40,'1.0','0.1'));
- await waitPasses(3);await tick();await verify(renderer.targets.hdr,.5,.1);
- check(globe.renderer.effectDrawCalls===4,'Physical plus EP5 draws not counted');
- globe.postprocessing.setBudgetEnabled(false);await tick();await verifyAgainst(physicalBaseline,renderer.targets.hdrB,1,0);
+ await waitPasses(2);await tick();await verify(renderer.targets.hdrB,.5,.1);
+ check(globe.renderer.effectDrawCalls===3,'Physical plus EP5 draws not counted');
+ globe.postprocessing.setBudgetEnabled(false);await tick();await verifyAgainst(baseline,renderer.targets.hdrB,1,0);
  check(globe._physicalAtmosphere.renderer===owner&&globe.renderer.effectDrawCalls===1,'EP5 budget disabled physical lighting');
- globe.postprocessing.setBudgetEnabled(true);await tick();await verify(renderer.targets.hdr,.5,.1);
+ globe.postprocessing.setBudgetEnabled(true);await tick();await verify(renderer.targets.hdrB,.5,.1);
  globe.extensions.unregister('postProcess','physical-multiply');globe.extensions.unregister('postProcess','physical-add');await tick();
- await verify(renderer.targets.hdr,1,0);check(renderer.targets.depth===depth,'Physical EP5 routing replaced geometry depth');
+ await verify(renderer.targets.hdrB,1,0);check(renderer.targets.depth===depth,'Physical EP5 routing replaced geometry depth');
+ globe._effectsState.update({clouds:{enabled:true},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
  const result={label:'physical-ep5-ordering',comparisons:errors.length,maxErrors:errors,preservedDepth:true};cases.push(result);return result;
 };
 /** Lose a real device after publication, then during a superseding LUT generation. */
@@ -248,7 +250,7 @@ window.physicalClouds=async()=>{
  const renderer=globe._gpuRefs.frameRenderer;
  const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
  globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});
- globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:true}});await tick();await tick();
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:true},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
  const baseline=await read(renderer.targets.hdr);
  globe._effectsState.update({clouds:{coverage:0}});await tick();
  const zero=await read(renderer.targets.hdr),physicalZero=await read(renderer.targets.hdrB);let zeroMax=0;
@@ -268,8 +270,26 @@ window.physicalClouds=async()=>{
  const disabled=await read(renderer.targets.hdrB);let disableMax=0;
  for(let i=0;i<disabled.length;i++)disableMax=Math.max(disableMax,Math.abs(half(disabled[i])));
  check(Number.isFinite(disableMax)&&globe.renderer.effectDrawCalls===1,'Disabling clouds retained a render pass or produced invalid HDR');
- globe._effectsState.update({clouds:{enabled:true,coverage:.4}});await tick();
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
  check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'cloud-toggle-quality',zeroMax,timing,disableMax};
+};
+/** Verify linear exposure, ACES range and image-space filter behaviour in the optics pass. */
+window.physicalOptics=async()=>{
+ globe._effectsState.update({clouds:{enabled:false},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false,filter:{mode:'none'}}});await tick();
+ const renderer=globe._gpuRefs.frameRenderer;
+ const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
+ const base=await read(renderer.targets.hdrB);
+ globe._effectsState.update({postprocessing:{exposureEV:1}});await tick();const exposed=await read(renderer.targets.hdr);
+ let exposureError=0,exposureSamples=0;for(let i=0;i<base.length;i++){if(i%4===3)continue;const expected=half(base[i])*2;const actual=half(exposed[i]);if(expected>.0001){exposureError=Math.max(exposureError,Math.abs(actual-expected));exposureSamples++;}}
+ check(exposureSamples>10000&&exposureError<.02,'Exposure is not a linear HDR transform');
+ globe._effectsState.update({postprocessing:{toneMapping:'aces'}});await tick();const mapped=await read(renderer.targets.hdr);let mappedMax=0,mappedDifference=0;
+ for(let i=0;i<mapped.length;i++){if(i%4===3)continue;const value=half(mapped[i]);check(Number.isFinite(value)&&value>=0&&value<=1.01,'ACES output escaped display range');mappedMax=Math.max(mappedMax,value);mappedDifference=Math.max(mappedDifference,Math.abs(value-half(exposed[i])));}
+ check(mappedDifference>.01,'ACES tone mapping did not alter HDR values');
+ globe._effectsState.update({postprocessing:{filter:{mode:'threshold',threshold:.05}}});await tick();const filtered=await read(renderer.targets.hdr);let filterDifference=0;
+ for(let i=0;i<filtered.length;i++)if(i%4!==3)filterDifference=Math.max(filterDifference,Math.abs(half(filtered[i])-half(mapped[i])));
+ check(filterDifference>.001,'Threshold filter did not alter pixels');
+ globe._effectsState.update({clouds:{enabled:true},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},exposureEV:0,toneMapping:'aces',dithering:true,filter:{mode:'none'}}});await tick();
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference};
 };
 window.physicalReady=true;
 </script></body></html>

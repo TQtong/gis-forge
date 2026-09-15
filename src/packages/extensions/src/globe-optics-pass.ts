@@ -1,0 +1,142 @@
+/** EP5 linear HDR optics pass: bloom, lens artefacts, grading and filters. */
+import type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
+import type { GlobeEffectsOptions } from '../../core/src/types/globe-effects.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import { registerOpticsShaders } from '../../gpu/src/index.ts';
+import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler } from '../../gpu/src/index.ts';
+import type { PostProcessContext, PostProcessPass } from './custom-postprocess.ts';
+
+const OPTICS_ID = 'globe-optics';
+const OPTICS_FLOATS = 24;
+const OPTICS_BYTES = OPTICS_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+const FILTER_MODE: Readonly<Record<GlobeEffectsOptions['postprocessing']['filter']['mode'], number>> = Object.freeze({
+  none: 0, threshold: 1, gaussian: 2, kawase: 3, mipmap: 4, surface: 5,
+});
+
+/** Create a resource-scoped built-in optics pass.
+ * @param getOptions Reads the current immutable effects target.
+ * @returns EP5 pass instance.
+ * @stability experimental
+ * @example registry.registerPostProcess('globe-optics', () => createGlobeOpticsPass(() => state.current));
+ */
+export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): PostProcessPass {
+  let context: PostProcessContext | null = null;
+  let pipeline: GPURenderPipeline | null = null;
+  let uniforms: BufferHandle | null = null;
+  let frameGroup: GPUBindGroup | null = null;
+  let setupPromise: Promise<void> | null = null;
+  let destroyed = false;
+  let enabled = true;
+  let width = 0;
+  let height = 0;
+  let input: GPUTextureView | null = null;
+  let inputGroup: GPUBindGroup | null = null;
+  let attachment: GPURenderPassColorAttachment | null = null;
+  let descriptor: GPURenderPassDescriptor | null = null;
+  const data = new Float32Array(OPTICS_FLOATS);
+  const overrides = new Map<string, number>();
+
+  const assertAlive = (): void => {
+    if (destroyed || context?.signal?.aborted) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+      'Globe optics pass is destroyed or cancelled.', { id: OPTICS_ID });
+  };
+  const clearBindings = (): void => { input = null; inputGroup = null; attachment = null; descriptor = null; };
+  const number = (name: string, fallback: number): number => overrides.get(name) ?? fallback;
+  const initialize = async (ctx: PostProcessContext): Promise<void> => {
+    const assembler = ctx.shaderAssembler as ShaderAssembler | undefined;
+    const cache = ctx.pipelineCache as PipelineCache | undefined;
+    const uploader = ctx.uploader as GPUUploader | undefined;
+    if (!assembler || !cache || !uploader) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+      'Globe optics pass requires typed GPU services.', { id: OPTICS_ID });
+    registerOpticsShaders(assembler);
+    pipeline = await cache.getOrCreateAsync({
+      shaderVariant: { template: 'globe-optics', projection: 'globe-optics-screen', geometry: 'globe-optics-fullscreen',
+        style: 'globe-optics', features: ['optics-frame'] },
+      topology: 'triangle-list', cullMode: 'none', depthCompare: 'always', depthWriteEnabled: false,
+      sampleCount: 1, colorFormat: ctx.format, depthFormat: null, vertexBuffers: [],
+      bindGroupLayouts: [
+        { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] },
+        { entries: [] }, { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }] },
+        { entries: [] },
+      ],
+    });
+    assertAlive();
+    uniforms = uploader.uploadBuffer(data, GPUBufferUsage.UNIFORM, `EP5:${OPTICS_ID}:frame`);
+    if (uniforms.size < OPTICS_BYTES) throw new GeoForgeError(GeoForgeErrorCode.BUFFER_OOM,
+      'Optics frame uniform allocation is smaller than its ABI.', { id: OPTICS_ID, size: uniforms.size });
+    frameGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: uniforms.buffer } }] });
+  };
+  const updateUniforms = (frame: GlobeEffectsFrameContext): void => {
+    const options = getOptions().postprocessing;
+    const bloom = options.bloom;
+    const lens = options.lensFlare;
+    data[0] = number('exposureEV', options.exposureEV);
+    data[1] = bloom.enabled ? Math.max(0, number('bloomStrength', bloom.strength)) : 0;
+    data[2] = Math.max(0, number('bloomThreshold', bloom.threshold));
+    data[3] = Math.max(0, number('bloomRadius', bloom.radius));
+    data[4] = lens.enabled ? Math.max(0, number('lensStrength', lens.strength)) : 0;
+    data[5] = lens.ghosts ? 1 : 0; data[6] = lens.halo ? 1 : 0; data[7] = lens.glare ? 1 : 0;
+    data[8] = options.colorGrading.enabled && options.colorGrading.lutUrl ? 1 : 0;
+    data[9] = Math.max(0, Math.min(1, options.colorGrading.strength));
+    data[10] = options.toneMapping === 'aces' ? 1 : 0; data[11] = options.dithering ? 1 : 0;
+    data[12] = FILTER_MODE[options.filter.mode]; data[13] = Math.max(0, options.filter.radius); data[14] = Math.max(0, options.filter.threshold); data[15] = 0;
+    let sunX = 0.5; let sunY = 0.5; let visible = 0;
+    const sun = frame.celestial.sunPositionECEF;
+    const rx = sun[0]! - frame.cameraOriginECEF[0]!; const ry = sun[1]! - frame.cameraOriginECEF[1]!; const rz = sun[2]! - frame.cameraOriginECEF[2]!;
+    const m = frame.vpMatrix;
+    const clipX = m[0]! * rx + m[4]! * ry + m[8]! * rz + m[12]!;
+    const clipY = m[1]! * rx + m[5]! * ry + m[9]! * rz + m[13]!;
+    const clipW = m[3]! * rx + m[7]! * ry + m[11]! * rz + m[15]!;
+    if (Number.isFinite(clipW) && clipW > 0) { sunX = clipX / clipW * 0.5 + 0.5; sunY = 1 - (clipY / clipW * 0.5 + 0.5); visible = sunX >= 0 && sunX <= 1 && sunY >= 0 && sunY <= 1 ? 1 : 0; }
+    data[16] = sunX; data[17] = sunY; data[18] = visible; data[19] = frame.viewport.width / Math.max(frame.viewport.height, 1);
+    data[20] = frame.width; data[21] = frame.height; data[22] = 0; data[23] = 0;
+  };
+
+  return {
+    id: OPTICS_ID, name: 'HDR Optics', order: 40,
+    get enabled(): boolean { return enabled; }, set enabled(value: boolean) { enabled = value; if (!value) clearBindings(); },
+    setup(ctx: PostProcessContext): Promise<void> {
+      assertAlive(); if (context && context !== ctx) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+        'Globe optics pass cannot change its resource owner.', { id: OPTICS_ID });
+      if (setupPromise) return setupPromise; context = ctx;
+      setupPromise = initialize(ctx).catch(error => { context = null; pipeline = null; uniforms = null; frameGroup = null; setupPromise = null; clearBindings();
+        throw error instanceof GeoForgeError ? error : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
+          'Globe optics pipeline setup failed.', { id: OPTICS_ID }, error instanceof Error ? error : undefined); });
+      return setupPromise;
+    },
+    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clearBindings(); },
+    onResize(nextWidth: number, nextHeight: number): void {
+      assertAlive(); if (!Number.isSafeInteger(nextWidth) || !Number.isSafeInteger(nextHeight) || nextWidth < 0 || nextHeight < 0)
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid optics pass dimensions.', { id: OPTICS_ID, width: nextWidth, height: nextHeight });
+      if (width !== nextWidth || height !== nextHeight) { width = nextWidth; height = nextHeight; clearBindings(); }
+    },
+    update(frame: GlobeEffectsFrameContext): void {
+      assertAlive(); if (!uniforms || !context?.uploader) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+        'Globe optics pass is not initialized.', { id: OPTICS_ID });
+      updateUniforms(frame); context.uploader.writeUniform(uniforms, data);
+    },
+    execute(encoder: GPUCommandEncoder, color: GPUTextureView, _depth: GPUTextureView, output: GPUTextureView): void {
+      assertAlive(); if (!enabled || width === 0 || height === 0) return;
+      if (!pipeline || !context || !frameGroup) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+        'Await globe optics pass setup before execution.', { id: OPTICS_ID });
+      if (color === output) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+        'Globe optics pass input and output must be distinct.', { id: OPTICS_ID });
+      if (input !== color || !inputGroup) { inputGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(2), entries: [{ binding: 0, resource: color }] }); input = color; }
+      if (!attachment) { attachment = { view: output, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }; descriptor = { label: `EP5:${OPTICS_ID}`, colorAttachments: [attachment] }; }
+      else attachment.view = output;
+      const pass = encoder.beginRenderPass(descriptor!);
+      try { pass.setPipeline(pipeline); pass.setBindGroup(0, frameGroup); pass.setBindGroup(2, inputGroup); pass.setViewport(0, 0, width, height, 0, 1); pass.setScissorRect(0, 0, width, height); pass.draw(3); }
+      finally { pass.end(); }
+    },
+    setUniform(name: string, value: number | readonly number[]): void {
+      assertAlive(); const allowed = ['exposureEV', 'bloomStrength', 'bloomThreshold', 'bloomRadius', 'lensStrength'];
+      if (!allowed.includes(name) || typeof value !== 'number' || !Number.isFinite(value)) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+        'Unknown or invalid globe optics uniform.', { id: OPTICS_ID, name, value });
+      overrides.set(name, value);
+    },
+    getUniform(name: string): number | readonly number[] | undefined { return overrides.get(name); },
+    setEnabled(value: boolean): void { assertAlive(); if (typeof value !== 'boolean') throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+      'Globe optics enabled state must be boolean.', { id: OPTICS_ID, value }); enabled = value; if (!value) clearBindings(); },
+  };
+}

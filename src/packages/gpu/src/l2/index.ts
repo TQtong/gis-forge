@@ -75,6 +75,7 @@ export { registerGlobeDeferredShaders, createGlobeFramePipelineDescriptor, GLOBE
 export { GlobeFrameRenderer, type GlobeFrameTargets, type GlobeFrameDrawCallbacks, type GlobeFramePostProcess, type GlobeFrameAtmosphere } from './globe-frame-renderer.ts';
 export { GlobePhysicalAtmosphere, createPhysicalAtmosphereDescriptor } from './globe-physical-atmosphere.ts';
 export { registerCloudShaders } from './cloud-shaders.ts';
+export { registerOpticsShaders } from './optics-shaders.ts';
 
 // --- Module 8: PipelineCache ---
 export type {
