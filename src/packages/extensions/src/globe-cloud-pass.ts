@@ -112,7 +112,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
       data[20 + i] = frame.celestial.sunDirectionECEF[i]!;
     }
     data[19] = 1;
-    data[23] = 0;
+    data[23] = options.enabled && options.shadows.enabled && options.shadows.clouds ? 1 : 0;
     data[24] = Math.max(0, Math.min(1, applyNumber('coverage', options.clouds.coverage)));
     data[25] = applyNumber('windDirection', options.clouds.windDirection);
     data[26] = Math.max(0, applyNumber('windSpeed', options.clouds.windSpeed) * 0.001);

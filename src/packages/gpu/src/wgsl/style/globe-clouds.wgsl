@@ -97,8 +97,15 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
   let start=max(outer.x,0.0);var finish=outer.y;if(ground.x>start&&ground.x<finish){finish=ground.x;}
   let sceneDistance=cloudSceneDistance(pixel,width,height);finish=min(finish,sceneDistance);
   if(finish<=start){return base;}
+  let sun=normalize(cloudFrame.sunDirection.xyz);
   let count=max(1u,min(u32(cloudFrame.options.y),CLOUD_MAX_STEPS));let step=(finish-start)/f32(count);
-  var trans=1.0;var radiance=vec3<f32>(0.0);let sun=normalize(cloudFrame.sunDirection.xyz);
+  var sceneColor=base.rgb;
+  if(cloudFrame.sunDirection.w>0.5&&sceneDistance<CLOUD_EMPTY_DISTANCE){
+    let scenePoint=origin+direction*sceneDistance;
+    let cloudShadow=cloudLightTransmittance(scenePoint,sun,max(1.0,step*2.0));
+    sceneColor*=mix(0.55,1.0,cloudShadow);
+  }
+  var trans=1.0;var radiance=vec3<f32>(0.0);
   let phase=0.5+0.5*pow(clamp(dot(direction,sun),-1.0,1.0),2.0);
   for(var i:u32=0u;i<CLOUD_MAX_STEPS;i++){
     if(i>=count){break;}
@@ -111,5 +118,5 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
     if(trans<0.002){break;}
   }
   if(cloudFrame.options.w>0.0){trans*=exp(-cloudFrame.options.w*finish);}
-  return vec4<f32>(base.rgb*trans+radiance,base.a);
+  return vec4<f32>(sceneColor*trans+radiance,base.a);
 }
