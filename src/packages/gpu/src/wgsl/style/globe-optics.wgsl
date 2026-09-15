@@ -1,6 +1,8 @@
 // Linear HDR postprocessing. All sampling occurs before the single display
 // pass, so exposure, bloom and lens energy remain in scene-linear units.
 @group(2) @binding(0) var opticsColor:texture_2d<f32>;
+@group(3) @binding(0) var opticsLutSampler:sampler;
+@group(3) @binding(1) var opticsLut:texture_3d<f32>;
 
 fn opticsLuma(color:vec3<f32>)->f32{return dot(color,vec3<f32>(0.2126,0.7152,0.0722));}
 fn opticsAces(color:vec3<f32>)->vec3<f32>{
@@ -35,6 +37,11 @@ fn opticsFilter(pixel:vec2<i32>,mode:f32,radius:f32,threshold:f32)->vec3<f32>{
   }
   let filtered=value/count;return select(filtered,filtered*0.92+center*0.08,mode>4.5);
 }
+fn opticsApplyLut(color:vec3<f32>,strength:f32)->vec3<f32>{
+  let base=max(color,vec3<f32>(0.0));
+  let mapped=textureSampleLevel(opticsLut,opticsLutSampler,clamp(base,vec3<f32>(0.0),vec3<f32>(1.0)),0.0).rgb;
+  return mix(base,mapped,clamp(strength,0.0,1.0));
+}
 
 fn computeColor(input:FragmentInput)->vec4<f32>{
   let pixel=vec2<i32>(input.position.xy);let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(opticsFrame.viewport.xy,vec2<f32>(1.0));
@@ -51,9 +58,7 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
     color+=opticsSample(pixel,ghostPixel-pixel)*opticsFrame.lens.x*opticsFrame.lens.y*0.08;
   }
   color*=exp2(opticsFrame.controls.x);
-  if(opticsFrame.grading.x>0.5){
-    let warm=vec3<f32>(color.r*1.04,color.g*0.99,color.b*0.94);color=mix(color,warm,clamp(opticsFrame.grading.y,0.0,1.0));
-  }
+  if(opticsFrame.grading.x>0.5){color=opticsApplyLut(color,opticsFrame.grading.y);}
   if(opticsFrame.grading.z>0.5){color=opticsAces(max(color,vec3<f32>(0.0)));}
   if(opticsFrame.grading.w>0.5){color+=((opticsHash(pixel)-0.5)/255.0);}
   return vec4<f32>(max(color,vec3<f32>(0.0)),1.0);

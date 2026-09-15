@@ -3,12 +3,14 @@ import type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effect
 import type { GlobeEffectsOptions } from '../../core/src/types/globe-effects.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { registerOpticsShaders } from '../../gpu/src/index.ts';
-import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler } from '../../gpu/src/index.ts';
+import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler, TextureHandle, TextureManager } from '../../gpu/src/index.ts';
 import type { PostProcessContext, PostProcessPass } from './custom-postprocess.ts';
 
 const OPTICS_ID = 'globe-optics';
 const OPTICS_FLOATS = 24;
 const OPTICS_BYTES = OPTICS_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+const LUT_SIZE = 32;
+const LUT_ALIGNED_ROW_BYTES = 256;
 const FILTER_MODE: Readonly<Record<GlobeEffectsOptions['postprocessing']['filter']['mode'], number>> = Object.freeze({
   none: 0, threshold: 1, gaussian: 2, kawase: 3, mipmap: 4, surface: 5,
 });
@@ -23,7 +25,10 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
   let context: PostProcessContext | null = null;
   let pipeline: GPURenderPipeline | null = null;
   let uniforms: BufferHandle | null = null;
+  let lut: TextureHandle | null = null;
+  let lutSampler: GPUSampler | null = null;
   let frameGroup: GPUBindGroup | null = null;
+  let lutGroup: GPUBindGroup | null = null;
   let setupPromise: Promise<void> | null = null;
   let destroyed = false;
   let enabled = true;
@@ -46,7 +51,8 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     const assembler = ctx.shaderAssembler as ShaderAssembler | undefined;
     const cache = ctx.pipelineCache as PipelineCache | undefined;
     const uploader = ctx.uploader as GPUUploader | undefined;
-    if (!assembler || !cache || !uploader) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+    const textures = ctx.textureManager as TextureManager | undefined;
+    if (!assembler || !cache || !uploader || !textures) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
       'Globe optics pass requires typed GPU services.', { id: OPTICS_ID });
     registerOpticsShaders(assembler);
     pipeline = await cache.getOrCreateAsync({
@@ -57,7 +63,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       bindGroupLayouts: [
         { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] },
         { entries: [] }, { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }] },
-        { entries: [] },
+        { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } }] },
       ],
     });
     assertAlive();
@@ -66,6 +72,15 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       'Optics frame uniform allocation is smaller than its ABI.', { id: OPTICS_ID, size: uniforms.size });
     frameGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: uniforms.buffer } }] });
+    const lutBytes = new Uint8Array(LUT_ALIGNED_ROW_BYTES * LUT_SIZE * LUT_SIZE);
+    for (let z = 0; z < LUT_SIZE; z++) for (let y = 0; y < LUT_SIZE; y++) for (let x = 0; x < LUT_SIZE; x++) {
+      const offset = z * LUT_ALIGNED_ROW_BYTES * LUT_SIZE + y * LUT_ALIGNED_ROW_BYTES + x * 4;
+      lutBytes[offset] = Math.round(x * 255 / (LUT_SIZE - 1)); lutBytes[offset + 1] = Math.round(y * 255 / (LUT_SIZE - 1)); lutBytes[offset + 2] = Math.round(z * 255 / (LUT_SIZE - 1)); lutBytes[offset + 3] = 255;
+    }
+    lut = textures.create({ label: `EP5:${OPTICS_ID}:identity-lut`, size: { width: LUT_SIZE, height: LUT_SIZE, depthOrArrayLayers: LUT_SIZE }, dimension: '3d', format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }, `EP5:${OPTICS_ID}:identity-lut`);
+    ctx.device.queue.writeTexture({ texture: lut.texture }, lutBytes, { bytesPerRow: LUT_ALIGNED_ROW_BYTES, rowsPerImage: LUT_SIZE }, { width: LUT_SIZE, height: LUT_SIZE, depthOrArrayLayers: LUT_SIZE });
+    lutSampler = ctx.device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' });
+    lutGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [{ binding: 0, resource: lutSampler }, { binding: 1, resource: lut.view }] });
   };
   const updateUniforms = (frame: GlobeEffectsFrameContext): void => {
     const options = getOptions().postprocessing;
@@ -77,7 +92,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     data[3] = Math.max(0, number('bloomRadius', bloom.radius));
     data[4] = lens.enabled ? Math.max(0, number('lensStrength', lens.strength)) : 0;
     data[5] = lens.ghosts ? 1 : 0; data[6] = lens.halo ? 1 : 0; data[7] = lens.glare ? 1 : 0;
-    data[8] = options.colorGrading.enabled && options.colorGrading.lutUrl ? 1 : 0;
+    data[8] = options.colorGrading.enabled ? 1 : 0;
     data[9] = Math.max(0, Math.min(1, options.colorGrading.strength));
     data[10] = options.toneMapping === 'aces' ? 1 : 0; data[11] = options.dithering ? 1 : 0;
     data[12] = FILTER_MODE[options.filter.mode]; data[13] = Math.max(0, options.filter.radius); data[14] = Math.max(0, options.filter.threshold); data[15] = 0;
@@ -100,12 +115,12 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       assertAlive(); if (context && context !== ctx) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Globe optics pass cannot change its resource owner.', { id: OPTICS_ID });
       if (setupPromise) return setupPromise; context = ctx;
-      setupPromise = initialize(ctx).catch(error => { context = null; pipeline = null; uniforms = null; frameGroup = null; setupPromise = null; clearBindings();
+      setupPromise = initialize(ctx).catch(error => { if (lut && ctx.textureManager) ctx.textureManager.release(lut); lut = null; lutSampler = null; lutGroup = null; context = null; pipeline = null; uniforms = null; frameGroup = null; setupPromise = null; clearBindings();
         throw error instanceof GeoForgeError ? error : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
           'Globe optics pipeline setup failed.', { id: OPTICS_ID }, error instanceof Error ? error : undefined); });
       return setupPromise;
     },
-    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clearBindings(); },
+    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; if (lut && context?.textureManager) context.textureManager.release(lut); lut = null; lutSampler = null; lutGroup = null; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clearBindings(); },
     onResize(nextWidth: number, nextHeight: number): void {
       assertAlive(); if (!Number.isSafeInteger(nextWidth) || !Number.isSafeInteger(nextHeight) || nextWidth < 0 || nextHeight < 0)
         throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid optics pass dimensions.', { id: OPTICS_ID, width: nextWidth, height: nextHeight });
@@ -118,7 +133,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     },
     execute(encoder: GPUCommandEncoder, color: GPUTextureView, _depth: GPUTextureView, output: GPUTextureView): void {
       assertAlive(); if (!enabled || width === 0 || height === 0) return;
-      if (!pipeline || !context || !frameGroup) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+      if (!pipeline || !context || !frameGroup || !lutGroup) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Await globe optics pass setup before execution.', { id: OPTICS_ID });
       if (color === output) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Globe optics pass input and output must be distinct.', { id: OPTICS_ID });
@@ -126,7 +141,7 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       if (!attachment) { attachment = { view: output, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }; descriptor = { label: `EP5:${OPTICS_ID}`, colorAttachments: [attachment] }; }
       else attachment.view = output;
       const pass = encoder.beginRenderPass(descriptor!);
-      try { pass.setPipeline(pipeline); pass.setBindGroup(0, frameGroup); pass.setBindGroup(2, inputGroup); pass.setViewport(0, 0, width, height, 0, 1); pass.setScissorRect(0, 0, width, height); pass.draw(3); }
+      try { pass.setPipeline(pipeline); pass.setBindGroup(0, frameGroup); pass.setBindGroup(2, inputGroup); pass.setBindGroup(3, lutGroup); pass.setViewport(0, 0, width, height, 0, 1); pass.setScissorRect(0, 0, width, height); pass.draw(3); }
       finally { pass.end(); }
     },
     setUniform(name: string, value: number | readonly number[]): void {
