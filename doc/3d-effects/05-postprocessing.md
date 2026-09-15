@@ -4,13 +4,13 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：待实现
+> 实施状态：部分实现（线性 HDR 光学通道已接入；TAA/CLUT/调试视图待实现）
 >
 > 对应阶段：S4；依赖 S3
 
 ## 1. 目标、范围与已锁定决策
 
-完整接入 TAA、Bloom、镜头鬼影/光环/星芒、曝光、色调映射、颜色查找表、去色带及参考库的滤镜和调试输出。参考入口包括 `packages/core/src/webgpu/TemporalAntialiasNode.ts`、`HighpVelocityNode.ts`、`LensFlareNode.ts`、各类 Blur 节点，以及 `packages/effects/src/`。
+完整接入 TAA、Bloom、镜头鬼影/光环/星芒、曝光、色调映射、颜色查找表、去色带及参考库的滤镜和调试输出。当前已接入 `globe-optics` EP5：Bloom 高亮提取、镜头 halo/ghost/glare、曝光、ACES/none、抖动去色带和六种图像空间滤镜在物理大气/体积云之后、显示 pass 之前执行。所有输入输出为线性 HDR，光学 pass 不修改场景深度。真实像素和 GPU timing 见 [S4 光学验证](./validation/s4-optics.md)。参考入口包括 `packages/core/src/webgpu/TemporalAntialiasNode.ts`、`HighpVelocityNode.ts`、`LensFlareNode.ts`、各类 Blur 节点，以及 `packages/effects/src/`。
 
 所有实时效果编码为 GPU 通道，不通过每帧 CPU 像素拷贝实现。颜色、缓冲格式与帧矩阵契约见 [02](./02-rendering-pipeline.md)，反向深度解释见 [01](./01-reversed-z.md)，参数和质量表分别见 [06](./06-api-and-controls.md) 与 [07](./07-presets-and-assets.md)。
 
