@@ -318,7 +318,7 @@ window.probeGlobePostprocess=async()=>{
     check(compileRejected,'Identity compile error lost its structured cause');await retry.setup(copyContext);retry.destroy();
     cases.push({name:'noop-patterns-and-lifecycle',patternSizes,cancelled,compileRetry:true,unknownUniform,destroyedRejected});
 
-    // In space the legacy sky equals the dark clear color. This pose exposes a visible horizon/sky/shell.
+    // This pose exposes the celestial background and a finite atmospheric horizon.
     globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:250000,bearing:0,pitch:-30});await draw();
     const targets=globe._effectsState,initialTargets=targets.snapshot();
     check(initialTargets.enabled&&initialTargets.quality==='medium'&&!initialTargets.sky.enabled&&!initialTargets.atmosphere.enabled,'Legacy initialization did not enter the complete L4 target');
@@ -336,7 +336,10 @@ window.probeGlobePostprocess=async()=>{
     check(targets.current.sky.enabled&&targets.version===unchangedVersion+1&&!await history(),'Sky change did not publish and invalidate together');
     check(skyPixels.some((v,i)=>v!==unchangedPixels[i]),'L4 sky target did not change the native scene');
     await draw();globe.setSkyboxEnabled(true);await draw();check(await history()&&targets.version===unchangedVersion+1,'Unchanged environment setter reset history');
-    globe.setAtmosphereEnabled(true);await draw();const atmospherePixels=await allPixels(renderer.targets.hdr);
+    globe.setAtmosphereEnabled(true);await draw();
+    check(globe._physicalAtmosphere.status.state==='initializing'&&!await history(),'Physical target must invalidate history before asynchronous LUT publication');
+    await waitFor(()=>globe._physicalAtmosphere.status.state==='ready','physical atmosphere LUTs');
+    await draw();const atmospherePixels=await allPixels(renderer.targets.hdrB);
     check(targets.current.atmosphere.enabled&&!await history()&&atmospherePixels.some((v,i)=>v!==skyPixels[i]),'L4 atmosphere target did not change native scene/history');
     const snapshot=targets.snapshot();check(snapshot!==targets.current&&!Reflect.set(snapshot.sky,'enabled',false),'Returned target is mutable or aliased');
     globe.setAtmosphereEnabled(false);globe.setSkyboxEnabled(false);await draw();

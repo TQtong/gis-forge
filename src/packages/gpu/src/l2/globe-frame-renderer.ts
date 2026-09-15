@@ -29,14 +29,21 @@ export interface GlobeFramePostProcess {
   execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView,
     frame?: GlobeEffectsFrameContext, trackSubmission?: (submission: PostEffectSubmission) => void): void;
 }
+/** Built-in physical lighting stage, preceding and independent of the user EP5 budget gate. */
+export interface GlobeFrameAtmosphere {
+  /** Unique physical pass identity. */ readonly id:string;
+  /** Transform celestial background and scene albedo into a complete HDR atmosphere. */
+  execute(encoder:GPUCommandEncoder,frame:GlobeEffectsFrameContext,albedo:GPUTextureView,output:GPUTextureView):void;
+}
 /** Stable callbacks compose existing geometry/background owners into one graph. */
 export interface GlobeFrameDrawCallbacks {
   /** Encode tiles and polar geometry into the active MRT pass. */ geometry(pass: GPURenderPassEncoder): void;
   /** Encode the optional sky before opaque/coverage lighting. */ sky(pass: GPURenderPassEncoder): void;
-  /** Encode the optional atmosphere into linear HDR. */ atmosphere(pass: GPURenderPassEncoder): void;
+  /** Optional legacy environment callback; production physical atmosphere owns its separate pass. */ atmosphere?(pass: GPURenderPassEncoder): void;
 }
 /** One completely prepared resolution; retired only after its last submitted use. */
 interface TargetSet {
+  /** Complete physical generation captured when this graph was compiled. */ atmosphere:GlobeFrameAtmosphere|null;
   /** Active chain captured when the graph was compiled. */ postProcesses: readonly GlobeFramePostProcess[];
   /** Borrowed public attachment set. */ targets: GlobeFrameTargets;
   /** Stable frame-context views and formats. */ attachments: GlobeEffectsAttachments;
@@ -138,12 +145,13 @@ export class GlobeFrameRenderer {
    * @param camera Current shared camera snapshot.
    * @param viewport CSS and physical dimensions.
    * @param postProcesses Stable active chain, sorted and initialized by its owner.
+   * @param atmosphere Complete physical generation, null while disabled or preparing the first set.
    * @returns Whether the attachment set changed; zero size only invalidates history.
    * @stability experimental
    * @example renderer.prepare(camera, viewport);
    */
   prepare(camera: Readonly<CameraState>, viewport: Readonly<Viewport>,
-    postProcesses: readonly GlobeFramePostProcess[] = NO_POST_PROCESSES): boolean {
+    postProcesses: readonly GlobeFramePostProcess[] = NO_POST_PROCESSES,atmosphere:GlobeFrameAtmosphere|null=null): boolean {
     this.assertAlive();
     const { physicalWidth: width, physicalHeight: height } = viewport;
     if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0 ||
@@ -151,7 +159,7 @@ export class GlobeFrameRenderer {
       GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid Globe frame dimensions.', { width, height });
     if (width === 0 || height === 0) { this.invalidateHistory('hidden'); return false; }
     const sameSize = this.current?.targets.depth.width === width && this.current.targets.depth.height === height;
-    if (sameSize && this.current!.postProcesses === postProcesses) return false;
+    if (sameSize && this.current!.postProcesses === postProcesses && this.current!.atmosphere === atmosphere) return false;
     if (!this.pipelines) throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Warm up Globe frame pipelines before rendering.');
     const textures = new Map<string, TextureHandle>();
     try {
@@ -162,7 +170,7 @@ export class GlobeFrameRenderer {
         ids.add(pass.id);
       }
       for (const [name, format] of Object.entries(FORMATS)) {
-        if (name === 'hdrB' && postProcesses.length === 0) continue;
+        if (name === 'hdrB' && postProcesses.length === 0 && !atmosphere) continue;
         const existing = sameSize ? this.current!.textures.get(name) : undefined;
         // Chain changes keep the existing G-buffer. Each compiled set owns one reference until retirement.
         const handle = existing ?? this.services.textureManager.create({
@@ -171,11 +179,11 @@ export class GlobeFrameRenderer {
         this.references.set(handle, (this.references.get(handle) ?? 0) + 1); textures.set(name, handle);
       }
       const targets = Object.freeze(Object.fromEntries(textures)) as unknown as GlobeFrameTargets;
-      const graph = this.buildGraph(targets, camera, viewport, postProcesses);
+      const graph = this.buildGraph(targets, camera, viewport, postProcesses,atmosphere);
       const attachments: GlobeEffectsAttachments = { color: targets.hdr.view, colorFormat: FORMATS.hdr,
         depth: targets.depth.view, depthFormat: FORMATS.depth, normal: targets.normal.view, normalFormat: FORMATS.normal,
         velocity: targets.velocity.view, velocityFormat: FORMATS.velocity };
-      const next: TargetSet = { targets, attachments, textures, graph, postProcesses, completion: null };
+      const next: TargetSet = { targets, attachments, textures, graph, postProcesses,atmosphere, completion: null };
       const old = this.current;
       this.owned.add(next); this.current = next; this.frameState.changeScene();
       if (old) this.retire(old);
@@ -292,11 +300,12 @@ export class GlobeFrameRenderer {
    * @param camera Current shared camera.
    * @param viewport Valid physical viewport.
    * @param postProcesses Fully initialized, sorted effect adapters.
+   * @param atmosphere Complete physical generation captured by this graph.
    * @returns Graph with zero transient texture allocations and one submit per execution.
    * @example const graph = this.buildGraph(targets, camera, viewport);
    */
   private buildGraph(targets: GlobeFrameTargets, camera: Readonly<CameraState>, viewport: Readonly<Viewport>,
-    postProcesses: readonly GlobeFramePostProcess[]): CompiledRenderGraph {
+    postProcesses: readonly GlobeFramePostProcess[],atmosphere:GlobeFrameAtmosphere|null): CompiledRenderGraph {
     const pipelines = this.pipelines!;
     const graph = new RenderGraphImpl(this.device, { ...this.services, renderStats: this.renderStats });
     graph.bindFrame(camera, viewport, 0, this.surface);
@@ -306,7 +315,8 @@ export class GlobeFrameRenderer {
       { binding: 0, resource: targets.albedo.view }, { binding: 1, resource: targets.normal.view },
       { binding: 2, resource: targets.depth.view },
     ] });
-    const finalColor = postProcesses.length % 2 === 0 ? 'hdr' : 'hdrB';
+    const physicalCount=atmosphere?1:0;
+    const finalColor = (postProcesses.length+physicalCount) % 2 === 0 ? 'hdr' : 'hdrB';
     const displayGroup = this.device.createBindGroup({ layout: pipelines.display.getBindGroupLayout(3),
       entries: [{ binding: 0, resource: targets[finalColor]!.view }] });
     const geometryPass: GPURenderPassDescriptor = { label: 'Globe3D:geometry',
@@ -328,12 +338,26 @@ export class GlobeFrameRenderer {
       inputs: [reference('albedo', 'read'), reference('normal', 'read'), reference('depth', 'read')], outputs: [reference('hdr', 'write')],
       execute: context => {
         const pass = context.encoder.beginRenderPass(hdrPass); this.draws.sky(pass);
-        pass.setPipeline(pipelines.lighting); pass.setBindGroup(0, this.cameraGroup); pass.setBindGroup(3, lightingGroup); pass.draw(3);
-        this.draws.atmosphere(pass); pass.end();
+        if(!atmosphere){
+          pass.setPipeline(pipelines.lighting); pass.setBindGroup(0, this.cameraGroup); pass.setBindGroup(3, lightingGroup); pass.draw(3);
+          this.draws.atmosphere?.(pass);
+        }
+        pass.end();
       } });
     let dependency = 'globe-lighting';
+    if(atmosphere){
+      graph.addPass({id:atmosphere.id,type:'composite',dependencies:[dependency],
+        inputs:[reference('hdr','read'),reference('albedo','read'),reference('normal','read'),reference('depth','read')],
+        outputs:[reference('hdrB','write')],execute:context=>{
+          const frame=this.frameState.borrow(targets.hdr.view);
+          if(!frame)throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,'Physical atmosphere requires the complete Globe frame context.');
+          atmosphere.execute(context.encoder,frame,targets.albedo.view,targets.hdrB!.view);
+          this.frameState.assertPrepared();
+        }});
+      dependency=atmosphere.id;
+    }
     for (let i = 0; i < postProcesses.length; i++) {
-      const effect = postProcesses[i]!, input = i % 2 === 0 ? 'hdr' : 'hdrB', output = i % 2 === 0 ? 'hdrB' : 'hdr';
+      const effect = postProcesses[i]!, input = (i+physicalCount) % 2 === 0 ? 'hdr' : 'hdrB', output = (i+physicalCount) % 2 === 0 ? 'hdrB' : 'hdr';
       const id = `globe-postprocess:${effect.id}`;
       graph.addPass({ id, type: 'postprocess', dependencies: [dependency],
         inputs: [reference(input, 'read'), reference('depth', 'read'), reference('normal', 'read'), reference('velocity', 'read')],

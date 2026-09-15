@@ -14,7 +14,22 @@ async function main(){
     await cdp.send('Runtime.enable');await cdp.send('Page.enable');await cdp.send('Page.navigate',{url:base+'/tests/browser/globe-device-recovery.html'});await cdp.send('Page.bringToFront');
     const start=Date.now();while(!await evaluate('window.globeRecoveryReady')){
       assert(Date.now()-start<30000,'Device recovery fixture did not initialize');assert.deepEqual(cdp.errors,[]);await new Promise(resolve=>setTimeout(resolve,100));}
-    const result=await evaluate('window.probeGlobeDeviceRecovery()');
+    // Observe one live run rather than putting every native device build behind one 45 s CDP call.
+    await evaluate(`window.recoveryJob={state:'running'};
+      void window.probeGlobeDeviceRecovery().then(result=>{window.recoveryJob={state:'complete',result};},
+        error=>{window.recoveryJob={state:'error',error:error.stack};});true`);
+    const deadline=Date.now()+120000;let job,previous='';
+    for(;;){
+      job=await evaluate('window.recoveryJob');
+      if(job.state==='error')throw new Error(job.error);
+      if(job.state==='complete')break;
+      const diagnostic=await evaluate('window.recoveryDiagnostics()');
+      const progress=JSON.stringify({completed:diagnostic.completed,devices:diagnostic.devices});
+      if(progress!==previous){console.log('recovery progress',progress);previous=progress;}
+      assert(Date.now()<deadline,'Native recovery run stalled: '+JSON.stringify(diagnostic));
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+    const result=job.result;
     assert.equal(result.adapter.fallback,false);assert.equal(result.cases.length,9);assert.equal(result.afterBytes,0);
     assert.deepEqual(result.gpuErrors,[]);assert.deepEqual(cdp.errors,[]);assert.equal(result.pendingRAFs,0);assert(result.oldBytes.every(bytes=>bytes===0));
     const directory=path.resolve(__dirname,'../../artifacts/s1-globe-device-recovery.local');await fs.mkdir(directory,{recursive:true});

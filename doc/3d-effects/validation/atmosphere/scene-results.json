@@ -1,0 +1,1102 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "cases": [
+    {
+      "label": "space",
+      "max": 0.36865234375,
+      "sky": 774531,
+      "ground": 147069,
+      "skyMean": 0.00017092669662537106,
+      "groundMean": 0.10495577359407732,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 20000000,
+        "bearing": 0,
+        "pitch": -89.99999914622636,
+        "roll": 0
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.5999999642372131,
+        "gpuFrameTimeMs": 3.997696,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 5,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 3.407872,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "day",
+      "max": 0.25244140625,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0.09508249035771872,
+      "groundMean": 0.15772816184417407,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.2999999523162842,
+        "gpuFrameTimeMs": 19.857408,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 8,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 18.546688,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "sunset",
+      "max": 17024,
+      "sky": 425438,
+      "ground": 496162,
+      "skyMean": 1.053351431443324,
+      "groundMean": 0.017624876055211947,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -60.00000000000063,
+        "pitch": -5.000000000000807,
+        "roll": -6.679164831073384e-14
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.5,
+        "gpuFrameTimeMs": 20.905984,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 11,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 19.464192,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "night",
+      "max": 0,
+      "sky": 425676,
+      "ground": 495924,
+      "skyMean": 0,
+      "groundMean": 0,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.513115922634667e-13,
+        "pitch": -5.0000000000008065,
+        "roll": -5.691627851226913e-14
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.5,
+        "gpuFrameTimeMs": 30.47424,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 14,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 28.311552,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "orbit",
+      "max": 0.358154296875,
+      "sky": 437262,
+      "ground": 484338,
+      "skyMean": 0.005715882387420985,
+      "groundMean": 0.19687096254441305,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.909300000000016,
+        "alt": 300000.00000000093,
+        "bearing": 2.369272917310371e-14,
+        "pitch": -19.9999999999997,
+        "roll": 1.0953709333714539e-14
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.5999999642372131,
+        "gpuFrameTimeMs": 29.622272,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 17,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 27.328512,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "north",
+      "max": 0.199462890625,
+      "sky": 519382,
+      "ground": 402218,
+      "skyMean": 0.0016133398560840278,
+      "groundMean": 0.0713732212618255,
+      "camera": {
+        "lon": 0,
+        "lat": 89.99,
+        "alt": 1000000.0000000009,
+        "bearing": 0,
+        "pitch": -30.000000000000004,
+        "roll": 0
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.6000000238418579,
+        "gpuFrameTimeMs": 25.362432,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 20,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 23.134208,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "south",
+      "max": 1.1920928955078125e-7,
+      "sky": 519372,
+      "ground": 402228,
+      "skyMean": 5.279094097617833e-12,
+      "groundMean": 0,
+      "camera": {
+        "lon": 0,
+        "lat": -89.99,
+        "alt": 1000000.0000000009,
+        "bearing": 0,
+        "pitch": -30.00000000000001,
+        "roll": 0
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.699999988079071,
+        "gpuFrameTimeMs": 24.510464,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 23,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 22.28224,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "dateline",
+      "max": 0.2406005859375,
+      "sky": 327734,
+      "ground": 593866,
+      "skyMean": 0.09367941019497968,
+      "groundMean": 0.07321896220264866,
+      "camera": {
+        "lon": 180,
+        "lat": 0,
+        "alt": 8000,
+        "bearing": 89.99999999999999,
+        "pitch": -10.00000000000001,
+        "roll": -6.092193914545935e-16
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.699999988079071,
+        "gpuFrameTimeMs": 36.175872,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 26,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0.10000002384185791,
+            "gpuDurationMs": 34.013184,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "day",
+      "max": 0.27490234375,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0.09508249035771872,
+      "groundMean": 0.16020882606892425,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.40000003576278687,
+        "gpuFrameTimeMs": 36.241408,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 29,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 33.947648,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "vacuum",
+      "max": 0.330322265625,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0,
+      "groundMean": 0.13193550403668458,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.40000003576278687,
+        "gpuFrameTimeMs": 18.481152,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 31,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0.10000002384185791,
+            "gpuDurationMs": 17.36704,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "resized-vacuum",
+      "max": 0.334716796875,
+      "sky": 153250,
+      "ground": 276830,
+      "skyMean": 0,
+      "groundMean": 0.13206009576060238,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.3999999761581421,
+        "gpuFrameTimeMs": 17.104896,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 28778976,
+        "effectDrawCalls": 1,
+        "frameIndex": 33,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0.10000002384185791,
+            "gpuDurationMs": 15.990784,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "retried-density-two",
+      "max": 0.2568359375,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0.13179210461730306,
+      "groundMean": 0.17594029439912887,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.6000000238418579,
+        "gpuFrameTimeMs": 36.241408,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 38,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 33.947648,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "controls-lifetime-vacuum",
+      "compared": 1780983,
+      "maxError": 0.00024412764093140193,
+      "failed": {
+        "id": "atmosphere",
+        "nodeId": "globe-atmosphere",
+        "state": "error",
+        "gpuMemoryBytes": 25338336,
+        "disabledByBudget": false,
+        "reason": "Unable to prepare physical atmosphere: Injected atmosphere compilation failure"
+      },
+      "vacuumMean": 0,
+      "final": {
+        "id": "atmosphere",
+        "nodeId": "globe-atmosphere",
+        "state": "ready",
+        "gpuMemoryBytes": 25338336,
+        "disabledByBudget": false,
+        "reason": null
+      }
+    },
+    {
+      "label": "day",
+      "max": 0.27490234375,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0.09508249035771872,
+      "groundMean": 0.16020882606892425,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "medium",
+        "effectiveQuality": "medium",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.30000001192092896,
+        "gpuFrameTimeMs": 36.241408,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 47,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 33.882112,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "three-quality-cost",
+      "qualities": {
+        "low": {
+          "gpu": {
+            "median": 5.308416,
+            "p95": 5.373952
+          },
+          "cpu": {
+            "median": 0,
+            "p95": 0.10000002384185791
+          },
+          "samples": 8,
+          "frames": 60
+        },
+        "medium": {
+          "gpu": {
+            "median": 9.043968,
+            "p95": 9.17504
+          },
+          "cpu": {
+            "median": 0,
+            "p95": 0.10000002384185791
+          },
+          "samples": 16,
+          "frames": 60
+        },
+        "high": {
+          "gpu": {
+            "median": 12.582912,
+            "p95": 12.77952
+          },
+          "cpu": {
+            "median": 0,
+            "p95": 0.10000002384185791
+          },
+          "samples": 32,
+          "frames": 60
+        }
+      }
+    },
+    {
+      "label": "day",
+      "max": 0.273681640625,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0.09508249035771872,
+      "groundMean": 0.16033915186778172,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "high",
+        "effectiveQuality": "high",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 0.30000001192092896,
+        "gpuFrameTimeMs": 14.680064,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 290,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 13.959168,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "physical-ep5-ordering",
+      "comparisons": 5,
+      "maxErrors": [
+        0,
+        0.00011596679687500555,
+        0,
+        0.00011596679687500555,
+        0
+      ],
+      "preservedDepth": true
+    },
+    {
+      "label": "recovered-published",
+      "max": 0.55615234375,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0.09508249035771872,
+      "groundMean": 0.42205383368671084,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "high",
+        "effectiveQuality": "high",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 3.399999976158142,
+        "gpuFrameTimeMs": 54.853632,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 296,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0.09999996423721313,
+            "gpuDurationMs": 53.08416,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "recovered-pending",
+      "max": 0.56396484375,
+      "sky": 327939,
+      "ground": 593661,
+      "skyMean": 0.07835798480967894,
+      "groundMean": 0.44742370399948633,
+      "camera": {
+        "lon": 116.3974,
+        "lat": 39.9093,
+        "alt": 8000,
+        "bearing": -6.620720721437497e-13,
+        "pitch": -10.000000000000815,
+        "roll": -1.1817103344713555e-13
+      },
+      "stats": {
+        "status": "ready",
+        "assets": [
+          {
+            "id": "moon-color",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          },
+          {
+            "id": "star-catalog",
+            "status": "disabled",
+            "reason": null,
+            "gpuMemoryBytes": 0
+          }
+        ],
+        "requestedQuality": "high",
+        "effectiveQuality": "high",
+        "renderScale": 1,
+        "disabledByBudget": false,
+        "cpuFrameTimeMs": 3.399999976158142,
+        "gpuFrameTimeMs": 32.11264,
+        "gpuTimingStatus": "ready",
+        "gpuTimingError": null,
+        "effectsGpuMemoryBytes": 32711136,
+        "effectDrawCalls": 1,
+        "frameIndex": 298,
+        "reason": null,
+        "passes": [
+          {
+            "id": "globe-atmosphere",
+            "status": "ready",
+            "disabledByBudget": false,
+            "reason": null,
+            "cpuDurationMs": 0,
+            "gpuDurationMs": 31.064064,
+            "drawCallCount": 1,
+            "indirectDrawCallCount": 0,
+            "dispatchCount": 0,
+            "renderPassCount": 1,
+            "computePassCount": 0,
+            "untrackedBundleCount": 0,
+            "gpuTimingStatus": "ready"
+          }
+        ]
+      }
+    },
+    {
+      "label": "physical-device-recovery",
+      "rows": [
+        {
+          "pending": false,
+          "generation": 2,
+          "density": 1,
+          "oldBytes": 0
+        },
+        {
+          "pending": true,
+          "generation": 3,
+          "density": 0.7,
+          "oldBytes": 0
+        }
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": "GPU_SHADER_COMPILE",
+      "message": "Unable to prepare physical atmosphere: Injected atmosphere compilation failure"
+    }
+  ],
+  "gpuErrors": [],
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp",
+    "fallback": false
+  },
+  "afterBytes": 0
+}

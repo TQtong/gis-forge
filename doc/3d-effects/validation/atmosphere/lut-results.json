@@ -1,0 +1,641 @@
+{
+  "browser": "Edg/153.0.4234.32",
+  "cases": [
+    {
+      "density": 0,
+      "solarScale": 1,
+      "elapsed": 1262.7999999523163,
+      "progress": {
+        "stage": "irradiance",
+        "completed": 280,
+        "total": 280
+      },
+      "tables": {
+        "transmittance": {
+          "width": 256,
+          "height": 64,
+          "depth": 1,
+          "min": 1,
+          "max": 1,
+          "nonzero": 49152,
+          "sample": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "verticalAnalytic": [
+            1,
+            1,
+            1
+          ]
+        },
+        "multipleScattering": {
+          "width": 64,
+          "height": 64,
+          "depth": 1,
+          "min": 0,
+          "max": 0.0477294921875,
+          "nonzero": 6402,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "irradiance": {
+          "width": 64,
+          "height": 16,
+          "depth": 1,
+          "min": 0,
+          "max": 0,
+          "nonzero": 0,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "scattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0,
+          "nonzero": 0,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "singleMieScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0,
+          "nonzero": 0,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "higherOrderScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0,
+          "nonzero": 0,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "memory": 33898832
+    },
+    {
+      "density": 1,
+      "solarScale": 1,
+      "elapsed": 1293.199999988079,
+      "progress": {
+        "stage": "irradiance",
+        "completed": 280,
+        "total": 280
+      },
+      "tables": {
+        "transmittance": {
+          "width": 256,
+          "height": 64,
+          "depth": 1,
+          "min": 0,
+          "max": 1,
+          "nonzero": 48976,
+          "sample": [
+            0.93994140625,
+            0.8671875,
+            0.76220703125,
+            1,
+            0.93701171875,
+            0.86083984375,
+            0.7509765625,
+            1,
+            0.93408203125,
+            0.8544921875,
+            0.740234375,
+            1
+          ],
+          "verticalAnalytic": [
+            0.940382729035836,
+            0.8676672327315479,
+            0.7624208773773188
+          ]
+        },
+        "multipleScattering": {
+          "width": 64,
+          "height": 64,
+          "depth": 1,
+          "min": 0,
+          "max": 0.069580078125,
+          "nonzero": 7331,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "irradiance": {
+          "width": 64,
+          "height": 16,
+          "depth": 1,
+          "min": 0,
+          "max": 0.3154296875,
+          "nonzero": 1688,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "scattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 1.798828125,
+          "nonzero": 2307601,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "singleMieScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0.431640625,
+          "nonzero": 1671484,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "higherOrderScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0.1324462890625,
+          "nonzero": 2648327,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "memory": 33898832
+    },
+    {
+      "density": 5,
+      "solarScale": 1,
+      "elapsed": 1235.5,
+      "progress": {
+        "stage": "irradiance",
+        "completed": 280,
+        "total": 280
+      },
+      "tables": {
+        "transmittance": {
+          "width": 256,
+          "height": 64,
+          "depth": 1,
+          "min": 0,
+          "max": 1,
+          "nonzero": 42055,
+          "sample": [
+            0.7353515625,
+            0.49169921875,
+            0.257568359375,
+            1,
+            0.72314453125,
+            0.47314453125,
+            0.239501953125,
+            1,
+            0.71142578125,
+            0.45556640625,
+            0.22265625,
+            1
+          ],
+          "verticalAnalytic": [
+            0.7353993160309504,
+            0.4917744752173237,
+            0.25761663337177426
+          ]
+        },
+        "multipleScattering": {
+          "width": 64,
+          "height": 64,
+          "depth": 1,
+          "min": 0,
+          "max": 0.1287841796875,
+          "nonzero": 7152,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "irradiance": {
+          "width": 64,
+          "height": 16,
+          "depth": 1,
+          "min": 0,
+          "max": 0.7392578125,
+          "nonzero": 1673,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "scattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 1.7373046875,
+          "nonzero": 2148302,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "singleMieScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0.417236328125,
+          "nonzero": 1402989,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "higherOrderScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0.2454833984375,
+          "nonzero": 2560524,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ]
+        }
+      },
+      "memory": 33898832
+    },
+    {
+      "density": 1,
+      "solarScale": 2,
+      "elapsed": 1353.6000000238419,
+      "progress": {
+        "stage": "irradiance",
+        "completed": 280,
+        "total": 280
+      },
+      "tables": {
+        "transmittance": {
+          "width": 256,
+          "height": 64,
+          "depth": 1,
+          "min": 0,
+          "max": 1,
+          "nonzero": 48976,
+          "sample": [
+            0.93994140625,
+            0.8671875,
+            0.76220703125,
+            1,
+            0.93701171875,
+            0.86083984375,
+            0.7509765625,
+            1,
+            0.93408203125,
+            0.8544921875,
+            0.740234375,
+            1
+          ],
+          "verticalAnalytic": [
+            0.940382729035836,
+            0.8676672327315479,
+            0.7624208773773188
+          ],
+          "linearity": {
+            "factor": 1,
+            "absoluteQuantizationBudget": 1.1920928955078125e-7,
+            "maxAbsoluteError": 0
+          }
+        },
+        "multipleScattering": {
+          "width": 64,
+          "height": 64,
+          "depth": 1,
+          "min": 0,
+          "max": 0.069580078125,
+          "nonzero": 7331,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "linearity": {
+            "factor": 1,
+            "absoluteQuantizationBudget": 1.1920928955078125e-7,
+            "maxAbsoluteError": 0
+          }
+        },
+        "irradiance": {
+          "width": 64,
+          "height": 16,
+          "depth": 1,
+          "min": 0,
+          "max": 0.630859375,
+          "nonzero": 1700,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "linearity": {
+            "factor": 2,
+            "absoluteQuantizationBudget": 0.0000015468016471875347,
+            "maxAbsoluteError": 0.000003814697265625
+          }
+        },
+        "scattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 3.59765625,
+          "nonzero": 2310231,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "linearity": {
+            "factor": 2,
+            "absoluteQuantizationBudget": 1.1920928955078125e-7,
+            "maxAbsoluteError": 5.960464477539063e-8
+          }
+        },
+        "singleMieScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0.86328125,
+          "nonzero": 1694945,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "linearity": {
+            "factor": 2,
+            "absoluteQuantizationBudget": 1.1920928955078125e-7,
+            "maxAbsoluteError": 5.960464477539063e-8
+          }
+        },
+        "higherOrderScattering": {
+          "width": 256,
+          "height": 128,
+          "depth": 32,
+          "min": 0,
+          "max": 0.264892578125,
+          "nonzero": 2666840,
+          "sample": [
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "linearity": {
+            "factor": 2,
+            "absoluteQuantizationBudget": 1.1920928955078125e-7,
+            "maxAbsoluteError": 5.960464477539063e-8
+          }
+        }
+      },
+      "memory": 33898832
+    }
+  ],
+  "errors": [],
+  "afterBytes": 0,
+  "adapter": {
+    "vendor": "intel",
+    "architecture": "gen-12lp"
+  }
+}

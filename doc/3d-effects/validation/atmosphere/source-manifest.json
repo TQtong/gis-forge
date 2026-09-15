@@ -1,0 +1,332 @@
+{
+  "baseline": "35d029f1d33df717defc765bfaa174c00b821579",
+  "generatedAt": "2026-09-15T00:59:01.871Z",
+  "scope": "Physical atmospheric LUT generation and production integration; S2.2 and S3-S6 remain in progress/pending.",
+  "checks": {
+    "unitTestFiles": 62,
+    "unitTests": 626,
+    "dependencyTypeScriptFiles": 351,
+    "typecheck": "passed",
+    "buildModules": 1888,
+    "adjacentNativeCases": 73
+  },
+  "sources": [
+    {
+      "file": "public/3d-effects/ATTRIBUTION.md",
+      "bytes": 4249,
+      "sha256": "6b0185dc3fdbfb94134e3c6a2f0dea18124df2005e537d5ba82ec346d81410a6"
+    },
+    {
+      "file": "public/3d-effects/licenses/atmosphere-BSD.txt",
+      "bytes": 3076,
+      "sha256": "5f99e163d18dfdb6488f28c10411b6671da1f2e30786ca322099ecf455d89b01"
+    },
+    {
+      "file": "public/3d-effects/manifest.json",
+      "bytes": 4000,
+      "sha256": "28eddaeea9f0785a4ae6d706aee54bc0347ae32bea566bb2dae13b80b6e943a8"
+    },
+    {
+      "file": "src/packages/core/src/geo/atmosphere-origin.ts",
+      "bytes": 1648,
+      "sha256": "d671598e4f4688a93f86e51c35ec448127ea3356670a169c88ff16a56d42bad8"
+    },
+    {
+      "file": "src/packages/core/src/geo/atmosphere-parameters.ts",
+      "bytes": 7108,
+      "sha256": "04cd69eab5d13670423d3e81924fbbc1c0506017e1c691216a799a32e21c334d"
+    },
+    {
+      "file": "src/packages/core/src/geo/index.ts",
+      "bytes": 5685,
+      "sha256": "79fa7d43491e8d4ce0162b1d79c919366e318c00ae473c6c1709508d6443ef32"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/atmosphere-luts.ts",
+      "bytes": 9345,
+      "sha256": "6d50b8175670720fb5b8013ce391d42b474aeb66c10557d100957e1a81e09f64"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/atmosphere-shaders.ts",
+      "bytes": 3174,
+      "sha256": "54bb47b775e00c8de6d103c53fd761d989d640a9c86b79d05e87535a001ba2ad"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-deferred-shaders.ts",
+      "bytes": 9126,
+      "sha256": "baa93724f19ef2acd56412671a4682a9622c1be8f36b3892628b4eb3fba265c9"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-frame-renderer.ts",
+      "bytes": 24690,
+      "sha256": "09626f21f38e69a480dd102ae8bd7f4901c6f53d49b9aee66985cb632c496e7b"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/globe-physical-atmosphere.ts",
+      "bytes": 7360,
+      "sha256": "1980d15ba593d6e0adb68e22972647a5621d3fc10f4b4a9a7d296dff6282399b"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/index.ts",
+      "bytes": 12574,
+      "sha256": "16c4d8073da41737bf54af4f6151180648bddfe556cf1ecacf17991fc1cb2cbd"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/shader-assembler.ts",
+      "bytes": 37271,
+      "sha256": "d712f65103c0807bbca11151072af6428e69217f3de8a989431af40bd08732b0"
+    },
+    {
+      "file": "src/packages/gpu/src/l2/shader-types.ts",
+      "bytes": 8762,
+      "sha256": "a7630b8b00eeba09308158344b10ff919841805e68f8264af57eae3d85aa1ab4"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/compute/atmosphere-irradiance.wgsl",
+      "bytes": 1105,
+      "sha256": "d04cdf6bc12c7dc1e808dc838c0dbf34a0b721613427134d34d73c2080cc23e9"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/compute/atmosphere-multiple.wgsl",
+      "bytes": 2581,
+      "sha256": "55e03dc301aba8d7683b5471df45211fefdf45a0c33c4a2fe279a218324a60b9"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/compute/atmosphere-scattering.wgsl",
+      "bytes": 1940,
+      "sha256": "f1eea2a0fc44dbd344662ae3764cd9983e91cebc9bf4dd0dbe44bfa771c40a42"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/compute/atmosphere-transmittance.wgsl",
+      "bytes": 927,
+      "sha256": "cc34ac513ac377b8ed49d4ac53cfe4291d6434a23f8200675abccfd659041e7b"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/atmosphere-frame.wgsl",
+      "bytes": 1658,
+      "sha256": "7503f937e32fca775bc9f3bf39108b4e2143a58344288bfd7f0b1c8bad6087ce"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/atmosphere-irradiance.wgsl",
+      "bytes": 366,
+      "sha256": "c7549da3d769f69c30a6386feb7a057b8c43e58755624789381c3297ed4adece"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/atmosphere-mapping.wgsl",
+      "bytes": 4072,
+      "sha256": "f0bfa43283c542f0a4ccfd11d57990108d90107f29d7cfab30e1d56229321f68"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/atmosphere-multiple.wgsl",
+      "bytes": 431,
+      "sha256": "61fc7cf1c90aa89c2a13f52c552de98aff67e66b6dda39fce35c9c97b8ce48d4"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/atmosphere-parameters.wgsl",
+      "bytes": 2610,
+      "sha256": "8b3937bb004d53e93bf9777cf03fba4bcc1c3781f03c549dfa4b00555d5088a1"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/atmosphere-scattering.wgsl",
+      "bytes": 1063,
+      "sha256": "b334ee07127b31529219dd141b53341ffb73956307bef348ba06fb3d63a83f58"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/feature/atmosphere-transmittance.wgsl",
+      "bytes": 707,
+      "sha256": "bf57d3d3fb04c877515ca7577ffa1c4fe4b84da5509753f5a1271313838c360d"
+    },
+    {
+      "file": "src/packages/gpu/src/wgsl/style/globe-physical-atmosphere.wgsl",
+      "bytes": 3346,
+      "sha256": "31bc0f8c10f79775789fd2bcb4deeeb2daaee0e5a8cf3ec5b8d2739e15aded10"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-3d.ts",
+      "bytes": 99191,
+      "sha256": "fe4777b01e7000c06b0c382b740952aad39e4178a5feca0676d12b569a8f5b66"
+    },
+    {
+      "file": "src/packages/preset-3d/src/globe-render.ts",
+      "bytes": 13468,
+      "sha256": "36e54ece2aa8cd203f7fe424bd533b5fd2441a3dd31bae3643c4f324fcd94a47"
+    },
+    {
+      "file": "src/packages/runtime/src/globe-atmosphere.ts",
+      "bytes": 9182,
+      "sha256": "d138923e2d2261591e7da69d64720f787cd95ce94ca17387b2a31ad402c44cb1"
+    },
+    {
+      "file": "src/packages/runtime/src/globe-performance.ts",
+      "bytes": 4209,
+      "sha256": "d04cb742190226338f392e41709730ed0777838ab2f9aadc666c8b96ea2ed7eb"
+    },
+    {
+      "file": "src/packages/runtime/src/index.ts",
+      "bytes": 6854,
+      "sha256": "cff13e0350f1894c476e5804f1030ef2dca6ebb71ffc4044a4368d029e3fc474"
+    },
+    {
+      "file": "tests/browser/atmosphere-luts.html",
+      "bytes": 9681,
+      "sha256": "56a4fe84ff1c9fce24135467bc5a24ec5010110ff6950fa1fbc1af410f4cd4c6"
+    },
+    {
+      "file": "tests/browser/build-atmosphere-luts.cjs",
+      "bytes": 562,
+      "sha256": "93e8269afde3ecd411208ffcb19fc4355a47992afd2beef80535723edcbb57f6"
+    },
+    {
+      "file": "tests/browser/globe-device-recovery.html",
+      "bytes": 15777,
+      "sha256": "0f3d9f015aea79e0b06eedb5a4092b3066de00da5d109c7d9d81f173a2296db0"
+    },
+    {
+      "file": "tests/browser/globe-physical-atmosphere.html",
+      "bytes": 16650,
+      "sha256": "2c73bade5f448fd7b8f987e9c3905d761a21898e1652166d4724fe5349708ec0"
+    },
+    {
+      "file": "tests/browser/globe-postprocess.html",
+      "bytes": 36341,
+      "sha256": "24fffd432892609252865c2c59677ea3eabee845ae00d4e7e2079c02b015f811"
+    },
+    {
+      "file": "tests/browser/verify-atmosphere-luts.cjs",
+      "bytes": 2960,
+      "sha256": "33460fc416302b997bc7dd5776d06f8f2a08d2365216c256a1e114fa9e9dfbbd"
+    },
+    {
+      "file": "tests/browser/verify-globe-device-recovery.cjs",
+      "bytes": 3287,
+      "sha256": "42087740807915e0af4b9e63f4919c80e54cdb7e18ec065068b4eae8ff80ac8d"
+    },
+    {
+      "file": "tests/browser/verify-globe-physical-atmosphere.cjs",
+      "bytes": 2849,
+      "sha256": "b5f3d1c12583312ad40d0424169859e63ebfd083151048bda8945077798b619a"
+    },
+    {
+      "file": "tests/gpu/atmosphere-parameters.test.ts",
+      "bytes": 4939,
+      "sha256": "f2006bce7908e554895a7fe8dc3e923372bc7ef84ec558366b192ade2bf18a76"
+    },
+    {
+      "file": "tests/gpu/shader-compute-templates.test.ts",
+      "bytes": 3330,
+      "sha256": "10a65bd3522536ce9abe5991552dd48e4ee9cbe30b8d397a47dcb9ac1f18e413"
+    },
+    {
+      "file": "tests/runtime/globe-atmosphere.test.ts",
+      "bytes": 7094,
+      "sha256": "8757394087802c19dc6578c160a321ff60ab77da1340f4deb59f7188622403b4"
+    },
+    {
+      "file": "tests/runtime/performance-manager.test.ts",
+      "bytes": 8957,
+      "sha256": "bddf438daa3398a81902f6ece2853d2e5a55570225c6a9da4d349df0c3ff9355"
+    }
+  ],
+  "evidence": [
+    {
+      "file": "doc/3d-effects/validation/atmosphere/bundle.json",
+      "bytes": 1734,
+      "sha256": "b3aec8496a2101a8c0c232764aeee9031e2540e77749066648473583a52f8378"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/clock.json",
+      "bytes": 2974,
+      "sha256": "070f626651e816047bc6ab1ec53b528fea71210c5158b8b7ec9f3a5ae1d0e241"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/dateline.png",
+      "bytes": 60785,
+      "sha256": "3697c9d130e6f014fcf1069254b9a5f2ca4bc0e969bac8db6d1865c446ad7d81"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/day.png",
+      "bytes": 36231,
+      "sha256": "1b50d620a59f11934cd1b736b47dc722dfeeb2fdb286f15ab8c0edf2ea8cec8d"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/history.json",
+      "bytes": 4347,
+      "sha256": "2075d18e6d88ea260e283224d52aeb5d7340768fe6bc8d5199bb1aa280ec4f7e"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/lut-overview.png",
+      "bytes": 69974,
+      "sha256": "cec63866a939b13b662337b60e2daf47225d3d6d897e465c159ca954f79496eb"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/lut-results.json",
+      "bytes": 12606,
+      "sha256": "76751fac4f1dff67850de3c3dcacefde90e64b1acb528ac4af8f8536f444a19b"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/moon.json",
+      "bytes": 12517,
+      "sha256": "dc9cd6e758ac48f431d5a1b66a36b9f000824dfa7caaf783abcb028778d07b76"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/night.png",
+      "bytes": 4250,
+      "sha256": "7a5175f59992a07616d58b06a310b2a3909c43df6d406a736ef54995563a09ed"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/north.png",
+      "bytes": 137563,
+      "sha256": "e94cbc27d767ace1b1c80565cacc7c4eed83424af104180d56952cf2cb047176"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/orbit.png",
+      "bytes": 99153,
+      "sha256": "a79faca46da8267722301e88ad2bc95f8864e62058a24238e2bb6d42ddaf9dc9"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/performance.json",
+      "bytes": 10922,
+      "sha256": "3ac64ba1750206bc2c9939ea9f387d1c5e25b22c0839402f45ea196ce56ad0c2"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/postprocess.json",
+      "bytes": 18156,
+      "sha256": "39031c0d24783352e55ebda1f13395a280c3f1d517e8c095a71fe749ab57ae56"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/recovery.json",
+      "bytes": 2219,
+      "sha256": "0d7198fe1f015294c0b531c55569cf7752d7c1dcdf5efb25b96f0a86f02cbcc0"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/scene-results.json",
+      "bytes": 29766,
+      "sha256": "2a96ce02e0b798491b3ba72a61ce201edc2d1c29f66e5d00b2350de84a029399"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/solar.json",
+      "bytes": 3834,
+      "sha256": "e18e5f1b00ffe260d91d5c31b33c5500ee6ed3d5fcf2af502812bc4e1ad9528c"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/south.png",
+      "bytes": 4250,
+      "sha256": "7a5175f59992a07616d58b06a310b2a3909c43df6d406a736ef54995563a09ed"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/space.png",
+      "bytes": 180505,
+      "sha256": "6ddb73773d58e2405389ed836ce18fb1168d21c96d9c43b2150a1edd5c35e9df"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/stars.json",
+      "bytes": 14622,
+      "sha256": "5fe9d72434836c05a8f5ccfcc54fc664161838496624d634dcb25aae7552781a"
+    },
+    {
+      "file": "doc/3d-effects/validation/atmosphere/sunset.png",
+      "bytes": 61477,
+      "sha256": "3495b30e0f62cee0faeac258925342717cd68ec211116fdf9cc040c405aba1f6"
+    }
+  ]
+}

@@ -20,6 +20,8 @@ GPUAdapter.prototype.requestDevice=async function(...args){
 };
 window.probeGlobeDeviceRecovery=async()=>{
  const cases=[],errors=[],events=[],pending=new Map(),owners=[];
+ window.recoveryDiagnostics=()=>({completed:cases.map(row=>row.name),devices:devices.length,gpuErrors,errors,
+  owners:owners.map(owner=>({device:owner.deviceStatus,atmosphere:owner._physicalAtmosphere?.status??null}))});
  const nativeRAF=window.requestAnimationFrame,nativeCancel=window.cancelAnimationFrame;let id=0;
  window.requestAnimationFrame=cb=>{pending.set(++id,cb);return id;};window.cancelAnimationFrame=id=>pending.delete(id);
  const container=document.getElementById('map');

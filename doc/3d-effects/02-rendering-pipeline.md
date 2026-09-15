@@ -88,7 +88,7 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 
 | 字节 | 内容 |
 | --- | --- |
-| 0—95 | 既有渐变背景 ABI |
+| 0—95 | 兼容的背景 ABI；80—83 字节为旧渐变启用标记，生产 Globe 固定为 0，其余原布局不变 |
 | 96—107 / 108—111 | 观察者到太阳的 ECEF 单位方向 / 角半径对应弦长平方 |
 | 112—123 / 124—127 | 线性 HDR 太阳辐亮度 / 太阳启用标记 |
 | 128—139 / 140—143 | 观察者到月球的 ECEF 单位方向 / sin(月球角半径) |
@@ -99,6 +99,18 @@ L2 PipelineCache 已支持 `PipelineDescriptor.colorTargets`：数组位置对�
 太阳和月球共用生产天空绘制，见 [太阳验收](./validation/s2-solar-disc.md) 与 [月球验收](./validation/s2-lunar-disc.md)。月面纹理绑定在 group 3 的 filtering sampler 与 float texture；未就绪时绑定已有安全回退纹理，并关闭月球源项。月球不增加场景 draw 或深度写入。月面颜色使用 rgba8unorm-srgb，异步缓存管线在加载时生成完整 11 级 mipmap；逐级平均在线性颜色空间执行，再由 sRGB 附件编码。该准备提交独立于逐帧渲染，整套完成并检查 GPU 错误后才发布纹理。
 
 恒星在同一背景通道内通过一次实例化四边形 draw 加算到 HDR，在不透明地球照明前完成；不写几何深度。共享天空 block 作为 group 0 供日/月盘遮挡使用，group 1 为恒星 128 字节 Uniform：0—63 为 RTE VP，64—111 为带 16 字节列步长的 `eciToECEF`，112—127 为物理宽、高、零星等源通量乘中心像素立体角倒数、padding。顶点格式由 [本地资产 manifest](../../public/3d-effects/manifest.json) 定义；实际辐射、滚转与遮挡见 [星空验收](./validation/s2-stars.md)。太阳/月球继续共用原背景 draw，只有就绪且启用的星表增加一次绘制；统计来自实际命令。
+
+物理大气单独使用两个 group 0 Uniform：binding 0 是 320 字节物理模型，binding 1 是 144 字节逐帧输入。320 字节布局依次为八个 vec4（半径/相函数、Rayleigh/密度倍率、Mie/最小太阳余弦、Mie 消光、吸收、太阳辐照、地面反照率、保留），再加六个 32 字节密度层。每层保存公里宽度、指数幅度、每公里指数斜率、每公里线性斜率、常量及 padding；物理含义由 [03](./03-atmosphere-and-celestial.md) 定义。
+
+| 逐帧字节 | 大气输入 |
+| --- | --- |
+| 0—63 | 同一帧的反向深度 RTE inverseVP |
+| 64—79 | Float64 完成中心修正后转换的相机位置，GPU 单位公里；padding |
+| 80—95 | ECEF 太阳方向；padding |
+| 96—111 | 空气透视开关、天体背景开关、实际采样数、保留 |
+| 112—127 / 128—143 | 太阳 / 天空 RGB 辐射转换系数，各含 padding |
+
+大气 group 2 绑定当前 HDR 背景、albedo、normal、depth；group 3 绑定 filtering sampler 和六张 LUT，三个散射表明确使用 3D view。逐帧复用 CPU 数组和 pass 描述，只有附件变化时重建输入绑定。
 
 ### 3.3 通道依赖
 
@@ -115,6 +127,8 @@ RenderGraph 已增加逐次执行的 `RenderGraphFrameBinding`，接收复用的
 
 读写同一纹理子资源的冲突必须通过 A/B 或独立目标消除。通道关闭时重连有效输入输出，不能依赖“禁用 pass 返回但下游仍读取未写入纹理”。
 
+当前 S2 生产链为 `globe-geometry → globe-lighting（天体背景） → globe-atmosphere → EP5 → globe-display`。物理通道就绪时负责完整地表照明与大气合成，避免再叠加旧照明和旧壳。首次准备未完成、禁用或预算暂停时沿用基础地表照明；旧渐变始终在生产路径关闭。物理通道写 HDR B，后续 EP5 从该结果继续 A/B 交替，最终显示的奇偶包含物理通道；EP5 预算开关不连带禁用大气。真实 0/1/2 个 EP5 的数值与深度保持见 [专项](./validation/s2-physical-atmosphere.md)。云段联合合成仍由 S3 接入。
+
 ### 3.4 扩展与资源服务
 
 EP5 保留 `setup(context)`、`execute(encoder, inputColor, inputDepth, outputColor)`、`onResize`、`destroy` 等入口，已增加可选 `update(frame: GlobeEffectsFrameContext): void`。执行顺序为 setup → resize → 每帧 update/execute → destroy；所有扩展回调经生命周期隔离。
@@ -126,6 +140,8 @@ Context 增加类型化资源、上传、着色器和管线服务，禁止新通
 `createNoOpPostProcessPass` 保留默认禁用；启用后执行完整 RGBA 直通，不能把未写入的 HDR 附件当作输出。工厂使用宿主注入的 ShaderAssembler/PipelineCache 并异步准备，空顶点布局、无深度附件、逐 texel 读取和替换写入共同保证不改变 HDR 或 alpha。多实例共享固定管线键，未定义的 Uniform 明确报错，见 [直通修复与原生验证](../bug-fixes/2026-09-15-noop-postprocess-output.md)。
 
 WGSL 按投影、几何、样式和共享功能模块组织；compute 与 fullscreen pass 的组装也经过 ShaderAssembler。Uniform 对齐、矩阵布局与绑定组定义共享，管线异步编译与预热不放入每帧热路径。
+
+ShaderAssembler 现提供 `registerComputeTemplate/unregisterComputeTemplate/assembleCompute`，compute shell 必须有 `cs_main` 和特性占位符，特性依赖、Hook 与最终未解析占位符统一校验；不会误用同名 style 模块。L3 `GlobeAtmosphere` 通过隔离的 RenderResourceScope 准备六表和物理管线，所有结果检查成功后才发布。参数变化取消旧候选，保留上一套完整物理状态；失败显式报告，不按帧无限重试。Resize/日期/视角/查询档位不重建 LUT；设备恢复重建全部 GPU 数据，退役资源等队列完成后释放。
 
 ### 3.5 逐通道统计与计时资源
 

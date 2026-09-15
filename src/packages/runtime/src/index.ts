@@ -26,6 +26,7 @@ export type { SimulationClock } from './simulation-clock.ts';
 export { createSimulationClock, readSimulationDate } from './simulation-clock.ts';
 export { GlobeMoonTexture } from './globe-moon-texture.ts';
 export { GlobeStarCatalog } from './globe-star-catalog.ts';
+export { GlobeAtmosphere } from './globe-atmosphere.ts';
 
 export type { RequestConfig, RequestPriority, ScheduledRequest, RequestScheduler } from './request-scheduler.ts';
 export { createRequestScheduler } from './request-scheduler.ts';

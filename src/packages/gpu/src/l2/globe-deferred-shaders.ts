@@ -80,7 +80,7 @@ export function registerGlobeDeferredShaders(assembler: ShaderAssembler): void {
     vertexCode: solarUniforms + skyVertex.replace('@location(0) rayDir: vec3<f32>,', solarVarying),
     fragmentCode: solarUniforms + skyFragment.replace('@location(0) rayDir: vec3<f32>,', solarVarying)
       .replace('return color;', 'let moon = globeLunarRadiance(input.solarRayDir);\n'
-        + '  return vec4<f32>(globeSRGBToLinear(color.rgb) + globeSolarRadiance(input.solarRayDir) * (1.0 - moon.a) + moon.rgb * moon.a, color.a);') });
+        + '  return vec4<f32>(globeSRGBToLinear(color.rgb) * sky._pad.x + globeSolarRadiance(input.solarRayDir) * (1.0 - moon.a) + moon.rgb * moon.a, color.a);') });
   assembler.registerRenderTemplate({ id: 'globe-linear-atmosphere', vertexCode: atmoVertex,
     fragmentCode: atmoFragment.replace('return color;', linearReturn) });
 }

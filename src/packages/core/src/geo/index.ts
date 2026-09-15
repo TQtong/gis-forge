@@ -29,6 +29,10 @@ export {
 
 export type { Vec2d, Vec3d } from './ellipsoid.ts';
 export { computeGlobeClipPlanes } from './globe-depth.ts';
+export { createEarthAtmosphereParameters, validateAtmosphereParameters, writeAtmosphereParameters,
+    ATMOSPHERE_METRES_TO_UNIT, ATMOSPHERE_PARAMETER_BYTES } from './atmosphere-parameters.ts';
+export type { AtmosphereDensityLayer, GlobeAtmosphereParameters } from './atmosphere-parameters.ts';
+export { writeAtmosphereAltitudeCorrection } from './atmosphere-origin.ts';
 export { intersectWGS84Segment } from './ellipsoid-segment.ts';
 
 // ============================================================

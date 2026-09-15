@@ -14,6 +14,8 @@ import type {
   ShaderModuleDefinition,
   ShaderModuleType,
   ShaderRenderTemplate,
+  ShaderComputeTemplate,
+  ShaderComputeVariant,
   ShaderUniformDeclaration,
   ShaderVariantKey,
   UniformLayout,
@@ -34,6 +36,8 @@ export type {
   ShaderModuleDefinition,
   ShaderModuleType,
   ShaderRenderTemplate,
+  ShaderComputeTemplate,
+  ShaderComputeVariant,
   ShaderUniformDeclaration,
   ShaderVariantKey,
   UniformLayout,
@@ -617,6 +621,8 @@ function dedupeModulesByKey(modules: readonly ShaderModuleDefinition[]): ShaderM
 export function createShaderAssembler(uniformLayoutBuilder: UniformLayoutBuilder): ShaderAssembler {
   const renderTemplates = new Map<string, ShaderRenderTemplate>();
   const registry = new Map<string, ShaderModuleDefinition>();
+  /** Independent entry shells; they never inject a vertex or fragment program into compute. */
+  const computeTemplates = new Map<string, ShaderComputeTemplate>();
   const hooks: ShaderHookRegistration[] = [];
   const cache = new Map<string, AssembledShader>();
   const fullscreenCache = new Map<string, string>();
@@ -798,6 +804,40 @@ export function createShaderAssembler(uniformLayoutBuilder: UniformLayoutBuilder
   };
 
   const self: ShaderAssembler = {
+    registerComputeTemplate(definition: ShaderComputeTemplate): void {
+      if (!definition || typeof definition.id !== 'string' || !definition.id.trim()
+        || typeof definition.code !== 'string' || !definition.code.includes(PLACEHOLDER_FEATURE)
+        || !/@compute\b/.test(definition.code) || !/\bfn\s+cs_main\s*\(/.test(definition.code)) {
+        throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Compute template requires an id, FEATURE_MODULES and a cs_main compute entry.');
+      }
+      for (const token of definition.code.match(/\{\{[A-Z_]+\}\}/g) ?? []) if (token !== PLACEHOLDER_FEATURE)
+        throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Unsupported compute insertion point.', {template:definition.id,token});
+      computeTemplates.set(definition.id,Object.freeze({id:definition.id,code:definition.code}));
+    },
+    unregisterComputeTemplate(id: string): void { computeTemplates.delete(id); },
+    assembleCompute(key: ShaderComputeVariant): string {
+      try {
+        if (!key || typeof key.template !== 'string' || !Array.isArray(key.features)
+          || key.features.some(id => typeof id !== 'string' || !id.trim()))
+          throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Invalid compute variant.');
+        const template = computeTemplates.get(key.template);
+        if (!template) throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Unknown compute template.', {template:key.template});
+        // Compute dependencies select only feature modules: same-named render styles
+        // must not replace shared physical functions. Live definitions are expanded
+        // for each preparation; the native pipeline cache keys the resulting code.
+        const resolve = (id: string): ShaderModuleDefinition | undefined => registry.get(moduleRegistryKey('feature',id));
+        const ids = topologicalSortModuleIds([...new Set(key.features)].sort(),resolve);
+        const modules = concatFeatureModules(ids,id => resolve(id)!);
+        const code = injectHooksAtMarkers(template.code.split(PLACEHOLDER_FEATURE).join(modules),hooks);
+        if (/\{\{[A-Z_]+\}\}/.test(code)) throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Unresolved compute insertion point.');
+        lastCompilationError = undefined; return code;
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        lastCompilationError = {moduleId:'assembleCompute',line:0,message};
+        if (cause instanceof GeoForgeError) throw cause;
+        throw new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,message,{},cause instanceof Error ? cause : undefined);
+      }
+    },
     registerRenderTemplate(definition: ShaderRenderTemplate): void {
       if (!definition || typeof definition.id !== 'string' || !definition.id.trim()
         || typeof definition.vertexCode !== 'string' || typeof definition.fragmentCode !== 'string'

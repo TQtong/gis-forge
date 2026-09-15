@@ -127,6 +127,7 @@ let _rteScratch = new Float32Array(4096 * 8);
  * @param celestial - 当前观察者和 UTC 时间的共享天体状态
  * @param sunEnabled - 太阳盘可见性，不影响日照方向
  * @param moonTexture - 已就绪的月面颜色；null 时不显示月球
+ * @param gradientEnabled - 旧渐变兼容入口；物理大气生产路径关闭此项
  * @returns 无返回值；向当前背景通道编码绘制。
  * @stability experimental
  * @example renderSkyDome(device, pass, camera, refs, frame.celestial, true);
@@ -139,6 +140,7 @@ export function renderSkyDome(
     celestial?: GlobeCelestialState,
     sunEnabled = true,
     moonTexture: GPUTextureView | null = null,
+    gradientEnabled = true,
 ): void {
     if (!refs.skyPipeline || !refs.skyUniformHandle || !refs.resources) { return; }
 
@@ -147,6 +149,7 @@ export function renderSkyDome(
     _skyUniformData[17] = 0;
     _skyUniformData[18] = 0;
     _skyUniformData[19] = 0;
+    _skyUniformData[20] = gradientEnabled ? 1 : 0;
     writeGlobeSolarUniforms(_skyUniformData, celestial, sunEnabled);
     writeGlobeLunarUniforms(_skyUniformData, celestial, moonTexture !== null);
 

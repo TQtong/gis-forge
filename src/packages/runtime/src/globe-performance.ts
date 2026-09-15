@@ -6,6 +6,8 @@ import { createPerformanceManager, type PerformanceManager } from './performance
 export interface GlobePerformanceHost {
   /** Whether a ready requested EP5 pass exists. */ canDisablePostprocess(): boolean;
   /** Set the group's budget permission without changing user controls. */ setPostprocessBudgetEnabled(enabled: boolean): void;
+  /** Whether a complete physical atmosphere is currently active. */ canDisableAtmosphere?():boolean;
+  /** Independently suspend/rebuild physical atmosphere resources. */ setAtmosphereBudgetEnabled?(enabled:boolean):void;
 }
 /** Public adaptive controls; effect sampling quality remains owned by the scene configuration. @stability experimental */
 export interface GlobePerformanceControls extends Pick<PerformanceManager,
@@ -32,6 +34,9 @@ export class GlobePerformanceController implements GlobePerformanceControls {
         canApply: () => this.scale === 1, apply: () => { this.scale = 0.75; }, restore: () => { this.scale = 1; } },
       { id: 'globe-resolution-050', order: 31, action: { type: 'reduce-resolution', scale: 0.5 },
         canApply: () => this.scale === 0.75, apply: () => { this.scale = 0.5; }, restore: () => { this.scale = 0.75; } },
+      {id:'globe-atmosphere',order:60,action:{type:'disable-atmosphere'},
+        canApply:()=>!!host.setAtmosphereBudgetEnabled&&!!host.canDisableAtmosphere?.(),
+        apply:()=>host.setAtmosphereBudgetEnabled?.(false),restore:()=>host.setAtmosphereBudgetEnabled?.(true)},
     ]);
   }
 

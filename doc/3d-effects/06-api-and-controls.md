@@ -20,7 +20,7 @@
 
 完整 `GlobeEffectsOptions`、`GlobeEffectsUpdate`、`GlobeEffectsStats` 和相关枚举已在 [L0 共享类型](../../src/packages/core/src/types/globe-effects.ts) 定义，由 core/types、core 和 preset-3d 公开入口导出。[L4 GlobeEffectsState](../../src/packages/scene/src/globe-effects-state.ts) 负责完整默认值、原子验证、递归更新、数组替换、只读快照和目标版本；现有天空/大气构造选项与 setter、实际生产绘制和帧历史已消费该状态，见 [配置基础验收](./validation/s1-effects-target-state.md)。
 
-L4 状态保存的是用户目标，不能把其中尚未接入的字段当作已渲染。Globe3D 的 `effects` 构造选项、`setEffects/getEffects/setDemoScene` 仍须随 S2—S4 的真实通道和资源状态接通。`getEffectsStats()` 已接通当前注册的真实 EP5 所有者与提交数据，不虚报尚未实现的物理效果。现有基础天空和大气仍是既有视觉算法，不等同于 S2 的物理散射与天体。
+L4 状态保存的是用户目标，不能把其中尚未接入的字段当作已渲染。Globe3D 的 `effects` 构造选项、`setEffects/getEffects/setDemoScene` 仍须随 S2—S4 的真实通道和资源状态接通。`getEffectsStats()` 已接通真实 EP5、物理大气所有者与提交数据；已交付的大气和天体范围见 [03](./03-atmosphere-and-celestial.md)，不虚报云或其他未接入通道。
 
 [App](../../src/App.tsx) 当前在 effect 内创建引擎，模式切换重建实例；[RightPanel](../../src/components/layout/RightPanel.tsx) 目前只有属性、样式和图例空状态。接入需要持有当前实例引用、处理 ready/teardown 竞态和参数保存，不能让每次滑块变化触发引擎销毁重建。
 
@@ -93,7 +93,9 @@ L4 状态保存的是用户目标，不能把其中尚未接入的字段当作�
 
 已落地的类型明确：`effectiveQuality` 在没有活跃效果配置时为 null；`disabledByBudget` 是 boolean；`frameIndex=-1` 表示尚未提交，CPU 时间在首帧之前为 0。整体同时提供 `gpuTimingStatus/gpuTimingError` 和 `reason`；每项 pass 继承 L0 `RenderPassStats`，增加效果 `status`、`disabledByBudget` 和 `reason`。GPU 未完整测量时必须为 null，不能把初始化中、暂停或失败映射成已测得的零耗时。
 
-当前任意 EP5 未声明三档采样能力，因此实际采样档位为 null；后续内置算法必须提供真实档位。新增 `renderScale` 表示相对于请求 DPR 的实际 Surface 边长比例，与效果采样档位分开。`effectsGpuMemoryBytes` 累计当前 EP5 作用域、额外 HDR B，以及上述月球和星表资产所有者的实际显存；包括尚未退休的资源，不重复计入基础 G-buffer。基础天空/大气在公共照明节点中的成本保留在整帧时间中。pass 的状态表示当前所有者，计数/时间表示 frameIndex 对应的最后提交；移除后未提交新帧时保留该帧的实际计数和已移除原因。
+任意 EP5 未声明三档采样能力，因此它本身不报告实际采样档位；就绪的物理大气现提供 low/medium/high，实际采样数由 [07](./07-presets-and-assets.md) 维护，没有就绪的内置采样能力时为 null。`renderScale` 表示相对于请求 DPR 的实际 Surface 边长比例，与效果采样档位分开。`effectsGpuMemoryBytes` 累计 EP5、物理大气作用域、额外 HDR B、月球和星表所有者的实际显存；包括正在准备及尚未退休的资源，不重复计入基础 G-buffer。物理大气的 GPU 时间和一次实际 draw 位于 `globe-atmosphere`，天体背景成本仍在 `globe-lighting`。pass 的状态表示当前所有者，计数/时间表示 frameIndex 对应的最后提交；移除后未提交新帧时保留该帧的实际计数和已移除原因。
+
+大气所有者以 `globe-atmosphere` 进入公共 passes，准备时 reason 报告实际 compute 阶段和完成块数。更新密度时保留上一套完整 LUT，但状态保持 initializing；失败显示 error 和原因，保留可用旧画面。`setAtmosphereEnabled(true)` 可显式重试失败的最新参数，即使目标已经启用；关闭取消准备并释放所有者。大气预算暂停独立于 EP5，恢复按当前目标重建，不修改用户开关、密度或质量。完整读取、重试、实际显存与恢复证据见 [专项](./validation/s2-physical-atmosphere.md)。
 
 `Globe3DOptions.performanceBudget?: Partial<PerformanceBudget>` 与 `adaptivePerformance?: boolean` 已接通，后者默认 true。`globe.performance` 提供只读 budget、renderScale、isAdaptiveEnabled、activeDowngrades 和 `setAdaptiveEnabled(enabled)`；关闭自动预算会撤销已应用动作，保留用户最新目标。它不改动效果 quality 或仿真时间。预算、采样和恢复规则由 [02](./02-rendering-pipeline.md) 维护。
 

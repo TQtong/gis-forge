@@ -115,7 +115,7 @@ S1 已接通真实预算门与输出缩放；具体规则及验证由 [02](./02-
 | 星表 | 参考 `packages/atmosphere/assets/stars.bin` 的用途；实际从官方 CDS/VizieR V/50 数据重建 | 已交付 GFSC v1，9096 颗恒星；修正参考生成脚本的南天符号与颜色索引偏差。运行时校验完整哈希，GPU 直接读取顶点布局；[专项证据](./validation/s2-stars.md) |
 | 噪声 | `packages/core/assets/stbn.bin`、`packages/clouds/assets/shape.bin`、`shape_detail.bin` | 校验尺寸、格式和有效二进制；天气/湍流按算法生成或复制有来源的资产 |
 | 月球纹理 | `storybook-webgpu/assets/moon/color.webp` | 使用参考 assets README 中的 NASA 来源及署名说明 |
-| 大气 LUT | 由本项目 GPU 按参数生成 | 不依赖在线下载的固定物理参数 LUT |
+| 大气 LUT | 由本项目 GPU 按参数生成 | 六表生成与替换已接入；[算法许可](../../public/3d-effects/licenses/atmosphere-BSD.txt) 和 [专项](./validation/s2-physical-atmosphere.md) 记录来源；不依赖在线下载的固定物理参数 LUT |
 | 颜色查找表 | 本项目生成 identity Hald CLUT | 默认关闭调色；验证允许加载的本地 Hald 图像 |
 | 示例几何 | 本项目确定性生成 | 不使用参考示例的外部模型或地图凭据 |
 

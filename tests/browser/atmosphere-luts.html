@@ -1,0 +1,103 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Native atmosphere LUT validation</title><link rel="icon" href="data:,"></head>
+<body><pre id="status">Loading</pre><script type="module">
+import {createGPUMemoryTracker,createShaderAssembler,createUniformLayoutBuilder,createPipelineCache,generateGlobeAtmosphereLUTs,createPhysicalAtmosphereDescriptor} from '/src/packages/gpu/src/index.ts';
+import {createRenderResourceScope} from '/src/packages/runtime/src/index.ts';
+import {createEarthAtmosphereParameters} from '/src/packages/core/src/geo/index.ts';
+const check=(condition,message)=>{if(!condition)throw new Error(message);};
+const half=v=>{const sign=v&32768?-1:1,e=(v>>10)&31,f=v&1023;return sign*(e===0?f*2**-24:e===31?(f?NaN:Infinity):(1+f/1024)*2**(e-15));};
+const errors=[],cases=[];let device,tracker,cache,assembler,scope,luts,controller,reference=null,solarScale=1;
+window.atmosphereJob={state:'idle',progress:null};
+window.startAtmosphere=async(density=1,scale=1)=>{
+ if(!device){const adapter=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});check(adapter&&!adapter.isFallbackAdapter,'Native WebGPU adapter unavailable');
+  window.atmosphereAdapter={...adapter.info.toJSON?.(),vendor:adapter.info.vendor,architecture:adapter.info.architecture,fallback:adapter.isFallbackAdapter};
+  device=await adapter.requestDevice();device.addEventListener('uncapturederror',event=>errors.push(event.error.message));
+  const compile=device.createShaderModule.bind(device);device.createShaderModule=desc=>{const module=compile(desc);void module.getCompilationInfo().then(info=>{
+    for(const m of info.messages)if(m.type==='error')errors.push(`${desc.label}:${m.lineNum}:${m.message}`);});return module;};
+  tracker=createGPUMemoryTracker();assembler=createShaderAssembler(createUniformLayoutBuilder());cache=createPipelineCache(device,assembler);
+ }
+ scope?.dispose();scope=createRenderResourceScope(device,tracker,assembler,cache);controller=new AbortController();
+ window.atmosphereJob={state:'running',progress:null,started:performance.now()};
+ solarScale=scale;const earth=createEarthAtmosphereParameters(density),parameters=scale===1?earth:
+  {...earth,solarIrradiance:earth.solarIrradiance.map(v=>v*scale)};
+ void generateGlobeAtmosphereLUTs(device,scope.services,parameters,controller.signal,p=>{
+   window.atmosphereJob.progress=p;document.getElementById('status').textContent=JSON.stringify(p);
+ }).then(result=>{luts=result;window.atmosphereJob.state='complete';window.atmosphereJob.elapsed=performance.now()-window.atmosphereJob.started;},
+  error=>{window.atmosphereJob.state='error';window.atmosphereJob.error=error.stack;});
+ return {started:true};
+};
+/** Read the actual complete 2D/3D texture, including every radius layer. */
+async function read(name){const texture=luts.textures[name].texture,width=texture.width,height=texture.height,depth=texture.depthOrArrayLayers;
+ const row=Math.ceil(width*8/256)*256,size=row*height*depth,buffer=scope.services.bufferPool.acquire(size,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+ try{const encoder=device.createCommandEncoder();encoder.copyTextureToBuffer({texture},{buffer:buffer.buffer,bytesPerRow:row,rowsPerImage:height},[width,height,depth]);
+  device.queue.submit([encoder.finish()]);await buffer.buffer.mapAsync(GPUMapMode.READ);const words=new Uint16Array(buffer.buffer.getMappedRange());
+  const data=new Float32Array(width*height*depth*4);for(let z=0;z<depth;z++)for(let y=0;y<height;y++)for(let x=0;x<width*4;x++)data[((z*height+y)*width*4)+x]=half(words[((z*height+y)*row/2)+x]);
+  buffer.buffer.unmap();return {data,width,height,depth};
+ }finally{scope.services.bufferPool.release(buffer);}
+}
+window.inspectAtmosphere=async()=>{
+ check(window.atmosphereJob.state==='complete','No complete LUT set');check(window.atmosphereJob.progress.completed===280,'Incomplete chunk sequence');
+ const results={},captured={};
+ for(const name of Object.keys(luts.textures)){const {data,width,height,depth}=await read(name);let min=Infinity,max=-Infinity,nonzero=0;
+  for(let i=0;i<data.length;i++){const v=data[i];check(Number.isFinite(v)&&v>=0,`${name}: invalid texel ${i}=${v}`);
+   if(i%4===3){check(v===1,`${name}: texel ${i} was not written`);continue;}
+   if(name==='transmittance')check(v<=1,`${name}: nonphysical transmission`);min=Math.min(min,v);max=Math.max(max,v);if(v>0)nonzero++;
+   if(luts.parameters.densityScale===0&&name!=='multipleScattering')check(v===(name==='transmittance'?1:0),`${name}: wrong vacuum limit`);
+  }
+  results[name]={width,height,depth,min,max,nonzero,sample:Array.from(data.slice(0,12))};
+  if(name==='transmittance'){
+   // Independent analytic vertical optical depth: exponential Rayleigh/Mie columns
+   // and the area of the 10–40 km triangular ozone profile.
+   const betaR=[5.802e-6,13.558e-6,33.1e-6],betaO=[.65e-6,1.881e-6,.085e-6];
+   const expected=betaR.map((v,c)=>Math.exp(-luts.parameters.densityScale*(v*8000*(1-Math.exp(-7.5))+4.44e-6*1200*(1-Math.exp(-50))+betaO[c]*15000)));
+   expected.forEach((v,c)=>check(Math.abs(data[c]/v-1)<.002,`Vertical optical integral ${c}: ${data[c]}/${v}`));
+   for(let c=0;c<3;c++)check(data[((height-1)*width)*4+c]===1,'Outward top-boundary transmission is not one');
+   results[name].verticalAnalytic=expected;
+  }
+  if(luts.parameters.densityScale===1&&solarScale===1)captured[name]=data;
+  if(solarScale===2){const previous=reference[name],factor=['transmittance','multipleScattering'].includes(name)?1:2;
+   // Irradiance integrates three already quantized 3D inputs. Propagate their
+   // f16 subnormal errors through projected hemisphere solid angle (pi) and
+   // the maximum Rayleigh/Mie phase, then include final f16 output rounding.
+   const g=luts.parameters.mieG,phaseR=3/(8*Math.PI),phaseM=3/(8*Math.PI)*(1-g*g)/(2+g*g)*2/(1-g)**3;
+   const absoluteBudget=name==='irradiance'?1.5*2**-24*(1+Math.PI*(phaseR+phaseM+1)):2*2**-24;
+   let maxAbsoluteError=0;
+   for(let i=0;i<data.length;i++)if(i%4!==3){maxAbsoluteError=Math.max(maxAbsoluteError,Math.abs(data[i]-previous[i]*factor));
+    check(Math.abs(data[i]-previous[i]*factor)<=absoluteBudget+Math.abs(previous[i])*factor*.002,
+    `${name}: nonlinear solar irradiance at ${i}: ${data[i]} vs ${previous[i]*factor}, error ${Math.abs(data[i]-previous[i]*factor)}`);
+   }
+   results[name].linearity={factor,absoluteQuantizationBudget:absoluteBudget,maxAbsoluteError};
+  }
+ }
+ if(luts.parameters.densityScale===1&&solarScale===1)reference=captured;
+ check(errors.length===0,JSON.stringify(errors));const result={density:luts.parameters.densityScale,solarScale,elapsed:window.atmosphereJob.elapsed,progress:window.atmosphereJob.progress,tables:results,memory:scope.gpuMemoryBytes};
+ cases.push(result);return result;
+};
+window.finishAtmosphere=async()=>{controller?.abort();await device.queue.onSubmittedWorkDone();scope?.dispose();cache.clear();const afterBytes=tracker.totalBytes;device.destroy();return {cases,errors,afterBytes,adapter:window.atmosphereAdapter};};
+/** Display real texels; 3D panels use radius layer 16 and preserve the packed angular axes. */
+window.showAtmosphereLuts=async()=>{
+ const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=768;document.body.append(canvas);
+ document.body.style.cssText='margin:0;background:#10141c;color:white;font:14px monospace';
+ canvas.style.display='block';document.getElementById('status').style.cssText='margin:0;padding:8px;line-height:18px';
+ document.getElementById('status').textContent='Earth density 1 | left/right, top to bottom: T / Multi; Irradiance / Rayleigh; Single Mie / Higher order.\nRGB = 1-exp(-3L); transmittance is direct. 3D radius slice = 16/31.';
+ const context=canvas.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat();context.configure({device,format,alphaMode:'opaque'});
+ const names=['transmittance','multipleScattering','irradiance','scattering','singleMieScattering','higherOrderScattering'];
+ assembler.registerModule({type:'style',id:'lut-preview',wgslCode:`
+  ${names.map((name,binding)=>`@group(3) @binding(${binding}) var ${name}:texture_${binding<3?'2d':'3d'}<f32>;`).join('\n')}
+  fn computeColor(input:FragmentInput)->vec4<f32>{
+   let cell=vec2<u32>(input.position.xy/vec2<f32>(512.0,256.0));let panel=cell.y*2u+cell.x;
+   let uv=fract(input.position.xy/vec2<f32>(512.0,256.0));var color=vec3<f32>(0.0);
+   ${names.map((name,binding)=>`if(panel==${binding}u){color=textureLoad(${name},vec${binding<3?'2':'3'}<i32>(vec2<i32>(uv*vec2<f32>(textureDimensions(${name}).xy))${binding<3?'':',16'}),0).rgb;}`).join('\n')}
+   if(panel>0u){color=vec3<f32>(1.0)-exp(-3.0*color);}
+   return vec4<f32>(color,1.0);
+  }`});
+ const base=createPhysicalAtmosphereDescriptor();const pipeline=await cache.getOrCreateAsync({...base,colorFormat:format,
+  shaderVariant:{...base.shaderVariant,style:'lut-preview',features:[]},bindGroupLayouts:[{entries:[]},{entries:[]},{entries:[]},
+   {entries:names.map((_,binding)=>({binding,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'float',viewDimension:binding<3?'2d':'3d'}}))}]});
+ const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(3),entries:names.map((name,binding)=>({binding,resource:luts.textures[name].view}))});
+ const encoder=device.createCommandEncoder();const pass=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]});
+ pass.setPipeline(pipeline);pass.setBindGroup(3,group);pass.draw(3);pass.end();device.queue.submit([encoder.finish()]);await device.queue.onSubmittedWorkDone();
+ return {names,radiusSlice:16};
+};
+window.atmosphereReady=true;
+</script></body></html>

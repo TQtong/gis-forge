@@ -78,6 +78,17 @@ export interface ShaderRenderTemplate {
   readonly fragmentCode: string;
 }
 
+/** Compute entry shell; reusable physical functions and structs are registered feature modules. */
+export interface ShaderComputeTemplate {
+  /** Nonempty template identity. */ readonly id: string;
+  /** Complete cs_main entry and FEATURE_MODULES insertion point. Bindings remain explicit WGSL. */ readonly code: string;
+}
+/** Compute variant independent of vertex/fragment stages. */
+export interface ShaderComputeVariant {
+  /** Registered compute entry shell. */ readonly template: string;
+  /** Feature roots, sorted and dependency-expanded once in the generated program. */ readonly features: readonly string[];
+}
+
 /**
  * 拼装结果：顶点/片元/可选计算源码与 BindGroup 布局描述。
  */
@@ -134,6 +145,12 @@ export interface ShaderHookRegistration {
  * L2 着色器拼装器：模块注册 + 模板拼装 + Hook 注入 + 缓存。
  */
 export interface ShaderAssembler {
+  /** Register an immutable compute shell. @param definition Entry and module insertion point. @returns No value. @stability experimental @example assembler.registerComputeTemplate(definition); */
+  registerComputeTemplate(definition: ShaderComputeTemplate): void;
+  /** Remove a compute shell. @param id Registered identity. @returns No value. @stability experimental @example assembler.unregisterComputeTemplate('atmosphere'); */
+  unregisterComputeTemplate(id: string): void;
+  /** Expand compute feature dependencies and hooks; PipelineCache caches the returned source. @param key Entry and feature roots. @returns Complete WGSL. @stability experimental @example cache.getOrCreateComputeAsync(assembler.assembleCompute(key)); */
+  assembleCompute(key: ShaderComputeVariant): string;
   /**
    * 注册并快照渲染模板；验证失败时保留已有模板与缓存。
    * @param definition 顶点与片元阶段外壳。

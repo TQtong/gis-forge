@@ -1,0 +1,186 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Physical Globe atmosphere</title><link rel="icon" href="data:,"></head>
+<body style="margin:0;background:#000"><div id="map" style="width:1280px;height:720px"></div><script type="module">
+import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createGlobeFramePipelineDescriptor} from '/src/packages/gpu/src/index.ts';
+const check=(v,m)=>{if(!v)throw new Error(m);},pause=ms=>new Promise(done=>setTimeout(done,ms));
+const half=v=>{const s=v&32768?-1:1,e=(v>>10)&31,f=v&1023;return s*(e===0?f*2**-24:e===31?(f?NaN:Infinity):(1+f/1024)*2**(e-15));};
+const errors=[],gpuErrors=[],cases=[],container=document.getElementById('map');let globe,resources,tick,adapterInfo;
+const request=GPUAdapter.prototype.requestDevice;
+GPUAdapter.prototype.requestDevice=async function(...args){adapterInfo={vendor:this.info.vendor,architecture:this.info.architecture,fallback:this.isFallbackAdapter??this.info.isFallbackAdapter??false};
+ check(!adapterInfo.fallback,'Native GPU required');const d=await request.apply(this,args);d.addEventListener('uncapturederror',e=>gpuErrors.push(e.error.message));
+ const compile=d.createShaderModule.bind(d);d.createShaderModule=desc=>{const m=compile(desc);void m.getCompilationInfo().then(info=>{
+  for(const e of info.messages)if(e.type==='error')gpuErrors.push(`${desc.label}:${e.lineNum}:${e.message}`);});return m;};return d;};
+async function ready(){const started=performance.now();while(globe._physicalAtmosphere.status.state!=='ready'){
+ check(globe._physicalAtmosphere.status.state!=='error',JSON.stringify(globe._physicalAtmosphere.status));
+ check(performance.now()-started<30000,'Physical atmosphere did not finish');await pause(10);}}
+window.startPhysicalGlobe=async()=>{
+ window.requestAnimationFrame=()=>1;window.cancelAnimationFrame=()=>{};
+ globe=new Globe3D({container,center:[116.3974,39.9093],altitude:20000000,polarCaps:false,
+  atmosphere:true,skybox:true,adaptivePerformance:false,maxPixelRatio:1,minimumZoomDistance:1,
+  imagery:{url:'/NaturalEarthII/{z}/{x}/{y}.jpg',scheme:'geographic',tmsFlipY:true,maximumLevel:2},
+  dateTime:new Date('2026-06-21T04:00:00Z'),clockMultiplier:0});
+ globe._effectsState.update({sky:{moon:false,stars:false}});globe.on('error',e=>errors.push({code:e.code,message:e.message}));
+ await globe.ready();resources=globe._gpuRefs.resources;
+ tick=async()=>{globe._renderFrame(1/60);await globe._gpuRefs.device.queue.onSubmittedWorkDone();await globe._gpuRefs.frameRenderer.renderStats.resolveGPUTimers();};
+ await tick();const first=globe._physicalAtmosphere.status;check(first.state==='initializing','Base Globe ready blocked on LUT generation');
+ await ready();await tick();await pause(250);await tick();
+ return {first,ready:globe.getEffectsStats(),gpuErrors,errors};
+};
+/** Measure the actual physical HDR output and independent geometry depth. */
+async function sample(label){const renderer=globe._gpuRefs.frameRenderer,target=renderer.targets.hdrB??renderer.targets.hdr,w=target.width,h=target.height;
+ const words=new Uint16Array(await resources.uploader.readbackTexture(target,0,0,w,h));
+ const depth=new Float32Array(await resources.uploader.readbackTexture(renderer.targets.depth,0,0,w,h));
+ let max=0,sky=0,ground=0,skySum=0,groundSum=0;
+ for(let i=0;i<depth.length;i++){let rgb=0;for(let c=0;c<3;c++){const v=half(words[i*4+c]);check(Number.isFinite(v)&&v>=0,`${label}: nonphysical HDR at ${i}/${c}=${v}`);max=Math.max(max,v);rgb+=v;}
+  check(depth[i]>=0&&depth[i]<=1,'Invalid Reversed-Z');if(depth[i]===0){sky++;skySum+=rgb;}else{ground++;groundSum+=rgb;}}
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));const result={label,max,sky,ground,skyMean:sky?skySum/sky/3:0,groundMean:ground?groundSum/ground/3:0,
+  camera:globe.getCameraPosition(),stats:globe.getEffectsStats()};cases.push(result);return result;
+}
+window.physicalScene=async(name)=>{
+ const owner=globe._physicalAtmosphere.renderer;
+ const views={space:[116.3974,39.9093,20000000,0,-90,'04:00'],day:[116.3974,39.9093,8000,0,-10,'04:00'],
+  sunset:[116.3974,39.9093,8000,300,-5,'11:35'],night:[116.3974,39.9093,8000,0,-5,'16:00'],
+  orbit:[116.3974,39.9093,300000,0,-20,'04:00'],north:[0,89.99,1000000,0,-30,'04:00'],south:[0,-89.99,1000000,0,-30,'04:00'],dateline:[180,0,8000,90,-10,'04:00']};
+ const [lon,lat,alt,bearing,pitch,time]=views[name];globe.setCameraPosition({lon,lat,alt,bearing,pitch,roll:0});globe.setDateTime(new Date(`2026-06-21T${time}:00Z`));
+ for(let i=0;i<3;i++){await tick();await pause(150);}check(globe._physicalAtmosphere.renderer===owner,'Camera/date change rebuilt physical LUTs');
+ return sample(name);
+};
+/** Rebuild boundaries, real vacuum output, failure retention, explicit retry and budget lifetime. */
+window.physicalControls=async()=>{
+ await window.physicalScene('day');globe._effectsState.update({sky:{sun:false}});
+ const original=globe._physicalAtmosphere.renderer;globe._effectsState.update({atmosphere:{densityScale:0}});
+ globe._renderFrame(1/60);check(globe._physicalAtmosphere.renderer===original,'Partial candidate replaced the complete set');
+ check(globe._physicalAtmosphere.status.state==='initializing','Parameter update did not start physical preparation');await ready();await tick();
+ const renderer=globe._gpuRefs.frameRenderer,t=renderer.targets,w=t.depth.width,h=t.depth.height;
+ const color=new Uint16Array(await resources.uploader.readbackTexture(t.hdrB,0,0,w,h));
+ const normal=new Uint16Array(await resources.uploader.readbackTexture(t.normal,0,0,w,h));
+ const albedo=new Uint8Array(await resources.uploader.readbackTexture(t.albedo,0,0,w,h));
+ const depth=new Float32Array(await resources.uploader.readbackTexture(t.depth,0,0,w,h));
+ const n=.2126*98242.786222+.7152*69954.398112+.0722*66475.012354;
+ const irradiance=[1.474*98242.786222/n,1.8504*69954.398112/n,1.91198*66475.012354/n],sun=globe._celestial.sunDirectionECEF;
+ let compared=0,maxError=0;
+ for(let i=0;i<depth.length;i++){
+  if(depth[i]===0){for(let c=0;c<3;c++)check(half(color[i*4+c])===0,'Vacuum background still contains artistic scattering');continue;}
+  const xyz=[0,1,2].map(c=>half(normal[i*4+c])),length=Math.hypot(...xyz),cosine=xyz.reduce((sum,v,c)=>sum+v/length*sun[c],0);
+  if(cosine>.05&&albedo[i*4+3]===255)for(let c=0;c<3;c++){
+   const expected=albedo[i*4+c]/255*irradiance[c]*cosine/Math.PI,error=Math.abs(half(color[i*4+c])-expected);
+   check(error<.0006,`Vacuum surface ${i}/${c}: ${half(color[i*4+c])}/${expected}`);maxError=Math.max(maxError,error);compared++;
+  }
+ }
+ check(compared>10000,'Vacuum lighting oracle did not cover geometry');
+ const vacuum=await sample('vacuum'),stable=globe._physicalAtmosphere.renderer;
+ container.style.width='896px';container.style.height='480px';await tick();await tick();check(globe._physicalAtmosphere.renderer===stable,'Resize rebuilt physical tables');
+ check(globe._gpuRefs.frameRenderer.targets.depth.width===896,'Resize missed physical attachments');await sample('resized-vacuum');
+ container.style.width='1280px';container.style.height='720px';await tick();await tick();
+ const nativeCompile=globe._gpuRefs.pipelineCache.getOrCreateAsync.bind(globe._gpuRefs.pipelineCache);
+ globe._gpuRefs.pipelineCache.getOrCreateAsync=async(desc,...args)=>{if(desc.shaderVariant.template==='atmosphere-physical')throw new Error('Injected atmosphere compilation failure');return nativeCompile(desc,...args);};
+ globe._effectsState.update({atmosphere:{densityScale:2}});await tick();const started=performance.now();
+ while(globe._physicalAtmosphere.status.state!=='error'){check(performance.now()-started<30000,'Failed generation did not settle');await pause(10);}
+ check(globe._physicalAtmosphere.renderer===stable,'Failed generation replaced the last valid LUTs');await tick();const failed=globe._physicalAtmosphere.status;
+ globe._gpuRefs.pipelineCache.getOrCreateAsync=nativeCompile;globe.setAtmosphereEnabled(true);await ready();await tick();
+ check(globe._physicalAtmosphere.renderer.luts.parameters.densityScale===2,'Explicit retry did not use latest physical target');await sample('retried-density-two');
+ const owner=globe._physicalAtmosphere;owner.setBudgetEnabled(false);await tick();await pause(30);
+ check(owner.renderer===null&&owner.status.disabledByBudget&&owner.status.gpuMemoryBytes===0,'Budget suspension retained physical work/resources');
+ check(globe._effectsState.current.atmosphere.enabled,'Budget suspension overwrote the user target');
+ check(globe.getEffectsStats().passes.find(p=>p.id==='globe-atmosphere').drawCallCount===0,'Disabled physical pass still drew');
+ owner.setBudgetEnabled(true);await ready();await tick();
+ for(const density of [1,.5,0]){globe._effectsState.update({atmosphere:{densityScale:density}});owner.configure(globe._effectsState.current);}
+ await ready();await tick();check(owner.renderer.luts.parameters.densityScale===0,'Obsolete rapid update was published');
+ globe._effectsState.update({atmosphere:{densityScale:1}});await tick();globe.setAtmosphereEnabled(false);await tick();await pause(100);
+ check(owner.status.gpuMemoryBytes===0&&owner.renderer===null,'Canceled native preparation leaked resources');
+ globe.setAtmosphereEnabled(true);await ready();await tick();
+ const result={label:'controls-lifetime-vacuum',compared,maxError,failed,vacuumMean:vacuum.skyMean,final:owner.status};cases.push(result);return result;
+};
+/** Record actual cost for the three distinct aerial sample budgets, with a fixed scene. */
+window.physicalCost=async()=>{
+ await window.physicalScene('day');const result={label:'three-quality-cost',qualities:{}};
+ const owner=globe._physicalAtmosphere.renderer;
+ for(const quality of ['low','medium','high']){
+  globe._effectsState.update({quality});for(let i=0;i<20;i++)await tick();const gpu=[],cpu=[];
+  for(let i=0;i<60;i++){await tick();const stats=globe.getEffectsStats(),pass=stats.passes.find(p=>p.id==='globe-atmosphere');
+   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===1,'Actual effect quality/draw accounting is incorrect');
+   if(pass.gpuTimingStatus==='ready')gpu.push(pass.gpuDurationMs);cpu.push(pass.cpuDurationMs);}
+  const summary=a=>{a.sort((a,b)=>a-b);return a.length?{median:a[Math.floor(a.length*.5)],p95:a[Math.floor(a.length*.95)]}:null;};
+  result.qualities[quality]={gpu:summary(gpu),cpu:summary(cpu),samples:globe._physicalAtmosphere.renderer.data[26],frames:cpu.length};
+  check(globe._physicalAtmosphere.renderer===owner,'Quality change rebuilt invariant physical LUTs');
+ }
+ cases.push(result);return result;
+};
+/** A real affine EP5 transform proves ordering against physical HDR rather than only graph metadata. */
+function affinePass(id,order,multiply,add){
+ let enabled=true,context,pipeline,frame;
+ return {id,name:id,order,get enabled(){return enabled;},set enabled(value){enabled=value;},
+  async setup(ctx){
+   context=ctx;
+   ctx.shaderAssembler.registerModule({type:'style',id,wgslCode:`
+    @group(3) @binding(0) var source:texture_2d<f32>;
+    fn computeColor(input:FragmentInput)->vec4<f32>{
+     let color=textureLoad(source,vec2<i32>(input.position.xy),0);
+     return vec4<f32>(color.rgb*${multiply}+vec3<f32>(${add}),color.a);
+    }`});
+   const base=createGlobeFramePipelineDescriptor('display','rgba16float');
+   pipeline=await ctx.pipelineCache.getOrCreateAsync({...base,
+    shaderVariant:{...base.shaderVariant,style:id,features:[]},bindGroupLayouts:[{entries:[]},{entries:[]},{entries:[]},
+     {entries:[{binding:0,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'float'}}]}]});
+  },
+  onResize(){},update(value){frame=value;},setUniform(){},setEnabled(value){enabled=value;},destroy(){frame=null;},
+  execute(encoder,input,depth,output){
+   check(frame.color===input&&frame.depth===depth&&input!==output,'EP5 received the wrong physical frame');
+   const binding=context.device.createBindGroup({layout:pipeline.getBindGroupLayout(3),entries:[{binding:0,resource:input}]});
+   const pass=encoder.beginRenderPass({colorAttachments:[{view:output,loadOp:'clear',storeOp:'store'}]});
+   pass.setPipeline(pipeline);pass.setBindGroup(3,binding);pass.draw(3);pass.end();frame=null;
+  }};
+}
+/** Zero, one and two user transforms must all consume physical HDR with preserved reversed geometry depth. */
+window.physicalPostprocess=async()=>{
+ await window.physicalScene('day');
+ const renderer=globe._gpuRefs.frameRenderer,owner=globe._physicalAtmosphere.renderer,depth=renderer.targets.depth;
+ const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
+ const baseline=await read(renderer.targets.hdrB);
+ globe.extensions.registerPostProcess('physical-multiply',()=>affinePass('physical-multiply',10,'0.5','0.0'));
+ const waitPasses=async count=>{const started=performance.now();while(globe.postprocessing.getStatus().filter(p=>p.state==='ready').length!==count){
+  check(performance.now()-started<30000,'Physical EP5 initialization failed');await pause(10);}};
+ const errors=[];
+ const verify=async(target,multiply,add)=>{
+  const color=await read(target);let maximum=0;
+  for(let i=0;i<color.length;i++){if(i%4===3)continue;const error=Math.abs(half(color[i])-(half(baseline[i])*multiply+add));
+   check(error<.0005,`Physical EP5 ${i}: ${half(color[i])}/${half(baseline[i])*multiply+add}`);maximum=Math.max(maximum,error);}
+  errors.push(maximum);
+ };
+ await waitPasses(1);await tick();await verify(renderer.targets.hdr,.5,0);
+ globe.extensions.registerPostProcess('physical-add',()=>affinePass('physical-add',20,'1.0','0.1'));
+ await waitPasses(2);await tick();await verify(renderer.targets.hdrB,.5,.1);
+ check(globe.renderer.effectDrawCalls===3,'Physical plus EP5 draws not counted');
+ globe.postprocessing.setBudgetEnabled(false);await tick();await verify(renderer.targets.hdrB,1,0);
+ check(globe._physicalAtmosphere.renderer===owner&&globe.renderer.effectDrawCalls===1,'EP5 budget disabled physical lighting');
+ globe.postprocessing.setBudgetEnabled(true);await tick();await verify(renderer.targets.hdrB,.5,.1);
+ globe.extensions.unregister('postProcess','physical-multiply');globe.extensions.unregister('postProcess','physical-add');await tick();
+ await verify(renderer.targets.hdrB,1,0);check(renderer.targets.depth===depth,'Physical EP5 routing replaced geometry depth');
+ const result={label:'physical-ep5-ordering',comparisons:errors.length,maxErrors:errors,preservedDepth:true};cases.push(result);return result;
+};
+/** Lose a real device after publication, then during a superseding LUT generation. */
+window.physicalRecovery=async()=>{
+ const rows=[];
+ for(const pending of [false,true]){
+  if(pending){globe._effectsState.update({atmosphere:{densityScale:.7}});await tick();
+   check(globe._physicalAtmosphere.status.state==='initializing','No candidate active at device loss');}
+  const oldResources=resources,oldOwner=globe._physicalAtmosphere,oldRenderer=oldOwner.renderer;
+  const target=globe._effectsState.current,camera=JSON.stringify(globe.getCameraPosition()),date=globe.getDateTime().getTime();
+  const generation=globe.deviceStatus.generation;globe._gpuRefs.device.destroy();const started=performance.now();
+  while(globe.deviceStatus.state!=='ready'||globe.deviceStatus.generation===generation){
+   check(performance.now()-started<30000,'Physical device recovery failed');await pause(10);}
+  resources=globe._gpuRefs.resources;await ready();await tick();
+  check(globe._physicalAtmosphere!==oldOwner&&globe._physicalAtmosphere.renderer!==oldRenderer,'Old physical generation survived device loss');
+  check(oldOwner.renderer===null&&oldResources.memoryTracker.totalBytes===0,'Old physical generation leaked');
+  check(globe._effectsState.current===target&&globe._physicalAtmosphere.renderer.luts.parameters.densityScale===target.atmosphere.densityScale,'Recovery lost physical target');
+  check(JSON.stringify(globe.getCameraPosition())===camera&&globe.getDateTime().getTime()===date,'Recovery changed camera/time');
+  const state=globe.getEffectsStats();check(state.passes.find(p=>p.id==='globe-atmosphere').drawCallCount===1,'Recovered physical stage did not submit');
+  await sample(pending?'recovered-pending':'recovered-published');
+  rows.push({pending,generation:globe.deviceStatus.generation,density:target.atmosphere.densityScale,oldBytes:oldResources.memoryTracker.totalBytes});
+ }
+ const result={label:'physical-device-recovery',rows};cases.push(result);return result;
+};
+window.finishPhysicalGlobe=async()=>{globe.remove();await pause(30);return {cases,errors,gpuErrors,adapter:adapterInfo,afterBytes:resources.memoryTracker.totalBytes};};
+window.physicalReady=true;
+</script></body></html>

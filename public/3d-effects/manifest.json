@@ -1,5 +1,26 @@
 {
   "version": 1,
+  "algorithms": [
+    {
+      "id": "physical-atmosphere",
+      "referenceRepository": "https://github.com/takram-design-engineering/three-geospatial",
+      "referenceCommit": "b012ad06d858fc035d88aacfd73f092f93c994e4",
+      "referenceFiles": [
+        "packages/atmosphere/src/webgpu/AtmosphereParameters.ts",
+        "packages/atmosphere/src/webgpu/common.ts",
+        "packages/atmosphere/src/webgpu/precompute.ts",
+        "packages/atmosphere/src/webgpu/multiscattering.ts",
+        "packages/atmosphere/src/webgpu/runtime.ts",
+        "packages/atmosphere/src/webgpu/AtmosphereLUTTexturesWebGPU.ts",
+        "packages/atmosphere/src/webgpu/AtmosphereContext.ts",
+        "packages/atmosphere/src/webgpu/AerialPerspectiveNode.ts",
+        "packages/atmosphere/src/webgpu/SkyNode.ts",
+        "packages/core/src/Ellipsoid.ts"
+      ],
+      "licenses": ["licenses/atmosphere-BSD.txt", "licenses/three-geospatial-MIT.txt"],
+      "modifications": "Native TypeScript and modular WGSL, six separate rgba16float LUTs, 280 cancellable GPU chunks, Float64 tangent-sphere origin, mandatory finite Reversed-Z reconstruction, per-unit-solar multiple-scattering transfer including ground reflection, analytic finite-segment aerial integration with 8/16/32 samples. No Three.js runtime or downloaded LUT asset."
+    }
+  ],
   "assets": [
     {
       "id": "moon-color",

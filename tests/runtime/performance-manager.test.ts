@@ -88,6 +88,27 @@ describe('actual adaptive capabilities', () => {
     const snapshot = manager.activeDowngrades; expect(Object.isFrozen(snapshot[0])).toBe(true);
     manager.setAdaptiveEnabled(false); expect(snapshot).toHaveLength(1); expect(manager.activeDowngrades).toHaveLength(0);
   });
+  it('suspends physical atmosphere after resolution and restores it before output resolution', () => {
+    let atmosphereRequested = true, atmospherePermitted = true, postprocessPermitted = true;
+    const control = new GlobePerformanceController({
+      canDisablePostprocess: () => postprocessPermitted,
+      setPostprocessBudgetEnabled: enabled => { postprocessPermitted = enabled; },
+      canDisableAtmosphere: () => atmosphereRequested && atmospherePermitted,
+      setAtmosphereBudgetEnabled: enabled => { atmospherePermitted = enabled; },
+    });
+    feed(control, slow, 90);
+    expect(postprocessPermitted).toBe(false); expect(control.renderScale).toBe(.5);
+    expect(atmospherePermitted).toBe(true);
+    feed(control, slow, 30); expect(atmospherePermitted).toBe(false);
+    expect(control.activeDowngrades.at(-1)?.type).toBe('disable-atmosphere');
+    // Restoration gives permission back while respecting a user who disabled the target meanwhile.
+    atmosphereRequested = false; feed(control, good, 60);
+    expect(atmospherePermitted).toBe(true); expect(atmosphereRequested).toBe(false);
+    expect(control.renderScale).toBe(.5);
+    control.setAdaptiveEnabled(false);
+    expect(control.renderScale).toBe(1); expect(postprocessPermitted).toBe(true);
+    expect(control.activeDowngrades).toHaveLength(0);
+  });
   it('requires newly started requests before evaluating their budget', () => {
     const target = host(), manager = createPerformanceManager(undefined, [target.step]);
     feed(manager, { ...good, tileLoadCount: 7 }, 30); expect(target.enabled).toBe(false);
