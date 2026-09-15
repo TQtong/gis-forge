@@ -19,10 +19,11 @@ async function main(){const target=await(await fetch(endpoint+'/json/new?about:b
   const horizon=await evaluate("window.physicalHorizonData('medium')");console.log('horizon',JSON.stringify(horizon));
   const clouds=await evaluate('window.physicalClouds()');console.log('clouds',JSON.stringify(clouds));
   const optics=await evaluate('window.physicalOptics()');console.log('optics',JSON.stringify(optics));
+  const taa=await evaluate('window.physicalTAA()');console.log('taa',JSON.stringify(taa));
   console.log('recovery',JSON.stringify(await evaluate('window.physicalRecovery()')));
   const result=await evaluate('window.finishPhysicalGlobe()');assert.equal(result.afterBytes,0);assert.deepEqual(result.gpuErrors,[]);assert.deepEqual(cdp.errors,[]);
   assert.equal(result.errors.length,1);assert(result.errors[0].message.includes('Injected atmosphere compilation failure'));assert.equal(result.adapter.fallback,false);
-  const browser=await(await fetch(endpoint+'/json/version')).json();await fs.writeFile(path.join(directory,'scene-results.json'),JSON.stringify({browser:browser.Browser,horizon,clouds,optics,...result},null,2));
+  const browser=await(await fetch(endpoint+'/json/version')).json();await fs.writeFile(path.join(directory,'scene-results.json'),JSON.stringify({browser:browser.Browser,horizon,clouds,optics,taa,...result},null,2));
   console.log('PASS: native physical atmosphere scenes and disposal');
  }finally{cdp.close();await fetch(endpoint+'/json/close/'+target.id);}}
 main().catch(error=>{console.error(error);process.exitCode=1;});

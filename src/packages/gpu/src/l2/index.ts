@@ -76,6 +76,7 @@ export { GlobeFrameRenderer, type GlobeFrameTargets, type GlobeFrameDrawCallback
 export { GlobePhysicalAtmosphere, createPhysicalAtmosphereDescriptor } from './globe-physical-atmosphere.ts';
 export { registerCloudShaders } from './cloud-shaders.ts';
 export { registerOpticsShaders } from './optics-shaders.ts';
+export { registerTAAShaders } from './taa-shaders.ts';
 
 // --- Module 8: PipelineCache ---
 export type {

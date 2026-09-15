@@ -42,7 +42,7 @@ import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
 import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController, GlobeMoonTexture, GlobeStarCatalog, GlobeAtmosphere,
     type GlobePerformanceControls, type SimulationClock } from '../../runtime/src/index.ts';
 import { GlobeEffectsState, collectGlobeEffectsStats } from '../../scene/src/index.ts';
-import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain, createGlobeCloudPass, createGlobeOpticsPass,
+import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain, createGlobeCloudPass, createGlobeOpticsPass, createGlobeTAAPass,
     type ExtensionRegistry, type PostProcessTarget } from '../../extensions/src/index.ts';
 import {
     DEFAULT_ALTITUDE,
@@ -1932,6 +1932,11 @@ export class Globe3D {
                 version: '1.0.0', description: 'Linear HDR bloom and lens optics',
             });
         }
+        if (!this._extensions.has('postProcess', 'globe-taa')) {
+            this._extensions.registerPostProcess('globe-taa', () => createGlobeTAAPass(), {
+                version: '1.0.0', description: 'Velocity-reprojected temporal antialiasing',
+            });
+        }
         const postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
             { device: this._gpuRefs.frameRenderer!.renderStats.instrumentDevice(device), format: 'rgba16float', depthFormat: 'depth32float' },
             () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache), this._postProcessTargets);
@@ -2050,6 +2055,7 @@ export class Globe3D {
         // A replacement is published only when all G-buffer/HDR resources are prepared.
         const effectsTarget = this._effectsState.current;
         this._postprocessing?.setEnabled('globe-clouds', effectsTarget.enabled && effectsTarget.clouds.enabled);
+        this._postprocessing?.setEnabled('globe-taa', effectsTarget.enabled && effectsTarget.postprocessing.taa);
         this._postprocessing?.setEnabled('globe-optics', effectsTarget.enabled && (
             effectsTarget.postprocessing.bloom.enabled || effectsTarget.postprocessing.lensFlare.enabled ||
             effectsTarget.postprocessing.exposureEV !== 0 || effectsTarget.postprocessing.toneMapping !== 'none' ||

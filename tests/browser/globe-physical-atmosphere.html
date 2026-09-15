@@ -49,7 +49,7 @@ window.physicalScene=async(name)=>{
 };
 /** Rebuild boundaries, real vacuum output, failure retention, explicit retry and budget lifetime. */
 window.physicalControls=async()=>{
- await window.physicalScene('day');globe._effectsState.update({sky:{sun:false},clouds:{enabled:false},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});
+ await window.physicalScene('day');globe._effectsState.update({sky:{sun:false},clouds:{enabled:false},postprocessing:{taa:false,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});
  const original=globe._physicalAtmosphere.renderer;globe._effectsState.update({atmosphere:{densityScale:0}});
  globe._renderFrame(1/60);check(globe._physicalAtmosphere.renderer===original,'Partial candidate replaced the complete set');
  check(globe._physicalAtmosphere.status.state==='initializing','Parameter update did not start physical preparation');await ready();await tick();
@@ -91,7 +91,7 @@ window.physicalControls=async()=>{
  globe._effectsState.update({atmosphere:{densityScale:1}});await tick();globe.setAtmosphereEnabled(false);await tick();await pause(100);
  check(owner.status.gpuMemoryBytes===0&&owner.renderer===null,'Canceled native preparation leaked resources');
  globe.setAtmosphereEnabled(true);await ready();await tick();
- globe._effectsState.update({clouds:{enabled:true},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
+ globe._effectsState.update({clouds:{enabled:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
  const result={label:'controls-lifetime-vacuum',compared,maxError,failed,vacuumMean:vacuum.skyMean,final:owner.status};cases.push(result);return result;
 };
 /** Record actual cost for the three distinct aerial sample budgets, with a fixed scene. */
@@ -101,7 +101,7 @@ window.physicalCost=async()=>{
  for(const quality of ['low','medium','high']){
   globe._effectsState.update({quality});for(let i=0;i<20;i++)await tick();const gpu=[],cpu=[];
   for(let i=0;i<60;i++){await tick();const stats=globe.getEffectsStats(),pass=stats.passes.find(p=>p.id==='globe-atmosphere');
-   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===3,'Actual effect quality/draw accounting is incorrect');
+   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===4,'Actual effect quality/draw accounting is incorrect');
    if(pass.gpuTimingStatus==='ready')gpu.push(pass.gpuDurationMs);cpu.push(pass.cpuDurationMs);}
   const summary=a=>{a.sort((a,b)=>a-b);return a.length?{median:a[Math.floor(a.length*.5)],p95:a[Math.floor(a.length*.95)]}:null;};
   result.qualities[quality]={gpu:summary(gpu),cpu:summary(cpu),samples:globe._physicalAtmosphere.renderer.data[26],frames:cpu.length};
@@ -137,12 +137,12 @@ function affinePass(id,order,multiply,add){
 /** Zero, one and two user transforms must all consume physical HDR with preserved reversed geometry depth. */
 window.physicalPostprocess=async()=>{
  await window.physicalScene('day');
- globe._effectsState.update({clouds:{enabled:false},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();
+ globe._effectsState.update({clouds:{enabled:false},postprocessing:{taa:false,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();
  const renderer=globe._gpuRefs.frameRenderer,owner=globe._physicalAtmosphere.renderer,depth=renderer.targets.depth;
  const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
  const baseline=await read(renderer.targets.hdrB);
  globe.extensions.registerPostProcess('physical-multiply',()=>affinePass('physical-multiply',30,'0.5','0.0'));
- const waitPasses=async count=>{const started=performance.now();while(globe.postprocessing.getStatus().filter(p=>p.state==='ready'&&!['globe-clouds','globe-optics'].includes(p.id)).length!==count){
+ const waitPasses=async count=>{const started=performance.now();while(globe.postprocessing.getStatus().filter(p=>p.state==='ready'&&!['globe-clouds','globe-optics','globe-taa'].includes(p.id)).length!==count){
   check(performance.now()-started<30000,'Physical EP5 initialization failed');await pause(10);}};
  const errors=[];
  const verifyAgainst=async(base,target,multiply,add)=>{
@@ -162,7 +162,7 @@ window.physicalPostprocess=async()=>{
  globe.postprocessing.setBudgetEnabled(true);await tick();await verify(renderer.targets.hdrB,.5,.1);
  globe.extensions.unregister('postProcess','physical-multiply');globe.extensions.unregister('postProcess','physical-add');await tick();
  await verify(renderer.targets.hdrB,1,0);check(renderer.targets.depth===depth,'Physical EP5 routing replaced geometry depth');
- globe._effectsState.update({clouds:{enabled:true},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
+ globe._effectsState.update({clouds:{enabled:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
  const result={label:'physical-ep5-ordering',comparisons:errors.length,maxErrors:errors,preservedDepth:true};cases.push(result);return result;
 };
 /** Lose a real device after publication, then during a superseding LUT generation. */
@@ -250,7 +250,7 @@ window.physicalClouds=async()=>{
  const renderer=globe._gpuRefs.frameRenderer;
  const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
  globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});
- globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:true},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:true},postprocessing:{taa:false,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
  const baseline=await read(renderer.targets.hdr);
  globe._effectsState.update({clouds:{coverage:0}});await tick();
  const zero=await read(renderer.targets.hdr),physicalZero=await read(renderer.targets.hdrB);let zeroMax=0;
@@ -270,12 +270,12 @@ window.physicalClouds=async()=>{
  const disabled=await read(renderer.targets.hdrB);let disableMax=0;
  for(let i=0;i<disabled.length;i++)disableMax=Math.max(disableMax,Math.abs(half(disabled[i])));
  check(Number.isFinite(disableMax)&&globe.renderer.effectDrawCalls===1,'Disabling clouds retained a render pass or produced invalid HDR');
- globe._effectsState.update({clouds:{enabled:true,coverage:.4},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
  check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'cloud-toggle-quality',zeroMax,timing,disableMax};
 };
 /** Verify linear exposure, ACES range and image-space filter behaviour in the optics pass. */
 window.physicalOptics=async()=>{
- globe._effectsState.update({clouds:{enabled:false},postprocessing:{bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false,filter:{mode:'none'}}});await tick();
+ globe._effectsState.update({clouds:{enabled:false},postprocessing:{taa:false,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false,filter:{mode:'none'}}});await tick();
  const renderer=globe._gpuRefs.frameRenderer;
  const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
  const base=await read(renderer.targets.hdrB);
@@ -288,8 +288,30 @@ window.physicalOptics=async()=>{
  globe._effectsState.update({postprocessing:{filter:{mode:'threshold',threshold:.05}}});await tick();const filtered=await read(renderer.targets.hdr);let filterDifference=0;
  for(let i=0;i<filtered.length;i++)if(i%4!==3)filterDifference=Math.max(filterDifference,Math.abs(half(filtered[i])-half(mapped[i])));
  check(filterDifference>.001,'Threshold filter did not alter pixels');
- globe._effectsState.update({clouds:{enabled:true},postprocessing:{bloom:{enabled:true},lensFlare:{enabled:true},exposureEV:0,toneMapping:'aces',dithering:true,filter:{mode:'none'}}});await tick();
+ globe._effectsState.update({clouds:{enabled:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},exposureEV:0,toneMapping:'aces',dithering:true,filter:{mode:'none'}}});await tick();
  check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference};
+};
+/** Verify temporal history allocation, disable/re-enable routing and finite reprojection output. */
+window.physicalTAA=async()=>{
+ globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});
+ globe._effectsState.update({clouds:{enabled:false},postprocessing:{taa:true,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
+ const renderer=globe._gpuRefs.frameRenderer,read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
+ const first=globe.getEffectsStats(),taa=()=>first.passes.find(p=>p.id==='globe-postprocess:globe-taa'),taaOwner=()=>globe.postprocessing.getStatus().find(p=>p.id==='globe-taa');
+ const firstPass=taa();check(firstPass?.status==='ready'&&firstPass.drawCallCount===1,'TAA did not publish a ready draw pass');
+ const firstOwner=taaOwner();check(globe.renderer.effectDrawCalls===2&&firstOwner?.gpuMemoryBytes>0,'TAA history resources were not allocated');
+ const firstPixels=await read(renderer.targets.hdr);await tick();const settledPixels=await read(renderer.targets.hdr);let staticDifference=0;
+ for(let i=0;i<firstPixels.length;i++)if(i%4!==3)staticDifference=Math.max(staticDifference,Math.abs(half(firstPixels[i])-half(settledPixels[i])));
+ check(Number.isFinite(staticDifference)&&staticDifference<.01,'Static TAA history produced unstable HDR output');
+ globe._effectsState.update({postprocessing:{taa:false}});await tick();const disabled=globe.getEffectsStats(),disabledPass=disabled.passes.find(p=>p.id==='globe-postprocess:globe-taa');
+ check(disabledPass?.status==='disabled'&&globe.renderer.effectDrawCalls===1,'Disabling TAA retained a render pass');
+ globe._effectsState.update({postprocessing:{taa:true}});await tick();const restored=globe.getEffectsStats(),restoredPass=restored.passes.find(p=>p.id==='globe-postprocess:globe-taa');
+ check(restoredPass?.status==='ready'&&restoredPass.drawCallCount===1&&globe.renderer.effectDrawCalls===2,'Re-enabling TAA did not restore history execution');
+ globe.setCameraPosition({lon:116.4074,lat:39.9093,alt:8000,bearing:8,pitch:-12,roll:0});await tick();await tick();const moved=await read(renderer.targets.hdr);let nonFinite=0;
+ for(let i=0;i<moved.length;i++)if(i%4!==3&&!Number.isFinite(half(moved[i])))nonFinite++;
+ check(nonFinite===0,'Camera motion produced non-finite TAA output');
+ globe._effectsState.update({clouds:{enabled:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'taa-history-routing',staticDifference,nonFinite,firstMemory:firstOwner?.gpuMemoryBytes??0,
+  disabledDraws:disabled.effectDrawCalls,restoredDraws:restored.effectDrawCalls,movedFrame:globe.getEffectsStats().frameIndex};
 };
 window.physicalReady=true;
 </script></body></html>
