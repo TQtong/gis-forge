@@ -102,6 +102,18 @@ export class PostProcessChain {
     return false;
   }
 
+  /** Check one pass without allocating a status snapshot; used by frame-time projection gates.
+   * @param id Registered postprocess id.
+   * @returns True only when the pass is ready, enabled and not budget-suspended.
+   * @stability internal
+   * @example chain.isReadyAndEnabled('globe-taa');
+   */
+  isReadyAndEnabled(id: string): boolean {
+    this.assertAlive();
+    const entry = this.entries.get(id);
+    return this.budgetEnabled && !!entry?.ready && !!entry.pass?.enabled && !this.lifecycle.isDisabled(entry.key);
+  }
+
   /** Suspend or restore the group without invoking user setters. @param enabled Budget permission. @returns No value. @stability internal @example chain.setBudgetEnabled(false); */
   setBudgetEnabled(enabled: boolean): void {
     this.assertAlive();
@@ -187,6 +199,9 @@ export class PostProcessChain {
     if (typeof enabled !== 'boolean') throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Postprocess enabled must be boolean.', { id });
     const entry = this.entries.get(id);
     if (!entry?.ready || !entry.pass) return false;
+    // Globe calls this gate from every frame. Treat an unchanged target as a no-op;
+    // otherwise the graph revision changes every frame and invalidates all histories.
+    if (entry.pass.enabled === enabled && entry.enabledTarget === enabled) return true;
     return this.lifecycle.safeExecute(entry.key, () => {
       entry.pass!.setEnabled(enabled); entry.enabledTarget = enabled; this.revision++;
       if (!enabled) this.releaseHistory(entry);
