@@ -42,7 +42,7 @@ import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
 import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController, GlobeMoonTexture, GlobeStarCatalog, GlobeAtmosphere,
     type GlobePerformanceControls, type SimulationClock } from '../../runtime/src/index.ts';
 import { GlobeEffectsState, collectGlobeEffectsStats } from '../../scene/src/index.ts';
-import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain,
+import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain, createGlobeCloudPass,
     type ExtensionRegistry, type PostProcessTarget } from '../../extensions/src/index.ts';
 import {
     DEFAULT_ALTITUDE,
@@ -1920,6 +1920,13 @@ export class Globe3D {
         this._stopExtensionErrors();
         this._extensionLifecycle = createExtensionLifecycle(this._extensions);
         this._stopExtensionErrors = this._extensionLifecycle.onError(this._onExtensionError);
+        // Built-in clouds use the same EP5 lifecycle as user passes, so recovery rebuilds
+        // their generation-scoped pipeline without duplicating the registry entry.
+        if (!this._extensions.has('postProcess', 'globe-clouds')) {
+            this._extensions.registerPostProcess('globe-clouds', () => createGlobeCloudPass(() => this._effectsState.current), {
+                version: '1.0.0', description: 'Procedural volumetric Globe clouds',
+            });
+        }
         const postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
             { device: this._gpuRefs.frameRenderer!.renderStats.instrumentDevice(device), format: 'rgba16float', depthFormat: 'depth32float' },
             () => createRenderResourceScope(device, resources.memoryTracker, assembler, pipelineCache), this._postProcessTargets);
@@ -2036,6 +2043,8 @@ export class Globe3D {
         try { ctx.getCurrentTexture(); } catch { frameRenderer.invalidateHistory('failure'); return; }
 
         // A replacement is published only when all G-buffer/HDR resources are prepared.
+        const effectsTarget = this._effectsState.current;
+        this._postprocessing?.setEnabled('globe-clouds', effectsTarget.enabled && effectsTarget.clouds.enabled);
         const postProcesses = this._postprocessing?.prepare(this._viewport.physicalWidth, this._viewport.physicalHeight);
         this._physicalAtmosphere?.configure(this._effectsState.current);
         if (frameRenderer.prepare(camState, this._viewport, postProcesses,this._physicalAtmosphere?.renderer??null)) this._lastGlobeCam = null;

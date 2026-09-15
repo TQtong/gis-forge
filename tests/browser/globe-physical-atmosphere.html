@@ -100,7 +100,7 @@ window.physicalCost=async()=>{
  for(const quality of ['low','medium','high']){
   globe._effectsState.update({quality});for(let i=0;i<20;i++)await tick();const gpu=[],cpu=[];
   for(let i=0;i<60;i++){await tick();const stats=globe.getEffectsStats(),pass=stats.passes.find(p=>p.id==='globe-atmosphere');
-   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===1,'Actual effect quality/draw accounting is incorrect');
+   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===2,'Actual effect quality/draw accounting is incorrect');
    if(pass.gpuTimingStatus==='ready')gpu.push(pass.gpuDurationMs);cpu.push(pass.cpuDurationMs);}
   const summary=a=>{a.sort((a,b)=>a-b);return a.length?{median:a[Math.floor(a.length*.5)],p95:a[Math.floor(a.length*.95)]}:null;};
   result.qualities[quality]={gpu:summary(gpu),cpu:summary(cpu),samples:globe._physicalAtmosphere.renderer.data[26],frames:cpu.length};
@@ -138,26 +138,29 @@ window.physicalPostprocess=async()=>{
  await window.physicalScene('day');
  const renderer=globe._gpuRefs.frameRenderer,owner=globe._physicalAtmosphere.renderer,depth=renderer.targets.depth;
  const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
- const baseline=await read(renderer.targets.hdrB);
- globe.extensions.registerPostProcess('physical-multiply',()=>affinePass('physical-multiply',10,'0.5','0.0'));
+ const baseline=await read(renderer.targets.hdr);
+ const physicalBaseline=await read(renderer.targets.hdrB);
+ globe.extensions.registerPostProcess('physical-multiply',()=>affinePass('physical-multiply',30,'0.5','0.0'));
  const waitPasses=async count=>{const started=performance.now();while(globe.postprocessing.getStatus().filter(p=>p.state==='ready').length!==count){
   check(performance.now()-started<30000,'Physical EP5 initialization failed');await pause(10);}};
  const errors=[];
- const verify=async(target,multiply,add)=>{
+ const verifyAgainst=async(base,target,multiply,add)=>{
   const color=await read(target);let maximum=0;
-  for(let i=0;i<color.length;i++){if(i%4===3)continue;const error=Math.abs(half(color[i])-(half(baseline[i])*multiply+add));
-   check(error<.0005,`Physical EP5 ${i}: ${half(color[i])}/${half(baseline[i])*multiply+add}`);maximum=Math.max(maximum,error);}
+  for(let i=0;i<color.length;i++){if(i%4===3)continue;const error=Math.abs(half(color[i])-(half(base[i])*multiply+add));
+   // Cloud compositing adds one extra rgba16float round-trip before the affine pass.
+   check(error<.0015,`Physical EP5 ${i}: ${half(color[i])}/${half(base[i])*multiply+add}`);maximum=Math.max(maximum,error);}
   errors.push(maximum);
  };
- await waitPasses(1);await tick();await verify(renderer.targets.hdr,.5,0);
- globe.extensions.registerPostProcess('physical-add',()=>affinePass('physical-add',20,'1.0','0.1'));
- await waitPasses(2);await tick();await verify(renderer.targets.hdrB,.5,.1);
- check(globe.renderer.effectDrawCalls===3,'Physical plus EP5 draws not counted');
- globe.postprocessing.setBudgetEnabled(false);await tick();await verify(renderer.targets.hdrB,1,0);
+ const verify=(target,multiply,add)=>verifyAgainst(baseline,target,multiply,add);
+ await waitPasses(2);await tick();await verify(renderer.targets.hdrB,.5,0);
+ globe.extensions.registerPostProcess('physical-add',()=>affinePass('physical-add',40,'1.0','0.1'));
+ await waitPasses(3);await tick();await verify(renderer.targets.hdr,.5,.1);
+ check(globe.renderer.effectDrawCalls===4,'Physical plus EP5 draws not counted');
+ globe.postprocessing.setBudgetEnabled(false);await tick();await verifyAgainst(physicalBaseline,renderer.targets.hdrB,1,0);
  check(globe._physicalAtmosphere.renderer===owner&&globe.renderer.effectDrawCalls===1,'EP5 budget disabled physical lighting');
- globe.postprocessing.setBudgetEnabled(true);await tick();await verify(renderer.targets.hdrB,.5,.1);
+ globe.postprocessing.setBudgetEnabled(true);await tick();await verify(renderer.targets.hdr,.5,.1);
  globe.extensions.unregister('postProcess','physical-multiply');globe.extensions.unregister('postProcess','physical-add');await tick();
- await verify(renderer.targets.hdrB,1,0);check(renderer.targets.depth===depth,'Physical EP5 routing replaced geometry depth');
+ await verify(renderer.targets.hdr,1,0);check(renderer.targets.depth===depth,'Physical EP5 routing replaced geometry depth');
  const result={label:'physical-ep5-ordering',comparisons:errors.length,maxErrors:errors,preservedDepth:true};cases.push(result);return result;
 };
 /** Lose a real device after publication, then during a superseding LUT generation. */
@@ -239,6 +242,34 @@ window.physicalHorizonData=async(quality='medium')=>{
   check(Number.isFinite(maxFullFiniteDelta)&&maxFullFiniteDelta<.02,'Full and finite atmosphere paths diverge at the horizon');
   check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {quality,horizon,maxFiniteStep,maxFullFiniteDelta,rows};
  }finally{scope.dispose();}
+};
+/** Exercise the native cloud EP5 toggle, zero-coverage identity and quality timing. */
+window.physicalClouds=async()=>{
+ const renderer=globe._gpuRefs.frameRenderer;
+ const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
+ globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:true}});await tick();await tick();
+ const baseline=await read(renderer.targets.hdr);
+ globe._effectsState.update({clouds:{coverage:0}});await tick();
+ const zero=await read(renderer.targets.hdr),physicalZero=await read(renderer.targets.hdrB);let zeroMax=0;
+ for(let i=0;i<zero.length;i++)zeroMax=Math.max(zeroMax,Math.abs(half(zero[i])-half(physicalZero[i])));
+ check(zeroMax<.00001,'Zero cloud coverage changed the HDR identity path');
+ globe._effectsState.update({clouds:{coverage:.7}});const timing={};
+ for(const quality of ['low','medium','high']){
+  globe._effectsState.update({quality});for(let i=0;i<8;i++)await tick();const samples=[];
+  for(let i=0;i<20;i++){await tick();const pass=globe.getEffectsStats().passes.find(p=>p.id==='globe-postprocess:globe-clouds');
+   check(pass&&pass.status==='ready'&&pass.drawCallCount===1,'Cloud pass was not submitted at '+quality);
+   if(pass.gpuTimingStatus==='ready'&&pass.gpuDurationMs!==null)samples.push(pass.gpuDurationMs);}
+  samples.sort((a,b)=>a-b);timing[quality]={median:samples.length?samples[Math.floor(samples.length*.5)]:null,samples:samples.length};
+ }
+ check(timing.low.median!==null&&timing.medium.median!==null&&timing.high.median!==null,'Cloud GPU timing unavailable');
+ check(timing.low.median<=timing.high.median*1.2,'Cloud quality budget is not monotonic');
+ globe._effectsState.update({clouds:{enabled:false}});await tick();
+ const disabled=await read(renderer.targets.hdrB);let disableMax=0;
+ for(let i=0;i<disabled.length;i++)disableMax=Math.max(disableMax,Math.abs(half(disabled[i])));
+ check(Number.isFinite(disableMax)&&globe.renderer.effectDrawCalls===1,'Disabling clouds retained a render pass or produced invalid HDR');
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4}});await tick();
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'cloud-toggle-quality',zeroMax,timing,disableMax};
 };
 window.physicalReady=true;
 </script></body></html>
