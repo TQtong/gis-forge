@@ -33,7 +33,12 @@ fn computeColor(input:FragmentInput)->TAAOutput{
   var resolved=current;
   if(taaFrame.params.x>0.5){
     let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/vec2<f32>(dims);let motion=textureLoad(taaVelocity,pixel,0).xy;
-    let previousUv=uv+motion;
+    // G-buffer motion intentionally uses unjittered UVs. Add the raster offset
+    // delta here so static geometry and sky sample the matching previous pixel.
+    let jitterDelta=vec2<f32>(
+      (taaFrame.previousJitter.x-taaFrame.viewport.z)/f32(dims.x),
+      -(taaFrame.previousJitter.y-taaFrame.viewport.w)/f32(dims.y));
+    let previousUv=uv+motion+jitterDelta;
     if(all(previousUv>=vec2<f32>(0.0))&&all(previousUv<=vec2<f32>(1.0))){
       let previousPixel=clamp(vec2<i32>(previousUv*vec2<f32>(dims)),vec2<i32>(0),dims-vec2<i32>(1));
       let historyDepth=textureLoad(taaPreviousDepth,previousPixel,0).x;
@@ -42,7 +47,11 @@ fn computeColor(input:FragmentInput)->TAAOutput{
       let previousDistance=taaLinearDepth(historyDepth,taaFrame.clips.z,taaFrame.clips.w);
       let depthValid=(rawDepth==0.0&&historyDepth==0.0)||abs(currentDistance-previousDistance)<=max(currentDistance,1.0)*0.02;
       var normalValid=true;if(rawDepth>0.0&&historyDepth>0.0){normalValid=dot(normalize(normal.xyz),normalize(historyNormal.xyz))>0.85;}
-      if(depthValid&&normalValid&&normal.a>0.0){
+      let skyValid=rawDepth==0.0&&historyDepth==0.0;
+      // A subpixel-only static camera can move a silhouette between sky and surface.
+      // Keep that pair for antialiasing; real camera motion still requires finite depth agreement.
+      let staticEdge=length(motion*vec2<f32>(dims))<0.01&&(rawDepth==0.0||historyDepth==0.0);
+      if((depthValid||staticEdge)&&normalValid&&(normal.a>0.0||skyValid||staticEdge)){
         let bounds=taaNeighborhood(pixel);let history=clamp(textureLoad(taaPrevious,previousPixel,0).rgb,bounds[0],bounds[1]);
         let speed=length(motion*vec2<f32>(dims));let feedback=mix(taaFrame.params.z,taaFrame.params.y,clamp(speed/8.0,0.0,1.0));
         resolved=vec4<f32>(mix(current.rgb,history,feedback),current.a);

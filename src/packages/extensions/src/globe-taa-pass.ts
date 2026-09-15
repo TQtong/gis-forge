@@ -7,7 +7,7 @@ import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler } from '
 import type { PostProcessContext, PostProcessPass } from './custom-postprocess.ts';
 
 const TAA_ID = 'globe-taa';
-const TAA_FLOATS = 12;
+const TAA_FLOATS = 16;
 const HISTORY: readonly TemporalHistoryTextureSpec[] = Object.freeze([
   Object.freeze({ name: 'color', format: 'rgba16float' as const }),
   Object.freeze({ name: 'depth', format: 'r32float' as const }),
@@ -110,6 +110,7 @@ export function createGlobeTAAPass(): PostProcessPass {
       data[0] = context.temporalHistory.valid && next.historyValid ? 1 : 0; data[1] = 0.72; data[2] = 0.92; data[3] = next.frameIndex % 16;
       data[4] = next.nearPlane; data[5] = next.farPlane; data[6] = next.previousNearPlane; data[7] = next.previousFarPlane;
       data[8] = next.width; data[9] = next.height; data[10] = next.jitter[0]!; data[11] = next.jitter[1]!;
+      data[12] = next.previousJitter[0]!; data[13] = next.previousJitter[1]!;
       context.uploader.writeUniform(uniforms, data);
     },
     execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView): void {
