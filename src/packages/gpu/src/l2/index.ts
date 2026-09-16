@@ -177,6 +177,7 @@ export type {
     EncodeCascadesOptions,
 } from './shadow-map-pass.ts';
 export { createShadowMapArray } from './shadow-map-pass.ts';
+export { registerGlobeShadowShaders, createGlobeShadowPipelineDescriptor } from './globe-shadow-shaders.ts';
 
 // ============================================================
 // L2 全局初始化便捷函数

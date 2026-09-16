@@ -26,7 +26,13 @@ import type { GlobeGPURefs } from './globe-types.ts';
 import { REVERSED_DEPTH_COMPARE, SCENE_DEPTH_FORMAT } from '../../core/src/math/index.ts';
 import { createGPUMemoryTracker, createBufferPool, createTextureManager, createGPUUploader,
     createShaderAssembler, createUniformLayoutBuilder, registerGlobeSurfaceShaders,
-    registerGlobeEnvironmentShaders, registerGlobeDeferredShaders, createPipelineCache, createGlobePipelineDescriptor } from '../../gpu/src/index.ts';
+    registerGlobeEnvironmentShaders, registerGlobeDeferredShaders, registerGlobeShadowShaders,
+    createPipelineCache, createGlobePipelineDescriptor, createShadowMapArray,
+    createGlobeShadowPipelineDescriptor } from '../../gpu/src/index.ts';
+
+const CSM_SHADOW_RESOLUTION = 1024;
+const CSM_CASCADE_COUNT = 4;
+const CSM_UNIFORM_BYTES = 64;
 
 /**
  * 一次性分配地球渲染所需的常驻资源，并写入 `refs`。
@@ -50,7 +56,14 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
     registerGlobeSurfaceShaders(refs.shaderAssembler);
     registerGlobeEnvironmentShaders(refs.shaderAssembler);
     registerGlobeDeferredShaders(refs.shaderAssembler);
+    registerGlobeShadowShaders(refs.shaderAssembler);
     refs.pipelineCache = createPipelineCache(device, refs.shaderAssembler);
+    // Keep the shadow attachment generation-scoped so a toggle never races a
+    // texture allocation during the frame loop; the map is released with L1.
+    refs.shadowMap = createShadowMapArray(device, { resolution: CSM_SHADOW_RESOLUTION,
+        numCascades: CSM_CASCADE_COUNT, format: SCENE_DEPTH_FORMAT }, textureManager);
+    refs.shadowUniformHandle = bufferPool.acquire(CSM_UNIFORM_BYTES,
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:csmLightVP');
     // 保留 L1 句柄直到本设备代次结束；绘制时只借用其中的 GPUBuffer。
     refs.cameraUniformHandle = bufferPool.acquire(CAMERA_UNIFORM_SIZE,
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'Globe3D:cameraUniforms');
@@ -119,6 +132,13 @@ export function createGlobeGPUResources(device: GPUDevice, refs: GlobeGPURefs): 
         ],
         label: 'Globe3D:fallbackBG',
     });
+}
+
+/** Compile the depth-only caster pipeline through the generation cache. @param device Owning device. @param refs Initialized Globe resources. @returns Async caster pipeline. @stability internal @example await createGlobeShadowPipeline(device, refs); */
+export async function createGlobeShadowPipeline(device: GPUDevice, refs: GlobeGPURefs): Promise<GPURenderPipeline> {
+    if (refs.device !== device || !refs.pipelineCache) throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_DESTROYED,
+        'Globe shadow pipeline services are unavailable for this device.');
+    return refs.pipelineCache.getOrCreateAsync(createGlobeShadowPipelineDescriptor('rgba16float'));
 }
 
 /**
@@ -329,6 +349,9 @@ export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     refs.frameRenderer?.destroy();
     refs.frameRenderer = null;
     refs.resources?.readbackAbort.abort();
+    // Release the depth-array handle before the shared texture manager is torn down.
+    refs.shadowMap?.destroy();
+    refs.shadowMap = null;
     refs.resources?.textureManager.destroyAll();
     refs.resources?.bufferPool.destroyAll();
     refs.resources = null;
@@ -371,6 +394,9 @@ export function destroyGlobeGPUResources(refs: GlobeGPURefs): void {
     refs.terrainBindGroupLayout = null;
     refs.terrainSampler = null;
     refs.drapingBindGroup = null;
+    refs.shadowPipeline = null;
+    refs.shadowUniformHandle = null;
+    refs.shadowBindGroup = null;
 
     refs.device = null;
     refs.gpuContext = null;

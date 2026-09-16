@@ -9,7 +9,7 @@
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
 import type { TileSource } from '../../core/src/geo/index.ts';
-import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler, PipelineCache, GlobeFrameRenderer } from '../../gpu/src/index.ts';
+import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler, PipelineCache, GlobeFrameRenderer, ShadowMapArray } from '../../gpu/src/index.ts';
 
 /**
  * 构造 {@link import('./globe-3d.ts').Globe3D} 时的选项。
@@ -415,6 +415,14 @@ export interface GlobeGPURefs {
     cameraBindGroup: GPUBindGroup | null;
     /** 预绑 `tileParamsHandle` */
     tileParamsBindGroup: GPUBindGroup | null;
+    /** CSM depth-array attachment shared by the caster and receiver passes. */
+    shadowMap: ShadowMapArray | null;
+    /** Async-compiled depth-only caster pipeline. */
+    shadowPipeline: GPURenderPipeline | null;
+    /** One mat4 light-space VP uniform reused for every cascade. */
+    shadowUniformHandle: BufferHandle | null;
+    /** Bind group for `shadowUniformHandle`. */
+    shadowBindGroup: GPUBindGroup | null;
 
     // ─── 地形管线（Phase 3）──────────────────────────────────
 
@@ -474,6 +482,10 @@ export function createEmptyGlobeGPURefs(): GlobeGPURefs {
         tileParamsBindGroupLayout: null,
         cameraBindGroup: null,
         tileParamsBindGroup: null,
+        shadowMap: null,
+        shadowPipeline: null,
+        shadowUniformHandle: null,
+        shadowBindGroup: null,
         terrainPipeline: null,
         drapingParamsHandle: null,
         drapingBindGroupLayout: null,

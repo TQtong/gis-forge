@@ -65,7 +65,7 @@ import {
 } from './globe-camera.ts';
 import {
     createGlobeGPUResources,
-    destroyGlobeGPUResources,
+    destroyGlobeGPUResources, createGlobeShadowPipeline,
 } from './globe-gpu.ts';
 import { createGlobeMouseHandlers, runMorph } from './globe-interaction.ts';
 import {
@@ -1965,6 +1965,12 @@ export class Globe3D {
         this._gpuRefs.skyTextureSampler = device.createSampler({ label: 'Globe3D:moon-sampler',
             minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'clamp-to-edge' });
         this._gpuRefs.atmoPipeline = pipelines.atmosphere;
+        this._gpuRefs.shadowPipeline = await createGlobeShadowPipeline(device, this._gpuRefs);
+        this._gpuRefs.shadowBindGroup = device.createBindGroup({
+            layout: this._gpuRefs.shadowPipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: { buffer: this._gpuRefs.shadowUniformHandle!.buffer } }],
+            label: 'Globe3D:csmCasterBG',
+        });
 
         const resources = this._gpuRefs.resources!;
         ensureGlobeDemoResources(this._gpuRefs, this._demoScene);
