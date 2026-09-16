@@ -20,7 +20,7 @@
 
 稳定 Globe 已通过 `globe-clouds` EP5 渲染程序体积云；旧的通用物体阴影接口仍对 `shadows: true` 显式报未实现。现有 [阴影数组通道](../../src/packages/gpu/src/l2/shadow-map-pass.ts) 和 [级联计算](../../src/packages/gpu/src/l2/csm-cascades.ts) 仍只是后续 CSM 工程入口，不能仅注册就认为已闭环。
 
-当前稳定路径没有通用模型和真实三维地形渲染；S3 已加入可重复生成的四栋 ENU/RTC 建筑示例，真实顶点、法线和深度参与主场景，接触阴影只在示例场景启用。它不等同于完整地表、模型导入或 CSM caster 闭环。
+当前稳定路径没有通用模型和真实 DEM/LOD 地形渲染；S3 已加入可重复生成的 17×17 解析 ENU/RTC 起伏地表和四栋建筑示例，真实顶点、外向法线和深度参与主场景，接触阴影只在示例场景启用。它不等同于完整 TerrainLayer、模型导入或 CSM caster 闭环。
 
 当前已接入 `globe-clouds` EP5：程序化三阶 FBM、最多四层高度/密度、风位移、太阳方向光照、Beer--Lambert 消光、地球/场景深度裁剪和可选薄雾在真实 WebGPU 上执行；沿太阳方向的云透射会影响云后地表/建筑亮度。`globe-contact-shadow` 使用本帧有限反向深度对示例建筑做屏幕空间接触遮蔽。它们复用物理大气后的 HDR A/B 路由；关闭对应目标会移除 pass。天气纹理、独立云历史、CSM 和光束仍未实现，专项数据见 [S3 云积分验证](./validation/s3-clouds.md) 与 [阴影验证](./validation/s3-shadow-effects.md)。
 
@@ -77,7 +77,7 @@
 
 - [ ] 待实现：天气、形状、细节和湍流数据及四层密度模型。
 - [ ] 待实现：完整云步进、散射/消光、大气联合合成和薄雾。
-- [x] 已完成：确定性 ENU 示例建筑参与主渲染；见 [预设与资产](./07-presets-and-assets.md) 和 [阴影验证](./validation/s3-shadow-effects.md)。
+- [x] 已完成：确定性 17×17 解析 ENU 地表和建筑参与主渲染；见 [预设与资产](./07-presets-and-assets.md) 和 [阴影验证](./validation/s3-shadow-effects.md)。
 - [ ] 部分完成：云影和示例接触阴影已接入；CSM、光束及体积阴影待实现。
 - [ ] 待实现：独立云历史、风位移重建、三档质量和资源回收。
 

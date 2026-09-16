@@ -23,11 +23,13 @@ window.runEffectsApi=async()=>{
   globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:1500,bearing:30,pitch:-30,roll:0});
   await wait();const baseDraws=globe.renderer.drawCalls;
   globe.setDemoScene(true);await wait();await wait();const demoDraws=globe.renderer.drawCalls;
+  const demoMesh=globe._demoScene.mesh;
+  check(demoMesh?.vertexCount===17*17+4*6*4&&demoMesh.indexCount===16*16*6+4*6*6,'Demo scene terrain mesh size is incomplete');
   const contact=globe.getEffectsStats().passes.find(pass=>pass.id==='globe-postprocess:globe-contact-shadow');
-  check(demoDraws>baseDraws&&contact?.status==='ready'&&contact.drawCallCount===1,'Demo scene did not encode contact-shadow geometry');
+  check(demoDraws>baseDraws&&contact?.status==='ready'&&contact.drawCallCount===1,`Demo scene did not encode contact-shadow geometry (base=${baseDraws},demo=${demoDraws},contact=${JSON.stringify(contact)},mesh=${demoMesh?.vertexCount}/${demoMesh?.indexCount})`);
   globe.setDemoScene(false);await wait();await wait();await wait();const restoredDraws=globe.renderer.drawCalls;
   check(restoredDraws<demoDraws,'Disabling demo scene retained geometry draw');
-  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,contactDraws:contact?.drawCallCount??0,snapshotFrozen:Object.isFrozen(snapshot)};
+  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,contactDraws:contact?.drawCallCount??0,demoVertexCount:demoMesh?.vertexCount??0,demoIndexCount:demoMesh?.indexCount??0,snapshotFrozen:Object.isFrozen(snapshot)};
 };
 window.effectsApiReady=true;
 </script>

@@ -27,6 +27,13 @@ const BUILDINGS: readonly BuildingSpec[] = Object.freeze([
   Object.freeze({ east: 350, north: -100, width: 520, depth: 360, height: 900 }),
   Object.freeze({ east: 980, north: 250, width: 360, depth: 500, height: 1350 }),
 ]);
+const TERRAIN_GRID = 17;
+const TERRAIN_SPAN = 14_000;
+const TERRAIN_WAVE_AMPLITUDE = 160;
+const TERRAIN_WAVE_EAST_PERIOD = 1_700;
+const TERRAIN_WAVE_NORTH_PERIOD = 2_100;
+const TERRAIN_RIPPLE_AMPLITUDE = 80;
+const TERRAIN_RIPPLE_PERIOD = 900;
 const DEMO_LON = 116.3974 * Math.PI / 180;
 const DEMO_LAT = 39.9093 * Math.PI / 180;
 const DEMO_ECEF = new Float64Array(3);
@@ -39,13 +46,24 @@ export function createGlobeDemoState(): GlobeDemoState {
   return { enabled: false, mesh: null, rte: null, vertexHandle: null, indexHandle: null };
 }
 
-function addPoint(out: Float64Array, offset: number, x: number, y: number, z: number): void {
-  out[offset] = DEMO_ECEF[0]! + DEMO_EAST[0]! * x + DEMO_NORTH[0]! * y + DEMO_UP[0]! * z;
-  out[offset + 1] = DEMO_ECEF[1]! + DEMO_EAST[1]! * x + DEMO_NORTH[1]! * y + DEMO_UP[1]! * z;
-  out[offset + 2] = DEMO_ECEF[2]! + DEMO_EAST[2]! * x + DEMO_NORTH[2]! * y + DEMO_UP[2]! * z;
+function terrainHeight(east: number, north: number): number {
+  return TERRAIN_WAVE_AMPLITUDE * Math.sin(east / TERRAIN_WAVE_EAST_PERIOD) * Math.cos(north / TERRAIN_WAVE_NORTH_PERIOD)
+    + TERRAIN_RIPPLE_AMPLITUDE * Math.sin((east + north) / TERRAIN_RIPPLE_PERIOD);
 }
 
-/** Build four textured cuboids in a local ENU frame on the Beijing ellipsoid surface.
+function terrainNormal(east: number, north: number, out: Float64Array): void {
+  const dx = TERRAIN_WAVE_AMPLITUDE / TERRAIN_WAVE_EAST_PERIOD * Math.cos(east / TERRAIN_WAVE_EAST_PERIOD) * Math.cos(north / TERRAIN_WAVE_NORTH_PERIOD)
+    + TERRAIN_RIPPLE_AMPLITUDE / TERRAIN_RIPPLE_PERIOD * Math.cos((east + north) / TERRAIN_RIPPLE_PERIOD);
+  const dy = -TERRAIN_WAVE_AMPLITUDE / TERRAIN_WAVE_NORTH_PERIOD * Math.sin(east / TERRAIN_WAVE_EAST_PERIOD) * Math.sin(north / TERRAIN_WAVE_NORTH_PERIOD)
+    + TERRAIN_RIPPLE_AMPLITUDE / TERRAIN_RIPPLE_PERIOD * Math.cos((east + north) / TERRAIN_RIPPLE_PERIOD);
+  const length = Math.hypot(dx, dy, 1);
+  // Keep the analytic derivative in ENU; pushVertex performs the one required ECEF rotation.
+  out[0] = -dx / length;
+  out[1] = -dy / length;
+  out[2] = 1 / length;
+}
+
+/** Build deterministic analytic ENU terrain plus four textured cuboids on the Beijing ellipsoid surface.
  * @returns Combined mesh with finite ECEF positions and outward normals.
  * @stability internal
  * @example const mesh = createGlobeDemoMesh();
@@ -55,25 +73,49 @@ export function createGlobeDemoMesh(): GlobeTileMesh {
   DEMO_UP[0] = Math.cos(DEMO_LAT) * Math.cos(DEMO_LON); DEMO_UP[1] = Math.cos(DEMO_LAT) * Math.sin(DEMO_LON); DEMO_UP[2] = Math.sin(DEMO_LAT);
   DEMO_EAST[0] = -Math.sin(DEMO_LON); DEMO_EAST[1] = Math.cos(DEMO_LON); DEMO_EAST[2] = 0;
   DEMO_NORTH[0] = -Math.sin(DEMO_LAT) * Math.cos(DEMO_LON); DEMO_NORTH[1] = -Math.sin(DEMO_LAT) * Math.sin(DEMO_LON); DEMO_NORTH[2] = Math.cos(DEMO_LAT);
-  const vertexCount = BUILDINGS.length * 24; const positions = new Float64Array(vertexCount * 3); const normals = new Float32Array(vertexCount * 3); const uvs = new Float32Array(vertexCount * 2);
-  const indices = new Uint32Array(BUILDINGS.length * 36); let vertex = 0; let index = 0;
+  const positionValues: number[] = []; const normalValues: number[] = []; const uvValues: number[] = []; const indexValues: number[] = [];
+  const localNormal = new Float64Array(3);
+  const pushVertex = (east: number, north: number, up: number, normalEast: number, normalNorth: number, normalUp: number, u: number, v: number): number => {
+    const vertex = normalValues.length / 3;
+    positionValues.push(DEMO_ECEF[0]! + DEMO_EAST[0]! * east + DEMO_NORTH[0]! * north + DEMO_UP[0]! * up,
+      DEMO_ECEF[1]! + DEMO_EAST[1]! * east + DEMO_NORTH[1]! * north + DEMO_UP[1]! * up,
+      DEMO_ECEF[2]! + DEMO_EAST[2]! * east + DEMO_NORTH[2]! * north + DEMO_UP[2]! * up);
+    const normalLength = Math.hypot(normalEast, normalNorth, normalUp);
+    const e = normalEast / normalLength; const n = normalNorth / normalLength; const z = normalUp / normalLength;
+    normalValues.push(DEMO_EAST[0]! * e + DEMO_NORTH[0]! * n + DEMO_UP[0]! * z,
+      DEMO_EAST[1]! * e + DEMO_NORTH[1]! * n + DEMO_UP[1]! * z,
+      DEMO_EAST[2]! * e + DEMO_NORTH[2]! * n + DEMO_UP[2]! * z);
+    uvValues.push(u, v); return vertex;
+  };
+  // A fixed analytic height field gives the effects scene real occlusion without a DEM dependency.
+  for (let row = 0; row < TERRAIN_GRID; row++) for (let column = 0; column < TERRAIN_GRID; column++) {
+    const east = (column / (TERRAIN_GRID - 1) - 0.5) * TERRAIN_SPAN;
+    const north = (row / (TERRAIN_GRID - 1) - 0.5) * TERRAIN_SPAN;
+    terrainNormal(east, north, localNormal);
+    pushVertex(east, north, terrainHeight(east, north), localNormal[0]!, localNormal[1]!, localNormal[2]!, column / (TERRAIN_GRID - 1), row / (TERRAIN_GRID - 1));
+  }
+  for (let row = 0; row < TERRAIN_GRID - 1; row++) for (let column = 0; column < TERRAIN_GRID - 1; column++) {
+    const a = row * TERRAIN_GRID + column; const b = a + 1; const c = a + TERRAIN_GRID; const d = c + 1;
+    indexValues.push(a, b, d, a, d, c);
+  }
   const faces: readonly [number, number, number][] = [
     [-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1],
   ];
   for (const building of BUILDINGS) {
-    const hx = building.width * 0.5; const hy = building.depth * 0.5; const z0 = 0; const z1 = building.height;
+    const hx = building.width * 0.5; const hy = building.depth * 0.5; const z0 = terrainHeight(building.east, building.north); const z1 = z0 + building.height;
     const corners: readonly [number, number, number][] = [[-hx, -hy, z0], [hx, -hy, z0], [hx, hy, z0], [-hx, hy, z0], [-hx, -hy, z1], [hx, -hy, z1], [hx, hy, z1], [-hx, hy, z1]];
-    const faceCorners: readonly (readonly [number, number, number, number])[] = [[0, 3, 7, 4], [1, 5, 6, 2], [0, 4, 5, 1], [3, 2, 6, 7], [0, 1, 2, 3], [4, 7, 6, 5]];
+    const faceCorners: readonly (readonly [number, number, number, number])[] = [[0, 4, 7, 3], [1, 2, 6, 5], [0, 1, 5, 4], [3, 7, 6, 2], [0, 3, 2, 1], [4, 5, 6, 7]];
     for (let face = 0; face < 6; face++) {
-      const n = faces[face]!; const base = vertex;
+      const n = faces[face]!; const base = normalValues.length / 3;
       for (let corner = 0; corner < 4; corner++) {
-        const c = corners[faceCorners[face]![corner]!]!; const p = vertex * 3; addPoint(positions, p, c[0] + building.east, c[1] + building.north, c[2]);
-        normals[p] = n[0]; normals[p + 1] = n[1]; normals[p + 2] = n[2]; const uv = vertex * 2; uvs[uv] = corner === 1 || corner === 2 ? 1 : 0; uvs[uv + 1] = corner >= 2 ? 1 : 0; vertex++;
+        const c = corners[faceCorners[face]![corner]!]!;
+        pushVertex(c[0] + building.east, c[1] + building.north, c[2], n[0], n[1], n[2], corner === 1 || corner === 2 ? 1 : 0, corner >= 2 ? 1 : 0);
       }
-      indices[index++] = base; indices[index++] = base + 1; indices[index++] = base + 2; indices[index++] = base; indices[index++] = base + 2; indices[index++] = base + 3;
+      indexValues.push(base, base + 1, base + 2, base, base + 2, base + 3);
     }
   }
-  const radius = Math.hypot(2200, 2200, 1800); return { positions, normals, uvs, indices, vertexCount, indexCount: indices.length,
+  const positions = Float64Array.from(positionValues); const normals = Float32Array.from(normalValues); const uvs = Float32Array.from(uvValues); const indices = Uint32Array.from(indexValues);
+  const vertexCount = normals.length / 3; const radius = Math.hypot(TERRAIN_SPAN * 0.5, TERRAIN_SPAN * 0.5, 1800); return { positions, normals, uvs, indices, vertexCount, indexCount: indices.length,
     boundingSphere: { center: [DEMO_ECEF[0]!, DEMO_ECEF[1]!, DEMO_ECEF[2]!], radius } };
 }
 
