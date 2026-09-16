@@ -250,8 +250,12 @@ window.physicalClouds=async()=>{
  const renderer=globe._gpuRefs.frameRenderer;
  const read=async target=>new Uint16Array(await resources.uploader.readbackTexture(target,0,0,target.width,target.height));
  globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:0,pitch:-10,roll:0});
- globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:true},postprocessing:{taa:false,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
- const baseline=await read(renderer.targets.hdr);
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:false},postprocessing:{taa:false,bloom:{enabled:false},lensFlare:{enabled:false},toneMapping:'none',dithering:false}});await tick();await tick();
+ const noShafts=await read(renderer.targets.hdr);
+ globe._effectsState.update({clouds:{lightShafts:true}});await tick();const shafts=await read(renderer.targets.hdr);let shaftDifference=0;
+ for(let i=0;i<shafts.length;i++)if(i%4!==3)shaftDifference=Math.max(shaftDifference,Math.abs(half(shafts[i])-half(noShafts[i])));
+ check(shaftDifference>.001,'Light shafts toggle did not alter cloud HDR scattering');
+ const baseline=shafts;
  globe._effectsState.update({clouds:{coverage:0}});await tick();
  const zero=await read(renderer.targets.hdr),physicalZero=await read(renderer.targets.hdrB);let zeroMax=0;
  for(let i=0;i<zero.length;i++)zeroMax=Math.max(zeroMax,Math.abs(half(zero[i])-half(physicalZero[i])));
@@ -270,8 +274,8 @@ window.physicalClouds=async()=>{
  const disabled=await read(renderer.targets.hdrB);let disableMax=0;
  for(let i=0;i<disabled.length;i++)disableMax=Math.max(disableMax,Math.abs(half(disabled[i])));
  check(Number.isFinite(disableMax)&&globe.renderer.effectDrawCalls===1,'Disabling clouds retained a render pass or produced invalid HDR');
- globe._effectsState.update({clouds:{enabled:true,coverage:.4},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
- check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'cloud-toggle-quality',zeroMax,timing,disableMax};
+ globe._effectsState.update({clouds:{enabled:true,coverage:.4,lightShafts:true},postprocessing:{taa:true,bloom:{enabled:true},lensFlare:{enabled:true},toneMapping:'aces',dithering:true}});await tick();
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'cloud-toggle-quality',zeroMax,timing,disableMax,shaftDifference};
 };
 /** Verify linear exposure, ACES range and image-space filter behaviour in the optics pass. */
 window.physicalOptics=async()=>{

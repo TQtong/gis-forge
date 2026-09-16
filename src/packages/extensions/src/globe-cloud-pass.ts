@@ -112,14 +112,17 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
       data[20 + i] = frame.celestial.sunDirectionECEF[i]!;
     }
     data[19] = 1;
-    data[23] = options.enabled && options.shadows.enabled && options.shadows.clouds ? 1 : 0;
+    // Pack the independent cloud-shadow and light-shaft switches into the spare W lane:
+    // bit 0 gates terrain transmission, bit 1 enables the forward-scattering beam.
+    data[23] = (options.enabled && options.shadows.enabled && options.shadows.clouds ? 1 : 0)
+      + (options.clouds.lightShafts ? 2 : 0);
     data[24] = Math.max(0, Math.min(1, applyNumber('coverage', options.clouds.coverage)));
     data[25] = applyNumber('windDirection', options.clouds.windDirection);
     data[26] = Math.max(0, applyNumber('windSpeed', options.clouds.windSpeed) * 0.001);
     data[27] = ((frame.simulationTimeMs % 3600000) + 3600000) % 3600000 * 0.001;
     data[28] = Math.min(4, layers.length);
     data[29] = quality.samples;
-    data[30] = options.clouds.lightShafts ? quality.lightSamples : 1;
+    data[30] = quality.lightSamples;
     data[31] = options.fog.enabled ? Math.max(0, options.fog.density) * 1000 : 0;
     data[32] = frame.width; data[33] = frame.height; data[34] = frame.jitter[0]!; data[35] = frame.jitter[1]!;
     data.fill(0, 36);

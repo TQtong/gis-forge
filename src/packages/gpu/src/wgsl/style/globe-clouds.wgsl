@@ -112,7 +112,11 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
     let sampleDistance=start+(f32(i)+0.5)*step;let point=origin+direction*sampleDistance;let density=cloudDensity(point);
     if(density>0.0001){
       let light=cloudLightTransmittance(point,sun,max(step*2.5,0.25));
-      let scattering=vec3<f32>(1.0,0.88,0.72)*(0.22+0.78*light)*phase*density;
+      // Light shafts add a narrow forward-scattering lobe only when explicitly enabled;
+      // ordinary cloud shading remains unchanged and uses the same Beer transmittance.
+      let shaftLobe=pow(max(dot(-direction,sun),0.0),8.0);
+      let shaftEnergy=select(1.0,1.0+1.35*shaftLobe*(0.35+0.65*light),cloudFrame.sunDirection.w>1.5);
+      let scattering=vec3<f32>(1.0,0.88,0.72)*(0.22+0.78*light)*phase*density*shaftEnergy;
       radiance+=trans*scattering*step*1.8;trans*=exp(-density*step*1.35);
     }
     if(trans<0.002){break;}
