@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { cloudLayerToKm, cloudLayerToUniformRows, getCloudQualityBudget } from '../../src/packages/extensions/src/globe-cloud-pass.ts';
+import { createDefaultGlobeEffectsOptions } from '../../src/packages/scene/src/globe-effects-state.ts';
+import { cloudLayerToKm, cloudLayerToUniformRows, createGlobeCloudPass, getCloudQualityBudget } from '../../src/packages/extensions/src/globe-cloud-pass.ts';
 import type { CloudLayerOptions } from '../../src/packages/core/src/types/globe-effects.ts';
 
 const layer: CloudLayerOptions = { id: 'mid', channel: 'g', altitude: 1500, height: 2500, densityScale: 0.7, coverageScale: 0.9,
@@ -24,5 +25,11 @@ describe('Globe cloud pass CPU contract', () => {
       profile: [0.1, -0.2, 0.6, 0.2],
       weather: [0.55, 1, 0, 0],
     });
+  });
+
+  it('declares an independent half-resolution HDR history channel', () => {
+    const pass = createGlobeCloudPass(() => createDefaultGlobeEffectsOptions());
+    expect(pass.historyTextures).toEqual([{ name: 'color', format: 'rgba16float', scale: 0.5 }]);
+    pass.destroy();
   });
 });

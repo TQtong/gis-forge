@@ -28,7 +28,7 @@ window.runEffectsApi=async()=>{
   check(rejected&&globe._effectsState.version===versionBefore+1&&globe.getEffects().clouds.coverage===.72,'Invalid update changed published target');
   const cloud=await waitFor(()=>{
     const pass=globe.getEffectsStats().passes.find(item=>item.id==='globe-postprocess:globe-clouds');
-    return pass?.status==='ready'&&pass.drawCallCount===1&&pass.gpuMemoryBytes>2000000?pass:null;
+    return pass?.status==='ready'&&pass.drawCallCount===2&&pass.renderPassCount===2&&pass.gpuMemoryBytes>2000000?pass:null;
   },'Cloud asset pass is not ready, did not draw, or did not report managed resources');
   globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:1500,bearing:30,pitch:-30,roll:0});
   await wait();const baseDraws=globe.renderer.drawCalls;
@@ -41,7 +41,7 @@ window.runEffectsApi=async()=>{
   globe.setDemoScene(false);await wait();await wait();await wait();const restoredDraws=globe.renderer.drawCalls;
   const csmRestored=globe.getEffectsStats().passes.find(pass=>pass.id==='globe-postprocess:globe-csm');
   check(restoredDraws<demoDraws&&csmRestored?.status==='disabled','Disabling demo scene retained geometry or CSM draw');
-  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,cloudStatus:cloud?.status,cloudDraws:cloud?.drawCallCount??0,cloudBytes:cloud?.gpuMemoryBytes??0,contactDraws:contact?.drawCallCount??0,csmDraws:csm?.drawCallCount??0,csmPasses:csm?.renderPassCount??0,demoVertexCount:demoMesh?.vertexCount??0,demoIndexCount:demoMesh?.indexCount??0,snapshotFrozen:Object.isFrozen(snapshot)};
+  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,cloudStatus:cloud?.status,cloudDraws:cloud?.drawCallCount??0,cloudPasses:cloud?.renderPassCount??0,cloudBytes:cloud?.gpuMemoryBytes??0,contactDraws:contact?.drawCallCount??0,csmDraws:csm?.drawCallCount??0,csmPasses:csm?.renderPassCount??0,demoVertexCount:demoMesh?.vertexCount??0,demoIndexCount:demoMesh?.indexCount??0,snapshotFrozen:Object.isFrozen(snapshot)};
 };
 window.effectsApiReady=true;
 document.getElementById('run').addEventListener('click',async()=>{

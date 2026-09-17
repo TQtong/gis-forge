@@ -3,7 +3,7 @@
 ## 1. 问题概述
 
 - 发现日期：2026-09-17
-- 当前状态：阶段修复完成并已通过真实浏览器验证；完整独立云历史、云阴影历史 resolve 与参考级低空体积质感仍待后续阶段完成
+- 当前状态：阶段修复完成并已通过真实浏览器验证；后续云颜色历史已接入，完整云透射/距离重投影、云阴影历史 resolve 与参考级低空体积质感仍待后续阶段完成
 - 影响模块：`src/packages/extensions/src/globe-cloud-pass.ts`、`src/packages/gpu/src/wgsl/style/globe-clouds.wgsl`、`src/packages/scene/src/globe-effects-state.ts`、`src/packages/scene/src/globe-effects-stats.ts`
 - 用户可见影响：`http://localhost:3010/` 中的三维云效果与 `D:\my\explore\three-geospatial` 参考项目明显不一致，云层缺少参考实现的天气贴图、形状纹理和多层密度结构；公开统计中云 pass 已加载资源但单 pass `gpuMemoryBytes` 显示为 0，导致验收判断被误导。
 
@@ -72,8 +72,8 @@
 
 - Codex 内置浏览器重新打开 `http://localhost:3010/` 并切换到“多云”预设：主视口云层不再出现规则点阵和纬向条纹，状态栏显示 `Alt20000km`，帧率约 `128 fps`。
 - Codex 内置浏览器对照关闭 `体积云`：点阵/条纹随云 pass 消失，确认问题来源于云 shader 而不是底图瓦片。
-- Codex 内置浏览器运行 `tests/browser/globe-effects-api.html` 并点击 `Run effects API`：返回 `{"version":2,"baseDraws":10,"demoDraws":13,"restoredDraws":10,"cloudStatus":"ready","cloudDraws":1,"cloudBytes":14800644,"contactDraws":1,"csmDraws":2,"csmPasses":2,"demoVertexCount":385,"demoIndexCount":1680,"snapshotFrozen":true}`。
+- Codex 内置浏览器运行 `tests/browser/globe-effects-api.html` 并点击 `Run effects API`：当前返回 `{"version":2,"baseDraws":11,"demoDraws":14,"restoredDraws":11,"cloudStatus":"ready","cloudDraws":2,"cloudPasses":2,"cloudBytes":15722244,"contactDraws":1,"csmDraws":2,"csmPasses":2,"demoVertexCount":385,"demoIndexCount":1680,"snapshotFrozen":true}`，CDP 捕获错误为空。云 draw/pass 增加来自后续接入的半分辨率颜色历史写回。
 
 ## 7. 结论与后续状态
 
-本记录对应的阶段修复已经完成：当前已修复数据模型、GPU ABI、shader 采样、轨道默认视角可见性、统计漏字段和远景点阵/纬向条纹问题；真实浏览器已经证明云层不再“执行但无效果”，也不再把轨道视角渲染成错误采样结构。剩余限制是独立云历史、完整云 Beer shadow map、多重散射和近地参考级绒状体积云质感尚未完成，不能把当前状态宣称为完整云系统最终验收。
+本记录对应的阶段修复已经完成：当前已修复数据模型、GPU ABI、shader 采样、轨道默认视角可见性、统计漏字段和远景点阵/纬向条纹问题；真实浏览器已经证明云层不再“执行但无效果”，也不再把轨道视角渲染成错误采样结构。剩余限制是完整云透射/距离重投影、完整云 Beer shadow map、多重散射和近地参考级绒状体积云质感尚未完成，不能把当前状态宣称为完整云系统最终验收。

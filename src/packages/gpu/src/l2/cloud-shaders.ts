@@ -4,6 +4,7 @@ import cloudFrame from '../wgsl/feature/cloud-frame.wgsl?raw';
 import cloudProjection from '../wgsl/projection/globe-screen.wgsl?raw';
 import cloudGeometry from '../wgsl/geometry/globe-fullscreen.wgsl?raw';
 import cloudStyle from '../wgsl/style/globe-clouds.wgsl?raw';
+import cloudHistoryStyle from '../wgsl/style/globe-cloud-history.wgsl?raw';
 
 const CLOUD_VERTEX_TEMPLATE = `
 struct VertexInput { @builtin(vertex_index) index: u32 };
@@ -27,8 +28,10 @@ struct FragmentInput { @builtin(position) position: vec4<f32> };
  */
 export function registerCloudShaders(assembler: ShaderAssembler): void {
   assembler.registerRenderTemplate({ id: 'globe-clouds', vertexCode: CLOUD_VERTEX_TEMPLATE, fragmentCode: CLOUD_FRAGMENT_TEMPLATE });
+  assembler.registerRenderTemplate({ id: 'globe-cloud-history', vertexCode: CLOUD_VERTEX_TEMPLATE, fragmentCode: CLOUD_FRAGMENT_TEMPLATE });
   assembler.registerModule({ type: 'feature', id: 'cloud-frame', wgslCode: cloudFrame });
   assembler.registerModule({ type: 'projection', id: 'globe-cloud-screen', wgslCode: cloudProjection });
   assembler.registerModule({ type: 'geometry', id: 'globe-cloud-fullscreen', wgslCode: cloudGeometry });
   assembler.registerModule({ type: 'style', id: 'globe-clouds', wgslCode: cloudStyle });
+  assembler.registerModule({ type: 'style', id: 'globe-cloud-history', wgslCode: cloudHistoryStyle });
 }

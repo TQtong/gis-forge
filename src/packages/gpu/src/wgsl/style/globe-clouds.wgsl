@@ -8,6 +8,7 @@
 @group(3) @binding(3) var cloudShapeDetail:texture_3d<f32>;
 @group(3) @binding(4) var cloudTurbulence:texture_2d<f32>;
 @group(3) @binding(5) var cloudOrbitalWeather:texture_2d<f32>;
+@group(3) @binding(6) var cloudPreviousHistory:texture_2d<f32>;
 
 const CLOUD_EARTH_RADIUS_KM:f32=6360.0;
 const CLOUD_MAX_STEPS:u32=192u;
@@ -213,6 +214,17 @@ fn cloudAccumulateSegment(segment:CloudSegmentResult,currentRadiance:vec3<f32>,c
   return CloudSegmentResult(currentRadiance+currentTrans*segment.radiance,currentTrans*segment.transmittance);
 }
 
+fn cloudResolveHistory(pixel:vec2<i32>,current:vec4<f32>)->vec4<f32>{
+  if(cloudFrame.frame.y<=0.5){return current;}
+  let dimensions=vec2<i32>(textureDimensions(cloudPreviousHistory));
+  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(cloudFrame.viewport.xy,vec2<f32>(1.0));
+  let historyPixel=clamp(vec2<i32>(uv*vec2<f32>(dimensions)),vec2<i32>(0),dimensions-vec2<i32>(1));
+  let previous=textureLoad(cloudPreviousHistory,historyPixel,0);
+  let clampRadius=vec3<f32>(0.20);
+  let clamped=clamp(previous.rgb,current.rgb-clampRadius,current.rgb+clampRadius);
+  return vec4<f32>(mix(current.rgb,clamped,0.28),current.a);
+}
+
 fn cloudSceneDistance(pixel:vec2<i32>,width:f32,height:f32)->f32{
   let depth=textureLoad(cloudDepth,pixel,0);if(depth<=0.0){return CLOUD_EMPTY_DISTANCE;}
   let clip=vec4<f32>(cloudNDC(pixel,width,height),depth,1.0);let world=cloudFrame.inverseVP*clip;
@@ -242,7 +254,7 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
   occluder=min(occluder,sceneDistance);
   let layerBudget=max(8u,min(CLOUD_MAX_STEPS,u32(cloudFrame.options.y)/max(1u,u32(cloudFrame.options.x))));
   if(length(origin)-CLOUD_EARTH_RADIUS_KM>CLOUD_ORBITAL_LOD_ALTITUDE_KM){
-    return cloudOrbitalDirectComposite(base,origin,direction,sun,ground.x);
+    return cloudResolveHistory(pixel,cloudOrbitalDirectComposite(base,origin,direction,sun,ground.x));
   }
   var sceneColor=base.rgb;
   if(cloudFrame.sunDirection.w>0.5&&sceneDistance<CLOUD_EMPTY_DISTANCE){
@@ -286,5 +298,5 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
     if(trans<0.002){break;}
   }
   if(cloudFrame.options.w>0.0&&occluder<CLOUD_EMPTY_DISTANCE){trans*=exp(-cloudFrame.options.w*occluder);}
-  return vec4<f32>(sceneColor*trans+radiance,base.a);
+  return cloudResolveHistory(pixel,vec4<f32>(sceneColor*trans+radiance,base.a));
 }
