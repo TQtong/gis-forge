@@ -8,5 +8,10 @@ struct CloudFrame {
   options:vec4<f32>,
   viewport:vec4<f32>,
   layers:array<vec4<f32>,4>,
+  shapes:array<vec4<f32>,4>,
+  densityProfiles:array<vec4<f32>,4>,
+  weatherRows:array<vec4<f32>,4>,
+  frame:vec4<f32>,
+  correctionKm:vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> cloudFrame:CloudFrame;

@@ -28,6 +28,7 @@ describe('effect state snapshots', () => {
     const result = collectGlobeEffectsStats(input());
     expect(result).toMatchObject({ status: 'ready', requestedQuality: 'medium', effectiveQuality: null,
       effectsGpuMemoryBytes: 192, effectDrawCalls: 3, cpuFrameTimeMs: 3, gpuFrameTimeMs: 8 });
+    expect(result.passes[0].gpuMemoryBytes).toBe(64);
     expect(Object.isFrozen(result.passes[0])).toBe(true); expect(Object.isFrozen(result.passes)).toBe(true);
   });
   it('keeps last submitted counts while a pass is now disabled or removed', () => {

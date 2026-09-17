@@ -26,7 +26,7 @@ describe('Globe3D capability contract', () => {
       imagery: { url: '/tiles/{z}/{x}/{y}.jpg', scheme: 'geographic' },
       atmosphere: true,
       skybox: true,
-      shadows: false,
+      shadows: true,
       fog: false,
       antialias: false,
     })).not.toThrow();
@@ -34,7 +34,6 @@ describe('Globe3D capability contract', () => {
 
   it.each([
     [{ terrain: { url: '/terrain' } }, '3d-terrain'],
-    [{ shadows: true }, 'shadows'],
     [{ targetFrameRate: 30 }, 'frame-rate-limiting'],
     [{ antialias: true }, 'msaa'],
     [{ baseColor: [0, 0, 0, 1] }, 'custom-base-color'],
@@ -52,6 +51,10 @@ describe('Globe3D capability contract', () => {
 
   it.each([true, false, undefined])('accepts the implemented TMS flag %s', tmsFlipY => {
     expect(() => assertSupportedGlobeOptions({container:'#globe',imagery:{tmsFlipY}})).not.toThrow();
+  });
+
+  it.each([true, false, undefined])('accepts the implemented shadows option %s', shadows => {
+    expect(() => assertSupportedGlobeOptions({ container: '#globe', shadows })).not.toThrow();
   });
 
   it.each([null, 'true', 1, NaN])('rejects non-boolean TMS flags %s before initialization', value => {

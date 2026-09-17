@@ -6,14 +6,38 @@ export type GlobeEffectsQuality = 'low' | 'medium' | 'high';
 /** Actual lifecycle of an effect or the complete effects graph. @stability experimental */
 export type GlobeEffectsStatus = 'initializing' | 'ready' | 'disabled' | 'error';
 
+/** Vertical density polynomial copied from the reference cloud layer model. @stability experimental */
+export interface CloudDensityProfileOptions {
+  /** Exponential coefficient applied before the height-dependent exponential term. */
+  readonly expTerm: number;
+  /** Exponential slope applied to normalized layer height. */
+  readonly exponent: number;
+  /** Linear coefficient applied to normalized layer height. */
+  readonly linearTerm: number;
+  /** Constant density offset for the layer. */
+  readonly constantTerm: number;
+}
+
 /** One density layer in the weather texture; arrays replace whole layers. @stability experimental */
 export interface CloudLayerOptions {
   /** Unique, nonempty layer identifier. */ readonly id: string;
   /** Weather density channel; multiple layers may share one channel. */ readonly channel: 'r' | 'g' | 'b' | 'a';
   /** Bottom altitude in metres, finite and nonnegative. */ readonly altitude: number;
   /** Layer thickness in metres, finite and positive. */ readonly height: number;
-  /** Finite nonnegative multiplier of the algorithm's base density. */ readonly densityScale: number;
+  /** Finite nonnegative multiplier of the reference layer medium density. */ readonly densityScale: number;
   /** Coverage multiplier in [0,1]. */ readonly coverageScale: number;
+  /** Fraction of the coarse shape texture that carves local weather density. */
+  readonly shapeAmount: number;
+  /** Fraction of the detail texture that erodes the coarse cloud body. */
+  readonly shapeDetailAmount: number;
+  /** Exponent applied to the selected weather channel before coverage remap. */
+  readonly weatherExponent: number;
+  /** Semicircle vertical reshaping bias; positive finite values round cloud tops. */
+  readonly shapeAlteringBias: number;
+  /** Weather-density transition width in [0,1]. */
+  readonly coverageFilterWidth: number;
+  /** Height-density profile coefficients evaluated with normalized layer height. */
+  readonly densityProfile: CloudDensityProfileOptions;
 }
 
 /** Normalized user target; all groups exist and all nested values are readonly. @stability experimental */
@@ -109,6 +133,7 @@ export interface GlobeEffectsPassStats extends RenderPassStats {
   /** Initialization/visibility/error state, independent of timestamp availability. */ readonly status: GlobeEffectsStatus;
   /** Whether this pass is temporarily disabled by the performance budget. */ readonly disabledByBudget: boolean;
   /** Initialization, failure, degradation or unavailable-data explanation; null when none applies. */ readonly reason: string | null;
+  /** Live owned allocation bytes, including retirement, for this effect owner. */ readonly gpuMemoryBytes: number;
 }
 /** Independent readonly snapshot of actual execution; never fabricate GPU timing. @stability experimental */
 export interface GlobeEffectsStats {

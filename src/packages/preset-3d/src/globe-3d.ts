@@ -2016,11 +2016,19 @@ export class Globe3D {
         this._stopExtensionErrors();
         this._extensionLifecycle = createExtensionLifecycle(this._extensions);
         this._stopExtensionErrors = this._extensionLifecycle.onError(this._onExtensionError);
+        const cloudAssetBase = `${import.meta.env.BASE_URL}3d-effects/clouds/`;
+        const cloudAssets = {
+            localWeather: new URL(`${cloudAssetBase}local_weather.png`, window.location.href).href,
+            shape: new URL(`${cloudAssetBase}shape.bin`, window.location.href).href,
+            shapeDetail: new URL(`${cloudAssetBase}shape_detail.bin`, window.location.href).href,
+            turbulence: new URL(`${cloudAssetBase}turbulence.png`, window.location.href).href,
+            orbitalWeather: new URL(`${cloudAssetBase}orbital_clouds.webp`, window.location.href).href,
+        } as const;
         // Built-in clouds use the same EP5 lifecycle as user passes, so recovery rebuilds
         // their generation-scoped pipeline without duplicating the registry entry.
         if (!this._extensions.has('postProcess', 'globe-clouds')) {
-            this._extensions.registerPostProcess('globe-clouds', () => createGlobeCloudPass(() => this._effectsState.current), {
-                version: '1.0.0', description: 'Procedural volumetric Globe clouds',
+            this._extensions.registerPostProcess('globe-clouds', () => createGlobeCloudPass(() => this._effectsState.current, cloudAssets), {
+                version: '1.0.0', description: 'Reference-asset volumetric Globe clouds',
             });
         }
         if (!this._extensions.has('postProcess', 'globe-optics')) {

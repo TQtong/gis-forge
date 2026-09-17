@@ -131,7 +131,7 @@ export type { CRSDefinition } from './infra/coordinate.ts';
 export type { ProjectionDef, TileGridDefinition } from './infra/projection.ts';
 
 export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from './types/globe-effects-frame.ts';
-export type { CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
+export type { CloudDensityProfileOptions, CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
   GlobeEffectsPassState, GlobeEffectsPassStats, GlobeEffectsAssetStats, GlobeEffectsStats } from './types/globe-effects.ts';
 export type { DeviceRecoveryStatus } from './types/device-recovery.ts';
 export type { PostEffectSubmission } from './types/render-submission.ts';

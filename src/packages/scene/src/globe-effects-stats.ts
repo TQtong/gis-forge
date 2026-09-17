@@ -19,7 +19,8 @@ export interface GlobeEffectsStatsInput {
 /** Combine current state with immutable last-submitted measurements. @param state Resource-owner state. @param measured Optional actual node. @returns Frozen pass snapshot. @example passSnapshot(owner, node); */
 function passSnapshot(state: GlobeEffectsPassState, measured?: RenderPassStats): GlobeEffectsPassStats {
   return Object.freeze({ id: state.nodeId, status: state.state, disabledByBudget: state.disabledByBudget,
-    reason: state.reason, cpuDurationMs: measured?.cpuDurationMs ?? 0, gpuDurationMs: measured?.gpuDurationMs ?? null,
+    reason: state.reason, gpuMemoryBytes: state.gpuMemoryBytes,
+    cpuDurationMs: measured?.cpuDurationMs ?? 0, gpuDurationMs: measured?.gpuDurationMs ?? null,
     drawCallCount: measured?.drawCallCount ?? 0, indirectDrawCallCount: measured?.indirectDrawCallCount ?? 0,
     dispatchCount: measured?.dispatchCount ?? 0, renderPassCount: measured?.renderPassCount ?? 0,
     computePassCount: measured?.computePassCount ?? 0, untrackedBundleCount: measured?.untrackedBundleCount ?? 0,

@@ -4,15 +4,44 @@ import type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effect
 import type { CloudLayerOptions, GlobeEffectsOptions, GlobeEffectsQuality } from '../../core/src/types/globe-effects.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { registerCloudShaders } from '../../gpu/src/index.ts';
-import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler } from '../../gpu/src/index.ts';
+import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler, TextureHandle, TextureManager } from '../../gpu/src/index.ts';
 import type { PostProcessContext, PostProcessPass } from './custom-postprocess.ts';
 
 const CLOUD_ID = 'globe-clouds';
-const CLOUD_UNIFORM_FLOATS = 52;
+const CLOUD_UNIFORM_FLOATS = 108;
 const CLOUD_UNIFORM_BYTES = CLOUD_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const EARTH_RADIUS_METRES = 6360000;
-const QUALITY_SAMPLES: Readonly<Record<GlobeEffectsQuality, number>> = Object.freeze({ low: 24, medium: 48, high: 96 });
-const QUALITY_LIGHT_SAMPLES: Readonly<Record<GlobeEffectsQuality, number>> = Object.freeze({ low: 2, medium: 4, high: 8 });
+const QUALITY_SAMPLES: Readonly<Record<GlobeEffectsQuality, number>> = Object.freeze({ low: 48, medium: 96, high: 192 });
+const QUALITY_LIGHT_SAMPLES: Readonly<Record<GlobeEffectsQuality, number>> = Object.freeze({ low: 4, medium: 8, high: 16 });
+const CLOUD_SHAPE_SIZE = 128;
+const CLOUD_SHAPE_DETAIL_SIZE = 32;
+const CLOUD_WEATHER_SIZE = 512;
+const CLOUD_TURBULENCE_SIZE = 128;
+const CLOUD_ORBITAL_WEATHER_WIDTH = 2048;
+const CLOUD_ORBITAL_WEATHER_HEIGHT = 1024;
+const CLOUD_CHANNEL_INDEX: Readonly<Record<CloudLayerOptions['channel'], number>> = Object.freeze({ r: 0, g: 1, b: 2, a: 3 });
+
+/** Offline cloud assets copied from the reference package and served by the application. */
+export interface GlobeCloudAssetUrls {
+  /** 512x512 RGBA local weather coverage map. */
+  readonly localWeather: string;
+  /** 128^3 single-channel shape volume. */
+  readonly shape: string;
+  /** 32^3 single-channel detail volume. */
+  readonly shapeDetail: string;
+  /** 128x128 RGBA curl/turbulence map. */
+  readonly turbulence: string;
+  /** 2048x1024 global cloud coverage used only for orbital-distance volume LOD. */
+  readonly orbitalWeather: string;
+}
+
+const DEFAULT_CLOUD_ASSETS: GlobeCloudAssetUrls = Object.freeze({
+  localWeather: '/3d-effects/clouds/local_weather.png',
+  shape: '/3d-effects/clouds/shape.bin',
+  shapeDetail: '/3d-effects/clouds/shape_detail.bin',
+  turbulence: '/3d-effects/clouds/turbulence.png',
+  orbitalWeather: '/3d-effects/clouds/orbital_clouds.webp',
+});
 
 /** Return the bounded ray-march budget used by a requested effects quality.
  * @param quality Requested quality.
@@ -35,14 +64,40 @@ export function cloudLayerToKm(layer: CloudLayerOptions): readonly [number, numb
   return [layer.altitude * 0.001, layer.height * 0.001, layer.densityScale, layer.coverageScale];
 }
 
+/** Pack one reference-compatible layer into the four vec4 rows consumed by WGSL.
+ * @param layer Normalized cloud layer.
+ * @returns Layer, shape, density-profile and weather rows.
+ * @stability internal
+ * @example cloudLayerToUniformRows(layer).weather[1] === 0;
+ */
+export function cloudLayerToUniformRows(layer: CloudLayerOptions): Readonly<{
+  readonly layer: readonly [number, number, number, number];
+  readonly shape: readonly [number, number, number, number];
+  readonly profile: readonly [number, number, number, number];
+  readonly weather: readonly [number, number, number, number];
+}> {
+  const shape = [layer.shapeAmount, layer.shapeDetailAmount, layer.weatherExponent, layer.shapeAlteringBias] as const;
+  const profile = [layer.densityProfile.expTerm, layer.densityProfile.exponent, layer.densityProfile.linearTerm, layer.densityProfile.constantTerm] as const;
+  const weather = [layer.coverageFilterWidth, CLOUD_CHANNEL_INDEX[layer.channel], 0, 0] as const;
+  return Object.freeze({
+    layer: cloudLayerToKm(layer),
+    shape,
+    profile,
+    weather,
+  });
+}
+
 /** Create a complete, resource-scoped procedural cloud pass.
  * @param getOptions Reads the immutable effects snapshot for each borrowed frame.
+ * @param assetUrls Offline asset URLs; defaults to the bundled `/3d-effects/clouds` set.
  * @returns EP5 pass instance.
  * @stability experimental
  * @example registry.registerPostProcess(CLOUD_ID, () => createGlobeCloudPass(() => effects.current));
  */
-export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): PostProcessPass {
+export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
+  assetUrls: GlobeCloudAssetUrls = DEFAULT_CLOUD_ASSETS): PostProcessPass {
   let context: PostProcessContext | null = null;
+  let textureManager: TextureManager | null = null;
   let pipeline: GPURenderPipeline | null = null;
   let uniforms: BufferHandle | null = null;
   let frameGroup: GPUBindGroup | null = null;
@@ -56,6 +111,9 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
   let inputGroup: GPUBindGroup | null = null;
   let attachment: GPURenderPassColorAttachment | null = null;
   let descriptor: GPURenderPassDescriptor | null = null;
+  let sampler: GPUSampler | null = null;
+  let assetGroup: GPUBindGroup | null = null;
+  let assets: { weather: TextureHandle; shape: TextureHandle; detail: TextureHandle; turbulence: TextureHandle; orbital: TextureHandle } | null = null;
   const data = new Float32Array(CLOUD_UNIFORM_FLOATS);
   const correction = new Float64Array(3);
   const overrides = new Map<string, number | readonly number[]>();
@@ -67,12 +125,80 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
   const clearBindings = (): void => {
     inputColor = null; inputDepth = null; inputGroup = null; attachment = null; descriptor = null;
   };
+  const releaseAssets = (): void => {
+    if (!assets || !textureManager) { assets = null; assetGroup = null; return; }
+    for (const texture of Object.values(assets)) textureManager.release(texture);
+    assets = null; assetGroup = null;
+  };
+  const fetchResponse = async (url: string, signal: AbortSignal): Promise<Response> => {
+    let response: Response;
+    try { response = await fetch(url, { signal }); }
+    catch (cause) { throw new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED, 'Cloud asset request failed.', { id: CLOUD_ID, url }, cause instanceof Error ? cause : undefined); }
+    if (!response.ok) throw new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED,
+      'Cloud asset request returned a non-success status.', { id: CLOUD_ID, url, status: response.status });
+    return response;
+  };
+  const mipLevels = (width: number, height: number): number => Math.floor(Math.log2(Math.max(width, height))) + 1;
+  const loadImage = async (url: string, expectedWidth: number, expectedHeight: number,
+    label: string, ctx: PostProcessContext): Promise<TextureHandle> => {
+    const response = await fetchResponse(url, ctx.signal ?? new AbortController().signal);
+    let bitmap: ImageBitmap | null = null;
+    let handle: TextureHandle | null = null;
+    try {
+      if (typeof createImageBitmap !== 'function') throw new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED,
+        'Cloud image decoding is unavailable in this runtime.', { id: CLOUD_ID, url });
+      bitmap = await createImageBitmap(await response.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+      assertAlive();
+      if (bitmap.width !== expectedWidth || bitmap.height !== expectedHeight) throw new GeoForgeError(
+        GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED, 'Cloud image dimensions do not match the manifest.',
+        { id: CLOUD_ID, url, expectedWidth, expectedHeight, width: bitmap.width, height: bitmap.height });
+      handle = ctx.uploader!.uploadTexture(bitmap, { format: 'rgba8unorm', mipLevelCount: mipLevels(bitmap.width, bitmap.height),
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST, label });
+      ctx.uploader!.generateMipmaps(handle);
+      return handle;
+    } catch (cause) {
+      if (handle) ctx.textureManager!.release(handle);
+      throw cause instanceof GeoForgeError ? cause : new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED,
+        'Cloud image decode or upload failed.', { id: CLOUD_ID, url }, cause instanceof Error ? cause : undefined);
+    } finally { bitmap?.close(); }
+  };
+  const loadVolume = async (url: string, size: number, label: string, ctx: PostProcessContext): Promise<TextureHandle> => {
+    const response = await fetchResponse(url, ctx.signal ?? new AbortController().signal);
+    let bytes: Uint8Array;
+    try { bytes = new Uint8Array(await response.arrayBuffer()); }
+    catch (cause) { throw new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED, 'Cloud volume read failed.', { id: CLOUD_ID, url }, cause instanceof Error ? cause : undefined); }
+    assertAlive();
+    const expectedBytes = size * size * size;
+    if (bytes.byteLength !== expectedBytes) throw new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED,
+      'Cloud volume byte length does not match the manifest.', { id: CLOUD_ID, url, expectedBytes, actualBytes: bytes.byteLength });
+    try { return ctx.uploader!.uploadTexture3DFromBuffer(bytes, size, size, size, { format: 'r8unorm', label }); }
+    catch (cause) {
+      throw cause instanceof GeoForgeError ? cause : new GeoForgeError(GeoForgeErrorCode.EFFECT_ASSET_LOAD_FAILED,
+        'Cloud volume upload failed.', { id: CLOUD_ID, url }, cause instanceof Error ? cause : undefined);
+    }
+  };
+  const loadAssets = async (ctx: PostProcessContext): Promise<void> => {
+    const loaded: TextureHandle[] = [];
+    try {
+      const weather = await loadImage(assetUrls.localWeather, CLOUD_WEATHER_SIZE, CLOUD_WEATHER_SIZE, `EP5:${CLOUD_ID}:weather`, ctx); loaded.push(weather);
+      const shape = await loadVolume(assetUrls.shape, CLOUD_SHAPE_SIZE, `EP5:${CLOUD_ID}:shape`, ctx); loaded.push(shape);
+      const detail = await loadVolume(assetUrls.shapeDetail, CLOUD_SHAPE_DETAIL_SIZE, `EP5:${CLOUD_ID}:detail`, ctx); loaded.push(detail);
+      const turbulence = await loadImage(assetUrls.turbulence, CLOUD_TURBULENCE_SIZE, CLOUD_TURBULENCE_SIZE, `EP5:${CLOUD_ID}:turbulence`, ctx); loaded.push(turbulence);
+      const orbital = await loadImage(assetUrls.orbitalWeather, CLOUD_ORBITAL_WEATHER_WIDTH, CLOUD_ORBITAL_WEATHER_HEIGHT, `EP5:${CLOUD_ID}:orbital-weather`, ctx); loaded.push(orbital);
+      assets = { weather, shape, detail, turbulence, orbital };
+    } catch (cause) {
+      for (const texture of loaded) ctx.textureManager!.release(texture);
+      throw cause;
+    }
+  };
   const initialize = async (ctx: PostProcessContext): Promise<void> => {
     const assembler = ctx.shaderAssembler as ShaderAssembler | undefined;
     const cache = ctx.pipelineCache as PipelineCache | undefined;
     const uploader = ctx.uploader as GPUUploader | undefined;
-    if (!assembler || !cache || !uploader) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+    const textures = ctx.textureManager as TextureManager | undefined;
+    if (!assembler || !cache || !uploader || !textures) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
       'Globe cloud pass requires typed GPU services.', { id: CLOUD_ID });
+    textureManager = textures;
     registerCloudShaders(assembler);
     const compiled = await cache.getOrCreateAsync({
       shaderVariant: { template: 'globe-clouds', projection: 'globe-cloud-screen', geometry: 'globe-cloud-fullscreen',
@@ -86,7 +212,14 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
         ] },
-        { entries: [] },
+        { entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+        ] },
       ],
     });
     assertAlive();
@@ -96,6 +229,15 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
       'Cloud frame uniform allocation is smaller than its ABI.', { id: CLOUD_ID, size: uniforms.size });
     frameGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: uniforms.buffer } }] });
+    sampler = ctx.device.createSampler({ label: `EP5:${CLOUD_ID}:sampler`, magFilter: 'linear', minFilter: 'linear',
+      mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' });
+    await loadAssets(ctx);
+    assertAlive();
+    assetGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [
+      { binding: 0, resource: sampler }, { binding: 1, resource: assets!.weather.view }, { binding: 2, resource: assets!.shape.view },
+      { binding: 3, resource: assets!.detail.view }, { binding: 4, resource: assets!.turbulence.view },
+      { binding: 5, resource: assets!.orbital.view },
+    ] });
   };
   const applyNumber = (name: string, fallback: number): number => {
     const value = overrides.get(name);
@@ -127,9 +269,15 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
     data[32] = frame.width; data[33] = frame.height; data[34] = frame.jitter[0]!; data[35] = frame.jitter[1]!;
     data.fill(0, 36);
     for (let i = 0; i < Math.min(4, layers.length); i++) {
-      const packed = cloudLayerToKm(layers[i]!);
-      data.set(packed, 36 + i * 4);
+      const packed = cloudLayerToUniformRows(layers[i]!);
+      data.set(packed.layer, 36 + i * 4);
+      data.set(packed.shape, 52 + i * 4);
+      data.set(packed.profile, 68 + i * 4);
+      data.set(packed.weather, 84 + i * 4);
     }
+    data[100] = frame.frameIndex % 1024;
+    data[101] = frame.historyValid ? 1 : 0;
+    for (let i = 0; i < 3; i++) data[104 + i] = correction[i]! * 0.001;
   };
 
   return {
@@ -145,7 +293,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
       if (setupPromise) return setupPromise;
       context = ctx;
       setupPromise = initialize(ctx).catch(error => {
-        context = null; pipeline = null; uniforms = null; frameGroup = null; setupPromise = null; clearBindings();
+        releaseAssets(); context = null; textureManager = null; pipeline = null; uniforms = null; frameGroup = null; sampler = null; assetGroup = null; setupPromise = null; clearBindings();
         throw error instanceof GeoForgeError ? error : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
           'Globe cloud pipeline setup failed.', { id: CLOUD_ID }, error instanceof Error ? error : undefined);
       });
@@ -153,7 +301,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
     },
     destroy(): void {
       if (destroyed) return;
-      destroyed = true; enabled = false; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null;
+      destroyed = true; enabled = false; releaseAssets(); pipeline = null; uniforms = null; frameGroup = null; sampler = null; assetGroup = null; textureManager = null; context = null; setupPromise = null;
       width = 0; height = 0; clearBindings();
     },
     onResize(nextWidth: number, nextHeight: number): void {
@@ -173,7 +321,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
     execute(encoder: GPUCommandEncoder, color: GPUTextureView, depth: GPUTextureView, output: GPUTextureView): void {
       assertAlive();
       if (!enabled || width === 0 || height === 0) return;
-      if (!pipeline || !context || !uniforms) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+      if (!pipeline || !context || !uniforms || !assetGroup) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Await globe cloud pass setup before execution.', { id: CLOUD_ID });
       if (color === output) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Globe cloud pass input and output must be distinct.', { id: CLOUD_ID });
@@ -190,7 +338,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions): Pos
       const pass = encoder.beginRenderPass(descriptor!);
       try {
         pass.setPipeline(pipeline); pass.setBindGroup(0, frameGroup!);
-        pass.setBindGroup(2, inputGroup); pass.setViewport(0, 0, width, height, 0, 1); pass.setScissorRect(0, 0, width, height); pass.draw(3);
+        pass.setBindGroup(2, inputGroup); pass.setBindGroup(3, assetGroup); pass.setViewport(0, 0, width, height, 0, 1); pass.setScissorRect(0, 0, width, height); pass.draw(3);
       } finally { pass.end(); }
     },
     setUniform(name: string, value: number | readonly number[]): void {

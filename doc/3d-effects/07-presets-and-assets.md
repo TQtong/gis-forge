@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：部分实现（默认入口、六预设、固定时钟、确定性解析地表/建筑示例和 Hald CLUT 加载已接入；完整 DEM 地表与天气纹理资产待实现）
+> 实施状态：部分实现（默认入口、六预设、固定时钟、确定性解析地表/建筑示例、云天气/体噪声/轨道覆盖资产和 Hald CLUT 加载已接入；完整 DEM 地表与独立云历史待实现）
 >
 > 对应阶段：S3 提供几何与所需资产，S5 接入全部预设
 
@@ -47,11 +47,11 @@
 
 默认云层的高度/厚度单位为米，密度缩放是相对于云算法内基础密度的无量纲倍率：
 
-| id | channel | altitude | height | densityScale | coverageScale |
-| --- | --- | ---: | ---: | ---: | ---: |
-| low | r | 750 | 650 | 1 | 1 |
-| middle | g | 1000 | 1200 | 0.7 | 0.8 |
-| high | b | 7500 | 500 | 0.003 | 0.5 |
+| id | channel | altitude | height | densityScale | coverageScale | shapeAmount | shapeDetailAmount | weatherExponent | shapeAlteringBias | coverageFilterWidth | densityProfile |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| low | r | 750 | 650 | 0.2 | 1 | 1 | 1 | 1 | 0.35 | 0.6 | `{0, 0, 0.75, 0.25}` |
+| middle | g | 1000 | 1200 | 0.2 | 1 | 1 | 1 | 1 | 0.35 | 0.6 | `{0, 0, 0.75, 0.25}` |
+| high | b | 7500 | 500 | 0.003 | 1 | 0.4 | 0 | 1 | 0.35 | 0.5 | `{0, 0, 0.75, 0.25}` |
 
 这组配置定义应用外观，不声称等同于参考库所有默认材质常数；散射模型与物理常数由 [03](./03-atmosphere-and-celestial.md) 和 [04](./04-clouds-and-shadows.md) 管理。修改默认值必须更新对应截图基线。
 
@@ -106,14 +106,14 @@ S1 已接通真实预算门与输出缩放；具体规则及验证由 [02](./02-
 
 ### 3.5 资产与来源
 
-项目资产统一放入 `public/3d-effects/`，实际运行只使用项目相对 URL，不引用本机 `D:\my\explore` 路径或远程 CDN。优先复用已有本地 Natural Earth 底图。该目录当前已包含共享天体算法的 [ERFA 许可证](../../public/3d-effects/licenses/ERFA.txt)、天体渲染参考的 [MIT 许可证](../../public/3d-effects/licenses/three-geospatial-MIT.txt)、NASA 月面颜色、真实星表和 [已交付来源清单](../../public/3d-effects/ATTRIBUTION.md)。[资产清单](../../public/3d-effects/manifest.json) 记录已交付文件，星表的官方源存档与离线构建说明在 [scripts/data](../../scripts/data/README.md)；下表中的噪声和 CLUT 仍待接入。
+项目资产统一放入 `public/3d-effects/`，实际运行只使用项目相对 URL，不引用本机 `D:\my\explore` 路径或远程 CDN。优先复用已有本地 Natural Earth 底图。该目录当前已包含共享天体算法的 [ERFA 许可证](../../public/3d-effects/licenses/ERFA.txt)、天体渲染参考的 [MIT 许可证](../../public/3d-effects/licenses/three-geospatial-MIT.txt)、NASA 月面颜色、真实星表、云天气/噪声/轨道覆盖资产和 [已交付来源清单](../../public/3d-effects/ATTRIBUTION.md)。[资产清单](../../public/3d-effects/manifest.json) 记录已交付文件，星表的官方源存档与离线构建说明在 [scripts/data](../../scripts/data/README.md)；自定义 CLUT 资产仍按需加载。
 
 本地 `NaturalEarthII/tilemapresource.xml` 声明地理 TMS、南端原点，配置 `scheme: 'geographic'` 与 `tmsFlipY: true`。内部网格仍按北至南编号，仅请求 URL 翻转行号；无需翻转图像像素。实现和真实请求验证见 [影像行号修复](../bug-fixes/2026-09-14-globe-imagery-tms.md)。
 
 | 资产 | 本地参考入口 | 用途与要求 |
 | --- | --- | --- |
 | 星表 | 参考 `packages/atmosphere/assets/stars.bin` 的用途；实际从官方 CDS/VizieR V/50 数据重建 | 已交付 GFSC v1，9096 颗恒星；修正参考生成脚本的南天符号与颜色索引偏差。运行时校验完整哈希，GPU 直接读取顶点布局；[专项证据](./validation/s2-stars.md) |
-| 噪声 | `packages/core/assets/stbn.bin`、`packages/clouds/assets/shape.bin`、`shape_detail.bin` | 校验尺寸、格式和有效二进制；天气/湍流按算法生成或复制有来源的资产 |
+| 云天气/噪声 | `packages/clouds/assets/local_weather.png`、`shape.bin`、`shape_detail.bin`、`turbulence.png`；轨道覆盖 `storybook-webgpu/assets/blue_marble/clouds.webp` | 已复制或降采样到 `public/3d-effects/clouds/` 并记录 manifest；近地体积云使用 weather/shape/detail/turbulence，轨道距离 LOD 使用 2048×1024 Blue Marble coverage 作为同一体积层积分的低频天气输入 |
 | 月球纹理 | `storybook-webgpu/assets/moon/color.webp` | 使用参考 assets README 中的 NASA 来源及署名说明 |
 | 大气 LUT | 由本项目 GPU 按参数生成 | 六表生成与替换已接入；[算法许可](../../public/3d-effects/licenses/atmosphere-BSD.txt) 和 [专项](./validation/s2-physical-atmosphere.md) 记录来源；不依赖在线下载的固定物理参数 LUT |
 | 颜色查找表 | 本项目生成 identity Hald CLUT | 默认关闭调色；验证允许加载的本地 Hald 图像 |
@@ -135,7 +135,7 @@ S1 已接通真实预算门与输出缩放；具体规则及验证由 [02](./02-
 - [ ] 待实现：单一默认配置、三档质量表和预设注册表。
 - [x] 已完成：默认三维启动、多云固定时间、暂停时钟与面板展开。
 - [x] 已完成：确定性 17×17 解析地表、四建筑、ENU/RTC、外向法线、真实深度、示例 CSM caster 和接触阴影已接入；DEM/5×5 TerrainLayer、通用 caster 和完整移除仍待实现。
-- [x] 已完成：天体本地资产、manifest、许可证、署名清单和 Hald CLUT 数据解码/校验已接入；天气噪声纹理资产待实现。
+- [x] 已完成：天体本地资产、云天气/噪声/轨道覆盖资产、manifest、许可证、署名清单和 Hald CLUT 数据解码/校验已接入。
 - [x] 已完成：六预设、质量切换、默认恢复和确定性示例开关；完整离线资产截图矩阵待 S6。
 
 验收要求：相同种子和时间产生相同几何/天气；切预设不残留上一场景参数；恢复默认与首次启动一致；禁用示例后主画面及阴影均不再包含它；浏览器不请求参考仓库磁盘路径、远程地图 key 或无关模型。性能报告和截图归入 [08](./08-implementation-and-validation.md)。

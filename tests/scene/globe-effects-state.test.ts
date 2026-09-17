@@ -6,7 +6,9 @@ import type { GlobeEffectsUpdate, CloudLayerOptions } from '../../src/packages/c
 /** Cast only at the untyped caller boundary; runtime validation must still reject malformed inputs. */
 const update = (state: GlobeEffectsState, value: unknown): boolean => state.update(value as GlobeEffectsUpdate);
 /** Independent whole-layer fixture, intentionally different from all default layers. */
-const layer = (id = 'test'): CloudLayerOptions => ({ id, channel: 'a', altitude: 2000, height: 50, densityScale: 2, coverageScale: 0.2 });
+const layer = (id = 'test'): CloudLayerOptions => ({ id, channel: 'a', altitude: 2000, height: 50, densityScale: 2, coverageScale: 0.2,
+  shapeAmount: 0.8, shapeDetailAmount: 0.3, weatherExponent: 1.5, shapeAlteringBias: 0.4, coverageFilterWidth: 0.7,
+  densityProfile: { expTerm: 0.1, exponent: -0.2, linearTerm: 0.6, constantTerm: 0.2 } });
 /** Assert failures cannot publish even the valid earlier fields of a candidate. */
 function rejected(state: GlobeEffectsState, value: unknown, path?: string): void {
   const before = state.current, version = state.version;
@@ -25,9 +27,15 @@ describe('Globe effects target state', () => {
       enabled: true, quality: 'medium', atmosphere: { enabled: true, densityScale: 1, aerialPerspective: true },
       sky: { enabled: true, sun: true, moon: true, stars: true },
       clouds: { enabled: true, coverage: 0.4, windDirection: Math.PI / 2, windSpeed: 10, lightShafts: false, layers: [
-        { id: 'low', channel: 'r', altitude: 750, height: 650, densityScale: 1, coverageScale: 1 },
-        { id: 'middle', channel: 'g', altitude: 1000, height: 1200, densityScale: 0.7, coverageScale: 0.8 },
-        { id: 'high', channel: 'b', altitude: 7500, height: 500, densityScale: 0.003, coverageScale: 0.5 },
+        { id: 'low', channel: 'r', altitude: 750, height: 650, densityScale: 0.2, coverageScale: 1,
+          shapeAmount: 1, shapeDetailAmount: 1, weatherExponent: 1, shapeAlteringBias: 0.35,
+          coverageFilterWidth: 0.6, densityProfile: { expTerm: 0, exponent: 0, linearTerm: 0.75, constantTerm: 0.25 } },
+        { id: 'middle', channel: 'g', altitude: 1000, height: 1200, densityScale: 0.2, coverageScale: 1,
+          shapeAmount: 1, shapeDetailAmount: 1, weatherExponent: 1, shapeAlteringBias: 0.35,
+          coverageFilterWidth: 0.6, densityProfile: { expTerm: 0, exponent: 0, linearTerm: 0.75, constantTerm: 0.25 } },
+        { id: 'high', channel: 'b', altitude: 7500, height: 500, densityScale: 0.003, coverageScale: 1,
+          shapeAmount: 0.4, shapeDetailAmount: 0, weatherExponent: 1, shapeAlteringBias: 0.35,
+          coverageFilterWidth: 0.5, densityProfile: { expTerm: 0, exponent: 0, linearTerm: 0.75, constantTerm: 0.25 } },
       ] }, fog: { enabled: false, density: 0.00002 }, shadows: { enabled: true, objects: true, clouds: true, contact: true },
       postprocessing: { taa: true, bloom: { enabled: true, strength: 0.15, threshold: 1, radius: 0.5 },
         lensFlare: { enabled: true, ghosts: true, halo: true, glare: true, strength: 0.15 }, exposureEV: 0, toneMapping: 'aces',
@@ -110,7 +118,9 @@ describe('Globe effects target state', () => {
     }
     for (const value of [-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) rejected(state, { debug: { cascadeIndex: value } });
     state.update({ debug: { cascadeIndex: Number.MAX_SAFE_INTEGER } }); // Actual missing cascades are a renderer concern.
-    for (const patch of [{ altitude: -1 }, { height: 0 }, { height: Infinity }, { densityScale: NaN }, { densityScale: -1 }, { coverageScale: 1.1 }])
+    for (const patch of [{ altitude: -1 }, { height: 0 }, { height: Infinity }, { densityScale: NaN }, { densityScale: -1 },
+      { coverageScale: 1.1 }, { shapeAmount: 1.1 }, { shapeDetailAmount: -0.1 }, { weatherExponent: 0 },
+      { shapeAlteringBias: 0 }, { coverageFilterWidth: 0 }, { densityProfile: { ...layer().densityProfile, expTerm: NaN } }])
       rejected(state, { clouds: { layers: [{ ...layer(), ...patch }] } });
   });
 

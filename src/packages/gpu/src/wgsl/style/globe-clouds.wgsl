@@ -1,19 +1,38 @@
-// Full-screen single-scattering cloud volume. A deterministic procedural
-// weather field keeps the first production pass self contained and testable;
-// the layer/channel contract remains compatible with future weather textures.
+// Full-screen single-scattering cloud volume backed by the reference weather,
+// coarse shape, detail and turbulence textures.
 @group(2) @binding(0) var cloudColor:texture_2d<f32>;
 @group(2) @binding(1) var cloudDepth:texture_depth_2d;
+@group(3) @binding(0) var cloudSampler:sampler;
+@group(3) @binding(1) var cloudWeather:texture_2d<f32>;
+@group(3) @binding(2) var cloudShape:texture_3d<f32>;
+@group(3) @binding(3) var cloudShapeDetail:texture_3d<f32>;
+@group(3) @binding(4) var cloudTurbulence:texture_2d<f32>;
+@group(3) @binding(5) var cloudOrbitalWeather:texture_2d<f32>;
 
 const CLOUD_EARTH_RADIUS_KM:f32=6360.0;
-const CLOUD_MAX_RADIUS_KM:f32=6460.0;
 const CLOUD_MAX_STEPS:u32=192u;
 const CLOUD_MAX_LIGHT_STEPS:u32=16u;
 const CLOUD_EMPTY_DISTANCE:f32=1.0e20;
-// Cloud density is a dimensionless artist control. Convert it to an optical
-// coefficient in km^-1 before integrating; multiplying raw density by a km
-// step makes the default density (1) optically opaque after only a few samples.
-const CLOUD_EXTINCTION_PER_KM:f32=0.045;
-const CLOUD_SCATTERING_PER_KM:f32=0.045;
+// Reference cloud densities are integrated over metre-scale steps. This shader stores
+// ECEF positions in kilometres, so extinction must be scaled back to metres per km.
+const CLOUD_EXTINCTION_PER_KM:f32=1000.0;
+const CLOUD_MIN_STEP_KM:f32=0.02;
+const CLOUD_ORBITAL_LOD_ALTITUDE_KM:f32=3000.0;
+
+struct CloudSegmentResult {
+  radiance:vec3<f32>,
+  transmittance:f32,
+};
+
+fn cloudRemapClamped(value:f32,low:f32,high:f32)->f32{
+  let delta=high-low;
+  if(abs(delta)<0.00001){return select(0.0,1.0,value>=high);}
+  return clamp((value-low)/delta,0.0,1.0);
+}
+
+fn cloudHash13(value:vec3<f32>)->f32{
+  return fract(sin(dot(value,vec3<f32>(12.9898,78.233,37.719)))*43758.5453);
+}
 
 fn cloudNDC(pixel:vec2<i32>,width:f32,height:f32)->vec2<f32>{
   let base=vec2<f32>((f32(pixel.x)+0.5)/width*2.0-1.0,1.0-(f32(pixel.y)+0.5)/height*2.0);
@@ -28,46 +47,127 @@ fn cloudSphereInterval(origin:vec3<f32>,direction:vec3<f32>,radius:f32)->vec2<f3
   let root=sqrt(discriminant);return vec2<f32>(-b-root,-b+root);
 }
 
-fn cloudHash(value:vec3<f32>)->f32{
-  return fract(sin(dot(value,vec3<f32>(127.1,311.7,74.7)))*43758.5453123);
-}
-
-fn cloudNoise(position:vec3<f32>)->f32{
-  let cell=floor(position);var local=fract(position);local=local*local*(3.0-2.0*local);
-  let n000=cloudHash(cell+vec3<f32>(0.0,0.0,0.0));let n100=cloudHash(cell+vec3<f32>(1.0,0.0,0.0));
-  let n010=cloudHash(cell+vec3<f32>(0.0,1.0,0.0));let n110=cloudHash(cell+vec3<f32>(1.0,1.0,0.0));
-  let n001=cloudHash(cell+vec3<f32>(0.0,0.0,1.0));let n101=cloudHash(cell+vec3<f32>(1.0,0.0,1.0));
-  let n011=cloudHash(cell+vec3<f32>(0.0,1.0,1.0));let n111=cloudHash(cell+vec3<f32>(1.0,1.0,1.0));
-  let x00=mix(n000,n100,local.x);let x10=mix(n010,n110,local.x);let x01=mix(n001,n101,local.x);let x11=mix(n011,n111,local.x);
-  return mix(mix(x00,x10,local.y),mix(x01,x11,local.y),local.z);
-}
-
-fn cloudFbm(position:vec3<f32>)->f32{
-  var value=0.0;var amplitude=0.5;var frequency=1.0;
-  // Three octaves preserve billow scale while keeping the full-screen pass
-  // inside the frame budget on integrated GPUs.
-  for(var octave:u32=0u;octave<3u;octave++){
-    value+=cloudNoise(position*frequency)*amplitude;frequency*=2.03;amplitude*=0.5;
+fn cloudRadiusRange()->vec2<f32>{
+  var minimum=CLOUD_EMPTY_DISTANCE;var maximum=CLOUD_EARTH_RADIUS_KM;
+  for(var i:u32=0u;i<4u;i++){
+    if(i>=u32(cloudFrame.options.x)){break;}
+    let layer=cloudFrame.layers[i];
+    minimum=min(minimum,CLOUD_EARTH_RADIUS_KM+layer.x);
+    maximum=max(maximum,CLOUD_EARTH_RADIUS_KM+layer.x+layer.y);
   }
-  return value;
+  return vec2<f32>(minimum,maximum);
+}
+
+// The reference package uses a relaxed cube-sphere projection so weather texels cover the
+// globe without a latitude singularity. Keep the same face selection and analytic inverse.
+fn cloudWeatherUV(positionKm:vec3<f32>)->vec2<f32>{
+  let n=normalize(positionKm);let f=abs(n);let c=n/max(max(f.x,f.y),f.z);var m=vec2<f32>(0.0);
+  if(f.y>f.x&&f.y>f.z){m=select(n.xz,vec2<f32>(-n.x,n.z),c.y>0.0);}
+  else if(f.x>f.y&&f.x>f.z){m=select(vec2<f32>(-n.y,n.z),n.yz,c.x>0.0);}
+  else {m=select(vec2<f32>(n.x,-n.y),n.xy,c.z>0.0);}
+  let m2=m*m;let q=dot(m2,vec2<f32>(-2.0,2.0))-3.0;let q2=q*q;
+  let ux=sqrt(max(0.0,1.5+m2.x-m2.y-0.5*sqrt(max(0.0,-24.0*m2.x+q2))))*select(-1.0,1.0,m.x>0.0);
+  let uy=sqrt(max(0.0,6.0/max(3.0-ux*ux,0.0001)))*m.y;
+  return vec2<f32>(ux,uy)*0.5+0.5;
+}
+
+fn cloudOrbitalWeatherUV(positionKm:vec3<f32>)->vec2<f32>{
+  let n=normalize(positionKm);
+  let lon=atan2(n.y,n.x)*0.15915494309189535+0.5;
+  // Equirectangular cloud assets are north-up images: WebGPU's v=0 samples the top
+  // (north pole), while geodetic latitude grows upward from the equator.
+  let lat=0.5-asin(clamp(n.z,-1.0,1.0))*0.3183098861837907;
+  return vec2<f32>(lon,lat);
+}
+
+fn cloudWeatherChannel(weather:vec4<f32>,row:vec4<f32>)->f32{
+  let channel=u32(clamp(row.y+0.5,0.0,3.0));
+  if(channel==0u){return weather.r;}
+  if(channel==1u){return weather.g;}
+  if(channel==2u){return weather.b;}
+  return weather.a;
+}
+
+fn cloudShapeAlter(heightFraction:f32,bias:f32)->f32{
+  let biased=pow(clamp(heightFraction,0.0,1.0),max(bias,0.0001));
+  let x=clamp(biased*2.0-1.0,-1.0,1.0);
+  return 1.0-x*x;
+}
+
+fn cloudDensityProfile(index:u32,heightFraction:f32)->f32{
+  let p=cloudFrame.densityProfiles[index];
+  return max(0.0,p.x*exp(p.y*heightFraction)+p.z*heightFraction+p.w);
+}
+
+fn cloudLayerDensity(worldKm:vec3<f32>,windKm:vec3<f32>,weatherSample:vec4<f32>,weatherUv:vec2<f32>,index:u32,vertical:f32)->f32{
+  let layer=cloudFrame.layers[index];let shapeRow=cloudFrame.shapes[index];let weatherRow=cloudFrame.weatherRows[index];
+  let viewDistanceKm=length(worldKm-cloudFrame.cameraKm.xyz);
+  let mipLevel=log2(max(1.0,viewDistanceKm*0.01));
+  let enableDetail=select(0.0,1.0,cloudFrame.options.y>48.5);
+  let enableTurbulence=select(0.0,1.0,cloudFrame.options.y>96.5);
+  let coverage=clamp(cloudFrame.global.x*layer.w,0.0,1.0);
+  let filterWidth=max(weatherRow.x,0.0001);
+  let heightScale=cloudShapeAlter(vertical,shapeRow.w);
+  let rawWeather=pow(clamp(cloudWeatherChannel(weatherSample,weatherRow),0.0,1.0),max(shapeRow.z,0.0001));
+  let localWeather=mix(rawWeather,1.0,weatherRow.x);
+  let factor=1.0-coverage*heightScale;
+  var density=cloudRemapClamped(localWeather,factor,factor+filterWidth);
+  let turbulenceInfluence=cloudRemapClamped(vertical,0.3,0.0)*density;
+  let turbulenceFade=enableTurbulence*(1.0-cloudRemapClamped(mipLevel,2.0,5.0));
+  let turbulence=(textureSampleLevel(cloudTurbulence,cloudSampler,weatherUv*2000.0,0.0).rgb*2.0-vec3<f32>(1.0))*0.35*turbulenceInfluence*turbulenceFade;
+  let shape=textureSampleLevel(cloudShape,cloudSampler,fract((worldKm+windKm+turbulence)*0.3),0.0).r;
+  density=cloudRemapClamped(density,(1.0-shape)*shapeRow.x,1.0);
+  let detailAmount=shapeRow.y*enableDetail*(1.0-cloudRemapClamped(mipLevel,0.5,1.0));
+  if(detailAmount>0.0001){
+    let detail=textureSampleLevel(cloudShapeDetail,cloudSampler,fract((worldKm+windKm+turbulence)*6.0),0.0).r;
+    let modifier=mix(pow(detail,6.0),1.0-detail,cloudRemapClamped(vertical,0.2,0.4));
+    let erosion=mix(0.0,modifier,detailAmount);
+    density=cloudRemapClamped(density*2.0,erosion*0.5,1.0);
+  }
+  return clamp(density*layer.z*cloudDensityProfile(index,vertical),0.0,1.0);
 }
 
 fn cloudDensity(positionKm:vec3<f32>)->f32{
   let radius=length(positionKm);let wind=vec3<f32>(cos(cloudFrame.global.y),0.0,sin(cloudFrame.global.y))
-    *cloudFrame.global.z*cloudFrame.global.w*0.015;
-  let field=cloudFbm(positionKm*0.022+wind);
+    *cloudFrame.global.z*cloudFrame.global.w;
+  // The ray origin already contains the corrected ECEF camera position, so every sampled
+  // point is absolute local-sphere ECEF. Adding the origin again would offset textures twice.
+  let worldKm=positionKm;let weatherUv=cloudWeatherUV(worldKm);
+  let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv*100.0+wind.xz*0.001,0.0);
   var total=0.0;
   for(var i:u32=0u;i<4u;i++){
     if(i>=u32(cloudFrame.options.x)){break;}
     let layer=cloudFrame.layers[i];let bottom=CLOUD_EARTH_RADIUS_KM+layer.x;let top=bottom+layer.y;
     if(radius>=bottom&&radius<=top){
       let vertical=clamp((radius-bottom)/max(layer.y,0.001),0.0,1.0);
-      let profile=smoothstep(0.0,0.12,vertical)*smoothstep(1.0,0.82,vertical);
-      let threshold=1.0-clamp(cloudFrame.global.x*layer.w,0.0,1.0);
-      total+=smoothstep(threshold,1.0,field)*profile*layer.z;
+      total+=cloudLayerDensity(worldKm,wind,weather,weatherUv,i,vertical);
     }
   }
   return total;
+}
+
+fn cloudOrbitalDirectComposite(base:vec4<f32>,origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,groundDistance:f32)->vec4<f32>{
+  if(groundDistance<=0.0||groundDistance>=CLOUD_EMPTY_DISTANCE){return base;}
+  let surfacePoint=origin+direction*groundDistance;
+  let globalPoint=surfacePoint-cloudFrame.correctionKm.xyz;
+  let uv=cloudOrbitalWeatherUV(globalPoint);
+  let wind=vec2<f32>(cos(cloudFrame.global.y),sin(cloudFrame.global.y))*cloudFrame.global.z*cloudFrame.global.w*0.00002;
+  // The current pass does not yet have the reference implementation's STBN sequence and
+  // history resolve. At orbital distance, sample the Blue Marble cloud coverage as a
+  // resolved surface layer so unresolved volume steps cannot expose regular ray patterns.
+  let mipLevel=1.75;
+  let weather=(textureSampleLevel(cloudOrbitalWeather,cloudSampler,uv+wind,mipLevel).r*0.55
+    +textureSampleLevel(cloudOrbitalWeather,cloudSampler,uv+wind+vec2<f32>(0.0017,0.0009),mipLevel).r*0.1125
+    +textureSampleLevel(cloudOrbitalWeather,cloudSampler,uv+wind+vec2<f32>(-0.0013,0.0011),mipLevel).r*0.1125
+    +textureSampleLevel(cloudOrbitalWeather,cloudSampler,uv+wind+vec2<f32>(0.0011,-0.0015),mipLevel).r*0.1125
+    +textureSampleLevel(cloudOrbitalWeather,cloudSampler,uv+wind+vec2<f32>(-0.0015,-0.0011),mipLevel).r*0.1125);
+  let normal=normalize(globalPoint);
+  let sunFacing=clamp(dot(normal,sun)*0.5+0.5,0.0,1.0);
+  let terminator=cloudRemapClamped(dot(normal,sun),-0.35,0.12);
+  let resolvedCoverage=cloudRemapClamped(weather,0.18,0.95);
+  let alpha=clamp(pow(resolvedCoverage,1.08)*cloudFrame.global.x*1.2,0.0,0.55)*terminator;
+  let cloudColor=vec3<f32>(1.0,0.965,0.9)*(0.42+0.58*sunFacing);
+  return vec4<f32>(base.rgb*(1.0-alpha)+cloudColor*alpha,base.a);
 }
 
 fn cloudLightTransmittance(positionKm:vec3<f32>,direction:vec3<f32>,stepKm:f32)->f32{
@@ -81,6 +181,38 @@ fn cloudLightTransmittance(positionKm:vec3<f32>,direction:vec3<f32>,stepKm:f32)-
   return trans;
 }
 
+fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f32,finish:f32,budget:u32,jitter:f32)->CloudSegmentResult{
+  let lengthKm=finish-start;
+  if(lengthKm<=0.0){return CloudSegmentResult(vec3<f32>(0.0),1.0);}
+  let count=max(1u,min(budget,CLOUD_MAX_STEPS));
+  let step=max(CLOUD_MIN_STEP_KM,lengthKm/f32(count));
+  var distance=step*clamp(jitter,0.05,0.95);
+  var trans=1.0;
+  var radiance=vec3<f32>(0.0);
+  let phase=0.5+0.5*pow(clamp(dot(direction,sun),-1.0,1.0),2.0);
+  for(var i:u32=0u;i<CLOUD_MAX_STEPS;i++){
+    if(i>=count||distance>=lengthKm){break;}
+    let point=origin+direction*(start+distance);
+    let density=cloudDensity(point);
+    if(density>0.00001){
+      let light=cloudLightTransmittance(point,sun,max(step*2.5,0.05));
+      let shaftLobe=pow(max(dot(-direction,sun),0.0),8.0);
+      let shaftEnergy=select(1.0,1.0+1.35*shaftLobe*(0.35+0.65*light),cloudFrame.sunDirection.w>1.5);
+      let scattering=vec3<f32>(1.0,0.92,0.84)*(0.22+0.78*light)*phase*shaftEnergy;
+      let stepTrans=exp(-density*step*CLOUD_EXTINCTION_PER_KM);
+      radiance+=trans*scattering*(1.0-stepTrans);
+      trans*=stepTrans;
+    }
+    if(trans<0.002){break;}
+    distance+=step;
+  }
+  return CloudSegmentResult(radiance,trans);
+}
+
+fn cloudAccumulateSegment(segment:CloudSegmentResult,currentRadiance:vec3<f32>,currentTrans:f32)->CloudSegmentResult{
+  return CloudSegmentResult(currentRadiance+currentTrans*segment.radiance,currentTrans*segment.transmittance);
+}
+
 fn cloudSceneDistance(pixel:vec2<i32>,width:f32,height:f32)->f32{
   let depth=textureLoad(cloudDepth,pixel,0);if(depth<=0.0){return CLOUD_EMPTY_DISTANCE;}
   let clip=vec4<f32>(cloudNDC(pixel,width,height),depth,1.0);let world=cloudFrame.inverseVP*clip;
@@ -92,44 +224,67 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
   let pixel=vec2<i32>(input.position.xy);let width=max(cloudFrame.viewport.x,1.0);let height=max(cloudFrame.viewport.y,1.0);
   let base=textureLoad(cloudColor,pixel,0);
   if(cloudFrame.options.x<=0.0||cloudFrame.global.x<=0.0001){return base;}
+  let frameJitter=cloudHash13(vec3<f32>(vec2<f32>(pixel),cloudFrame.frame.x));
   let ndc=cloudNDC(pixel,width,height);
   let nearClip=cloudFrame.inverseVP*vec4<f32>(ndc,1.0,1.0);
   let farClip=cloudFrame.inverseVP*vec4<f32>(ndc,0.0,1.0);
   let nearPoint=nearClip.xyz/nearClip.w;let farPoint=farClip.xyz/farClip.w;
   let direction=normalize(farPoint-nearPoint);let origin=cloudFrame.cameraKm.xyz;
-  let outer=cloudSphereInterval(origin,direction,CLOUD_MAX_RADIUS_KM);
+  let radiusRange=cloudRadiusRange();
+  if(radiusRange.x>=CLOUD_EMPTY_DISTANCE){return base;}
+  let outer=cloudSphereInterval(origin,direction,radiusRange.y);
   if(outer.y<=0.0||outer.x>=outer.y){return base;}
   let ground=cloudSphereInterval(origin,direction,CLOUD_EARTH_RADIUS_KM);
-  let start=max(outer.x,0.0);var finish=outer.y;if(ground.x>start&&ground.x<finish){finish=ground.x;}
-  let sceneDistance=cloudSceneDistance(pixel,width,height);finish=min(finish,sceneDistance);
-  if(finish<=start){return base;}
   let sun=normalize(cloudFrame.sunDirection.xyz);
-  let count=max(1u,min(u32(cloudFrame.options.y),CLOUD_MAX_STEPS));let step=(finish-start)/f32(count);
+  let sceneDistance=cloudSceneDistance(pixel,width,height);
+  var occluder=CLOUD_EMPTY_DISTANCE;
+  if(ground.x>0.0){occluder=min(occluder,ground.x);}
+  occluder=min(occluder,sceneDistance);
+  let layerBudget=max(8u,min(CLOUD_MAX_STEPS,u32(cloudFrame.options.y)/max(1u,u32(cloudFrame.options.x))));
+  if(length(origin)-CLOUD_EARTH_RADIUS_KM>CLOUD_ORBITAL_LOD_ALTITUDE_KM){
+    return cloudOrbitalDirectComposite(base,origin,direction,sun,ground.x);
+  }
   var sceneColor=base.rgb;
   if(cloudFrame.sunDirection.w>0.5&&sceneDistance<CLOUD_EMPTY_DISTANCE){
     let scenePoint=origin+direction*sceneDistance;
-    let cloudShadow=cloudLightTransmittance(scenePoint,sun,max(1.0,step*2.0));
+    let cloudShadow=cloudLightTransmittance(scenePoint,sun,0.5);
     sceneColor*=mix(0.55,1.0,cloudShadow);
   }
   var trans=1.0;var radiance=vec3<f32>(0.0);
-  let phase=0.5+0.5*pow(clamp(dot(direction,sun),-1.0,1.0),2.0);
-  for(var i:u32=0u;i<CLOUD_MAX_STEPS;i++){
-    if(i>=count){break;}
-    let sampleDistance=start+(f32(i)+0.5)*step;let point=origin+direction*sampleDistance;let density=cloudDensity(point);
-    if(density>0.0001){
-      let light=cloudLightTransmittance(point,sun,max(step*2.5,0.25));
-      // Light shafts add a narrow forward-scattering lobe only when explicitly enabled;
-      // ordinary cloud shading remains unchanged and uses the same Beer transmittance.
-      let shaftLobe=pow(max(dot(-direction,sun),0.0),8.0);
-      let shaftEnergy=select(1.0,1.0+1.35*shaftLobe*(0.35+0.65*light),cloudFrame.sunDirection.w>1.5);
-      let scattering=vec3<f32>(1.0,0.88,0.72)*(0.22+0.78*light)*phase*density*shaftEnergy;
-      // Scattering and extinction share the same physical scale so the
-      // single-scattering integral remains energy bounded as the step count changes.
-      radiance+=trans*scattering*step*CLOUD_SCATTERING_PER_KM;
-      trans*=exp(-density*step*CLOUD_EXTINCTION_PER_KM);
+  for(var layerIndex:u32=0u;layerIndex<4u;layerIndex++){
+    if(layerIndex>=u32(cloudFrame.options.x)){break;}
+    let layer=cloudFrame.layers[layerIndex];
+    let bottom=CLOUD_EARTH_RADIUS_KM+layer.x;
+    let top=bottom+layer.y;
+    let topHit=cloudSphereInterval(origin,direction,top);
+    if(topHit.x>=CLOUD_EMPTY_DISTANCE||topHit.y<=0.0){continue;}
+    let bottomHit=cloudSphereInterval(origin,direction,bottom);
+    if(bottomHit.x<CLOUD_EMPTY_DISTANCE){
+      let frontStart=max(topHit.x,0.0);
+      let frontEnd=min(bottomHit.x,occluder);
+      if(frontEnd>frontStart){
+        let segment=cloudMarchSegment(origin,direction,sun,frontStart,frontEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271));
+        let merged=cloudAccumulateSegment(segment,radiance,trans);
+        radiance=merged.radiance;trans=merged.transmittance;
+      }
+      let backStart=max(bottomHit.y,0.0);
+      let backEnd=min(topHit.y,occluder);
+      if(backEnd>backStart){
+        let segment=cloudMarchSegment(origin,direction,sun,backStart,backEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.431+0.5));
+        let merged=cloudAccumulateSegment(segment,radiance,trans);
+        radiance=merged.radiance;trans=merged.transmittance;
+      }
+    }else{
+      let segmentStart=max(topHit.x,0.0);
+      let segmentEnd=min(topHit.y,occluder);
+      if(segmentEnd>segmentStart){
+        let segment=cloudMarchSegment(origin,direction,sun,segmentStart,segmentEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271));
+        let merged=cloudAccumulateSegment(segment,radiance,trans);
+        radiance=merged.radiance;trans=merged.transmittance;
+      }
     }
     if(trans<0.002){break;}
   }
-  if(cloudFrame.options.w>0.0){trans*=exp(-cloudFrame.options.w*finish);}
+  if(cloudFrame.options.w>0.0&&occluder<CLOUD_EMPTY_DISTANCE){trans*=exp(-cloudFrame.options.w*occluder);}
   return vec4<f32>(sceneColor*trans+radiance,base.a);
 }

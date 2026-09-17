@@ -91,6 +91,25 @@
       "modifications": "Copied byte-for-byte for offline native WebGPU sampling; treated as linear data, not display color."
     },
     {
+      "id": "cloud-orbital-weather",
+      "file": "clouds/orbital_clouds.webp",
+      "format": "image/webp",
+      "width": 2048,
+      "height": 1024,
+      "channels": 3,
+      "colorSpace": "linear-data",
+      "bytes": 607056,
+      "sha256": "16ff683afd077d482f16e5a4d8515fcc05a70420a0c79c14ce0435300967f641",
+      "source": "https://visibleearth.nasa.gov/collection/1484/blue-marble",
+      "credit": "NASA Visible Earth Blue Marble cloud coverage",
+      "usageGuidelines": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+      "referenceRepository": "https://github.com/takram-design-engineering/three-geospatial",
+      "referenceCommit": "45a1c6c1bb9fd38b3680fd120795ff4c32df68ff",
+      "referenceFile": "storybook-webgpu/assets/blue_marble/clouds.webp",
+      "referenceAttribution": "storybook-webgpu/assets/README.md",
+      "modifications": "Downsampled from the reference 8192x4096 WebP to 2048x1024 with Lanczos resampling to keep the orbital cloud LOD inside the GPU budget; sampled as orbital-distance cloud coverage feeding the same native volumetric cloud layer integration."
+    },
+    {
       "id": "moon-color",
       "file": "moon-color.webp",
       "format": "image/webp",

@@ -36,6 +36,16 @@ const LAYER_SCHEMA = { kind: 'object', fields: {
   id: { kind: 'text' }, channel: { kind: 'text', values: ['r', 'g', 'b', 'a'] },
   altitude: { kind: 'number', min: 0, max: Infinity }, height: { kind: 'number', min: 0, max: Infinity, exclusiveMin: true },
   densityScale: { kind: 'number', min: 0, max: Infinity }, coverageScale: { kind: 'number', min: 0, max: 1 },
+  shapeAmount: { kind: 'number', min: 0, max: 1 }, shapeDetailAmount: { kind: 'number', min: 0, max: 1 },
+  weatherExponent: { kind: 'number', min: 0, max: Infinity, exclusiveMin: true },
+  shapeAlteringBias: { kind: 'number', min: 0, max: Infinity, exclusiveMin: true },
+  coverageFilterWidth: { kind: 'number', min: 0, max: 1, exclusiveMin: true },
+  densityProfile: { kind: 'object', fields: {
+    expTerm: { kind: 'number', min: -Infinity, max: Infinity },
+    exponent: { kind: 'number', min: -Infinity, max: Infinity },
+    linearTerm: { kind: 'number', min: -Infinity, max: Infinity },
+    constantTerm: { kind: 'number', min: -Infinity, max: Infinity },
+  } },
 } } satisfies SchemaFor<CloudLayerOptions>;
 /** Constraints follow doc/3d-effects/06; defaults are separately centralized below. */
 const SCHEMA = { kind: 'object', fields: {
@@ -166,9 +176,15 @@ export function createDefaultGlobeEffectsOptions(): GlobeEffectsOptions {
     enabled: true, quality: 'medium', atmosphere: { enabled: true, densityScale: 1, aerialPerspective: true },
     sky: { enabled: true, sun: true, moon: true, stars: true },
     clouds: { enabled: true, coverage: 0.4, windDirection: Math.PI / 2, windSpeed: 10, lightShafts: false, layers: [
-      { id: 'low', channel: 'r', altitude: 750, height: 650, densityScale: 1, coverageScale: 1 },
-      { id: 'middle', channel: 'g', altitude: 1000, height: 1200, densityScale: 0.7, coverageScale: 0.8 },
-      { id: 'high', channel: 'b', altitude: 7500, height: 500, densityScale: 0.003, coverageScale: 0.5 },
+      { id: 'low', channel: 'r', altitude: 750, height: 650, densityScale: 0.2, coverageScale: 1,
+        shapeAmount: 1, shapeDetailAmount: 1, weatherExponent: 1, shapeAlteringBias: 0.35,
+        coverageFilterWidth: 0.6, densityProfile: { expTerm: 0, exponent: 0, linearTerm: 0.75, constantTerm: 0.25 } },
+      { id: 'middle', channel: 'g', altitude: 1000, height: 1200, densityScale: 0.2, coverageScale: 1,
+        shapeAmount: 1, shapeDetailAmount: 1, weatherExponent: 1, shapeAlteringBias: 0.35,
+        coverageFilterWidth: 0.6, densityProfile: { expTerm: 0, exponent: 0, linearTerm: 0.75, constantTerm: 0.25 } },
+      { id: 'high', channel: 'b', altitude: 7500, height: 500, densityScale: 0.003, coverageScale: 1,
+        shapeAmount: 0.4, shapeDetailAmount: 0, weatherExponent: 1, shapeAlteringBias: 0.35,
+        coverageFilterWidth: 0.5, densityProfile: { expTerm: 0, exponent: 0, linearTerm: 0.75, constantTerm: 0.25 } },
     ] },
     fog: { enabled: false, density: 0.00002 }, shadows: { enabled: true, objects: true, clouds: true, contact: true },
     postprocessing: { taa: true, bloom: { enabled: true, strength: 0.15, threshold: 1, radius: 0.5 },
