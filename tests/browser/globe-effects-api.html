@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Globe effects API</title>
-<body style="margin:0;background:#000"><div id="map" style="width:640px;height:360px"></div>
+<body style="margin:0;background:#000;color:#fff"><button id="run" type="button">Run effects API</button><pre id="result">idle</pre><div id="map" style="width:640px;height:360px"></div>
 <script type="module">
 import { Globe3D } from '/src/packages/preset-3d/src/index.ts';
 const check=(value,message)=>{if(!value)throw new Error(message);};
@@ -26,10 +26,17 @@ window.runEffectsApi=async()=>{
   const demoMesh=globe._demoScene.mesh;
   check(demoMesh?.vertexCount===17*17+4*6*4&&demoMesh.indexCount===16*16*6+4*6*6,'Demo scene terrain mesh size is incomplete');
   const contact=globe.getEffectsStats().passes.find(pass=>pass.id==='globe-postprocess:globe-contact-shadow');
-  check(demoDraws>baseDraws&&contact?.status==='ready'&&contact.drawCallCount===1,`Demo scene did not encode contact-shadow geometry (base=${baseDraws},demo=${demoDraws},contact=${JSON.stringify(contact)},mesh=${demoMesh?.vertexCount}/${demoMesh?.indexCount})`);
+  const csm=globe.getEffectsStats().passes.find(pass=>pass.id==='globe-postprocess:globe-csm');
+  check(demoDraws>baseDraws&&contact?.status==='ready'&&contact.drawCallCount===1&&csm?.status==='ready'&&csm.drawCallCount===2&&csm.renderPassCount===2,`Demo scene did not encode complete shadow passes (base=${baseDraws},demo=${demoDraws},contact=${JSON.stringify(contact)},csm=${JSON.stringify(csm)},mesh=${demoMesh?.vertexCount}/${demoMesh?.indexCount})`);
   globe.setDemoScene(false);await wait();await wait();await wait();const restoredDraws=globe.renderer.drawCalls;
-  check(restoredDraws<demoDraws,'Disabling demo scene retained geometry draw');
-  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,contactDraws:contact?.drawCallCount??0,demoVertexCount:demoMesh?.vertexCount??0,demoIndexCount:demoMesh?.indexCount??0,snapshotFrozen:Object.isFrozen(snapshot)};
+  const csmRestored=globe.getEffectsStats().passes.find(pass=>pass.id==='globe-postprocess:globe-csm');
+  check(restoredDraws<demoDraws&&csmRestored?.status==='disabled','Disabling demo scene retained geometry or CSM draw');
+  const snapshot=globe.getEffects();globe.remove();return {version:globe._effectsState.version,baseDraws,demoDraws,restoredDraws,contactDraws:contact?.drawCallCount??0,csmDraws:csm?.drawCallCount??0,csmPasses:csm?.renderPassCount??0,demoVertexCount:demoMesh?.vertexCount??0,demoIndexCount:demoMesh?.indexCount??0,snapshotFrozen:Object.isFrozen(snapshot)};
 };
 window.effectsApiReady=true;
+document.getElementById('run').addEventListener('click',async()=>{
+  const result=document.getElementById('result');result.textContent='running';
+  try{result.textContent=JSON.stringify(await window.runEffectsApi());}
+  catch(error){result.textContent=`ERROR: ${error?.stack??error}`;}
+});
 </script>

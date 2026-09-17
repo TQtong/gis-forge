@@ -13,6 +13,7 @@ async function main(){
     const started=Date.now();while(!await evaluate('window.effectsApiReady')){assert(Date.now()-started<30000,'Effects API fixture not ready');await new Promise(resolve=>setTimeout(resolve,50));}
     const result=await evaluate('window.runEffectsApi()');
     assert(result.demoDraws>result.baseDraws);assert(result.restoredDraws<result.demoDraws);assert(result.snapshotFrozen);
+    assert.equal(result.csmDraws,2);assert.equal(result.csmPasses,2);
     assert.equal(result.demoVertexCount,17*17+4*6*4);assert.equal(result.demoIndexCount,16*16*6+4*6*6);
     assert.deepEqual(cdp.errors,[]);console.log('PASS: public effects API and demo scene');
   }finally{cdp.close();await fetch(endpoint+'/json/close/'+target.id);}

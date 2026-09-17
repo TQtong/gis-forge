@@ -38,11 +38,11 @@ import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
     updateGlobeCelestialState, type GlobeCelestialState } from '../../core/src/geo/index.ts';
 
 import { _ecefTmp } from './globe-buffers.ts';
-import { GlobeFrameRenderer } from '../../gpu/src/index.ts';
+import { GlobeFrameRenderer, computeCSMCascades, type CSMCascades, type ShadowCaster } from '../../gpu/src/index.ts';
 import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController, GlobeMoonTexture, GlobeStarCatalog, GlobeAtmosphere,
     type GlobePerformanceControls, type SimulationClock } from '../../runtime/src/index.ts';
 import { GlobeEffectsState, collectGlobeEffectsStats } from '../../scene/src/index.ts';
-import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain, createGlobeCloudPass, createGlobeOpticsPass, createGlobeTAAPass, createGlobeContactShadowPass,
+import { createExtensionRegistry, createExtensionLifecycle, PostProcessChain, createGlobeCloudPass, createGlobeOpticsPass, createGlobeTAAPass, createGlobeContactShadowPass, createGlobeCSMPass,
     type ExtensionRegistry, type PostProcessTarget } from '../../extensions/src/index.ts';
 import {
     DEFAULT_ALTITUDE,
@@ -97,7 +97,12 @@ import {
     loadPolarCapTextureFromUrl,
     renderPolarCaps,
 } from './globe-polar-cap.ts';
-import { createGlobeDemoState, destroyGlobeDemo, ensureGlobeDemoResources, renderGlobeDemo, type GlobeDemoState } from './globe-demo.ts';
+import { createGlobeDemoState, destroyGlobeDemo, ensureGlobeDemoResources, prepareGlobeDemoFrame,
+    renderGlobeDemo, renderGlobeDemoShadow, type GlobeDemoState } from './globe-demo.ts';
+
+const GLOBE_CSM_CASCADE_COUNT = 4;
+const GLOBE_CSM_RESOLUTION = 1024;
+const GLOBE_CSM_SHADOW_DISTANCE = 2_000_000;
 
 function normalizeImageryMaximumLevel(value: number | undefined): number {
     return Number.isFinite(value) ? Math.max(0, Math.min(24, Math.floor(value!))) : 24;
@@ -133,9 +138,6 @@ export function throwUnsupportedGlobeFeature(api: string, feature: string): neve
 export function assertSupportedGlobeOptions(options: Globe3DOptions): void {
     if (options.terrain !== undefined) {
         throwUnsupportedGlobeFeature('Globe3D constructor option "terrain"', '3d-terrain');
-    }
-    if (options.shadows === true) {
-        throwUnsupportedGlobeFeature('Globe3D constructor option "shadows"', 'shadows');
     }
     if (options.targetFrameRate !== undefined) {
         throwUnsupportedGlobeFeature(
@@ -353,6 +355,22 @@ export class Globe3D {
     private readonly _effectsState: GlobeEffectsState;
     /** Optional deterministic ENU buildings used by effects validation and examples. */
     private readonly _demoScene: GlobeDemoState = createGlobeDemoState();
+    /** Reused Float64 cascade fit; the matching Float32 array is uploaded to GPU consumers. */
+    private readonly _csmCascades: CSMCascades = {
+        splits: new Float64Array(GLOBE_CSM_CASCADE_COUNT),
+        lightViewProj: new Float64Array(GLOBE_CSM_CASCADE_COUNT * 16),
+    };
+    /** Packed GPU matrices for shadow-map encoding and receiver uniforms. */
+    private readonly _csmLightVP = new Float32Array(GLOBE_CSM_CASCADE_COUNT * 16);
+    /** Stable caster object avoids allocating a layer adapter for every frame or cascade. */
+    private readonly _demoShadowCaster: ShadowCaster = {
+        id: 'globe-demo-scene',
+        encodeShadow: (pass, cascadeVP) => renderGlobeDemoShadow(pass, cascadeVP, this._gpuRefs, this._demoScene),
+    };
+    /** Stable list consumed synchronously by ShadowMapArray. */
+    private readonly _shadowCasters: readonly ShadowCaster[] = Object.freeze([this._demoShadowCaster]);
+    /** Camera snapshot borrowed by the shadow callback during graph encoding only. */
+    private _frameCameraState: CameraState | null = null;
     /** Actual host budget policy, preserved across GPU generations. */
     private readonly _performanceControl: GlobePerformanceController;
     /** Reused settled-frame input; avoids allocating public snapshots each RAF. */
@@ -463,6 +481,7 @@ export class Globe3D {
             atmosphere: { enabled: options.atmosphere },
             sky: { enabled: options.skybox },
             fog: { enabled: options.fog },
+            shadows: options.shadows === undefined ? undefined : { enabled: options.shadows },
         });
         if (options.effects !== undefined) this._effectsState.update(options.effects);
         this._performanceControl = new GlobePerformanceController({
@@ -939,6 +958,9 @@ export class Globe3D {
         this._camera3D.setOrientation(bearing, pitch, roll);
         // An explicit pose assignment is a camera cut, unlike continuous input during frame updates.
         this._gpuRefs.frameRenderer?.invalidateHistory();
+        // Programmatic camera changes must update the same public event stream as pointer input;
+        // otherwise consumers such as the status bar retain the previous pose.
+        this._emit('move', this.getCameraPosition());
     }
 
     /**
@@ -1415,9 +1437,9 @@ export class Globe3D {
      */
     public setShadowsEnabled(enabled: boolean): void {
         this._ensureAlive();
-        if (enabled) {
-            throwUnsupportedGlobeFeature('Globe3D.setShadowsEnabled', 'shadows');
-        }
+        if (typeof enabled !== 'boolean') throw new CoreError(CoreErrorCode.INVALID_EFFECTS_CONFIG,
+            'Shadows enabled state must be boolean.', { enabled });
+        if (this._effectsState.update({ shadows: { enabled } })) this._gpuRefs.frameRenderer?.invalidateHistory('scene');
     }
 
     /**
@@ -1937,11 +1959,27 @@ export class Globe3D {
         const pipelineCache = this._gpuRefs.pipelineCache!;
         const frameRenderer = new GlobeFrameRenderer(device, this._gpuRefs.resources!, pipelineCache,
             this._canvas, this._gpuRefs.surfaceFormat, this._gpuRefs.cameraBindGroup!, {
+                shadow: encoder => {
+                    const effects = this._effectsState.current;
+                    if (!effects.enabled || !effects.shadows.enabled || !effects.shadows.objects || !this._demoScene.enabled) return;
+                    this._gpuRefs.shadowMap!.encodeCascades(encoder, {
+                        cascadeVPs: this._csmLightVP,
+                        casters: this._shadowCasters,
+                        camera: this._frameCameraState!,
+                    });
+                },
                 geometry: pass => {
                     const camera = this._frameGlobeCam!;
-                    const result = renderGlobeTiles(device, pass, camera, this._frameGlobeTiles,
-                        this._gpuRefs, this._tileState, this._imageryScheme, this._imageryOpacity, this._isDestroyed);
-                    this._frameTilesRendered = result.tilesRendered;
+                    // The local effects scene owns its analytic terrain. Low-resolution global
+                    // fallback tiles have a large chord sag at level 2 and would occlude the
+                    // 1.5 km demo camera before the buildings reach the depth test.
+                    if (this._demoScene.enabled) {
+                        this._frameTilesRendered = 0;
+                    } else {
+                        const result = renderGlobeTiles(device, pass, camera, this._frameGlobeTiles,
+                            this._gpuRefs, this._tileState, this._imageryScheme, this._imageryOpacity, this._isDestroyed);
+                        this._frameTilesRendered = result.tilesRendered;
+                    }
                     if (this._polarCapsEnabled) renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
                     renderGlobeDemo(pass, camera, this._gpuRefs, this._demoScene);
                 },
@@ -1999,6 +2037,13 @@ export class Globe3D {
             this._extensions.registerPostProcess('globe-contact-shadow', () => createGlobeContactShadowPass(), {
                 version: '1.0.0', description: 'Depth-based contact shadow for the deterministic effects scene',
             });
+        }
+        if (!this._extensions.has('postProcess', 'globe-csm')) {
+            this._extensions.registerPostProcess('globe-csm', () => createGlobeCSMPass(() => ({
+                shadowMapView: () => this._gpuRefs.shadowMap?.view() ?? null,
+                lightVP: this._csmLightVP,
+                splits: this._csmCascades.splits,
+            })), { version: '1.0.0', description: 'Cascaded object shadows for the deterministic Globe scene' });
         }
         const postprocessing = new PostProcessChain(this._extensions, this._extensionLifecycle,
             { device: this._gpuRefs.frameRenderer!.renderStats.instrumentDevice(device), format: 'rgba16float', depthFormat: 'depth32float' },
@@ -2106,6 +2151,9 @@ export class Globe3D {
 
         // ── 更新相机 ──
         const camState = this._camera3D.update(dt, this._viewport);
+        // Camera3D owns the canonical snapshot. Publish it after update so UI and integrations
+        // observe the actual ECEF pose, including changes made through preset APIs.
+        this._emit('move', camState);
 
         // TAA jitter is enabled only after its history-owning pass is ready; the frame
         // context and tile scheduler continue to receive the canonical unjittered matrices.
@@ -2125,6 +2173,7 @@ export class Globe3D {
 
         // A replacement is published only when all G-buffer/HDR resources are prepared.
         this._postprocessing?.setEnabled('globe-clouds', effectsTarget.enabled && effectsTarget.clouds.enabled);
+        this._postprocessing?.setEnabled('globe-csm', effectsTarget.enabled && effectsTarget.shadows.enabled && effectsTarget.shadows.objects && this._demoScene.enabled);
         this._postprocessing?.setEnabled('globe-contact-shadow', effectsTarget.enabled && effectsTarget.shadows.enabled && effectsTarget.shadows.contact && this._demoScene.enabled);
         this._postprocessing?.setEnabled('globe-taa', effectsTarget.enabled && effectsTarget.postprocessing.taa);
         this._postprocessing?.setEnabled('globe-optics', effectsTarget.enabled && (
@@ -2134,7 +2183,13 @@ export class Globe3D {
             effectsTarget.postprocessing.filter.mode !== 'none' || effectsTarget.debug.view !== 'none'));
         const postProcesses = this._postprocessing?.prepare(this._viewport.physicalWidth, this._viewport.physicalHeight);
         this._physicalAtmosphere?.configure(this._effectsState.current);
-        if (frameRenderer.prepare(camState, this._viewport, postProcesses,this._physicalAtmosphere?.renderer??null)) this._lastGlobeCam = null;
+        // The atmosphere toggle controls graph topology as well as shader parameters. Keeping
+        // the physical pass in the graph while disabled still replaces the lit G-buffer with
+        // solar-radiance output, which makes the local demo look uniformly gray.
+        const physicalAtmosphere = effectsTarget.enabled && effectsTarget.atmosphere.enabled
+            ? this._physicalAtmosphere?.renderer ?? null
+            : null;
+        if (frameRenderer.prepare(camState, this._viewport, postProcesses, physicalAtmosphere)) this._lastGlobeCam = null;
         const targets = frameRenderer.targets!;
         this._gpuRefs.depthHandle = targets.depth;
         this._gpuRefs.depthTexture = targets.depth.texture;
@@ -2197,12 +2252,27 @@ export class Globe3D {
         frameRenderer.prepareEffectsFrame(camState, this._viewport, this._frameCount, input);
         updateGlobeCameraUniforms(device, globeCam, this._gpuRefs, this._celestial.sunDirectionECEF, globeCam.renderVPMatrix);
 
+        const objectShadows = effects.enabled && effects.shadows.enabled && effects.shadows.objects && this._demoScene.enabled;
+        if (objectShadows) {
+            const shadowDistance = Math.min(globeCam.farPlane, Math.max(globeCam.nearPlane * 1.01, GLOBE_CSM_SHADOW_DISTANCE));
+            computeCSMCascades({ numCascades: GLOBE_CSM_CASCADE_COUNT, near: globeCam.nearPlane, far: globeCam.farPlane,
+                shadowDistance, lambda: 0.65, resolution: GLOBE_CSM_RESOLUTION, depthPadding: 4_000 },
+                globeCam.inverseVP_RTE, this._celestial.sunDirectionECEF, this._csmCascades);
+            for (let i = 0; i < this._csmLightVP.length; i++) this._csmLightVP[i] = this._csmCascades.lightViewProj[i]!;
+        }
+        prepareGlobeDemoFrame(globeCam, this._gpuRefs, this._demoScene);
+
         this._frameGlobeCam = globeCam;
+        this._frameCameraState = camState;
         this._frameGlobeTiles = tiles;
         this._frameTilesRendered = 0;
         const completion = frameRenderer.execute(camState, this._viewport, this._frameCount);
         this._statsTilesRendered = this._frameTilesRendered;
-        void completion.catch(error => {
+        void completion.then(() => {
+            if (!this._destroyed && this._gpuRefs.frameRenderer === frameRenderer) {
+                this._emit('render', { frameIndex: this._frameCount });
+            }
+        }, error => {
             if (this._destroyed || this._gpuRefs.frameRenderer !== frameRenderer) return;
             this._lastGlobeCam = null;
             this._emit('error', new CoreError(CoreErrorCode.INVALID_RENDER_GRAPH,

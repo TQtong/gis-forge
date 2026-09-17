@@ -48,7 +48,7 @@ export function computeCascadeSplits(params:CSMParams,out?:Float64Array):Float64
  * @stability experimental
  */
 export function computeLightSpaceVP(invViewProj:Float64Array|number[],nearDistance:number,farDistance:number,
-  lightDir:readonly[number,number,number],out:Float64Array,camera?:CascadeProjection):void {
+  lightDir:ArrayLike<number>,out:Float64Array,camera?:CascadeProjection):void {
   writeCascadeLightVP(out,invViewProj,nearDistance,farDistance,lightDir,camera ?? {near:nearDistance,far:farDistance});
 }
 
@@ -63,7 +63,7 @@ export function computeLightSpaceVP(invViewProj:Float64Array|number[],nearDistan
  * @stability experimental
  */
 export function computeCSMCascades(params:CSMParams,invViewProj:Float64Array|number[],
-  lightDir:readonly[number,number,number],out?:CSMCascades):CSMCascades {
+  lightDir:ArrayLike<number>,out?:CSMCascades):CSMCascades {
   const splits=computeCascadeSplits(params,out?.splits);
   const lightViewProj=out?.lightViewProj ?? new Float64Array(16*params.numCascades);
   if(lightViewProj.length<16*params.numCascades) {

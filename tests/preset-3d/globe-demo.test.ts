@@ -30,6 +30,19 @@ describe('Globe effects demo terrain mesh', () => {
     }
   });
 
+  it('keeps terrain UVs in the imagery domain and marks every building vertex', () => {
+    const mesh = createGlobeDemoMesh();
+    const terrainVertexCount = 17 * 17;
+
+    for (let vertex = 0; vertex < terrainVertexCount; vertex++) {
+      expect(mesh.uvs[vertex * 2]).toBeGreaterThanOrEqual(0);
+      expect(mesh.uvs[vertex * 2]).toBeLessThanOrEqual(1);
+    }
+    for (let vertex = terrainVertexCount; vertex < mesh.vertexCount; vertex++) {
+      expect(mesh.uvs[vertex * 2]).toBeGreaterThanOrEqual(2);
+    }
+  });
+
   it('uses outward-facing winding for terrain and building triangles', () => {
     const mesh = createGlobeDemoMesh();
 

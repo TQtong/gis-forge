@@ -68,7 +68,7 @@ export interface Globe3DOptions {
     readonly effects?: import('../../core/src/types/globe-effects.ts').GlobeEffectsUpdate;
     /** `false` 关闭大气 pass；默认 `true` */
     readonly atmosphere?: boolean;
-    /** 阴影。当前仅支持 `false`；`true` 会抛出 FEATURE_NOT_IMPLEMENTED。 */
+    /** Enable object cascaded shadows and cloud/contact shadow consumers; default follows effects state. */
     readonly shadows?: boolean;
     /** `false` 不渲染天穹全屏背景；默认 `true` */
     readonly skybox?: boolean;

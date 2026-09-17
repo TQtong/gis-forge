@@ -109,7 +109,9 @@ export function createGlobeDemoMesh(): GlobeTileMesh {
       const n = faces[face]!; const base = normalValues.length / 3;
       for (let corner = 0; corner < 4; corner++) {
         const c = corners[faceCorners[face]![corner]!]!;
-        pushVertex(c[0] + building.east, c[1] + building.north, c[2], n[0], n[1], n[2], corner === 1 || corner === 2 ? 1 : 0, corner >= 2 ? 1 : 0);
+        // UV.x >= 2 is outside the sampled imagery domain and therefore provides a stable
+        // per-vertex material marker without changing the shared 32-byte surface ABI.
+        pushVertex(c[0] + building.east, c[1] + building.north, c[2], n[0], n[1], n[2], 2 + (corner === 1 || corner === 2 ? 1 : 0), corner >= 2 ? 1 : 0);
       }
       indexValues.push(base, base + 1, base + 2, base, base + 2, base + 3);
     }
@@ -133,6 +135,20 @@ export function ensureGlobeDemoResources(refs: GlobeGPURefs, state: GlobeDemoSta
   state.vertexHandle = refs.resources.bufferPool.acquire(state.rte.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'Globe3D:demo:vertex');
 }
 
+/** Upload the deterministic mesh in the current camera-relative coordinate system exactly once per frame.
+ * @param camera Current RTE camera origin.
+ * @param refs Globe GPU services.
+ * @param state Demo mesh owner.
+ * @returns No value.
+ * @stability internal
+ * @example prepareGlobeDemoFrame(camera, refs, state);
+ */
+export function prepareGlobeDemoFrame(camera: GlobeCamera, refs: GlobeGPURefs, state: GlobeDemoState): void {
+  if (!state.enabled || !state.mesh || !state.rte || !state.vertexHandle || !refs.resources) return;
+  meshToRTEInto(state.rte, state.mesh, camera.cameraECEF);
+  refs.resources.uploader.updateBuffer(state.vertexHandle, state.rte);
+}
+
 /** Encode the demo buildings into the existing depth-tested G-buffer pass.
  * @param pass Active geometry render pass.
  * @param camera Current RTE globe camera.
@@ -144,11 +160,33 @@ export function ensureGlobeDemoResources(refs: GlobeGPURefs, state: GlobeDemoSta
  */
 export function renderGlobeDemo(pass: GPURenderPassEncoder, camera: GlobeCamera, refs: GlobeGPURefs, state: GlobeDemoState): void {
   if (!state.enabled || !state.mesh || !state.rte || !state.vertexHandle || !state.indexHandle || !refs.globePipeline || !refs.cameraBindGroup || !refs.tileParamsBindGroup || !refs.fallbackBindGroup || !refs.resources) return;
-  meshToRTEInto(state.rte, state.mesh, camera.cameraECEF); refs.resources.uploader.updateBuffer(state.vertexHandle, state.rte);
-  _tileParamsData[0] = 0; _tileParamsData[1] = 0; _tileParamsData[2] = 1; _tileParamsData[3] = 1; _tileParamsData[4] = 1;
+  // A dedicated material flag keeps the deterministic sample legible while preserving the
+  // shared surface pipeline and its depth/normal outputs. The albedo shader maps it to terrain
+  // and building colors; ordinary imagery continues to use the sampled texture path.
+  _tileParamsData[0] = 0; _tileParamsData[1] = 0; _tileParamsData[2] = 1; _tileParamsData[3] = 1;
+  _tileParamsData[4] = 2; _tileParamsData[5] = 0; _tileParamsData[6] = 0; _tileParamsData[7] = 0;
   refs.resources.uploader.writeUniform(refs.tileParamsHandle!, _tileParamsData);
   pass.setPipeline(refs.globePipeline); pass.setBindGroup(0, refs.cameraBindGroup); pass.setBindGroup(2, refs.tileParamsBindGroup); pass.setBindGroup(3, refs.fallbackBindGroup);
   pass.setVertexBuffer(0, state.vertexHandle.buffer); pass.setIndexBuffer(state.indexHandle.buffer, 'uint32'); pass.drawIndexed(state.mesh.indexCount);
+}
+
+/** Encode the prepared deterministic scene into one CSM cascade.
+ * @param pass Active depth-only cascade pass.
+ * @param cascadeVP Column-major light-space matrix for this cascade.
+ * @param refs Managed shadow pipeline and uniform resources.
+ * @param state Prepared demo scene.
+ * @returns No value.
+ * @stability internal
+ * @example renderGlobeDemoShadow(pass, cascadeVP, refs, state);
+ */
+export function renderGlobeDemoShadow(pass: GPURenderPassEncoder, cascadeVP: Float32Array,
+  refs: GlobeGPURefs, state: GlobeDemoState): void {
+  if (!state.enabled || !state.mesh || !state.vertexHandle || !state.indexHandle || !refs.shadowPipeline
+    || !refs.shadowBindGroup || !refs.shadowUniformHandle || !refs.resources) return;
+  refs.resources.uploader.writeUniform(refs.shadowUniformHandle, cascadeVP);
+  pass.setPipeline(refs.shadowPipeline); pass.setBindGroup(0, refs.shadowBindGroup);
+  pass.setVertexBuffer(0, state.vertexHandle.buffer); pass.setIndexBuffer(state.indexHandle.buffer, 'uint32');
+  pass.drawIndexed(state.mesh.indexCount);
 }
 
 /** Release all demo buffers and CPU storage through their owning L1 services.

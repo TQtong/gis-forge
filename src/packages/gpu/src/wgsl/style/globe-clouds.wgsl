@@ -9,6 +9,11 @@ const CLOUD_MAX_RADIUS_KM:f32=6460.0;
 const CLOUD_MAX_STEPS:u32=192u;
 const CLOUD_MAX_LIGHT_STEPS:u32=16u;
 const CLOUD_EMPTY_DISTANCE:f32=1.0e20;
+// Cloud density is a dimensionless artist control. Convert it to an optical
+// coefficient in km^-1 before integrating; multiplying raw density by a km
+// step makes the default density (1) optically opaque after only a few samples.
+const CLOUD_EXTINCTION_PER_KM:f32=0.045;
+const CLOUD_SCATTERING_PER_KM:f32=0.045;
 
 fn cloudNDC(pixel:vec2<i32>,width:f32,height:f32)->vec2<f32>{
   let base=vec2<f32>((f32(pixel.x)+0.5)/width*2.0-1.0,1.0-(f32(pixel.y)+0.5)/height*2.0);
@@ -70,7 +75,8 @@ fn cloudLightTransmittance(positionKm:vec3<f32>,direction:vec3<f32>,stepKm:f32)-
   let count=min(u32(cloudFrame.options.z),CLOUD_MAX_LIGHT_STEPS);
   for(var i:u32=0u;i<CLOUD_MAX_LIGHT_STEPS;i++){
     if(i>=count){break;}
-    position+=direction*stepKm;trans*=exp(-cloudDensity(position)*stepKm*1.7);
+    position+=direction*stepKm;
+    trans*=exp(-cloudDensity(position)*stepKm*CLOUD_EXTINCTION_PER_KM*1.7);
   }
   return trans;
 }
@@ -117,7 +123,10 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
       let shaftLobe=pow(max(dot(-direction,sun),0.0),8.0);
       let shaftEnergy=select(1.0,1.0+1.35*shaftLobe*(0.35+0.65*light),cloudFrame.sunDirection.w>1.5);
       let scattering=vec3<f32>(1.0,0.88,0.72)*(0.22+0.78*light)*phase*density*shaftEnergy;
-      radiance+=trans*scattering*step*1.8;trans*=exp(-density*step*1.35);
+      // Scattering and extinction share the same physical scale so the
+      // single-scattering integral remains energy bounded as the step count changes.
+      radiance+=trans*scattering*step*CLOUD_SCATTERING_PER_KM;
+      trans*=exp(-density*step*CLOUD_EXTINCTION_PER_KM);
     }
     if(trans<0.002){break;}
   }

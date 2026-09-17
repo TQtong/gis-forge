@@ -37,6 +37,7 @@ export interface GlobeFrameAtmosphere {
 }
 /** Stable callbacks compose existing geometry/background owners into one graph. */
 export interface GlobeFrameDrawCallbacks {
+  /** Encode external shadow attachments before the G-buffer consumes scene geometry. */ shadow?(encoder: GPUCommandEncoder): void;
   /** Encode tiles and polar geometry into the active MRT pass. */ geometry(pass: GPURenderPassEncoder): void;
   /** Encode the optional sky before opaque/coverage lighting. */ sky(pass: GPURenderPassEncoder): void;
   /** Optional legacy environment callback; production physical atmosphere owns its separate pass. */ atmosphere?(pass: GPURenderPassEncoder): void;
@@ -331,7 +332,9 @@ export class GlobeFrameRenderer {
       view: targets.hdr.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1],
     };
     const displayPass: GPURenderPassDescriptor = { label: 'Globe3D:display', colorAttachments: [displayAttachment] };
-    graph.addPass({ id: 'globe-geometry', type: 'render', dependencies: [], inputs: [],
+    if (this.draws.shadow) graph.addPass({ id: 'globe-shadow', type: 'render', dependencies: [], inputs: [], outputs: [],
+      execute: context => { this.draws.shadow!(context.encoder); } });
+    graph.addPass({ id: 'globe-geometry', type: 'render', dependencies: this.draws.shadow ? ['globe-shadow'] : [], inputs: [],
       outputs: ['albedo', 'normal', 'velocity', 'depth'].map(name => reference(name as keyof GlobeFrameTargets, 'write')),
       execute: context => { const pass = context.encoder.beginRenderPass(geometryPass); this.draws.geometry(pass); pass.end(); } });
     graph.addPass({ id: 'globe-lighting', type: 'composite', dependencies: ['globe-geometry'],

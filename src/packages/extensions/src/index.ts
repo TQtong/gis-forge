@@ -601,5 +601,6 @@ export { createGlobeCloudPass, getCloudQualityBudget, cloudLayerToKm } from './g
 export { createGlobeOpticsPass } from './globe-optics-pass.ts';
 export { createGlobeTAAPass } from './globe-taa-pass.ts';
 export { createGlobeContactShadowPass } from './globe-contact-shadow-pass.ts';
+export { createGlobeCSMPass, type GlobeCSMResources } from './globe-csm-pass.ts';
 export * from './custom-interaction.ts';
 export * from './interaction-manager.ts';
