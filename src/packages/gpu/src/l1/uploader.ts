@@ -160,6 +160,31 @@ export interface GPUUploader {
   ): TextureHandle;
 
   /**
+   * Upload tightly packed voxels into a managed 3D texture.
+   *
+   * @param data - Contiguous X-major rows, followed by Y rows and Z slices.
+   * @param width - Voxel width in each row.
+   * @param height - Row count in each slice.
+   * @param depth - Number of slices.
+   * @param options - Uncompressed format and optional debug label.
+   * @returns L1-owned texture handle whose default view is three-dimensional.
+   * @stability experimental
+   * @example uploader.uploadTexture3DFromBuffer(voxels, 128, 128, 128, { format: 'r8unorm' });
+   */
+  uploadTexture3DFromBuffer(
+    data: ArrayBufferView,
+    width: number,
+    height: number,
+    depth: number,
+    options?: {
+      /** Uncompressed texel format represented by `data`; defaults to RGBA8. */
+      format?: GPUTextureFormat;
+      /** GPU diagnostic label. */
+      label?: string;
+    }
+  ): TextureHandle;
+
+  /**
    * 为纹理生成 Mipmap。
    * WebGPU 不自动生成 mipmap——使用逐级 Blit 的 Render Pass 实现。
    *
@@ -750,6 +775,72 @@ export function createGPUUploader(
     return handle;
   }
 
+  /** Upload a tightly packed volume while satisfying WebGPU's row layout contract. */
+  function uploadTexture3DFromBuffer(
+    data: ArrayBufferView,
+    width: number,
+    height: number,
+    depth: number,
+    options?: { format?: GPUTextureFormat; label?: string }
+  ): TextureHandle {
+    const dimensions = { width, height, depth };
+    if (![width, height, depth].every(value => Number.isSafeInteger(value) && value > 0)) {
+      throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_SIZE_EXCEEDED,
+        '3D texture dimensions must be positive safe integers.', dimensions);
+    }
+    const format = options?.format ?? 'rgba8unorm';
+    const bpp = FORMAT_BYTES_PER_PIXEL[format];
+    if (bpp === undefined || format.startsWith('depth')) {
+      throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_CREATE_FAILED,
+        '3D buffer upload requires a supported uncompressed color format.', { ...dimensions, format });
+    }
+    const rawBytesPerRow = width * bpp;
+    const expectedBytes = rawBytesPerRow * height * depth;
+    if (data.byteLength !== expectedBytes) {
+      throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_CREATE_FAILED,
+        '3D texture byte length does not match its dimensions and format.',
+        { ...dimensions, format, expectedBytes, actualBytes: data.byteLength });
+    }
+
+    // Pack every slice with the same aligned row pitch. rowsPerImage remains the logical
+    // height, so WebGPU advances over padding without introducing gaps between slices.
+    const alignedBytesPerRow = alignBytesPerRow(rawBytesPerRow);
+    const source = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    let upload = source;
+    if (alignedBytesPerRow !== rawBytesPerRow) {
+      upload = new Uint8Array(alignedBytesPerRow * height * depth);
+      for (let slice = 0; slice < depth; slice++) {
+        for (let row = 0; row < height; row++) {
+          const sourceOffset = (slice * height + row) * rawBytesPerRow;
+          const uploadOffset = (slice * height + row) * alignedBytesPerRow;
+          upload.set(source.subarray(sourceOffset, sourceOffset + rawBytesPerRow), uploadOffset);
+        }
+      }
+    }
+
+    const handle = textureMgr.create({
+      label: options?.label ?? 'gis-forge-uploaded-volume',
+      size: { width, height, depthOrArrayLayers: depth },
+      dimension: '3d',
+      format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    }, options?.label);
+    try {
+      gpuDevice.queue.writeTexture(
+        { texture: handle.texture },
+        upload.buffer.slice(upload.byteOffset, upload.byteOffset + upload.byteLength) as ArrayBuffer,
+        { bytesPerRow: alignedBytesPerRow, rowsPerImage: height },
+        { width, height, depthOrArrayLayers: depth },
+      );
+      return handle;
+    } catch (cause) {
+      textureMgr.release(handle);
+      throw new GeoForgeError(GeoForgeErrorCode.TEXTURE_CREATE_FAILED,
+        '3D texture upload failed and its managed allocation was released.',
+        { ...dimensions, format, label: options?.label }, cause instanceof Error ? cause : undefined);
+    }
+  }
+
   /**
    * 生成 Mipmap。
    * 使用逐级 Blit Render Pass 实现。
@@ -1003,6 +1094,7 @@ export function createGPUUploader(
     uploadDoublePrecisionPositions,
     uploadTexture,
     uploadTextureFromBuffer,
+    uploadTexture3DFromBuffer,
     generateMipmaps,
     uploadFromTransferable,
     readbackBuffer,
