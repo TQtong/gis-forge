@@ -6,6 +6,12 @@
 @group(2) @binding(1) var opticsDepth:texture_depth_2d;
 @group(2) @binding(2) var opticsNormal:texture_2d<f32>;
 @group(2) @binding(3) var opticsVelocity:texture_2d<f32>;
+@group(3) @binding(2) var opticsTransmittanceLut:texture_2d<f32>;
+@group(3) @binding(3) var opticsMultipleScatteringLut:texture_2d<f32>;
+@group(3) @binding(4) var opticsIrradianceLut:texture_2d<f32>;
+@group(3) @binding(5) var opticsScatteringLut:texture_3d<f32>;
+@group(3) @binding(6) var opticsSingleMieLut:texture_3d<f32>;
+@group(3) @binding(7) var opticsHigherOrderLut:texture_3d<f32>;
 
 fn opticsLuma(color:vec3<f32>)->f32{return dot(color,vec3<f32>(0.2126,0.7152,0.0722));}
 fn opticsAces(color:vec3<f32>)->vec3<f32>{
@@ -45,6 +51,18 @@ fn opticsApplyLut(color:vec3<f32>,strength:f32)->vec3<f32>{
   let mapped=textureSampleLevel(opticsLut,opticsLutSampler,clamp(base,vec3<f32>(0.0),vec3<f32>(1.0)),0.0).rgb;
   return mix(base,mapped,clamp(strength,0.0,1.0));
 }
+fn opticsAtmosphereLutDebug(pixel:vec2<i32>)->vec4<f32>{
+  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(opticsFrame.viewport.xy,vec2<f32>(1.0));
+  let index=opticsFrame.viewport.z;
+  let slice=clamp(opticsFrame.viewport.w,0.0,1.0);
+  if(index<0.5){return vec4<f32>(textureSampleLevel(opticsTransmittanceLut,opticsLutSampler,uv,0.0).rgb,1.0);}
+  if(index<1.5){return vec4<f32>(textureSampleLevel(opticsMultipleScatteringLut,opticsLutSampler,uv,0.0).rgb,1.0);}
+  if(index<2.5){return vec4<f32>(textureSampleLevel(opticsIrradianceLut,opticsLutSampler,uv,0.0).rgb,1.0);}
+  let uvw=vec3<f32>(uv,slice);
+  if(index<3.5){return vec4<f32>(textureSampleLevel(opticsScatteringLut,opticsLutSampler,uvw,0.0).rgb,1.0);}
+  if(index<4.5){return vec4<f32>(textureSampleLevel(opticsSingleMieLut,opticsLutSampler,uvw,0.0).rgb,1.0);}
+  return vec4<f32>(textureSampleLevel(opticsHigherOrderLut,opticsLutSampler,uvw,0.0).rgb,1.0);
+}
 fn opticsDebug(pixel:vec2<i32>,view:f32)->vec4<f32>{
   if(view<0.5){return textureLoad(opticsColor,pixel,0);}
   if(view<1.5){let depth=textureLoad(opticsDepth,pixel,0);return vec4<f32>(vec3<f32>(depth),1.0);}
@@ -52,7 +70,7 @@ fn opticsDebug(pixel:vec2<i32>,view:f32)->vec4<f32>{
   if(view<3.5){let normal=normalize(textureLoad(opticsNormal,pixel,0).xyz);return vec4<f32>(normal*0.5+0.5,1.0);}
   if(view<4.5){let velocity=textureLoad(opticsVelocity,pixel,0);return vec4<f32>(vec3<f32>(length(velocity)*32.0),1.0);}
   if(view<5.5){let depth=textureLoad(opticsDepth,pixel,0);return vec4<f32>(vec3<f32>(select(1.0,0.0,depth>0.0)),1.0);}
-  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(opticsFrame.viewport.xy,vec2<f32>(1.0));return vec4<f32>(uv,1.0-uv.x,1.0);
+  return opticsAtmosphereLutDebug(pixel);
 }
 
 fn computeColor(input:FragmentInput)->vec4<f32>{

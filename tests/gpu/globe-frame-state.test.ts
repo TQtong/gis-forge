@@ -17,7 +17,8 @@ function fixture() {
   let viewport: Viewport = { width: 200, height: 100, physicalWidth: 400, physicalHeight: 200, pixelRatio: 2 };
   const attachments: GlobeEffectsAttachments = { color: {} as GPUTextureView, depth: {} as GPUTextureView,
     normal: {} as GPUTextureView, velocity: {} as GPUTextureView,
-    colorFormat: 'rgba16float', depthFormat: 'depth32float', normalFormat: 'rgba16float', velocityFormat: 'rg16float' };
+    colorFormat: 'rgba16float', depthFormat: 'depth32float', normalFormat: 'rgba16float', velocityFormat: 'rg16float',
+    atmosphereLuts: null };
   const input = { deltaTimeSeconds: 0.016, simulationTimeMs: celestial.simulationTimeMs, clockMultiplier: 0,
     sceneVersion: 0, projectionMatrix: projection, inverseVPMatrix: inverse, nearPlane: 1, farPlane: 10000,
     jitter: new Float64Array(2), celestial } satisfies GlobeEffectsFrameInput;
@@ -36,6 +37,7 @@ describe('submission-owned Globe effects frames', () => {
     expect(first.historyValid).toBe(false); expect(first.previousVPMatrix).toBe(first.vpMatrix);
     expect(first.previousNearPlane).toBe(1); expect(f.uniform[43]).toBe(0);
     expect(first.colorFormat).toBe('rgba16float'); expect(first.velocityFormat).toBe('rg16float');
+    expect(first.atmosphereLuts).toBeNull();
     expect(first.width).toBe(400); expect(first.height).toBe(200);
     expect(first.surfaceVersion).toBe(1); expect(first.camera).toBe(f.camera);
     for (let i = 0; i < 3; i++) expect(first.cameraOriginHigh[i]! + first.cameraOriginLow[i]!).toBe(f.origin[i]);

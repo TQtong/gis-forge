@@ -11,6 +11,7 @@ import { createGlobeFramePipelineDescriptor, type GlobeFramePipelineKind } from 
 import { createRenderStats, type RenderStats } from './render-stats.ts';
 import { GlobeFrameState, type GlobeEffectsAttachments } from './globe-frame-state.ts';
 import type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from '../../../core/src/types/globe-effects-frame.ts';
+import type { GlobeAtmosphereLUTDebugViews } from '../../../core/src/types/globe-effects-frame.ts';
 import type { PostEffectSubmission } from '../../../core/src/types/render-submission.ts';
 
 /** Borrowed G-buffer/HDR views; consumers must never release these handles. */
@@ -32,6 +33,8 @@ export interface GlobeFramePostProcess {
 /** Built-in physical lighting stage, preceding and independent of the user EP5 budget gate. */
 export interface GlobeFrameAtmosphere {
   /** Unique physical pass identity. */ readonly id:string;
+  /** Ready physical-atmosphere LUT views, borrowed by downstream debug passes. */
+  readonly debugLuts:GlobeAtmosphereLUTDebugViews;
   /** Transform celestial background and scene albedo into a complete HDR atmosphere. */
   execute(encoder:GPUCommandEncoder,frame:GlobeEffectsFrameContext,albedo:GPUTextureView,output:GPUTextureView):void;
 }
@@ -183,7 +186,7 @@ export class GlobeFrameRenderer {
       const graph = this.buildGraph(targets, camera, viewport, postProcesses,atmosphere);
       const attachments: GlobeEffectsAttachments = { color: targets.hdr.view, colorFormat: FORMATS.hdr,
         depth: targets.depth.view, depthFormat: FORMATS.depth, normal: targets.normal.view, normalFormat: FORMATS.normal,
-        velocity: targets.velocity.view, velocityFormat: FORMATS.velocity };
+        velocity: targets.velocity.view, velocityFormat: FORMATS.velocity, atmosphereLuts: atmosphere?.debugLuts ?? null };
       const next: TargetSet = { targets, attachments, textures, graph, postProcesses,atmosphere, completion: null };
       const old = this.current;
       this.owned.add(next); this.current = next; this.frameState.changeScene();

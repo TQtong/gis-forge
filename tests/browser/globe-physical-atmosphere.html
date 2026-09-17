@@ -294,7 +294,12 @@ window.physicalOptics=async()=>{
  check(filterDifference>.001,'Threshold filter did not alter pixels');
  globe._effectsState.update({debug:{view:'depth',depthMode:'raw'}});await tick();const debugDepth=await read(renderer.targets.hdr);let debugDifference=0;
  for(let i=0;i<debugDepth.length;i++)if(i%4!==3)debugDifference=Math.max(debugDifference,Math.abs(half(debugDepth[i])-half(mapped[i])));
- check(debugDifference>.01,'Depth debug view did not replace optics output');globe._effectsState.update({debug:{view:'none'}});
+ check(debugDifference>.01,'Depth debug view did not replace optics output');
+ globe._effectsState.update({debug:{view:'atmosphere-lut',lutTexture:'transmittance',lutSlice:.5}});await tick();const lutTransmittance=await read(renderer.targets.hdr);
+ globe._effectsState.update({debug:{lutTexture:'scattering',lutSlice:.35}});await tick();const lutScattering=await read(renderer.targets.hdr);let lutDebugDifference=0,lutDepthDifference=0,lutFinite=0;
+ for(let i=0;i<lutScattering.length;i++)if(i%4!==3){const value=half(lutScattering[i]);if(Number.isFinite(value)){lutFinite++;lutDebugDifference=Math.max(lutDebugDifference,Math.abs(value-half(lutTransmittance[i])));lutDepthDifference=Math.max(lutDepthDifference,Math.abs(value-half(debugDepth[i])));}}
+ check(lutFinite>10000&&lutDebugDifference>.001&&lutDepthDifference>.01,'Atmosphere LUT debug view did not sample published physical LUTs');
+ globe._effectsState.update({debug:{view:'none'}});
  const hald='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGP4z8DwHxkzkC4AADxAH+HggXe0AAAAAElFTkSuQmCC';
  globe._effectsState.update({postprocessing:{exposureEV:0,toneMapping:'none',filter:{mode:'none'},colorGrading:{enabled:true,lutUrl:hald,strength:1}}});
  for(let i=0;i<6;i++)await tick();
@@ -302,7 +307,7 @@ window.physicalOptics=async()=>{
  for(let i=0;i<lutOutput.length;i+=4){const r=half(lutOutput[i]),g=half(lutOutput[i+1]),b=half(lutOutput[i+2]);if(Number.isFinite(r)){lutDifference=Math.max(lutDifference,Math.abs(r-g)+Math.abs(r-b));lutGreen+=g;lutBlue+=b;lutSamples++;}}
  check(lutDifference>.1&&lutGreen/lutSamples<.2&&lutBlue/lutSamples<.2,'Custom Hald CLUT did not replace the identity LUT');
  globe._effectsState.update({postprocessing:{colorGrading:{enabled:false,lutUrl:null,strength:1},toneMapping:'aces',filter:{mode:'none'},bloom:{enabled:true},lensFlare:{enabled:true},taa:true,dithering:true}});await tick();
- check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference,debugDifference,lutDifference};
+ check(gpuErrors.length===0,JSON.stringify(gpuErrors));return {label:'optics-controls',exposureError,mappedMax,mappedDifference,filterDifference,debugDifference,lutDebugDifference,lutDifference};
 };
 /** Verify the optional finite-distance fog path changes HDR pixels and restores identity. */
 window.physicalFog=async()=>{

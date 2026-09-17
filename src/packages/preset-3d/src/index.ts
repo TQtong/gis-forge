@@ -37,8 +37,8 @@ export type {
     GlobeRendererStats,
 } from './globe-3d.ts';
 
-export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from '../../core/src/index.ts';
-export type { CloudDensityProfileOptions, CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
+export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation, GlobeAtmosphereLUTDebugViews } from '../../core/src/index.ts';
+export type { CloudDensityProfileOptions, CloudLayerOptions, GlobeAtmosphereLUTDebugName, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
   GlobeEffectsPassStats, GlobeEffectsStats } from '../../core/src/index.ts';
 export type { DeviceRecoveryStatus } from '../../core/src/index.ts';
 export type { PerformanceBudget, PerformanceDowngrade, GlobeEffectsPassState, GlobeEffectsAssetStats } from '../../core/src/index.ts';

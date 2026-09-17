@@ -1,5 +1,5 @@
 /** EP5 linear HDR optics pass: bloom, lens artefacts, grading and filters. */
-import type { GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
+import type { GlobeAtmosphereLUTDebugViews, GlobeEffectsFrameContext } from '../../core/src/types/globe-effects-frame.ts';
 import type { GlobeEffectsOptions } from '../../core/src/types/globe-effects.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { registerOpticsShaders } from '../../gpu/src/index.ts';
@@ -15,6 +15,9 @@ const LUT_ALIGNED_ROW_BYTES = 256;
 const FILTER_MODE: Readonly<Record<GlobeEffectsOptions['postprocessing']['filter']['mode'], number>> = Object.freeze({
   none: 0, threshold: 1, gaussian: 2, kawase: 3, mipmap: 4, surface: 5,
 });
+const LUT_DEBUG_INDEX: Readonly<Record<GlobeEffectsOptions['debug']['lutTexture'], number>> = Object.freeze({
+  transmittance: 0, multipleScattering: 1, irradiance: 2, scattering: 3, singleMieScattering: 4, higherOrderScattering: 5,
+});
 
 /** Create a resource-scoped built-in optics pass.
  * @param getOptions Reads the current immutable effects target.
@@ -27,9 +30,12 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
   let pipeline: GPURenderPipeline | null = null;
   let uniforms: BufferHandle | null = null;
   let lut: TextureHandle | null = null;
+  let fallbackLut2D: TextureHandle | null = null;
+  let fallbackLut3D: TextureHandle | null = null;
   let lutSampler: GPUSampler | null = null;
   let frameGroup: GPUBindGroup | null = null;
   let lutGroup: GPUBindGroup | null = null;
+  let activeAtmosphereLuts: GlobeAtmosphereLUTDebugViews | null = null;
   let lutUrl: string | null = null;
   let lutRequestVersion = 0;
   let lutAbort: AbortController | null = null;
@@ -56,8 +62,25 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
   const clearBindings = (): void => { input = null; inputGroup = null; depthView = null; normalView = null; velocityView = null; attachment = null; descriptor = null; };
   const number = (name: string, fallback: number): number => overrides.get(name) ?? fallback;
   const rebuildLutGroup = (): void => {
-    if (!pipeline || !context || !lut || !lutSampler) return;
-    lutGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [{ binding: 0, resource: lutSampler }, { binding: 1, resource: lut.view }] });
+    if (!pipeline || !context || !lut || !lutSampler || !fallbackLut2D || !fallbackLut3D) return;
+    const twoD = fallbackLut2D.view, threeD = fallbackLut3D.view, atmosphere = activeAtmosphereLuts?.textures;
+    const sampler = activeAtmosphereLuts?.sampler ?? lutSampler;
+    lutGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(3), entries: [
+      { binding: 0, resource: sampler }, { binding: 1, resource: lut.view },
+      { binding: 2, resource: atmosphere?.transmittance ?? twoD }, { binding: 3, resource: atmosphere?.multipleScattering ?? twoD },
+      { binding: 4, resource: atmosphere?.irradiance ?? twoD }, { binding: 5, resource: atmosphere?.scattering ?? threeD },
+      { binding: 6, resource: atmosphere?.singleMieScattering ?? threeD }, { binding: 7, resource: atmosphere?.higherOrderScattering ?? threeD },
+    ] });
+  };
+  const createFallback2D = (uploader: GPUUploader): TextureHandle => uploader.uploadTextureFromBuffer(new Uint16Array(4), 1, 1,
+    { format: 'rgba16float', bytesPerRow: 8, label: `EP5:${OPTICS_ID}:debug-lut-2d-fallback` });
+  const createFallback3D = (uploader: GPUUploader): TextureHandle => uploader.uploadTexture3DFromBuffer(new Uint16Array(4), 1, 1, 1,
+    { format: 'rgba16float', label: `EP5:${OPTICS_ID}:debug-lut-3d-fallback` });
+  const releaseLutResources = (textures: TextureManager | null | undefined): void => {
+    if (lut && textures) textures.release(lut);
+    if (fallbackLut2D && textures) textures.release(fallbackLut2D);
+    if (fallbackLut3D && textures) textures.release(fallbackLut3D);
+    lut = null; fallbackLut2D = null; fallbackLut3D = null; lutGroup = null; activeAtmosphereLuts = null;
   };
   const createIdentityLut = (ctx: PostProcessContext, textures: TextureManager): TextureHandle => {
     const rowBytes = Math.ceil(LUT_SIZE * 4 / LUT_ALIGNED_ROW_BYTES) * LUT_ALIGNED_ROW_BYTES;
@@ -109,7 +132,16 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       bindGroupLayouts: [
         { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] },
         { entries: [] }, { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }, { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }] },
-        { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } }] },
+        { entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '3d' } },
+        ] },
       ],
     });
     assertAlive();
@@ -119,6 +151,8 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     frameGroup = ctx.device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: uniforms.buffer } }] });
     lut = createIdentityLut(ctx, textures);
+    fallbackLut2D = createFallback2D(uploader);
+    fallbackLut3D = createFallback3D(uploader);
     lutSampler = ctx.device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' });
     rebuildLutGroup();
     requestLut(getOptions().postprocessing.colorGrading.lutUrl);
@@ -149,7 +183,8 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
     const clipW = m[3]! * rx + m[7]! * ry + m[11]! * rz + m[15]!;
     if (Number.isFinite(clipW) && clipW > 0) { sunX = clipX / clipW * 0.5 + 0.5; sunY = 1 - (clipY / clipW * 0.5 + 0.5); visible = sunX >= 0 && sunX <= 1 && sunY >= 0 && sunY <= 1 ? 1 : 0; }
     data[16] = sunX; data[17] = sunY; data[18] = visible; data[19] = frame.viewport.width / Math.max(frame.viewport.height, 1);
-    data[20] = frame.width; data[21] = frame.height; data[22] = 0; data[23] = 0;
+    data[20] = frame.width; data[21] = frame.height; data[22] = LUT_DEBUG_INDEX[effects.debug.lutTexture]; data[23] = Math.max(0, Math.min(1, effects.debug.lutSlice));
+    if (activeAtmosphereLuts !== frame.atmosphereLuts) { activeAtmosphereLuts = frame.atmosphereLuts; rebuildLutGroup(); }
     requestLut(options.colorGrading.lutUrl);
     depthView = frame.depth; normalView = frame.normal; velocityView = frame.velocity; inputGroup = null;
   };
@@ -161,12 +196,12 @@ export function createGlobeOpticsPass(getOptions: () => GlobeEffectsOptions): Po
       assertAlive(); if (context && context !== ctx) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Globe optics pass cannot change its resource owner.', { id: OPTICS_ID });
       if (setupPromise) return setupPromise; context = ctx;
-      setupPromise = initialize(ctx).catch(error => { if (lut && ctx.textureManager) ctx.textureManager.release(lut); lut = null; lutSampler = null; lutGroup = null; context = null; pipeline = null; uniforms = null; frameGroup = null; setupPromise = null; clearBindings();
+      setupPromise = initialize(ctx).catch(error => { releaseLutResources(ctx.textureManager); lutSampler = null; context = null; pipeline = null; uniforms = null; frameGroup = null; setupPromise = null; clearBindings();
         throw error instanceof GeoForgeError ? error : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
           'Globe optics pipeline setup failed.', { id: OPTICS_ID }, error instanceof Error ? error : undefined); });
       return setupPromise;
     },
-    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; lutRequestVersion++; lutAbort?.abort(); lutAbort = null; if (lut && context?.textureManager) context.textureManager.release(lut); lut = null; lutSampler = null; lutGroup = null; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clearBindings(); },
+    destroy(): void { if (destroyed) return; destroyed = true; enabled = false; lutRequestVersion++; lutAbort?.abort(); lutAbort = null; releaseLutResources(context?.textureManager); lutSampler = null; pipeline = null; uniforms = null; frameGroup = null; context = null; setupPromise = null; width = 0; height = 0; clearBindings(); },
     onResize(nextWidth: number, nextHeight: number): void {
       assertAlive(); if (!Number.isSafeInteger(nextWidth) || !Number.isSafeInteger(nextHeight) || nextWidth < 0 || nextHeight < 0)
         throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH, 'Invalid optics pass dimensions.', { id: OPTICS_ID, width: nextWidth, height: nextHeight });

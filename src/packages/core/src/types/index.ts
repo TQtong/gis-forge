@@ -81,8 +81,8 @@ export type {
 
 export type { FrameStats, RenderPassStats, GPUTimingStatus } from './render-stats.ts';
 
-export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation } from './globe-effects-frame.ts';
-export type { CloudDensityProfileOptions, CloudLayerOptions, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
+export type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInvalidation, GlobeAtmosphereLUTDebugViews } from './globe-effects-frame.ts';
+export type { CloudDensityProfileOptions, CloudLayerOptions, GlobeAtmosphereLUTDebugName, GlobeEffectsQuality, GlobeEffectsStatus, GlobeEffectsOptions, GlobeEffectsUpdate,
   GlobeEffectsPassState, GlobeEffectsPassStats, GlobeEffectsStats, GlobeEffectsAssetStats } from './globe-effects.ts';
 export type { DeviceRecoveryStatus } from './device-recovery.ts';
 export type { PostEffectSubmission } from './render-submission.ts';

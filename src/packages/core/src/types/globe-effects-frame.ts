@@ -1,9 +1,15 @@
 /** Shared, borrowed Globe frame data. GPU resources remain owned by the rendering host. */
 import type { CameraState, Viewport } from './viewport.ts';
 import type { GlobeCelestialState } from '../geo/celestial.ts';
+import type { GlobeAtmosphereLUTDebugName } from './globe-effects.ts';
 
 /** Why the preceding submission cannot be accumulated. @stability experimental */
 export type GlobeHistoryInvalidation = 'first-frame' | 'camera-cut' | 'time-jump' | 'surface' | 'scene' | 'hidden' | 'failure';
+/** Borrowed physical atmosphere LUTs for debug visualization; null means the resource is not ready or disabled. @stability experimental */
+export interface GlobeAtmosphereLUTDebugViews {
+  /** Filtering sampler owned by the published physical atmosphere generation. */ readonly sampler: GPUSampler;
+  /** Texture views keyed by the public debug texture names. */ readonly textures: Readonly<Record<GlobeAtmosphereLUTDebugName, GPUTextureView>>;
+}
 
 /** CPU inputs supplied by the composition root before camera uniform upload. @stability internal */
 export interface GlobeEffectsFrameInput {
@@ -50,6 +56,7 @@ export interface GlobeEffectsFrameContext extends Omit<GlobeEffectsFrameInput, '
   /** Geometry normal format. */ readonly normalFormat: GPUTextureFormat;
   /** Previous unjittered UV minus current unjittered UV. */ readonly velocity: GPUTextureView;
   /** Motion-vector format. */ readonly velocityFormat: GPUTextureFormat;
+  /** Ready physical-atmosphere LUT views for debug display, or null when disabled/unavailable. */ readonly atmosphereLuts: GlobeAtmosphereLUTDebugViews | null;
   /** Full-resolution attachment width in physical pixels. */ readonly width: number;
   /** Full-resolution attachment height in physical pixels. */ readonly height: number;
   /** Whether temporal consumers may use the preceding submission. */ readonly historyValid: boolean;

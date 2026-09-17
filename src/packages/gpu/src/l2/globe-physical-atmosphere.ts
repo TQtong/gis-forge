@@ -1,6 +1,6 @@
 /** Production HDR surface lighting and aerial perspective from a complete physical LUT set. */
 import { writeAtmosphereAltitudeCorrection } from '../../../core/src/geo/atmosphere-origin.ts';
-import type { GlobeEffectsFrameContext } from '../../../core/src/types/globe-effects-frame.ts';
+import type { GlobeAtmosphereLUTDebugViews, GlobeEffectsFrameContext } from '../../../core/src/types/globe-effects-frame.ts';
 import type { GlobeEffectsOptions } from '../../../core/src/types/globe-effects.ts';
 import type { BufferHandle } from '../l1/buffer-pool.ts';
 import type { GPUUploader } from '../l1/uploader.ts';
@@ -34,6 +34,7 @@ export class GlobePhysicalAtmosphere implements GlobeFrameAtmosphere {
   /** Ready generation pipeline. */ private readonly pipeline:GPURenderPipeline;
   /** Scope-owned upload service. */ private readonly uploader:GPUUploader;
   /** Complete physical table set. */ readonly luts:GlobeAtmosphereLUTs;
+  /** Borrowed LUT views exposed to the optics debug path without transferring ownership. */ readonly debugLuts:GlobeAtmosphereLUTDebugViews;
   /** Reused mat4 and six vec4 frame inputs, including the raster jitter in pixels. */ private readonly data=new Float32Array(40);
   /** Double precision tangent-sphere center correction. */ private readonly correction=new Float64Array(3);
   /** Scope-owned frame allocation. */ private readonly uniforms:BufferHandle;
@@ -52,6 +53,10 @@ export class GlobePhysicalAtmosphere implements GlobeFrameAtmosphere {
     this.device=device;this.pipeline=pipeline;this.uploader=uploader;this.luts=luts;
     this.uniforms=uploader.uploadBuffer(this.data,GPUBufferUsage.UNIFORM,'Globe3D:atmosphere:frame');
     const textures=luts.textures;
+    this.debugLuts=Object.freeze({sampler:luts.sampler,textures:Object.freeze({
+      transmittance:textures.transmittance.view,multipleScattering:textures.multipleScattering.view,irradiance:textures.irradiance.view,
+      scattering:textures.scattering.view,singleMieScattering:textures.singleMieScattering.view,higherOrderScattering:textures.higherOrderScattering.view,
+    })});
     this.fixedGroups=[device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
       {binding:0,resource:{buffer:luts.uniforms.buffer}},{binding:1,resource:{buffer:this.uniforms.buffer}},
     ]}),device.createBindGroup({layout:pipeline.getBindGroupLayout(3),entries:[{binding:0,resource:luts.sampler},

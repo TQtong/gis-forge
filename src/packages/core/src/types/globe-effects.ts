@@ -5,6 +5,8 @@ import type { GPUTimingStatus, RenderPassStats } from './render-stats.ts';
 export type GlobeEffectsQuality = 'low' | 'medium' | 'high';
 /** Actual lifecycle of an effect or the complete effects graph. @stability experimental */
 export type GlobeEffectsStatus = 'initializing' | 'ready' | 'disabled' | 'error';
+/** Physical atmosphere lookup table names shared by API debug controls and frame-owned borrowed views. @stability experimental */
+export type GlobeAtmosphereLUTDebugName = 'transmittance' | 'multipleScattering' | 'irradiance' | 'scattering' | 'singleMieScattering' | 'higherOrderScattering';
 
 /** Vertical density polynomial copied from the reference cloud layer model. @stability experimental */
 export interface CloudDensityProfileOptions {
@@ -107,7 +109,7 @@ export interface GlobeEffectsOptions {
     /** Reversed raw or reconstructed linear depth, default linear. */ readonly depthMode: 'raw' | 'linear';
     /** Shadow producer to inspect, default objects. */ readonly shadowSource: 'objects' | 'clouds' | 'contact';
     /** Nonnegative safe integer; missing actual cascade displays no data. Default 0. */ readonly cascadeIndex: number;
-    /** Atmospheric texture to inspect, default transmittance. */ readonly lutTexture: 'transmittance' | 'multipleScattering' | 'irradiance' | 'scattering' | 'singleMieScattering' | 'higherOrderScattering';
+    /** Atmospheric texture to inspect, default transmittance. */ readonly lutTexture: GlobeAtmosphereLUTDebugName;
     /** Normalized 3D LUT slice [0,1], ignored for 2D textures. Default 0.5. */ readonly lutSlice: number;
   };
 }

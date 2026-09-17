@@ -5,7 +5,7 @@ import type { GlobeEffectsFrameContext, GlobeEffectsFrameInput, GlobeHistoryInva
 
 /** Borrowed full-resolution attachments, refreshed only when a graph is rebuilt. */
 export type GlobeEffectsAttachments = Pick<GlobeEffectsFrameContext,
-  'color' | 'colorFormat' | 'depth' | 'depthFormat' | 'normal' | 'normalFormat' | 'velocity' | 'velocityFormat'>;
+  'color' | 'colorFormat' | 'depth' | 'depthFormat' | 'normal' | 'normalFormat' | 'velocity' | 'velocityFormat' | 'atmosphereLuts'>;
 /** Internal writes never escape as a public mutable interface. */
 type MutableFrame = { -readonly [K in keyof GlobeEffectsFrameContext]: GlobeEffectsFrameContext[K] };
 

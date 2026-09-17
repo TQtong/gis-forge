@@ -1,6 +1,7 @@
 /** Native, bounded preparation of the six physical atmospheric lookup textures. */
 import { ATMOSPHERE_PARAMETER_BYTES, writeAtmosphereParameters, type GlobeAtmosphereParameters } from '../../../core/src/geo/atmosphere-parameters.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../../core/src/infra/errors.ts';
+import type { GlobeAtmosphereLUTDebugName } from '../../../core/src/types/globe-effects.ts';
 import type { BufferHandle, BufferPool } from '../l1/buffer-pool.ts';
 import type { GPUUploader } from '../l1/uploader.ts';
 import type { TextureHandle, TextureManager } from '../l1/texture-manager.ts';
@@ -9,7 +10,7 @@ import type { ShaderAssembler } from './shader-types.ts';
 import { registerAtmosphereShaders } from './atmosphere-shaders.ts';
 
 /** Stable texture identities shared by the renderer and debug views. */
-export type AtmosphereLUTName = 'transmittance' | 'multipleScattering' | 'irradiance' | 'scattering' | 'singleMieScattering' | 'higherOrderScattering';
+export type AtmosphereLUTName = GlobeAtmosphereLUTDebugName;
 /** Complete table set; its L3 allocation scope owns all handles. */
 export interface GlobeAtmosphereLUTs {
   /** Six compatible, fully submitted lookup textures. */ readonly textures: Readonly<Record<AtmosphereLUTName,TextureHandle>>;
