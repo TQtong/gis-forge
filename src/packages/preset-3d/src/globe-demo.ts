@@ -22,10 +22,14 @@ export interface GlobeDemoState {
 
 interface BuildingSpec { readonly east: number; readonly north: number; readonly width: number; readonly depth: number; readonly height: number; }
 const BUILDINGS: readonly BuildingSpec[] = Object.freeze([
-  Object.freeze({ east: -900, north: 300, width: 420, depth: 420, height: 1100 }),
-  Object.freeze({ east: -250, north: 80, width: 300, depth: 300, height: 1700 }),
-  Object.freeze({ east: 350, north: -100, width: 520, depth: 360, height: 900 }),
-  Object.freeze({ east: 980, north: 250, width: 360, depth: 500, height: 1350 }),
+  // The documented building-shadow camera looks 30° below the horizon at a
+  // 30° bearing.  At 1.5 km altitude its central ground intersection is
+  // roughly 2.6 km ahead, so the casters are deliberately placed around that
+  // ENU footprint instead of around the camera's nadir point.
+  Object.freeze({ east: 950, north: 2600, width: 360, depth: 340, height: 700 }),
+  Object.freeze({ east: 1500, north: 3300, width: 400, depth: 380, height: 1000 }),
+  Object.freeze({ east: 2200, north: 3450, width: 460, depth: 340, height: 600 }),
+  Object.freeze({ east: 1300, north: 4300, width: 340, depth: 440, height: 800 }),
 ]);
 const TERRAIN_GRID = 17;
 const TERRAIN_SPAN = 14_000;
