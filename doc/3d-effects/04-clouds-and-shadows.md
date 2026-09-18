@@ -4,7 +4,7 @@
 
 > 设计基线：2026-09-14
 >
-> 实施状态：部分实现（参考天气/shape/detail/turbulence 体积云、轨道云覆盖 LOD、云太阳遮蔽、示例四级 CSM、屏幕积分近似光束、接触阴影、有限场景雾和云专用半分辨率颜色历史已接入；完整体积阴影、云 Beer shadow map 与风位移重投影历史待实现）
+> 实施状态：部分实现（参考天气/shape/detail/turbulence 体积云、轨道云覆盖 LOD、云太阳遮蔽、完整云层区间地表遮光、示例四级 CSM、屏幕积分近似光束、接触阴影、有限场景雾和云专用半分辨率颜色历史已接入；完整体积阴影、云 Beer shadow map 与风位移重投影历史待实现）
 >
 > 对应阶段：S3；依赖 S2 与本阶段示例几何
 
@@ -22,7 +22,7 @@
 
 当前稳定路径没有通用模型和真实 DEM/LOD 地形渲染；S3 已加入可重复生成的 17×17 解析 ENU/RTC 起伏地表和四栋建筑示例，真实顶点、外向法线和深度参与主场景，并作为 CSM caster。接触阴影和 CSM 接收只在示例场景启用。它不等同于完整 TerrainLayer 或模型导入。
 
-当前已接入 `globe-clouds` EP5：参考项目的 `local_weather.png`、`shape.bin`、`shape_detail.bin`、`turbulence.png` 已作为本地 WebGPU 资产加载；shader 使用天气通道、shape altering、detail erosion、density profile、风位移、太阳方向光照、Beer--Lambert 消光、地球/场景深度裁剪、可选薄雾和近似前向光束。轨道距离使用 Blue Marble cloud coverage 作为同一云层积分的低频天气 LOD，避免默认 20,000 km 预设把不可解析的低空体噪声投影成盐噪。沿太阳方向的云透射会影响云后地表/建筑亮度。`globe-clouds` 声明并写入独立半分辨率 `rgba16float` 颜色历史，下一帧在云合成末端执行保守夹取混合，避免把云累积直接套用地表 TAA 历史。`globe-csm` 组合四层反向深度阴影，`globe-contact-shadow` 使用本帧有限反向深度补充近场遮蔽。它们复用物理大气后的 HDR A/B 路由；关闭对应目标会移除 pass。完整云 Beer shadow map、风位移重投影的透射/距离历史和完整体积阴影仍未实现，专项数据见 [S3 云积分验证](./validation/s3-clouds.md) 与 [阴影验证](./validation/s3-shadow-effects.md)。
+当前已接入 `globe-clouds` EP5：参考项目的 `local_weather.png`、`shape.bin`、`shape_detail.bin`、`turbulence.png` 已作为本地 WebGPU 资产加载；shader 使用天气通道、shape altering、detail erosion、density profile、风位移、太阳方向光照、Beer--Lambert 消光、地球/场景深度裁剪、可选薄雾和近似前向光束。轨道距离使用 Blue Marble cloud coverage 作为同一云层积分的低频天气 LOD，避免默认 20,000 km 预设把不可解析的低空体噪声投影成盐噪。沿太阳方向的地表遮光现在按云层外半径求完整相交区间并积分 Beer--Lambert 透射，避免只采样近距离云体导致地表阴影缺失。`globe-clouds` 声明并写入独立半分辨率 `rgba16float` 颜色历史，下一帧在云合成末端执行保守夹取混合，避免把云累积直接套用地表 TAA 历史。`globe-csm` 组合四层反向深度阴影，`globe-contact-shadow` 使用本帧有限反向深度补充近场遮蔽。它们复用物理大气后的 HDR A/B 路由；关闭对应目标会移除 pass。完整云 Beer shadow map、云阴影历史 resolve、风位移重投影的透射/距离历史和完整体积阴影仍未实现，专项数据见 [S3 云积分验证](./validation/s3-clouds.md) 与 [阴影验证](./validation/s3-shadow-effects.md)。
 
 ## 3. 实现方案、接口与数据流
 
@@ -78,7 +78,7 @@
 - [x] 已完成：天气、形状、细节和湍流数据及最多四层密度模型，含轨道距离低频天气 LOD。
 - [ ] 部分完成：云步进、散射/消光、大气联合合成、薄雾和云专用半分辨率颜色历史已接入稳定路径；完整云 Beer shadow map、透射/距离历史和参考级多重散射仍待实现。
 - [x] 已完成：确定性 17×17 解析 ENU 地表和建筑参与主渲染；见 [预设与资产](./07-presets-and-assets.md) 和 [阴影验证](./validation/s3-shadow-effects.md)。
-- [ ] 部分完成：云影、示例四级 CSM、屏幕积分近似光束和接触阴影已接入；完整体积阴影及通用地形/模型 caster 待实现。
+- [ ] 部分完成：完整云层区间地表遮光、示例四级 CSM、屏幕积分近似光束和接触阴影已接入；完整云 Beer shadow map、体积阴影及通用地形/模型 caster 待实现。
 - [ ] 部分完成：云专用颜色历史已随 `globe-clouds` 声明、写入和释放；风位移重投影、透射/距离历史和完整三档资源降级仍待实现。
 
 验收包括覆盖率从 0 到 1、单层/多层/空层、云底到云顶穿越、轨道俯视、不同风向与暂停时钟、昼夜和日落、建筑接触、云遮太阳与建筑遮太阳。要求太阳、阴影和光束方向一致，云后建筑受正确遮挡，移动/缩放时没有持续拖尾，三档均真实渲染。性能和截图证据归入 [08](./08-implementation-and-validation.md)。

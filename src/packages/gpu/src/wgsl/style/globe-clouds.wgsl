@@ -13,6 +13,7 @@
 const CLOUD_EARTH_RADIUS_KM:f32=6360.0;
 const CLOUD_MAX_STEPS:u32=192u;
 const CLOUD_MAX_LIGHT_STEPS:u32=16u;
+const CLOUD_MAX_SHADOW_STEPS:u32=64u;
 const CLOUD_EMPTY_DISTANCE:f32=1.0e20;
 // Reference cloud densities are integrated over metre-scale steps. This shader stores
 // ECEF positions in kilometres, so extinction must be scaled back to metres per km.
@@ -182,6 +183,28 @@ fn cloudLightTransmittance(positionKm:vec3<f32>,direction:vec3<f32>,stepKm:f32)-
   return trans;
 }
 
+fn cloudVolumeShadowTransmittance(originKm:vec3<f32>,direction:vec3<f32>,jitter:f32)->f32{
+  let radiusRange=cloudRadiusRange();
+  if(radiusRange.x>=CLOUD_EMPTY_DISTANCE){return 1.0;}
+  let outer=cloudSphereInterval(originKm,direction,radiusRange.y);
+  if(outer.y<=0.0){return 1.0;}
+  let start=max(outer.x,0.0);
+  let finish=outer.y;
+  if(finish<=start){return 1.0;}
+  let count=max(8u,min(CLOUD_MAX_SHADOW_STEPS,u32(cloudFrame.options.z)*4u));
+  let step=max(CLOUD_MIN_STEP_KM,(finish-start)/f32(count));
+  var distance=start+step*clamp(jitter,0.05,0.95);
+  var trans=1.0;
+  for(var i:u32=0u;i<CLOUD_MAX_SHADOW_STEPS;i++){
+    if(i>=count||distance>=finish){break;}
+    let density=cloudDensity(originKm+direction*distance);
+    if(density>0.00001){trans*=exp(-density*step*CLOUD_EXTINCTION_PER_KM*1.7);}
+    if(trans<0.02){break;}
+    distance+=step;
+  }
+  return trans;
+}
+
 fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f32,finish:f32,budget:u32,jitter:f32)->CloudSegmentResult{
   let lengthKm=finish-start;
   if(lengthKm<=0.0){return CloudSegmentResult(vec3<f32>(0.0),1.0);}
@@ -259,8 +282,10 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
   var sceneColor=base.rgb;
   if(cloudFrame.sunDirection.w>0.5&&sceneDistance<CLOUD_EMPTY_DISTANCE){
     let scenePoint=origin+direction*sceneDistance;
-    let cloudShadow=cloudLightTransmittance(scenePoint,sun,0.5);
-    sceneColor*=mix(0.55,1.0,cloudShadow);
+    let groundNormal=normalize(scenePoint-cloudFrame.correctionKm.xyz);
+    let daylight=cloudRemapClamped(dot(groundNormal,sun),-0.05,0.15);
+    let cloudShadow=cloudVolumeShadowTransmittance(scenePoint,sun,frameJitter);
+    sceneColor*=mix(1.0,mix(0.42,1.0,cloudShadow),daylight);
   }
   var trans=1.0;var radiance=vec3<f32>(0.0);
   for(var layerIndex:u32=0u;layerIndex<4u;layerIndex++){
