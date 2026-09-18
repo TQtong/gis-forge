@@ -27,9 +27,17 @@ describe('Globe cloud pass CPU contract', () => {
     });
   });
 
-  it('declares an independent half-resolution HDR history channel', () => {
+  it('declares independent half-resolution cloud color, transmission and distance histories', () => {
     const pass = createGlobeCloudPass(() => createDefaultGlobeEffectsOptions());
-    expect(pass.historyTextures).toEqual([{ name: 'color', format: 'rgba16float', scale: 0.5 }]);
+    expect(pass.historyTextures).toEqual([
+      { name: 'color', format: 'rgba16float', scale: 0.5 },
+      { name: 'transmission', format: 'r16float', scale: 0.5 },
+      { name: 'distance', format: 'r16float', scale: 0.5 },
+    ]);
+    expect(pass.intermediateTextures).toEqual([
+      { name: 'transmission', format: 'r16float' },
+      { name: 'distance', format: 'r16float' },
+    ]);
     pass.destroy();
   });
 });

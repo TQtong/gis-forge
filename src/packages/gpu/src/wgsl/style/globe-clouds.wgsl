@@ -9,12 +9,15 @@
 @group(3) @binding(4) var cloudTurbulence:texture_2d<f32>;
 @group(3) @binding(5) var cloudOrbitalWeather:texture_2d<f32>;
 @group(3) @binding(6) var cloudPreviousHistory:texture_2d<f32>;
+@group(3) @binding(7) var cloudPreviousTransmission:texture_2d<f32>;
+@group(3) @binding(8) var cloudPreviousDistance:texture_2d<f32>;
 
 const CLOUD_EARTH_RADIUS_KM:f32=6360.0;
 const CLOUD_MAX_STEPS:u32=192u;
 const CLOUD_MAX_LIGHT_STEPS:u32=16u;
 const CLOUD_MAX_SHADOW_STEPS:u32=64u;
 const CLOUD_EMPTY_DISTANCE:f32=1.0e20;
+const CLOUD_HISTORY_EMPTY_DISTANCE:f32=60000.0;
 // Reference cloud densities are integrated over metre-scale steps. This shader stores
 // ECEF positions in kilometres, so extinction must be scaled back to metres per km.
 const CLOUD_EXTINCTION_PER_KM:f32=1000.0;
@@ -24,6 +27,13 @@ const CLOUD_ORBITAL_LOD_ALTITUDE_KM:f32=3000.0;
 struct CloudSegmentResult {
   radiance:vec3<f32>,
   transmittance:f32,
+  distanceKm:f32,
+};
+
+struct CloudOutput {
+  @location(0) color:vec4<f32>,
+  @location(1) transmission:f32,
+  @location(2) distance:f32,
 };
 
 fn cloudRemapClamped(value:f32,low:f32,high:f32)->f32{
@@ -172,6 +182,10 @@ fn cloudOrbitalDirectComposite(base:vec4<f32>,origin:vec3<f32>,direction:vec3<f3
   return vec4<f32>(base.rgb*(1.0-alpha)+cloudColor*alpha,base.a);
 }
 
+fn cloudMakeOutput(color:vec4<f32>,transmission:f32,distanceKm:f32)->CloudOutput{
+  return CloudOutput(color,clamp(transmission,0.0,1.0),clamp(distanceKm,0.0,CLOUD_HISTORY_EMPTY_DISTANCE));
+}
+
 fn cloudLightTransmittance(positionKm:vec3<f32>,direction:vec3<f32>,stepKm:f32)->f32{
   var trans=1.0;var position=positionKm;
   let count=min(u32(cloudFrame.options.z),CLOUD_MAX_LIGHT_STEPS);
@@ -207,18 +221,20 @@ fn cloudVolumeShadowTransmittance(originKm:vec3<f32>,direction:vec3<f32>,jitter:
 
 fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f32,finish:f32,budget:u32,jitter:f32)->CloudSegmentResult{
   let lengthKm=finish-start;
-  if(lengthKm<=0.0){return CloudSegmentResult(vec3<f32>(0.0),1.0);}
+  if(lengthKm<=0.0){return CloudSegmentResult(vec3<f32>(0.0),1.0,CLOUD_HISTORY_EMPTY_DISTANCE);}
   let count=max(1u,min(budget,CLOUD_MAX_STEPS));
   let step=max(CLOUD_MIN_STEP_KM,lengthKm/f32(count));
   var distance=step*clamp(jitter,0.05,0.95);
   var trans=1.0;
   var radiance=vec3<f32>(0.0);
+  var firstDistance=CLOUD_HISTORY_EMPTY_DISTANCE;
   let phase=0.5+0.5*pow(clamp(dot(direction,sun),-1.0,1.0),2.0);
   for(var i:u32=0u;i<CLOUD_MAX_STEPS;i++){
     if(i>=count||distance>=lengthKm){break;}
     let point=origin+direction*(start+distance);
     let density=cloudDensity(point);
     if(density>0.00001){
+      if(firstDistance>=CLOUD_HISTORY_EMPTY_DISTANCE){firstDistance=start+distance;}
       let light=cloudLightTransmittance(point,sun,max(step*2.5,0.05));
       let shaftLobe=pow(max(dot(-direction,sun),0.0),8.0);
       let shaftEnergy=select(1.0,1.0+1.35*shaftLobe*(0.35+0.65*light),cloudFrame.sunDirection.w>1.5);
@@ -230,22 +246,29 @@ fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f3
     if(trans<0.002){break;}
     distance+=step;
   }
-  return CloudSegmentResult(radiance,trans);
+  return CloudSegmentResult(radiance,trans,firstDistance);
 }
 
 fn cloudAccumulateSegment(segment:CloudSegmentResult,currentRadiance:vec3<f32>,currentTrans:f32)->CloudSegmentResult{
-  return CloudSegmentResult(currentRadiance+currentTrans*segment.radiance,currentTrans*segment.transmittance);
+  return CloudSegmentResult(currentRadiance+currentTrans*segment.radiance,currentTrans*segment.transmittance,segment.distanceKm);
 }
 
-fn cloudResolveHistory(pixel:vec2<i32>,current:vec4<f32>)->vec4<f32>{
+fn cloudResolveHistory(pixel:vec2<i32>,current:vec4<f32>,currentTransmission:f32,currentDistance:f32)->vec4<f32>{
   if(cloudFrame.frame.y<=0.5){return current;}
   let dimensions=vec2<i32>(textureDimensions(cloudPreviousHistory));
   let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(cloudFrame.viewport.xy,vec2<f32>(1.0));
   let historyPixel=clamp(vec2<i32>(uv*vec2<f32>(dimensions)),vec2<i32>(0),dimensions-vec2<i32>(1));
   let previous=textureLoad(cloudPreviousHistory,historyPixel,0);
-  let clampRadius=vec3<f32>(0.20);
+  let previousTransmission=textureLoad(cloudPreviousTransmission,historyPixel,0).x;
+  let previousDistance=textureLoad(cloudPreviousDistance,historyPixel,0).x;
+  let currentEmpty=currentDistance>=CLOUD_HISTORY_EMPTY_DISTANCE-1.0;
+  let previousEmpty=previousDistance>=CLOUD_HISTORY_EMPTY_DISTANCE-1.0;
+  let distanceValid=(currentEmpty&&previousEmpty)||(!currentEmpty&&!previousEmpty&&abs(previousDistance-currentDistance)<=max(0.25,currentDistance*0.08));
+  let transmissionValid=abs(previousTransmission-currentTransmission)<=0.45;
+  let historyWeight=select(0.0,0.28,distanceValid&&transmissionValid);
+  let clampRadius=vec3<f32>(mix(0.08,0.20,currentTransmission));
   let clamped=clamp(previous.rgb,current.rgb-clampRadius,current.rgb+clampRadius);
-  return vec4<f32>(mix(current.rgb,clamped,0.28),current.a);
+  return vec4<f32>(mix(current.rgb,clamped,historyWeight),current.a);
 }
 
 fn cloudSceneDistance(pixel:vec2<i32>,width:f32,height:f32)->f32{
@@ -255,10 +278,10 @@ fn cloudSceneDistance(pixel:vec2<i32>,width:f32,height:f32)->f32{
   return length((world.xyz/world.w)*0.001);
 }
 
-fn computeColor(input:FragmentInput)->vec4<f32>{
+fn computeColor(input:FragmentInput)->CloudOutput{
   let pixel=vec2<i32>(input.position.xy);let width=max(cloudFrame.viewport.x,1.0);let height=max(cloudFrame.viewport.y,1.0);
   let base=textureLoad(cloudColor,pixel,0);
-  if(cloudFrame.options.x<=0.0||cloudFrame.global.x<=0.0001){return base;}
+  if(cloudFrame.options.x<=0.0||cloudFrame.global.x<=0.0001){return cloudMakeOutput(base,1.0,CLOUD_HISTORY_EMPTY_DISTANCE);}
   let frameJitter=cloudHash13(vec3<f32>(vec2<f32>(pixel),cloudFrame.frame.x));
   let ndc=cloudNDC(pixel,width,height);
   let nearClip=cloudFrame.inverseVP*vec4<f32>(ndc,1.0,1.0);
@@ -266,9 +289,9 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
   let nearPoint=nearClip.xyz/nearClip.w;let farPoint=farClip.xyz/farClip.w;
   let direction=normalize(farPoint-nearPoint);let origin=cloudFrame.cameraKm.xyz;
   let radiusRange=cloudRadiusRange();
-  if(radiusRange.x>=CLOUD_EMPTY_DISTANCE){return base;}
+  if(radiusRange.x>=CLOUD_EMPTY_DISTANCE){return cloudMakeOutput(base,1.0,CLOUD_HISTORY_EMPTY_DISTANCE);}
   let outer=cloudSphereInterval(origin,direction,radiusRange.y);
-  if(outer.y<=0.0||outer.x>=outer.y){return base;}
+  if(outer.y<=0.0||outer.x>=outer.y){return cloudMakeOutput(base,1.0,CLOUD_HISTORY_EMPTY_DISTANCE);}
   let ground=cloudSphereInterval(origin,direction,CLOUD_EARTH_RADIUS_KM);
   let sun=normalize(cloudFrame.sunDirection.xyz);
   let sceneDistance=cloudSceneDistance(pixel,width,height);
@@ -277,7 +300,8 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
   occluder=min(occluder,sceneDistance);
   let layerBudget=max(8u,min(CLOUD_MAX_STEPS,u32(cloudFrame.options.y)/max(1u,u32(cloudFrame.options.x))));
   if(length(origin)-CLOUD_EARTH_RADIUS_KM>CLOUD_ORBITAL_LOD_ALTITUDE_KM){
-    return cloudResolveHistory(pixel,cloudOrbitalDirectComposite(base,origin,direction,sun,ground.x));
+    let orbital=cloudOrbitalDirectComposite(base,origin,direction,sun,ground.x);
+    return cloudMakeOutput(cloudResolveHistory(pixel,orbital,1.0,ground.x),1.0,ground.x);
   }
   var sceneColor=base.rgb;
   if(cloudFrame.sunDirection.w>0.5&&sceneDistance<CLOUD_EMPTY_DISTANCE){
@@ -287,7 +311,7 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
     let cloudShadow=cloudVolumeShadowTransmittance(scenePoint,sun,frameJitter);
     sceneColor*=mix(1.0,mix(0.42,1.0,cloudShadow),daylight);
   }
-  var trans=1.0;var radiance=vec3<f32>(0.0);
+  var trans=1.0;var radiance=vec3<f32>(0.0);var firstCloudDistance=CLOUD_HISTORY_EMPTY_DISTANCE;
   for(var layerIndex:u32=0u;layerIndex<4u;layerIndex++){
     if(layerIndex>=u32(cloudFrame.options.x)){break;}
     let layer=cloudFrame.layers[layerIndex];
@@ -301,6 +325,7 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
       let frontEnd=min(bottomHit.x,occluder);
       if(frontEnd>frontStart){
         let segment=cloudMarchSegment(origin,direction,sun,frontStart,frontEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271));
+        firstCloudDistance=min(firstCloudDistance,segment.distanceKm);
         let merged=cloudAccumulateSegment(segment,radiance,trans);
         radiance=merged.radiance;trans=merged.transmittance;
       }
@@ -308,6 +333,7 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
       let backEnd=min(topHit.y,occluder);
       if(backEnd>backStart){
         let segment=cloudMarchSegment(origin,direction,sun,backStart,backEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.431+0.5));
+        firstCloudDistance=min(firstCloudDistance,segment.distanceKm);
         let merged=cloudAccumulateSegment(segment,radiance,trans);
         radiance=merged.radiance;trans=merged.transmittance;
       }
@@ -316,12 +342,15 @@ fn computeColor(input:FragmentInput)->vec4<f32>{
       let segmentEnd=min(topHit.y,occluder);
       if(segmentEnd>segmentStart){
         let segment=cloudMarchSegment(origin,direction,sun,segmentStart,segmentEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271));
+        firstCloudDistance=min(firstCloudDistance,segment.distanceKm);
         let merged=cloudAccumulateSegment(segment,radiance,trans);
         radiance=merged.radiance;trans=merged.transmittance;
       }
     }
     if(trans<0.002){break;}
   }
+  let cloudTransmission=trans;
   if(cloudFrame.options.w>0.0&&occluder<CLOUD_EMPTY_DISTANCE){trans*=exp(-cloudFrame.options.w*occluder);}
-  return cloudResolveHistory(pixel,vec4<f32>(sceneColor*trans+radiance,base.a));
+  let current=vec4<f32>(sceneColor*trans+radiance,base.a);
+  return cloudMakeOutput(cloudResolveHistory(pixel,current,cloudTransmission,firstCloudDistance),cloudTransmission,firstCloudDistance);
 }
