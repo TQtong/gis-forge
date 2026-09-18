@@ -9,7 +9,7 @@ import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler, Texture
 import type { PostProcessContext, PostProcessIntermediateTextureSpec, PostProcessPass } from './custom-postprocess.ts';
 
 const CLOUD_ID = 'globe-clouds';
-const CLOUD_UNIFORM_FLOATS = 132;
+const CLOUD_UNIFORM_FLOATS = 136;
 const CLOUD_UNIFORM_BYTES = CLOUD_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const EARTH_RADIUS_METRES = 6360000;
 const QUALITY_SAMPLES: Readonly<Record<GlobeEffectsQuality, number>> = Object.freeze({ low: 48, medium: 96, high: 192 });
@@ -496,6 +496,16 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     if (!historyUsable) previousWindKm.set(currentWindKm);
     for (let i = 0; i < 3; i++) data[128 + i] = previousWindKm[i]!;
     data[131] = 0;
+    // Build a stable local sun-space footprint around the camera's geodetic
+    // ground point. The shadow pass projects this footprint independently of
+    // the camera raster, while the receiver projects scene points into it.
+    const correctedX = (frame.cameraOriginECEF[0]! + correction[0]!) * 0.001;
+    const correctedY = (frame.cameraOriginECEF[1]! + correction[1]!) * 0.001;
+    const correctedZ = (frame.cameraOriginECEF[2]! + correction[2]!) * 0.001;
+    const correctedRadius = Math.hypot(correctedX, correctedY, correctedZ);
+    const centerScale = EARTH_RADIUS_METRES * 0.001 / Math.max(correctedRadius, EARTH_RADIUS_METRES * 0.001);
+    data[132] = correctedX * centerScale; data[133] = correctedY * centerScale; data[134] = correctedZ * centerScale;
+    data[135] = Math.max(20, Math.min(200, frame.camera.altitude * 0.04 + 20));
     previousWindKm.set(currentWindKm);
     previousWindValid = true;
   };

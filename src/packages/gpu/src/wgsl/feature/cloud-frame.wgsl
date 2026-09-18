@@ -17,5 +17,7 @@ struct CloudFrame {
   previousVP:mat4x4<f32>,
   previousCameraKm:vec4<f32>,
   previousWindKm:vec4<f32>,
+  // Sun-space Beer shadow map center (km) and square world extent (km).
+  shadowCenter:vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> cloudFrame:CloudFrame;
