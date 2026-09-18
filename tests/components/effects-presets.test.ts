@@ -24,4 +24,11 @@ describe('globe preset effect resolution', () => {
     expect(resolved.clouds.layers).toHaveLength(3);
     expect(resolved.fog.enabled).toBe(false);
   });
+
+  it('keeps the building-shadow camera at the documented oblique near-ground view', async () => {
+    const { GLOBE_PRESETS } = await import('../../src/components/layout/effects-presets.ts');
+    const preset = GLOBE_PRESETS.find((item) => item.id === 'building-shadow');
+
+    expect(preset?.camera).toEqual({ alt: 1_500, bearing: 30, pitch: -30 });
+  });
 });
