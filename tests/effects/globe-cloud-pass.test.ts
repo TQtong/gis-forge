@@ -35,8 +35,9 @@ describe('Globe cloud pass CPU contract', () => {
       { name: 'distance', format: 'r16float', scale: 0.5 },
     ]);
     expect(pass.intermediateTextures).toEqual([
-      { name: 'transmission', format: 'r16float' },
-      { name: 'distance', format: 'r16float' },
+      { name: 'primaryColor', format: 'rgba16float', scale: 0.5 },
+      { name: 'primaryTransmission', format: 'r16float', scale: 0.5 },
+      { name: 'primaryDistance', format: 'r16float', scale: 0.5 },
       { name: 'shadow', format: 'r16float', scale: 0.5 },
     ]);
     pass.destroy();

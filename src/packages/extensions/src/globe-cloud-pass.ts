@@ -20,6 +20,9 @@ const CLOUD_WEATHER_SIZE = 512;
 const CLOUD_TURBULENCE_SIZE = 128;
 const CLOUD_ORBITAL_WEATHER_WIDTH = 2048;
 const CLOUD_ORBITAL_WEATHER_HEIGHT = 1024;
+// Medium quality follows the reference temporal-upscale path: primary cloud
+// integration runs at half edge scale, then resolves against the full scene.
+const CLOUD_PRIMARY_SCALE = 0.5;
 const CLOUD_HISTORY_SCALE = 0.5;
 // The reference cloud effect renders its Beer shadow map below the main
 // resolution; matching that scale keeps the extra light-transport pass within
@@ -36,8 +39,9 @@ const CLOUD_HISTORY: readonly TemporalHistoryTextureSpec[] = Object.freeze([
   Object.freeze({ name: 'distance', format: 'r16float' as const, scale: CLOUD_HISTORY_SCALE }),
 ]);
 const CLOUD_INTERMEDIATES: readonly PostProcessIntermediateTextureSpec[] = Object.freeze([
-  Object.freeze({ name: 'transmission', format: 'r16float' as const }),
-  Object.freeze({ name: 'distance', format: 'r16float' as const }),
+  Object.freeze({ name: 'primaryColor', format: 'rgba16float' as const, scale: CLOUD_PRIMARY_SCALE }),
+  Object.freeze({ name: 'primaryTransmission', format: 'r16float' as const, scale: CLOUD_PRIMARY_SCALE }),
+  Object.freeze({ name: 'primaryDistance', format: 'r16float' as const, scale: CLOUD_PRIMARY_SCALE }),
   Object.freeze({ name: 'shadow', format: 'r16float' as const, scale: CLOUD_SHADOW_SCALE }),
 ]);
 
@@ -119,6 +123,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
   let context: PostProcessContext | null = null;
   let textureManager: TextureManager | null = null;
   let pipeline: GPURenderPipeline | null = null;
+  let resolvePipeline: GPURenderPipeline | null = null;
   let historyPipeline: GPURenderPipeline | null = null;
   let shadowPipeline: GPURenderPipeline | null = null;
   let uniforms: BufferHandle | null = null;
@@ -132,6 +137,8 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
   let inputDepth: GPUTextureView | null = null;
   let inputShadow: GPUTextureView | null = null;
   let inputGroup: GPUBindGroup | null = null;
+  let resolveInputs: readonly [GPUTextureView, GPUTextureView, GPUTextureView] | null = null;
+  let resolveGroup: GPUBindGroup | null = null;
   let shadowColor: GPUTextureView | null = null;
   let shadowDepth: GPUTextureView | null = null;
   let shadowInputGroup: GPUBindGroup | null = null;
@@ -141,6 +148,8 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
   let descriptor: GPURenderPassDescriptor | null = null;
   let shadowAttachment: GPURenderPassColorAttachment | null = null;
   let shadowDescriptor: GPURenderPassDescriptor | null = null;
+  let resolveAttachment: GPURenderPassColorAttachment | null = null;
+  let resolveDescriptor: GPURenderPassDescriptor | null = null;
   let historyAttachment: GPURenderPassColorAttachment | null = null;
   let historyTransmissionAttachment: GPURenderPassColorAttachment | null = null;
   let historyDistanceAttachment: GPURenderPassColorAttachment | null = null;
@@ -164,8 +173,10 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
       'Globe cloud pass is destroyed or cancelled.', { id: CLOUD_ID });
   };
   const clearBindings = (): void => {
-    inputColor = null; inputDepth = null; inputShadow = null; inputGroup = null; shadowColor = null; shadowDepth = null; shadowInputGroup = null;
+    inputColor = null; inputDepth = null; inputShadow = null; inputGroup = null; resolveInputs = null; resolveGroup = null;
+    shadowColor = null; shadowDepth = null; shadowInputGroup = null;
     attachment = null; transmissionOutputAttachment = null; distanceOutputAttachment = null; descriptor = null; shadowAttachment = null; shadowDescriptor = null;
+    resolveAttachment = null; resolveDescriptor = null;
     assetGroup = null; assetHistory = null; historyInput = null; historyGroup = null; historyAttachment = null; historyTransmissionAttachment = null; historyDistanceAttachment = null; historyDescriptor = null;
   };
   const releaseAssets = (): void => {
@@ -270,6 +281,23 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
         ] },
       ],
     });
+    const resolveCompiled = await cache.getOrCreateAsync({
+      shaderVariant: { template: 'globe-cloud-resolve', projection: 'globe-cloud-screen', geometry: 'globe-cloud-fullscreen',
+        style: 'globe-cloud-resolve', features: [] },
+      topology: 'triangle-list', cullMode: 'none', depthCompare: 'always', depthWriteEnabled: false,
+      sampleCount: 1, colorFormat: ctx.format, depthFormat: null, vertexBuffers: [],
+      colorTargets: [{ format: ctx.format }],
+      bindGroupLayouts: [
+        { entries: [] },
+        { entries: [] },
+        { entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+        ] },
+        { entries: [] },
+      ],
+    });
     const shadowCompiled = await cache.getOrCreateAsync({
       shaderVariant: { template: 'globe-cloud-shadow', projection: 'globe-cloud-screen', geometry: 'globe-cloud-fullscreen',
         style: 'globe-clouds', features: ['cloud-frame'] },
@@ -316,6 +344,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     });
     assertAlive();
     pipeline = compiled;
+    resolvePipeline = resolveCompiled;
     shadowPipeline = shadowCompiled;
     historyPipeline = historyCompiled;
     uniforms = uploader.uploadBuffer(data, GPUBufferUsage.UNIFORM, `EP5:${CLOUD_ID}:frame`);
@@ -345,6 +374,25 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     ] });
     assetHistory = previousHistory;
     return assetGroup;
+  };
+  /** Return the full-resolution resolve bindings for the current primary cloud buffers.
+   * @param primaryColor Low-resolution HDR cloud composite.
+   * @param primaryTransmission Low-resolution cloud transmission.
+   * @param sceneColor Full-resolution unmodified scene color.
+   * @returns Reusable resolve bind group.
+   * @example resolveGroupFor(primaryColor, primaryTransmission, sceneColor);
+   */
+  const resolveGroupFor = (primaryColor: GPUTextureView, primaryTransmission: GPUTextureView,
+    sceneColor: GPUTextureView): GPUBindGroup => {
+    if (resolveGroup && resolveInputs?.[0] === primaryColor && resolveInputs[1] === primaryTransmission && resolveInputs[2] === sceneColor)
+      return resolveGroup;
+    if (!context || !resolvePipeline) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+      'Globe cloud resolve pipeline is unavailable.', { id: CLOUD_ID });
+    resolveGroup = context.device.createBindGroup({ layout: resolvePipeline.getBindGroupLayout(2), entries: [
+      { binding: 0, resource: primaryColor }, { binding: 1, resource: primaryTransmission }, { binding: 2, resource: sceneColor },
+    ] });
+    resolveInputs = [primaryColor, primaryTransmission, sceneColor];
+    return resolveGroup;
   };
   /** Return the downsample input group for the current full-resolution cloud output.
    * @param source HDR cloud-composited output view.
@@ -433,6 +481,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     }
     data[100] = frame.frameIndex % 1024;
     data[101] = context?.temporalHistory?.valid && frame.historyValid ? 1 : 0;
+    data[102] = CLOUD_PRIMARY_SCALE;
     for (let i = 0; i < 3; i++) data[104 + i] = correction[i]! * 0.001;
     data.set(frame.previousVPMatrix as Float64Array, 108);
     writeAtmosphereAltitudeCorrection(previousCorrection, frame.previousCameraOriginECEF, EARTH_RADIUS_METRES);
@@ -466,7 +515,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
       if (setupPromise) return setupPromise;
       context = ctx;
       setupPromise = initialize(ctx).catch(error => {
-        releaseAssets(); context = null; textureManager = null; pipeline = null; shadowPipeline = null; historyPipeline = null; uniforms = null; frameGroup = null; sampler = null; assetGroup = null; assetHistory = null; setupPromise = null; clearBindings();
+        releaseAssets(); context = null; textureManager = null; pipeline = null; resolvePipeline = null; shadowPipeline = null; historyPipeline = null; uniforms = null; frameGroup = null; sampler = null; assetGroup = null; assetHistory = null; setupPromise = null; clearBindings();
         throw error instanceof GeoForgeError ? error : new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED,
           'Globe cloud pipeline setup failed.', { id: CLOUD_ID }, error instanceof Error ? error : undefined);
       });
@@ -474,7 +523,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     },
     destroy(): void {
       if (destroyed) return;
-      destroyed = true; enabled = false; releaseAssets(); pipeline = null; shadowPipeline = null; historyPipeline = null; uniforms = null; frameGroup = null; sampler = null; assetGroup = null; assetHistory = null; textureManager = null; context = null; setupPromise = null;
+      destroyed = true; enabled = false; releaseAssets(); pipeline = null; resolvePipeline = null; shadowPipeline = null; historyPipeline = null; uniforms = null; frameGroup = null; sampler = null; assetGroup = null; assetHistory = null; textureManager = null; context = null; setupPromise = null;
       width = 0; height = 0; clearBindings();
     },
     onResize(nextWidth: number, nextHeight: number): void {
@@ -495,14 +544,15 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
       assertAlive();
       if (!enabled || width === 0 || height === 0) return;
       const history = context?.temporalHistory;
-      if (!pipeline || !shadowPipeline || !historyPipeline || !context || !uniforms || !history) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
+      if (!pipeline || !resolvePipeline || !shadowPipeline || !historyPipeline || !context || !uniforms || !history) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Await globe cloud pass setup before execution.', { id: CLOUD_ID });
       if (color === output) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
         'Globe cloud pass input and output must be distinct.', { id: CLOUD_ID });
       if (!context.getIntermediateTexture) throw new GeoForgeError(GeoForgeErrorCode.INVALID_RENDER_GRAPH,
-        'Globe cloud pass requires full-resolution transmission and distance intermediates.', { id: CLOUD_ID });
-      const transmissionIntermediate = context.getIntermediateTexture('transmission');
-      const distanceIntermediate = context.getIntermediateTexture('distance');
+        'Globe cloud pass requires reduced-resolution primary intermediates.', { id: CLOUD_ID });
+      const primaryColorIntermediate = context.getIntermediateTexture('primaryColor');
+      const primaryTransmissionIntermediate = context.getIntermediateTexture('primaryTransmission');
+      const primaryDistanceIntermediate = context.getIntermediateTexture('primaryDistance');
       const shadowIntermediate = context.getIntermediateTexture('shadow');
       const currentAssets = assetGroupFor(history.previous('color'), history.previous('transmission'), history.previous('distance'));
       if (inputColor !== color || inputDepth !== depth || inputShadow !== shadowIntermediate || !inputGroup) {
@@ -521,14 +571,14 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
         shadowColor = color; shadowDepth = depth;
       }
       if (!attachment) {
-        attachment = { view: output, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] };
-        transmissionOutputAttachment = { view: transmissionIntermediate, loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 0] };
-        distanceOutputAttachment = { view: distanceIntermediate, loadOp: 'clear', storeOp: 'store', clearValue: [CLOUD_HISTORY_EMPTY_DISTANCE, 0, 0, 0] };
-        descriptor = { label: `EP5:${CLOUD_ID}`, colorAttachments: [attachment, transmissionOutputAttachment, distanceOutputAttachment] };
+        attachment = { view: primaryColorIntermediate, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] };
+        transmissionOutputAttachment = { view: primaryTransmissionIntermediate, loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 0] };
+        distanceOutputAttachment = { view: primaryDistanceIntermediate, loadOp: 'clear', storeOp: 'store', clearValue: [CLOUD_HISTORY_EMPTY_DISTANCE, 0, 0, 0] };
+        descriptor = { label: `EP5:${CLOUD_ID}:primary`, colorAttachments: [attachment, transmissionOutputAttachment, distanceOutputAttachment] };
       } else {
-        attachment.view = output;
-        transmissionOutputAttachment!.view = transmissionIntermediate;
-        distanceOutputAttachment!.view = distanceIntermediate;
+        attachment.view = primaryColorIntermediate;
+        transmissionOutputAttachment!.view = primaryTransmissionIntermediate;
+        distanceOutputAttachment!.view = primaryDistanceIntermediate;
       }
       const shadowWidth = Math.max(1, Math.ceil(width * CLOUD_SHADOW_SCALE));
       const shadowHeight = Math.max(1, Math.ceil(height * CLOUD_SHADOW_SCALE));
@@ -551,9 +601,28 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
       const pass = encoder.beginRenderPass(descriptor!);
       try {
         pass.setPipeline(pipeline); pass.setBindGroup(0, frameGroup!);
-        pass.setBindGroup(2, inputGroup); pass.setBindGroup(3, currentAssets); pass.setViewport(0, 0, width, height, 0, 1); pass.setScissorRect(0, 0, width, height); pass.draw(3);
+        pass.setBindGroup(2, inputGroup); pass.setBindGroup(3, currentAssets);
+        const primaryWidth = Math.max(1, Math.ceil(width * CLOUD_PRIMARY_SCALE));
+        const primaryHeight = Math.max(1, Math.ceil(height * CLOUD_PRIMARY_SCALE));
+        pass.setViewport(0, 0, primaryWidth, primaryHeight, 0, 1);
+        pass.setScissorRect(0, 0, primaryWidth, primaryHeight); pass.draw(3);
       } finally { pass.end(); }
-      encodeHistory(encoder, output, transmissionIntermediate, distanceIntermediate,
+      if (resolveInputs?.[0] !== primaryColorIntermediate || resolveInputs[1] !== primaryTransmissionIntermediate
+        || resolveInputs[2] !== color || !resolveGroup) {
+        resolveGroupFor(primaryColorIntermediate, primaryTransmissionIntermediate, color);
+      }
+      if (!resolveAttachment) {
+        resolveAttachment = { view: output, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] };
+        resolveDescriptor = { label: `EP5:${CLOUD_ID}:resolve`, colorAttachments: [resolveAttachment] };
+      } else {
+        resolveAttachment.view = output;
+      }
+      const resolvePass = encoder.beginRenderPass(resolveDescriptor!);
+      try {
+        resolvePass.setPipeline(resolvePipeline); resolvePass.setBindGroup(2, resolveGroup!);
+        resolvePass.setViewport(0, 0, width, height, 0, 1); resolvePass.setScissorRect(0, 0, width, height); resolvePass.draw(3);
+      } finally { resolvePass.end(); }
+      encodeHistory(encoder, primaryColorIntermediate, primaryTransmissionIntermediate, primaryDistanceIntermediate,
         history.current('color'), history.current('transmission'), history.current('distance'));
     },
     setUniform(name: string, value: number | readonly number[]): void {

@@ -73,7 +73,22 @@ fn cloudNDC(pixel:vec2<i32>,width:f32,height:f32)->vec2<f32>{
   let base=vec2<f32>((f32(pixel.x)+0.5)/width*2.0-1.0,1.0-(f32(pixel.y)+0.5)/height*2.0);
   // Geometry was rasterized with a pixel-space projection offset; undo it for the
   // unjittered inverse VP retained by the shared effects frame contract.
-  return base+vec2<f32>(2.0*cloudFrame.viewport.z/width,-2.0*cloudFrame.viewport.w/height);
+  return base+vec2<f32>(2.0*cloudFrame.viewport.z/max(cloudFrame.viewport.x,1.0),
+    -2.0*cloudFrame.viewport.w/max(cloudFrame.viewport.y,1.0));
+}
+
+fn cloudPrimaryScale()->f32{
+  return clamp(cloudFrame.frame.z,0.25,1.0);
+}
+
+fn cloudPrimarySize()->vec2<f32>{
+  return max(cloudFrame.viewport.xy*cloudPrimaryScale(),vec2<f32>(1.0));
+}
+
+fn cloudFullPixel(pixel:vec2<i32>,width:f32,height:f32)->vec2<i32>{
+  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/vec2<f32>(width,height);
+  let fullSize=vec2<i32>(max(cloudFrame.viewport.xy,vec2<f32>(1.0)));
+  return clamp(vec2<i32>(uv*vec2<f32>(fullSize)),vec2<i32>(0),fullSize-vec2<i32>(1));
 }
 
 fn cloudSphereInterval(origin:vec3<f32>,direction:vec3<f32>,radius:f32)->vec2<f32>{
@@ -378,7 +393,7 @@ fn cloudAccumulateSegment(segment:CloudSegmentResult,currentRadiance:vec3<f32>,c
 fn cloudResolveHistory(pixel:vec2<i32>,current:vec4<f32>,currentTransmission:f32,currentDistance:f32,direction:vec3<f32>)->vec4<f32>{
   if(cloudFrame.frame.y<=0.5){return current;}
   let dimensions=vec2<i32>(textureDimensions(cloudPreviousHistory));
-  var uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(cloudFrame.viewport.xy,vec2<f32>(1.0));
+  var uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/cloudPrimarySize();
   // Reproject the representative cloud point into the previous camera. The
   // wind delta is added in world space because density samples use position
   // plus wind offset; this keeps moving cloud features attached to history.
@@ -409,15 +424,17 @@ fn cloudResolveHistory(pixel:vec2<i32>,current:vec4<f32>,currentTransmission:f32
 }
 
 fn cloudSceneDistance(pixel:vec2<i32>,width:f32,height:f32)->f32{
-  let depth=textureLoad(cloudDepth,pixel,0);if(depth<=0.0){return CLOUD_EMPTY_DISTANCE;}
-  let clip=vec4<f32>(cloudNDC(pixel,width,height),depth,1.0);let world=cloudFrame.inverseVP*clip;
+  let fullPixel=cloudFullPixel(pixel,width,height);
+  let depth=textureLoad(cloudDepth,fullPixel,0);if(depth<=0.0){return CLOUD_EMPTY_DISTANCE;}
+  let fullWidth=max(cloudFrame.viewport.x,1.0);let fullHeight=max(cloudFrame.viewport.y,1.0);
+  let clip=vec4<f32>(cloudNDC(fullPixel,fullWidth,fullHeight),depth,1.0);let world=cloudFrame.inverseVP*clip;
   // The inverse VP is RTE; its point is already relative to camera origin.
   return length((world.xyz/world.w)*0.001);
 }
 
 fn cloudShadowSample(pixel:vec2<i32>)->f32{
   let dimensions=vec2<i32>(textureDimensions(cloudShadow));
-  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(cloudFrame.viewport.xy,vec2<f32>(1.0));
+  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/cloudPrimarySize();
   let shadowPixel=clamp(vec2<i32>(uv*vec2<f32>(dimensions)),vec2<i32>(0),dimensions-vec2<i32>(1));
   return clamp(textureLoad(cloudShadow,shadowPixel,0).x,0.0,1.0);
 }
@@ -448,8 +465,10 @@ fn computeShadow(input:FragmentInput)->CloudShadowOutput{
 }
 
 fn computeColor(input:FragmentInput)->CloudOutput{
-  let pixel=vec2<i32>(input.position.xy);let width=max(cloudFrame.viewport.x,1.0);let height=max(cloudFrame.viewport.y,1.0);
-  let base=textureLoad(cloudColor,pixel,0);
+  let pixel=vec2<i32>(input.position.xy);let primarySize=cloudPrimarySize();
+  let width=primarySize.x;let height=primarySize.y;
+  let fullPixel=cloudFullPixel(pixel,width,height);
+  let base=textureLoad(cloudColor,fullPixel,0);
   if(cloudFrame.options.x<=0.0||cloudFrame.global.x<=0.0001){return cloudMakeOutput(base,1.0,CLOUD_HISTORY_EMPTY_DISTANCE);}
   let frameJitter=cloudHash13(vec3<f32>(vec2<f32>(pixel),cloudFrame.frame.x));
   let ndc=cloudNDC(pixel,width,height);

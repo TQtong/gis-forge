@@ -11,6 +11,7 @@ struct CloudFrame {
   shapes:array<vec4<f32>,4>,
   densityProfiles:array<vec4<f32>,4>,
   weatherRows:array<vec4<f32>,4>,
+  // x=frame modulo, y=history valid, z=primary cloud edge scale, w=reserved.
   frame:vec4<f32>,
   correctionKm:vec4<f32>,
   previousVP:mat4x4<f32>,
