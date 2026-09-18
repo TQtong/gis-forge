@@ -13,5 +13,8 @@ struct CloudFrame {
   weatherRows:array<vec4<f32>,4>,
   frame:vec4<f32>,
   correctionKm:vec4<f32>,
+  previousVP:mat4x4<f32>,
+  previousCameraKm:vec4<f32>,
+  previousWindKm:vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> cloudFrame:CloudFrame;

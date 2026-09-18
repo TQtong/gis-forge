@@ -364,10 +364,25 @@ fn cloudAccumulateSegment(segment:CloudSegmentResult,currentRadiance:vec3<f32>,c
   return CloudSegmentResult(currentRadiance+currentTrans*segment.radiance,currentTrans*segment.transmittance,segment.distanceKm);
 }
 
-fn cloudResolveHistory(pixel:vec2<i32>,current:vec4<f32>,currentTransmission:f32,currentDistance:f32)->vec4<f32>{
+fn cloudResolveHistory(pixel:vec2<i32>,current:vec4<f32>,currentTransmission:f32,currentDistance:f32,direction:vec3<f32>)->vec4<f32>{
   if(cloudFrame.frame.y<=0.5){return current;}
   let dimensions=vec2<i32>(textureDimensions(cloudPreviousHistory));
-  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(cloudFrame.viewport.xy,vec2<f32>(1.0));
+  var uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(cloudFrame.viewport.xy,vec2<f32>(1.0));
+  // Reproject the representative cloud point into the previous camera. The
+  // wind delta is added in world space because density samples use position
+  // plus wind offset; this keeps moving cloud features attached to history.
+  if(currentDistance<CLOUD_HISTORY_EMPTY_DISTANCE-1.0){
+    let currentWind=vec3<f32>(cos(cloudFrame.global.y),0.0,sin(cloudFrame.global.y))
+      *cloudFrame.global.z*cloudFrame.global.w;
+    let currentPointKm=cloudFrame.cameraKm.xyz+direction*currentDistance;
+    let previousPointMeters=(currentPointKm+currentWind-cloudFrame.previousWindKm.xyz
+      -cloudFrame.previousCameraKm.xyz)*1000.0;
+    let previousClip=cloudFrame.previousVP*vec4<f32>(previousPointMeters,1.0);
+    if(abs(previousClip.w)>0.0001){
+      let previousNdc=previousClip.xy/previousClip.w;
+      uv=vec2<f32>(previousNdc.x*0.5+0.5,1.0-(previousNdc.y*0.5+0.5));
+    }
+  }
   let historyPixel=clamp(vec2<i32>(uv*vec2<f32>(dimensions)),vec2<i32>(0),dimensions-vec2<i32>(1));
   let previous=textureLoad(cloudPreviousHistory,historyPixel,0);
   let previousTransmission=textureLoad(cloudPreviousTransmission,historyPixel,0).x;
@@ -412,7 +427,7 @@ fn computeColor(input:FragmentInput)->CloudOutput{
   let layerBudget=max(8u,min(CLOUD_MAX_STEPS,u32(cloudFrame.options.y)/max(1u,u32(cloudFrame.options.x))));
   if(length(origin)-CLOUD_EARTH_RADIUS_KM>CLOUD_ORBITAL_LOD_ALTITUDE_KM){
     let orbital=cloudOrbitalDirectComposite(base,origin,direction,sun,ground.x);
-    return cloudMakeOutput(cloudResolveHistory(pixel,orbital,1.0,ground.x),1.0,ground.x);
+    return cloudMakeOutput(cloudResolveHistory(pixel,orbital,1.0,ground.x,direction),1.0,ground.x);
   }
   var sceneColor=base.rgb;
   if(cloudFrame.sunDirection.w>0.5&&sceneDistance<CLOUD_EMPTY_DISTANCE){
@@ -465,5 +480,5 @@ fn computeColor(input:FragmentInput)->CloudOutput{
   let cloudTransmission=trans;
   if(cloudFrame.options.w>0.0&&occluder<CLOUD_EMPTY_DISTANCE){trans*=exp(-cloudFrame.options.w*occluder);}
   let current=vec4<f32>(sceneColor*trans+radiance,base.a);
-  return cloudMakeOutput(cloudResolveHistory(pixel,current,cloudTransmission,firstCloudDistance),cloudTransmission,firstCloudDistance);
+  return cloudMakeOutput(cloudResolveHistory(pixel,current,cloudTransmission,firstCloudDistance,direction),cloudTransmission,firstCloudDistance);
 }

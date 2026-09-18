@@ -9,7 +9,7 @@ import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler, Texture
 import type { PostProcessContext, PostProcessIntermediateTextureSpec, PostProcessPass } from './custom-postprocess.ts';
 
 const CLOUD_ID = 'globe-clouds';
-const CLOUD_UNIFORM_FLOATS = 108;
+const CLOUD_UNIFORM_FLOATS = 132;
 const CLOUD_UNIFORM_BYTES = CLOUD_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const EARTH_RADIUS_METRES = 6360000;
 const QUALITY_SAMPLES: Readonly<Record<GlobeEffectsQuality, number>> = Object.freeze({ low: 48, medium: 96, high: 192 });
@@ -21,6 +21,9 @@ const CLOUD_TURBULENCE_SIZE = 128;
 const CLOUD_ORBITAL_WEATHER_WIDTH = 2048;
 const CLOUD_ORBITAL_WEATHER_HEIGHT = 1024;
 const CLOUD_HISTORY_SCALE = 0.5;
+// Keep the animated texture offset in a Float32-safe cycle. A discontinuous
+// simulation jump invalidates history, while ordinary frames remain continuous.
+const CLOUD_WIND_TIME_WRAP_MS = 65_536_000;
 const CLOUD_HISTORY_EMPTY_DISTANCE = 60000;
 const CLOUD_CHANNEL_INDEX: Readonly<Record<CloudLayerOptions['channel'], number>> = Object.freeze({ r: 0, g: 1, b: 2, a: 3 });
 const CLOUD_HISTORY: readonly TemporalHistoryTextureSpec[] = Object.freeze([
@@ -138,6 +141,10 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
   let assets: { weather: TextureHandle; shape: TextureHandle; detail: TextureHandle; turbulence: TextureHandle; orbital: TextureHandle } | null = null;
   const data = new Float32Array(CLOUD_UNIFORM_FLOATS);
   const correction = new Float64Array(3);
+  const previousCorrection = new Float64Array(3);
+  const currentWindKm = new Float64Array(3);
+  const previousWindKm = new Float64Array(3);
+  let previousWindValid = false;
   const overrides = new Map<string, number | readonly number[]>();
 
   const assertAlive = (): void => {
@@ -362,9 +369,13 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     data[23] = (options.enabled && options.shadows.enabled && options.shadows.clouds ? 1 : 0)
       + (options.clouds.lightShafts ? 2 : 0);
     data[24] = Math.max(0, Math.min(1, applyNumber('coverage', options.clouds.coverage)));
-    data[25] = applyNumber('windDirection', options.clouds.windDirection);
-    data[26] = Math.max(0, applyNumber('windSpeed', options.clouds.windSpeed) * 0.001);
-    data[27] = ((frame.simulationTimeMs % 3600000) + 3600000) % 3600000 * 0.001;
+    const windDirection = applyNumber('windDirection', options.clouds.windDirection);
+    const windSpeedKmPerSecond = Math.max(0, applyNumber('windSpeed', options.clouds.windSpeed) * 0.001);
+    const windTimeSeconds = ((frame.simulationTimeMs % CLOUD_WIND_TIME_WRAP_MS) + CLOUD_WIND_TIME_WRAP_MS)
+      % CLOUD_WIND_TIME_WRAP_MS * 0.001;
+    data[25] = windDirection;
+    data[26] = windSpeedKmPerSecond;
+    data[27] = windTimeSeconds;
     data[28] = Math.min(4, layers.length);
     data[29] = quality.samples;
     data[30] = quality.lightSamples;
@@ -381,6 +392,21 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     data[100] = frame.frameIndex % 1024;
     data[101] = context?.temporalHistory?.valid && frame.historyValid ? 1 : 0;
     for (let i = 0; i < 3; i++) data[104 + i] = correction[i]! * 0.001;
+    data.set(frame.previousVPMatrix as Float64Array, 108);
+    writeAtmosphereAltitudeCorrection(previousCorrection, frame.previousCameraOriginECEF, EARTH_RADIUS_METRES);
+    for (let i = 0; i < 3; i++) {
+      data[124 + i] = (frame.previousCameraOriginECEF[i]! + previousCorrection[i]!) * 0.001;
+    }
+    const windDistance = windSpeedKmPerSecond * windTimeSeconds;
+    currentWindKm[0] = Math.cos(windDirection) * windDistance;
+    currentWindKm[1] = 0;
+    currentWindKm[2] = Math.sin(windDirection) * windDistance;
+    const historyUsable = previousWindValid && frame.historyValid && frame.historyInvalidation === null;
+    if (!historyUsable) previousWindKm.set(currentWindKm);
+    for (let i = 0; i < 3; i++) data[128 + i] = previousWindKm[i]!;
+    data[131] = 0;
+    previousWindKm.set(currentWindKm);
+    previousWindValid = true;
   };
 
   return {
