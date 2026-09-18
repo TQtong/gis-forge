@@ -101,7 +101,7 @@ window.physicalCost=async()=>{
  for(const quality of ['low','medium','high']){
   globe._effectsState.update({quality});for(let i=0;i<20;i++)await tick();const gpu=[],cpu=[];
   for(let i=0;i<60;i++){await tick();const stats=globe.getEffectsStats(),pass=stats.passes.find(p=>p.id==='globe-atmosphere');
-   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===5,'Actual effect quality/draw accounting is incorrect');
+   check(stats.effectiveQuality===quality&&globe.renderer.effectDrawCalls===6,'Actual effect quality/draw accounting is incorrect');
    if(pass.gpuTimingStatus==='ready')gpu.push(pass.gpuDurationMs);cpu.push(pass.cpuDurationMs);}
   const summary=a=>{a.sort((a,b)=>a-b);return a.length?{median:a[Math.floor(a.length*.5)],p95:a[Math.floor(a.length*.95)]}:null;};
   result.qualities[quality]={gpu:summary(gpu),cpu:summary(cpu),samples:globe._physicalAtmosphere.renderer.data[26],frames:cpu.length};
@@ -268,7 +268,7 @@ window.physicalClouds=async()=>{
  for(const quality of ['low','medium','high']){
   globe._effectsState.update({quality});for(let i=0;i<8;i++)await tick();const samples=[];
   for(let i=0;i<20;i++){await tick();const pass=globe.getEffectsStats().passes.find(p=>p.id==='globe-postprocess:globe-clouds');
-   check(pass&&pass.status==='ready'&&pass.drawCallCount===2&&pass.renderPassCount===2,'Cloud pass was not submitted at '+quality);
+   check(pass&&pass.status==='ready'&&pass.drawCallCount===3&&pass.renderPassCount===3,'Cloud pass was not submitted at '+quality);
    if(pass.gpuTimingStatus==='ready'&&pass.gpuDurationMs!==null)samples.push(pass.gpuDurationMs);}
   samples.sort((a,b)=>a-b);timing[quality]={median:samples.length?samples[Math.floor(samples.length*.5)]:null,samples:samples.length};
  }

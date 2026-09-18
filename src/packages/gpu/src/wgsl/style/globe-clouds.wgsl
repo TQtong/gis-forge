@@ -2,6 +2,7 @@
 // coarse shape, detail and turbulence textures.
 @group(2) @binding(0) var cloudColor:texture_2d<f32>;
 @group(2) @binding(1) var cloudDepth:texture_depth_2d;
+@group(2) @binding(2) var cloudShadow:texture_2d<f32>;
 @group(3) @binding(0) var cloudSampler:sampler;
 @group(3) @binding(1) var cloudWeather:texture_2d<f32>;
 @group(3) @binding(2) var cloudShape:texture_3d<f32>;
@@ -52,6 +53,10 @@ struct CloudOutput {
   @location(0) color:vec4<f32>,
   @location(1) transmission:f32,
   @location(2) distance:f32,
+};
+
+struct CloudShadowOutput {
+  @location(0) value:f32,
 };
 
 fn cloudRemapClamped(value:f32,low:f32,high:f32)->f32{
@@ -410,6 +415,38 @@ fn cloudSceneDistance(pixel:vec2<i32>,width:f32,height:f32)->f32{
   return length((world.xyz/world.w)*0.001);
 }
 
+fn cloudShadowSample(pixel:vec2<i32>)->f32{
+  let dimensions=vec2<i32>(textureDimensions(cloudShadow));
+  let uv=(vec2<f32>(pixel)+vec2<f32>(0.5))/max(cloudFrame.viewport.xy,vec2<f32>(1.0));
+  let shadowPixel=clamp(vec2<i32>(uv*vec2<f32>(dimensions)),vec2<i32>(0),dimensions-vec2<i32>(1));
+  return clamp(textureLoad(cloudShadow,shadowPixel,0).x,0.0,1.0);
+}
+
+fn computeShadow(input:FragmentInput)->CloudShadowOutput{
+  // The Beer map is scene-aligned at half resolution. It is written before
+  // the main cloud pass and stores sun-direction transmittance, not depth.
+  let shadowWidth=max(cloudFrame.viewport.x*0.5,1.0);
+  let shadowHeight=max(cloudFrame.viewport.y*0.5,1.0);
+  let shadowPixel=vec2<i32>(input.position.xy);
+  let uv=(vec2<f32>(shadowPixel)+vec2<f32>(0.5))/vec2<f32>(shadowWidth,shadowHeight);
+  let fullPixel=clamp(vec2<i32>(uv*cloudFrame.viewport.xy),vec2<i32>(0),vec2<i32>(cloudFrame.viewport.xy)-vec2<i32>(1));
+  let ndc=vec2<f32>(uv.x*2.0-1.0,1.0-uv.y*2.0)
+    +vec2<f32>(2.0*cloudFrame.viewport.z/cloudFrame.viewport.x,-2.0*cloudFrame.viewport.w/cloudFrame.viewport.y);
+  let nearClip=cloudFrame.inverseVP*vec4<f32>(ndc,1.0,1.0);
+  let farClip=cloudFrame.inverseVP*vec4<f32>(ndc,0.0,1.0);
+  let nearPoint=nearClip.xyz/nearClip.w;
+  let farPoint=farClip.xyz/farClip.w;
+  let direction=normalize(farPoint-nearPoint);
+  let origin=cloudFrame.cameraKm.xyz;
+  let sceneDistance=cloudSceneDistance(fullPixel,cloudFrame.viewport.x,cloudFrame.viewport.y);
+  if(cloudFrame.options.x<=0.0||cloudFrame.global.x<=0.0001||sceneDistance>=CLOUD_EMPTY_DISTANCE){
+    return CloudShadowOutput(1.0);
+  }
+  let scenePoint=origin+direction*sceneDistance;
+  let sun=normalize(cloudFrame.sunDirection.xyz);
+  return CloudShadowOutput(cloudVolumeShadowTransmittance(scenePoint,sun,cloudHash13(vec3<f32>(vec2<f32>(shadowPixel),cloudFrame.frame.x))));
+}
+
 fn computeColor(input:FragmentInput)->CloudOutput{
   let pixel=vec2<i32>(input.position.xy);let width=max(cloudFrame.viewport.x,1.0);let height=max(cloudFrame.viewport.y,1.0);
   let base=textureLoad(cloudColor,pixel,0);
@@ -440,7 +477,7 @@ fn computeColor(input:FragmentInput)->CloudOutput{
     let scenePoint=origin+direction*sceneDistance;
     let groundNormal=normalize(scenePoint-cloudFrame.correctionKm.xyz);
     let daylight=cloudRemapClamped(dot(groundNormal,sun),-0.05,0.15);
-    let cloudShadow=cloudVolumeShadowTransmittance(scenePoint,sun,frameJitter);
+    let cloudShadow=cloudShadowSample(pixel);
     sceneColor*=mix(1.0,mix(0.42,1.0,cloudShadow),daylight);
   }
   var trans=1.0;var radiance=vec3<f32>(0.0);var firstCloudDistance=CLOUD_HISTORY_EMPTY_DISTANCE;

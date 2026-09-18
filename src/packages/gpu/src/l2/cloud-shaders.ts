@@ -25,6 +25,12 @@ struct FragmentInput { @builtin(position) position: vec4<f32> };
 {{STYLE_MODULE}}
 @fragment fn fs_main(input: FragmentInput) -> CloudOutput { return computeColor(input); }
 `;
+const CLOUD_SHADOW_FRAGMENT_TEMPLATE = `
+struct FragmentInput { @builtin(position) position: vec4<f32> };
+{{FEATURE_MODULES}}
+{{STYLE_MODULE}}
+@fragment fn fs_main(input: FragmentInput) -> CloudShadowOutput { return computeShadow(input); }
+`;
 
 /** Register cloud template/modules for the current device generation.
  * @param assembler Device-generation ShaderAssembler.
@@ -35,6 +41,7 @@ struct FragmentInput { @builtin(position) position: vec4<f32> };
 export function registerCloudShaders(assembler: ShaderAssembler): void {
   assembler.registerRenderTemplate({ id: 'globe-clouds', vertexCode: CLOUD_VERTEX_TEMPLATE, fragmentCode: CLOUD_FRAGMENT_TEMPLATE });
   assembler.registerRenderTemplate({ id: 'globe-cloud-history', vertexCode: CLOUD_VERTEX_TEMPLATE, fragmentCode: CLOUD_HISTORY_FRAGMENT_TEMPLATE });
+  assembler.registerRenderTemplate({ id: 'globe-cloud-shadow', vertexCode: CLOUD_VERTEX_TEMPLATE, fragmentCode: CLOUD_SHADOW_FRAGMENT_TEMPLATE });
   assembler.registerModule({ type: 'feature', id: 'cloud-frame', wgslCode: cloudFrame });
   assembler.registerModule({ type: 'projection', id: 'globe-cloud-screen', wgslCode: cloudProjection });
   assembler.registerModule({ type: 'geometry', id: 'globe-cloud-fullscreen', wgslCode: cloudGeometry });

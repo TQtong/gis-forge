@@ -27,7 +27,7 @@ describe('Globe cloud pass CPU contract', () => {
     });
   });
 
-  it('declares independent half-resolution cloud color, transmission and distance histories', () => {
+  it('declares independent half-resolution cloud history and Beer-shadow intermediates', () => {
     const pass = createGlobeCloudPass(() => createDefaultGlobeEffectsOptions());
     expect(pass.historyTextures).toEqual([
       { name: 'color', format: 'rgba16float', scale: 0.5 },
@@ -37,6 +37,7 @@ describe('Globe cloud pass CPU contract', () => {
     expect(pass.intermediateTextures).toEqual([
       { name: 'transmission', format: 'r16float' },
       { name: 'distance', format: 'r16float' },
+      { name: 'shadow', format: 'r16float', scale: 0.5 },
     ]);
     pass.destroy();
   });
