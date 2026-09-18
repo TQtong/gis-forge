@@ -23,11 +23,21 @@ const CLOUD_HISTORY_EMPTY_DISTANCE:f32=60000.0;
 const CLOUD_EXTINCTION_PER_KM:f32=1000.0;
 const CLOUD_MIN_STEP_KM:f32=0.02;
 const CLOUD_ORBITAL_LOD_ALTITUDE_KM:f32=3000.0;
+const CLOUD_PI:f32=3.141592653589793;
+const CLOUD_EMPTY_DENSITY:f32=0.00001;
+const CLOUD_SCATTERING_ALBEDO:f32=0.92;
 
 struct CloudSegmentResult {
   radiance:vec3<f32>,
   transmittance:f32,
   distanceKm:f32,
+};
+
+struct CloudMediaSample {
+  density:f32,
+  scattering:f32,
+  extinction:f32,
+  heightFraction:f32,
 };
 
 struct CloudOutput {
@@ -158,6 +168,64 @@ fn cloudDensity(positionKm:vec3<f32>)->f32{
   return total;
 }
 
+fn cloudSampleMedia(positionKm:vec3<f32>,selectedLayer:u32)->CloudMediaSample{
+  let radius=length(positionKm);
+  var density=0.0;
+  var weightedHeight=0.0;
+  var weight=0.0;
+  let weatherUv=cloudWeatherUV(positionKm);
+  let wind=vec3<f32>(cos(cloudFrame.global.y),0.0,sin(cloudFrame.global.y))
+    *cloudFrame.global.z*cloudFrame.global.w;
+  let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv*100.0+wind.xz*0.001,0.0);
+  for(var i:u32=0u;i<4u;i++){
+    if(i>=u32(cloudFrame.options.x)){break;}
+    // Primary segments are partitioned by layer shell. Restricting the
+    // participating medium to that owner prevents overlapping low/middle
+    // shells from being integrated twice while sunlight still uses all layers.
+    if(selectedLayer<4u&&i!=selectedLayer){continue;}
+    let layer=cloudFrame.layers[i];
+    let bottom=CLOUD_EARTH_RADIUS_KM+layer.x;
+    let top=bottom+layer.y;
+    if(radius>=bottom&&radius<=top){
+      let vertical=clamp((radius-bottom)/max(layer.y,0.001),0.0,1.0);
+      let layerDensity=cloudLayerDensity(positionKm,wind,weather,weatherUv,i,vertical);
+      density+=layerDensity;
+      weightedHeight+=layerDensity*vertical;
+      weight+=layerDensity;
+    }
+  }
+  let heightFraction=select(0.5,weightedHeight/max(weight,0.00001),weight>CLOUD_EMPTY_DENSITY);
+  // Keep coefficients per kilometre until the integration step explicitly
+  // converts them to metres; this avoids mixing world and texture units.
+  let scattering=density*(0.78+0.22*(1.0-heightFraction))*CLOUD_SCATTERING_ALBEDO;
+  let extinction=max(density,0.0);
+  return CloudMediaSample(density,scattering,extinction,heightFraction);
+}
+
+fn cloudHenyeyGreenstein(cosTheta:f32,anisotropy:f32)->f32{
+  let g=clamp(anisotropy,-0.95,0.95);
+  let g2=g*g;
+  let denominator=pow(max(1.0+g2-2.0*g*cosTheta,0.0001),1.5);
+  return (1.0-g2)/(4.0*CLOUD_PI*denominator);
+}
+
+fn cloudPhase(cosTheta:f32)->f32{
+  // A narrow forward lobe plus a broad back lobe provides a stable silver
+  // lining without adding another atmosphere-LUT bind group to the pass.
+  let forward=cloudHenyeyGreenstein(cosTheta,0.82);
+  let back=cloudHenyeyGreenstein(cosTheta,-0.28);
+  return 0.35+2.8*(forward*0.82+back*0.18);
+}
+
+fn cloudSunSkyRadiance(positionKm:vec3<f32>,sun:vec3<f32>,light:f32,heightFraction:f32,cosTheta:f32)->vec3<f32>{
+  let normal=normalize(positionKm);
+  let sunFacing=clamp(dot(normal,sun),0.0,1.0);
+  let sunIrradiance=vec3<f32>(1.35,1.08,0.86)*(0.16+0.84*sunFacing)*light;
+  let skyIrradiance=vec3<f32>(0.16,0.22,0.34)*(0.55+0.45*(1.0-heightFraction));
+  let groundBounce=vec3<f32>(0.12,0.09,0.07)*(1.0-heightFraction)*(1.0-light)*0.7;
+  return sunIrradiance*cloudPhase(cosTheta)+skyIrradiance*0.55+groundBounce;
+}
+
 fn cloudOrbitalDirectComposite(base:vec4<f32>,origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,groundDistance:f32)->vec4<f32>{
   if(groundDistance<=0.0||groundDistance>=CLOUD_EMPTY_DISTANCE){return base;}
   let surfacePoint=origin+direction*groundDistance;
@@ -219,29 +287,39 @@ fn cloudVolumeShadowTransmittance(originKm:vec3<f32>,direction:vec3<f32>,jitter:
   return trans;
 }
 
-fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f32,finish:f32,budget:u32,jitter:f32)->CloudSegmentResult{
+fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f32,finish:f32,budget:u32,jitter:f32,selectedLayer:u32)->CloudSegmentResult{
   let lengthKm=finish-start;
   if(lengthKm<=0.0){return CloudSegmentResult(vec3<f32>(0.0),1.0,CLOUD_HISTORY_EMPTY_DISTANCE);}
   let count=max(1u,min(budget,CLOUD_MAX_STEPS));
-  let step=max(CLOUD_MIN_STEP_KM,lengthKm/f32(count));
-  var distance=step*clamp(jitter,0.05,0.95);
+  let baseStep=max(CLOUD_MIN_STEP_KM,lengthKm/f32(count));
+  let emptyStepLimit=min(max(baseStep*8.0,0.08),0.5);
+  var distance=baseStep*clamp(jitter,0.05,0.95);
   var trans=1.0;
   var radiance=vec3<f32>(0.0);
   var firstDistance=CLOUD_HISTORY_EMPTY_DISTANCE;
-  let phase=0.5+0.5*pow(clamp(dot(direction,sun),-1.0,1.0),2.0);
+  let cosTheta=clamp(dot(direction,sun),-1.0,1.0);
+  var step=baseStep;
   for(var i:u32=0u;i<CLOUD_MAX_STEPS;i++){
     if(i>=count||distance>=lengthKm){break;}
     let point=origin+direction*(start+distance);
-    let density=cloudDensity(point);
-    if(density>0.00001){
+    let media=cloudSampleMedia(point,selectedLayer);
+    if(media.density>CLOUD_EMPTY_DENSITY&&media.extinction>0.000001){
       if(firstDistance>=CLOUD_HISTORY_EMPTY_DISTANCE){firstDistance=start+distance;}
-      let light=cloudLightTransmittance(point,sun,max(step*2.5,0.05));
+      let light=cloudLightTransmittance(point,sun,max(baseStep*2.5,0.05));
       let shaftLobe=pow(max(dot(-direction,sun),0.0),8.0);
       let shaftEnergy=select(1.0,1.0+1.35*shaftLobe*(0.35+0.65*light),cloudFrame.sunDirection.w>1.5);
-      let scattering=vec3<f32>(1.0,0.92,0.84)*(0.22+0.78*light)*phase*shaftEnergy;
-      let stepTrans=exp(-density*step*CLOUD_EXTINCTION_PER_KM);
-      radiance+=trans*scattering*(1.0-stepTrans);
+      let source=cloudSunSkyRadiance(point,sun,light,media.heightFraction,cosTheta)*shaftEnergy;
+      let extinctionPerKm=media.extinction*CLOUD_EXTINCTION_PER_KM;
+      let scatteringPerKm=media.scattering*CLOUD_EXTINCTION_PER_KM;
+      let stepTrans=exp(-extinctionPerKm*step);
+      let scatteringIntegral=source*scatteringPerKm*(1.0-stepTrans)/max(extinctionPerKm,0.0001);
+      radiance+=trans*scatteringIntegral;
       trans*=stepTrans;
+      step=baseStep;
+    }else{
+      // Expand through weather gaps, then return to the base step when the
+      // detailed shape sampler finds participating media again.
+      step=min(step*1.35,emptyStepLimit);
     }
     if(trans<0.002){break;}
     distance+=step;
@@ -312,6 +390,8 @@ fn computeColor(input:FragmentInput)->CloudOutput{
     sceneColor*=mix(1.0,mix(0.42,1.0,cloudShadow),daylight);
   }
   var trans=1.0;var radiance=vec3<f32>(0.0);var firstCloudDistance=CLOUD_HISTORY_EMPTY_DISTANCE;
+  // March each finite shell interval separately so a long empty space between
+  // the camera and the atmosphere cannot consume the fixed primary-ray budget.
   for(var layerIndex:u32=0u;layerIndex<4u;layerIndex++){
     if(layerIndex>=u32(cloudFrame.options.x)){break;}
     let layer=cloudFrame.layers[layerIndex];
@@ -324,7 +404,7 @@ fn computeColor(input:FragmentInput)->CloudOutput{
       let frontStart=max(topHit.x,0.0);
       let frontEnd=min(bottomHit.x,occluder);
       if(frontEnd>frontStart){
-        let segment=cloudMarchSegment(origin,direction,sun,frontStart,frontEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271));
+        let segment=cloudMarchSegment(origin,direction,sun,frontStart,frontEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271),layerIndex);
         firstCloudDistance=min(firstCloudDistance,segment.distanceKm);
         let merged=cloudAccumulateSegment(segment,radiance,trans);
         radiance=merged.radiance;trans=merged.transmittance;
@@ -332,7 +412,7 @@ fn computeColor(input:FragmentInput)->CloudOutput{
       let backStart=max(bottomHit.y,0.0);
       let backEnd=min(topHit.y,occluder);
       if(backEnd>backStart){
-        let segment=cloudMarchSegment(origin,direction,sun,backStart,backEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.431+0.5));
+        let segment=cloudMarchSegment(origin,direction,sun,backStart,backEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.431+0.5),layerIndex);
         firstCloudDistance=min(firstCloudDistance,segment.distanceKm);
         let merged=cloudAccumulateSegment(segment,radiance,trans);
         radiance=merged.radiance;trans=merged.transmittance;
@@ -341,7 +421,7 @@ fn computeColor(input:FragmentInput)->CloudOutput{
       let segmentStart=max(topHit.x,0.0);
       let segmentEnd=min(topHit.y,occluder);
       if(segmentEnd>segmentStart){
-        let segment=cloudMarchSegment(origin,direction,sun,segmentStart,segmentEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271));
+        let segment=cloudMarchSegment(origin,direction,sun,segmentStart,segmentEnd,layerBudget,fract(frameJitter+f32(layerIndex)*0.271),layerIndex);
         firstCloudDistance=min(firstCloudDistance,segment.distanceKm);
         let merged=cloudAccumulateSegment(segment,radiance,trans);
         radiance=merged.radiance;trans=merged.transmittance;
