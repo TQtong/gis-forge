@@ -18,6 +18,8 @@ const CLOUD_MAX_LIGHT_STEPS:u32=16u;
 const CLOUD_MAX_SHADOW_STEPS:u32=64u;
 const CLOUD_EMPTY_DISTANCE:f32=1.0e20;
 const CLOUD_HISTORY_EMPTY_DISTANCE:f32=60000.0;
+const CLOUD_MAX_RAY_DISTANCE_KM:f32=200.0;
+const CLOUD_MAX_STEP_KM:f32=1.0;
 // Reference cloud densities are integrated over metre-scale steps. This shader stores
 // ECEF positions in kilometres, so extinction must be scaled back to metres per km.
 const CLOUD_EXTINCTION_PER_KM:f32=1000.0;
@@ -316,10 +318,14 @@ fn cloudVolumeShadowTransmittance(originKm:vec3<f32>,direction:vec3<f32>,jitter:
 }
 
 fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f32,finish:f32,budget:u32,jitter:f32,selectedLayer:u32)->CloudSegmentResult{
-  let lengthKm=finish-start;
+  // Match the reference's 200 km primary-ray horizon and 1 km maximum
+  // sample spacing. Without these bounds a grazing shell interval can span
+  // hundreds of kilometres and collapse the 3D noise into a flat sheet.
+  let lengthKm=min(finish-start,CLOUD_MAX_RAY_DISTANCE_KM);
   if(lengthKm<=0.0){return CloudSegmentResult(vec3<f32>(0.0),1.0,CLOUD_HISTORY_EMPTY_DISTANCE);}
-  let count=max(1u,min(budget,CLOUD_MAX_STEPS));
-  let baseStep=max(CLOUD_MIN_STEP_KM,lengthKm/f32(count));
+  let distanceBound=max(1u,min(CLOUD_MAX_STEPS,u32(ceil(lengthKm/CLOUD_MAX_STEP_KM))));
+  let count=max(1u,min(CLOUD_MAX_STEPS,max(budget,distanceBound)));
+  let baseStep=max(CLOUD_MIN_STEP_KM,min(CLOUD_MAX_STEP_KM,lengthKm/f32(count)));
   let emptyStepLimit=min(max(baseStep*8.0,0.08),0.5);
   var distance=baseStep*clamp(jitter,0.05,0.95);
   var trans=1.0;
