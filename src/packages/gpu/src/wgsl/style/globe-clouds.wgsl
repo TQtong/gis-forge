@@ -1,4 +1,4 @@
-// Full-screen single-scattering cloud volume backed by the reference weather,
+// Full-screen volumetric cloud pass backed by the reference weather,
 // coarse shape, detail and turbulence textures.
 @group(2) @binding(0) var cloudColor:texture_2d<f32>;
 @group(2) @binding(1) var cloudDepth:texture_depth_2d;
@@ -26,6 +26,12 @@ const CLOUD_ORBITAL_LOD_ALTITUDE_KM:f32=3000.0;
 const CLOUD_PI:f32=3.141592653589793;
 const CLOUD_EMPTY_DENSITY:f32=0.00001;
 const CLOUD_SCATTERING_ALBEDO:f32=0.92;
+const CLOUD_MULTI_SCATTERING_OCTAVES:u32=8u;
+const CLOUD_PHASE_G_FORWARD:f32=0.7;
+const CLOUD_PHASE_G_BACK:f32=-0.2;
+const CLOUD_PHASE_MIX:f32=0.5;
+const CLOUD_POWDER_SCALE:f32=0.8;
+const CLOUD_POWDER_EXPONENT:f32=150.0;
 
 struct CloudSegmentResult {
   radiance:vec3<f32>,
@@ -209,21 +215,43 @@ fn cloudHenyeyGreenstein(cosTheta:f32,anisotropy:f32)->f32{
   return (1.0-g2)/(4.0*CLOUD_PI*denominator);
 }
 
+fn cloudPhaseAttenuated(cosTheta:f32,attenuation:f32)->f32{
+  // The reference default uses two HG lobes with equal weight. Attenuating
+  // their anisotropy for higher scattering orders preserves a silver lining
+  // without allowing the first lobe to turn sparse clouds into white sheets.
+  let forward=cloudHenyeyGreenstein(cosTheta,CLOUD_PHASE_G_FORWARD*attenuation);
+  let back=cloudHenyeyGreenstein(cosTheta,CLOUD_PHASE_G_BACK*attenuation);
+  return mix(forward,back,CLOUD_PHASE_MIX);
+}
+
 fn cloudPhase(cosTheta:f32)->f32{
-  // A narrow forward lobe plus a broad back lobe provides a stable silver
-  // lining without adding another atmosphere-LUT bind group to the pass.
-  let forward=cloudHenyeyGreenstein(cosTheta,0.82);
-  let back=cloudHenyeyGreenstein(cosTheta,-0.28);
-  return 0.35+2.8*(forward*0.82+back*0.18);
+  return cloudPhaseAttenuated(cosTheta,1.0);
+}
+
+fn cloudApproximateMultipleScattering(opticalDepth:f32,cosTheta:f32)->f32{
+  // Each octave attenuates both the Beer term and phase anisotropy. This is
+  // the bounded approximation used by the reference implementation, avoiding
+  // a second full-resolution light transport buffer in the WebGPU pass.
+  var coefficients=vec3<f32>(1.0);
+  let attenuation=vec3<f32>(0.5);
+  var scattering=0.0;
+  for(var i:u32=0u;i<CLOUD_MULTI_SCATTERING_OCTAVES;i++){
+    let beer=exp(-max(opticalDepth,0.0)*coefficients.y);
+    scattering+=coefficients.x*beer*cloudPhaseAttenuated(cosTheta,coefficients.z);
+    coefficients*=attenuation;
+  }
+  return max(scattering,0.0);
 }
 
 fn cloudSunSkyRadiance(positionKm:vec3<f32>,sun:vec3<f32>,light:f32,heightFraction:f32,cosTheta:f32)->vec3<f32>{
   let normal=normalize(positionKm);
   let sunFacing=clamp(dot(normal,sun),0.0,1.0);
-  let sunIrradiance=vec3<f32>(1.35,1.08,0.86)*(0.16+0.84*sunFacing)*light;
+  let opticalDepth=max(-log(max(light,0.0001)),0.0);
+  let sunMultiple=cloudApproximateMultipleScattering(opticalDepth,cosTheta);
+  let sunIrradiance=vec3<f32>(1.35,1.08,0.86)*(0.16+0.84*sunFacing)*sunMultiple;
   let skyIrradiance=vec3<f32>(0.16,0.22,0.34)*(0.55+0.45*(1.0-heightFraction));
   let groundBounce=vec3<f32>(0.12,0.09,0.07)*(1.0-heightFraction)*(1.0-light)*0.7;
-  return sunIrradiance*cloudPhase(cosTheta)+skyIrradiance*0.55+groundBounce;
+  return sunIrradiance+skyIrradiance*0.55+groundBounce;
 }
 
 fn cloudOrbitalDirectComposite(base:vec4<f32>,origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,groundDistance:f32)->vec4<f32>{
@@ -296,7 +324,8 @@ fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f3
   var distance=baseStep*clamp(jitter,0.05,0.95);
   var trans=1.0;
   var radiance=vec3<f32>(0.0);
-  var firstDistance=CLOUD_HISTORY_EMPTY_DISTANCE;
+  var weightedDistance=0.0;
+  var distanceWeight=0.0;
   let cosTheta=clamp(dot(direction,sun),-1.0,1.0);
   var step=baseStep;
   for(var i:u32=0u;i<CLOUD_MAX_STEPS;i++){
@@ -304,16 +333,19 @@ fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f3
     let point=origin+direction*(start+distance);
     let media=cloudSampleMedia(point,selectedLayer);
     if(media.density>CLOUD_EMPTY_DENSITY&&media.extinction>0.000001){
-      if(firstDistance>=CLOUD_HISTORY_EMPTY_DISTANCE){firstDistance=start+distance;}
       let light=cloudLightTransmittance(point,sun,max(baseStep*2.5,0.05));
       let shaftLobe=pow(max(dot(-direction,sun),0.0),8.0);
       let shaftEnergy=select(1.0,1.0+1.35*shaftLobe*(0.35+0.65*light),cloudFrame.sunDirection.w>1.5);
-      let source=cloudSunSkyRadiance(point,sun,light,media.heightFraction,cosTheta)*shaftEnergy;
+      let powder=1.0-CLOUD_POWDER_SCALE*exp(-media.extinction*CLOUD_POWDER_EXPONENT);
+      let source=cloudSunSkyRadiance(point,sun,light,media.heightFraction,cosTheta)*shaftEnergy*powder;
       let extinctionPerKm=media.extinction*CLOUD_EXTINCTION_PER_KM;
       let scatteringPerKm=media.scattering*CLOUD_EXTINCTION_PER_KM;
       let stepTrans=exp(-extinctionPerKm*step);
       let scatteringIntegral=source*scatteringPerKm*(1.0-stepTrans)/max(extinctionPerKm,0.0001);
+      let opacity=trans*(1.0-stepTrans);
       radiance+=trans*scatteringIntegral;
+      weightedDistance+=(start+distance)*opacity;
+      distanceWeight+=opacity;
       trans*=stepTrans;
       step=baseStep;
     }else{
@@ -324,7 +356,8 @@ fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f3
     if(trans<0.002){break;}
     distance+=step;
   }
-  return CloudSegmentResult(radiance,trans,firstDistance);
+  let representative=select(CLOUD_HISTORY_EMPTY_DISTANCE,weightedDistance/max(distanceWeight,0.00001),distanceWeight>0.00001);
+  return CloudSegmentResult(radiance,trans,representative);
 }
 
 fn cloudAccumulateSegment(segment:CloudSegmentResult,currentRadiance:vec3<f32>,currentTrans:f32)->CloudSegmentResult{
