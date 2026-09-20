@@ -208,7 +208,10 @@ fn cloudDensity(positionKm:vec3<f32>)->f32{
   // point is absolute local-sphere ECEF. Adding the origin again would offset textures twice.
   let worldKm=positionKm;let weatherUv=cloudWeatherUV(worldKm);
   let mipLevel=clamp(cloudMipLevel(positionKm),0.0,9.0);
-  let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv*100.0+wind.xz*0.001,mipLevel);
+  // Weather is a global coverage map; unlike detail/turbulence it must not tile
+  // across the cube-sphere. Cesium's cloud noise frequency applies only to the
+  // local shape field, otherwise the weather pattern becomes visible repetition.
+  let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv+wind.xz*0.001,mipLevel);
   var total=0.0;
   for(var i:u32=0u;i<4u;i++){
     if(i>=u32(cloudFrame.options.x)){break;}
@@ -229,7 +232,7 @@ fn cloudSampleMedia(positionKm:vec3<f32>,selectedLayer:u32,mipLevel:f32)->CloudM
   let weatherUv=cloudWeatherUV(positionKm);
   let wind=vec3<f32>(cos(cloudFrame.global.y),0.0,sin(cloudFrame.global.y))
     *cloudFrame.global.z*cloudFrame.global.w;
-  let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv*100.0+wind.xz*0.001,clamp(mipLevel,0.0,9.0));
+  let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv+wind.xz*0.001,clamp(mipLevel,0.0,9.0));
   for(var i:u32=0u;i<4u;i++){
     if(i>=u32(cloudFrame.options.x)){break;}
     // Primary segments are partitioned by layer shell. Restricting the
@@ -413,7 +416,7 @@ fn cloudMarchSegment(origin:vec3<f32>,direction:vec3<f32>,sun:vec3<f32>,start:f3
     let weatherUv=cloudWeatherUV(point);
     let wind=vec3<f32>(cos(cloudFrame.global.y),0.0,sin(cloudFrame.global.y))
       *cloudFrame.global.z*cloudFrame.global.w;
-    let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv*100.0+wind.xz*0.001,mipLevel);
+    let weather=textureSampleLevel(cloudWeather,cloudSampler,weatherUv+wind.xz*0.001,mipLevel);
     let radius=length(point);
     let layer=cloudFrame.layers[selectedLayer];
     let bottom=CLOUD_EARTH_RADIUS_KM+layer.x;
