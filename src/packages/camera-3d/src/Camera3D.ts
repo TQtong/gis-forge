@@ -11,7 +11,7 @@ import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import { geodeticToECEF, ecefToGeodetic, surfaceNormal, WGS84_A } from '../../core/src/geo/ellipsoid.ts';
 import * as mat4 from '../../core/src/math/mat4.ts';
-import { computeGlobeClipPlanes } from '../../core/src/geo/index.ts';
+import { computeGlobeClipPlanes, intersectWGS84Segment } from '../../core/src/geo/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 // ─── 常量 ────────────────────────────────────────────────────
@@ -722,11 +722,6 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         const latDeg = _geodetic[1] * RAD2DEG;
         const alt = _geodetic[2];
 
-        // center：射线与椭球交点（简化：当前位置正下方）
-        // 精确做法需要 ray-ellipsoid 交点，但对于近俯视状态正下方是很好的近似
-        const centerLon = lonDeg;
-        const centerLat = latDeg;
-
         const zoom = zoomFromAlt(alt);
 
         const { bearing, pitch, roll } = _readOrientation();
@@ -740,6 +735,20 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         computeGlobeClipPlanes(_clipDistances, alt);
         const nearZ = _clipDistances[0];
         const farZ = _clipDistances[1];
+
+        // CameraState.center is the geodetic point under the current view ray,
+        // not the camera's own longitude/latitude when the view is oblique.
+        // Bound the ray by the same finite far plane used by the projection so
+        // sky directions remain a deterministic camera-position fallback.
+        let centerLon = lonDeg;
+        let centerLat = latDeg;
+        v3ScaleAndAdd(_tmpA, _position, _direction, farZ);
+        if (intersectWGS84Segment(_targetECEF, _position, _tmpA)) {
+            ecefToGeodetic(_geodetic, _targetECEF[0], _targetECEF[1], _targetECEF[2]);
+            centerLon = _geodetic[0] * RAD2DEG;
+            centerLat = _geodetic[1] * RAD2DEG;
+        }
+
         mat4.perspectiveReversedZ(_projMat, _fov, aspect, nearZ, farZ);
 
         // RTE view matrix: eye at origin, target = direction（使用实际视线方向，不假设俯视）

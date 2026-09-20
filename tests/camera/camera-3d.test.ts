@@ -120,6 +120,9 @@ describe('Camera3D orientation contract', () => {
 
     expect(camera.getPosition().alt).toBeGreaterThan(0);
     expect(directionError).toBeLessThan(1e-12);
+    const state = camera.update(0, { width: 800, height: 600, physicalWidth: 800, physicalHeight: 600, pixelRatio: 1 });
+    expect(state.center[0]).toBeCloseTo(target[0], 8);
+    expect(state.center[1]).toBeCloseTo(target[1], 8);
   });
 
   it('keeps lookAt orientation orthonormal at both poles', () => {
