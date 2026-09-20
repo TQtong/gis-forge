@@ -10,6 +10,8 @@ import {
   tessellateGlobeTile,
 } from '../../src/packages/globe/src/globe-tile-mesh.ts';
 import { computeGlobeCamera } from '../../src/packages/preset-3d/src/globe-camera.ts';
+import { intersectWGS84Ray } from '../../src/packages/preset-3d/src/globe-interaction.ts';
+import { WGS84_A } from '../../src/packages/core/src/geo/ellipsoid.ts';
 
 const DEG2RAD = Math.PI / 180;
 const VIEWPORT: Viewport = {
@@ -98,5 +100,46 @@ describe('Globe geometry and visibility', () => {
       expect(tile.y).toBeGreaterThanOrEqual(0);
       expect(tile.y).toBeLessThan(Geographic.numY(tile.z));
     }
+  });
+
+  it('selects the forward ellipsoid root for outside, inside, and surface rays', () => {
+    const out = new Float64Array(3);
+
+    const outsideHit = intersectWGS84Ray(
+      new Float64Array([WGS84_A + 1_000_000, 0, 0]),
+      new Float64Array([-1, 0, 0]),
+      out,
+    );
+    expect(outsideHit).toBe(out);
+    expect(out[0]).toBeCloseTo(WGS84_A, 3);
+    expect(out[1]).toBe(0);
+    expect(out[2]).toBe(0);
+
+    const insideHit = intersectWGS84Ray(
+      new Float64Array([0, 0, 0]),
+      new Float64Array([1, 0, 0]),
+      out,
+    );
+    expect(insideHit).toBe(out);
+    expect(out[0]).toBeCloseTo(WGS84_A, 3);
+
+    const surfaceInwardHit = intersectWGS84Ray(
+      new Float64Array([WGS84_A, 0, 0]),
+      new Float64Array([-1, 0, 0]),
+      out,
+    );
+    expect(surfaceInwardHit).toBe(out);
+    expect(out[0]).toBe(WGS84_A);
+
+    expect(intersectWGS84Ray(
+      new Float64Array([WGS84_A, 0, 0]),
+      new Float64Array([1, 0, 0]),
+      out,
+    )).toBeNull();
+    expect(intersectWGS84Ray(
+      new Float64Array([WGS84_A, 0, 0]),
+      new Float64Array([0, 1, 0]),
+      out,
+    )).toBeNull();
   });
 });

@@ -19,7 +19,7 @@ import {
     _spinCurrentECEF,
     _tiltCenterECEF, _tiltENUMat, _tiltOldAxis,
 } from './globe-buffers.ts';
-import { geodeticToECEF, WGS84_A } from '../../core/src/geo/ellipsoid.ts';
+import { geodeticToECEF, WGS84_A, WGS84_B } from '../../core/src/geo/ellipsoid.ts';
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 
 // ─── 常量 ────────────────────────────────────────────────────
@@ -141,8 +141,8 @@ function mostOrthogonalBasis(out: Float64Array, v: Float64Array): void {
 // Float64 射线-椭球求交（tilt3D 枢轴计算专用，绕过 Float32 VP 精度问题）
 // ═══════════════════════════════════════════════════════════════
 
-const _RAY_INV_A2 = 1.0 / (WGS84_A * WGS84_A);
-const _RAY_INV_B2 = 1.0 / (6356752.314245179 * 6356752.314245179);
+/** 射线方向退化阈值；缩放到椭球空间后用于避免除以零。 */
+const RAY_DIRECTION_EPSILON = 1e-30;
 
 /**
  * Float64 射线-WGS84 椭球求交。返回 ECEF 交点写入 out，未命中返回 null。
@@ -151,8 +151,10 @@ const _RAY_INV_B2 = 1.0 / (6356752.314245179 * 6356752.314245179);
  * @param dir - 射线方向（单位向量，Float64Array）
  * @param out - 输出 ECEF 交点 (Float64Array[3])
  * @returns out 引用或 null
+ * @stability internal
+ * @example `intersectWGS84Ray(cameraPosition, cameraDirection, scratch)`
  */
-function _rayEllipsoidIntersect64(
+export function intersectWGS84Ray(
     origin: Float64Array,
     dir: Float64Array,
     out: Float64Array,
@@ -160,15 +162,47 @@ function _rayEllipsoidIntersect64(
     const ox = origin[0], oy = origin[1], oz = origin[2];
     const dx = dir[0], dy = dir[1], dz = dir[2];
 
-    const A = dx * dx * _RAY_INV_A2 + dy * dy * _RAY_INV_A2 + dz * dz * _RAY_INV_B2;
-    const B = 2 * (ox * dx * _RAY_INV_A2 + oy * dy * _RAY_INV_A2 + oz * dz * _RAY_INV_B2);
-    const C = ox * ox * _RAY_INV_A2 + oy * oy * _RAY_INV_A2 + oz * oz * _RAY_INV_B2 - 1;
+    // 在单位椭球空间解方程 |(origin + t * dir) / radii|² = 1，
+    // 系数量级约为 1，避免 ECEF 米制系数带来的判别式精度损失。
+    const qx = ox / WGS84_A, qy = oy / WGS84_A, qz = oz / WGS84_B;
+    const wx = dx / WGS84_A, wy = dy / WGS84_A, wz = dz / WGS84_B;
+    const q2 = qx * qx + qy * qy + qz * qz;
+    const qw = qx * wx + qy * wy + qz * wz;
+    const w2 = wx * wx + wy * wy + wz * wz;
+    if (!(w2 > RAY_DIRECTION_EPSILON) || !Number.isFinite(w2)) {
+        return null;
+    }
 
-    const disc = B * B - 4 * A * C;
-    if (disc < 0) { return null; }
+    const c = q2 - 1.0;
+    const discriminant = qw * qw - w2 * c;
+    if (discriminant < 0.0 || !Number.isFinite(discriminant)) {
+        return null;
+    }
 
-    const t = (-B - Math.sqrt(disc)) / (2 * A);
-    if (t < 0) { return null; }
+    const root = Math.sqrt(Math.max(0.0, discriminant));
+    let t: number;
+    if (q2 > 1.0) {
+        // 椭球外且背离椭球时，两个根都在射线反方向。
+        if (qw >= 0.0) {
+            return null;
+        }
+        const near = (-qw - root) / w2;
+        const far = (-qw + root) / w2;
+        t = near >= 0.0 ? near : far;
+    } else if (q2 < 1.0) {
+        // 椭球内部只有远端根沿射线正方向，是离开椭球的交点。
+        t = (-qw + root) / w2;
+    } else {
+        // 起点在表面：向内射线从当前点开始，向外射线没有前向交点。
+        if (qw >= 0.0) {
+            return null;
+        }
+        t = 0.0;
+    }
+
+    if (t < 0.0 || !Number.isFinite(t)) {
+        return null;
+    }
 
     out[0] = ox + t * dx;
     out[1] = oy + t * dy;
@@ -946,7 +980,7 @@ function tilt3DCore(
     //    改为直接用 Camera3D 的 Float64 position+direction 做射线-球求交。
     const camPos = camera3D.getPositionECEF();
     const camDir = camera3D.getDirection();
-    const tiltCenter = _rayEllipsoidIntersect64(camPos, camDir, _tiltCenterECEF);
+    const tiltCenter = intersectWGS84Ray(camPos, camDir, _tiltCenterECEF);
     if (!tiltCenter) {
         // 射线未命中椭球 → 用相机正下方地表点作为备用枢轴
         const pos = camera3D.getPosition();
