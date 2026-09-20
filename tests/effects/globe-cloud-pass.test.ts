@@ -38,7 +38,9 @@ describe('Globe cloud pass CPU contract', () => {
       { name: 'primaryColor', format: 'rgba16float', scale: 0.5 },
       { name: 'primaryTransmission', format: 'r16float', scale: 0.5 },
       { name: 'primaryDistance', format: 'r16float', scale: 0.5 },
-      { name: 'shadow', format: 'r16float', scale: 0.5 },
+      { name: 'shadow0', format: 'r16float', scale: 0.5 },
+      { name: 'shadow1', format: 'r16float', scale: 0.5 },
+      { name: 'shadow2', format: 'r16float', scale: 0.5 },
     ]);
     pass.destroy();
   });

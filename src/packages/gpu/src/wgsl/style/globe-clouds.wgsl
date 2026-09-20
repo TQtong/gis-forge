@@ -2,7 +2,9 @@
 // coarse shape, detail and turbulence textures.
 @group(2) @binding(0) var cloudColor:texture_2d<f32>;
 @group(2) @binding(1) var cloudDepth:texture_depth_2d;
-@group(2) @binding(2) var cloudShadow:texture_2d<f32>;
+@group(2) @binding(2) var cloudShadow0:texture_2d<f32>;
+@group(2) @binding(3) var cloudShadow1:texture_2d<f32>;
+@group(2) @binding(4) var cloudShadow2:texture_2d<f32>;
 @group(3) @binding(0) var cloudSampler:sampler;
 @group(3) @binding(1) var cloudWeather:texture_2d<f32>;
 @group(3) @binding(2) var cloudShape:texture_3d<f32>;
@@ -62,7 +64,9 @@ struct CloudOutput {
 };
 
 struct CloudShadowOutput {
-  @location(0) value:f32,
+  @location(0) value0:f32,
+  @location(1) value1:f32,
+  @location(2) value2:f32,
 };
 
 fn cloudRemapClamped(value:f32,low:f32,high:f32)->f32{
@@ -510,33 +514,62 @@ fn cloudSunUp(sun:vec3<f32>,right:vec3<f32>)->vec3<f32>{
 fn cloudShadowSample(worldKm:vec3<f32>)->f32{
   let sun=normalize(cloudFrame.sunDirection.xyz);
   let right=cloudSunRight(sun);let up=cloudSunUp(sun,right);
-  let relative=worldKm-cloudFrame.shadowCenter.xyz;
-  let extent=max(cloudFrame.shadowCenter.w,1.0);
+  let relative0=worldKm-cloudFrame.shadowCascades[0].xyz;
+  let relative1=worldKm-cloudFrame.shadowCascades[1].xyz;
+  let relative2=worldKm-cloudFrame.shadowCascades[2].xyz;
+  let distance0=length(relative0);let distance1=length(relative1);
+  let distance2=length(relative2);
+  // Select the finest cascade while it still has a margin from its edge. The
+  // fallback cascade keeps distant receivers lit instead of clamping every
+  // sample to the nearest map border.
+  let cascade=select(2u,select(1u,0u,distance0<=cloudFrame.shadowCascades[0].w*0.82),
+    distance1<=cloudFrame.shadowCascades[1].w*0.82);
+  var center=cloudFrame.shadowCascades[2].xyz;
+  var extent=cloudFrame.shadowCascades[2].w;
+  if(cascade==0u){center=cloudFrame.shadowCascades[0].xyz;extent=cloudFrame.shadowCascades[0].w;}
+  else if(cascade==1u){center=cloudFrame.shadowCascades[1].xyz;extent=cloudFrame.shadowCascades[1].w;}
+  extent=max(extent,1.0);
+  let relative=worldKm-center;
   let uv=clamp(vec2<f32>(0.5+dot(relative,right)/extent,0.5-dot(relative,up)/extent),
     vec2<f32>(0.0),vec2<f32>(1.0));
-  // Hardware filtering is essential here: the Beer map is intentionally half
-  // resolution and its optical depth must not turn into block-shaped terrain.
-  return clamp(textureSampleLevel(cloudShadow,cloudSampler,uv,0.0).x,0.0,1.0);
+  // Hardware filtering is essential here: the Beer maps are intentionally
+  // reduced resolution and optical depth must not turn into block-shaped ground.
+  let value0=textureSampleLevel(cloudShadow0,cloudSampler,uv,0.0).x;
+  let value1=textureSampleLevel(cloudShadow1,cloudSampler,uv,0.0).x;
+  let value2=textureSampleLevel(cloudShadow2,cloudSampler,uv,0.0).x;
+  var value=value2;
+  if(cascade==0u){value=value0;} else if(cascade==1u){value=value1;}
+  return clamp(value,0.0,1.0);
+}
+
+fn cloudShadowCascadeOrigin(pixel:vec2<i32>,width:f32,height:f32,index:u32)->vec3<f32>{
+  let shadowPixel=vec2<f32>(pixel)+vec2<f32>(0.5);
+  let uv=shadowPixel/vec2<f32>(width,height);
+  let sun=normalize(cloudFrame.sunDirection.xyz);
+  let right=cloudSunRight(sun);let up=cloudSunUp(sun,right);
+  let cascade=cloudFrame.shadowCascades[index];
+  return cascade.xyz+right*((uv.x-0.5)*cascade.w)+up*((0.5-uv.y)*cascade.w);
 }
 
 fn computeShadow(input:FragmentInput)->CloudShadowOutput{
-  // The Beer map is scene-aligned at half resolution. It is written before
-  // the main cloud pass and stores sun-direction transmittance, not depth.
+  // The three Beer maps are scene-aligned at half resolution and store
+  // sun-direction transmittance, not depth. A single pass writes all cascades
+  // so their texels share the same weather/time sample and jitter sequence.
   let shadowWidth=max(cloudFrame.viewport.x*0.5,1.0);
   let shadowHeight=max(cloudFrame.viewport.y*0.5,1.0);
   let shadowPixel=vec2<i32>(input.position.xy);
-  let uv=(vec2<f32>(shadowPixel)+vec2<f32>(0.5))/vec2<f32>(shadowWidth,shadowHeight);
   let sun=normalize(cloudFrame.sunDirection.xyz);
-  let right=cloudSunRight(sun);let up=cloudSunUp(sun,right);
-  let extent=max(cloudFrame.shadowCenter.w,1.0);
-  // Every texel represents a parallel sun ray through the local ground patch;
-  // it is independent of the camera raster and reusable by all receivers in
-  // the corresponding footprint.
-  let origin=cloudFrame.shadowCenter.xyz+right*((uv.x-0.5)*extent)+up*((0.5-uv.y)*extent);
   if(cloudFrame.options.x<=0.0||cloudFrame.global.x<=0.0001){
-    return CloudShadowOutput(1.0);
+    return CloudShadowOutput(1.0,1.0,1.0);
   }
-  return CloudShadowOutput(cloudVolumeShadowTransmittance(origin,sun,cloudHash13(vec3<f32>(vec2<f32>(shadowPixel),cloudFrame.frame.x))));
+  let jitter=cloudHash13(vec3<f32>(vec2<f32>(shadowPixel),cloudFrame.frame.x));
+  let origin0=cloudShadowCascadeOrigin(shadowPixel,shadowWidth,shadowHeight,0u);
+  let origin1=cloudShadowCascadeOrigin(shadowPixel,shadowWidth,shadowHeight,1u);
+  let origin2=cloudShadowCascadeOrigin(shadowPixel,shadowWidth,shadowHeight,2u);
+  return CloudShadowOutput(
+    cloudVolumeShadowTransmittance(origin0,sun,jitter),
+    cloudVolumeShadowTransmittance(origin1,sun,fract(jitter+0.173)),
+    cloudVolumeShadowTransmittance(origin2,sun,fract(jitter+0.347)));
 }
 
 fn computeColor(input:FragmentInput)->CloudOutput{

@@ -9,7 +9,7 @@ import type { BufferHandle, GPUUploader, PipelineCache, ShaderAssembler, Texture
 import type { PostProcessContext, PostProcessIntermediateTextureSpec, PostProcessPass } from './custom-postprocess.ts';
 
 const CLOUD_ID = 'globe-clouds';
-const CLOUD_UNIFORM_FLOATS = 136;
+const CLOUD_UNIFORM_FLOATS = 144;
 const CLOUD_UNIFORM_BYTES = CLOUD_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const EARTH_RADIUS_METRES = 6360000;
 const QUALITY_SAMPLES: Readonly<Record<GlobeEffectsQuality, number>> = Object.freeze({ low: 48, medium: 96, high: 192 });
@@ -42,7 +42,9 @@ const CLOUD_INTERMEDIATES: readonly PostProcessIntermediateTextureSpec[] = Objec
   Object.freeze({ name: 'primaryColor', format: 'rgba16float' as const, scale: CLOUD_PRIMARY_SCALE }),
   Object.freeze({ name: 'primaryTransmission', format: 'r16float' as const, scale: CLOUD_PRIMARY_SCALE }),
   Object.freeze({ name: 'primaryDistance', format: 'r16float' as const, scale: CLOUD_PRIMARY_SCALE }),
-  Object.freeze({ name: 'shadow', format: 'r16float' as const, scale: CLOUD_SHADOW_SCALE }),
+  Object.freeze({ name: 'shadow0', format: 'r16float' as const, scale: CLOUD_SHADOW_SCALE }),
+  Object.freeze({ name: 'shadow1', format: 'r16float' as const, scale: CLOUD_SHADOW_SCALE }),
+  Object.freeze({ name: 'shadow2', format: 'r16float' as const, scale: CLOUD_SHADOW_SCALE }),
 ]);
 
 /** Offline cloud assets copied from the reference package and served by the application. */
@@ -135,7 +137,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
   let height = 0;
   let inputColor: GPUTextureView | null = null;
   let inputDepth: GPUTextureView | null = null;
-  let inputShadow: GPUTextureView | null = null;
+  let inputShadows: readonly [GPUTextureView, GPUTextureView, GPUTextureView] | null = null;
   let inputGroup: GPUBindGroup | null = null;
   let resolveInputs: readonly [GPUTextureView, GPUTextureView, GPUTextureView] | null = null;
   let resolveGroup: GPUBindGroup | null = null;
@@ -146,7 +148,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
   let transmissionOutputAttachment: GPURenderPassColorAttachment | null = null;
   let distanceOutputAttachment: GPURenderPassColorAttachment | null = null;
   let descriptor: GPURenderPassDescriptor | null = null;
-  let shadowAttachment: GPURenderPassColorAttachment | null = null;
+  let shadowAttachments: [GPURenderPassColorAttachment, GPURenderPassColorAttachment, GPURenderPassColorAttachment] | null = null;
   let shadowDescriptor: GPURenderPassDescriptor | null = null;
   let resolveAttachment: GPURenderPassColorAttachment | null = null;
   let resolveDescriptor: GPURenderPassDescriptor | null = null;
@@ -173,9 +175,9 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
       'Globe cloud pass is destroyed or cancelled.', { id: CLOUD_ID });
   };
   const clearBindings = (): void => {
-    inputColor = null; inputDepth = null; inputShadow = null; inputGroup = null; resolveInputs = null; resolveGroup = null;
+    inputColor = null; inputDepth = null; inputShadows = null; inputGroup = null; resolveInputs = null; resolveGroup = null;
     shadowColor = null; shadowDepth = null; shadowInputGroup = null;
-    attachment = null; transmissionOutputAttachment = null; distanceOutputAttachment = null; descriptor = null; shadowAttachment = null; shadowDescriptor = null;
+    attachment = null; transmissionOutputAttachment = null; distanceOutputAttachment = null; descriptor = null; shadowAttachments = null; shadowDescriptor = null;
     resolveAttachment = null; resolveDescriptor = null;
     assetGroup = null; assetHistory = null; historyInput = null; historyGroup = null; historyAttachment = null; historyTransmissionAttachment = null; historyDistanceAttachment = null; historyDescriptor = null;
   };
@@ -267,6 +269,8 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
         ] },
         { entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
@@ -303,7 +307,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
         style: 'globe-clouds', features: ['cloud-frame'] },
       topology: 'triangle-list', cullMode: 'none', depthCompare: 'always', depthWriteEnabled: false,
       sampleCount: 1, colorFormat: 'r16float', depthFormat: null, vertexBuffers: [],
-      colorTargets: [{ format: 'r16float' }],
+      colorTargets: [{ format: 'r16float' }, { format: 'r16float' }, { format: 'r16float' }],
       bindGroupLayouts: [
         { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] },
         { entries: [] },
@@ -311,6 +315,8 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
         ] },
         { entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
@@ -496,16 +502,24 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
     if (!historyUsable) previousWindKm.set(currentWindKm);
     for (let i = 0; i < 3; i++) data[128 + i] = previousWindKm[i]!;
     data[131] = 0;
-    // Build a stable local sun-space footprint around the camera's geodetic
-    // ground point. The shadow pass projects this footprint independently of
-    // the camera raster, while the receiver projects scene points into it.
+    // Build stable local sun-space footprints around the camera's geodetic
+    // ground point. The shadow pass projects every cascade independently of
+    // the camera raster, while receivers select the finest valid footprint.
     const correctedX = (frame.cameraOriginECEF[0]! + correction[0]!) * 0.001;
     const correctedY = (frame.cameraOriginECEF[1]! + correction[1]!) * 0.001;
     const correctedZ = (frame.cameraOriginECEF[2]! + correction[2]!) * 0.001;
     const correctedRadius = Math.hypot(correctedX, correctedY, correctedZ);
     const centerScale = EARTH_RADIUS_METRES * 0.001 / Math.max(correctedRadius, EARTH_RADIUS_METRES * 0.001);
-    data[132] = correctedX * centerScale; data[133] = correctedY * centerScale; data[134] = correctedZ * centerScale;
-    data[135] = Math.max(20, Math.min(200, frame.camera.altitude * 0.04 + 20));
+    const centerX = correctedX * centerScale;
+    const centerY = correctedY * centerScale;
+    const centerZ = correctedZ * centerScale;
+    const baseExtent = Math.max(20, Math.min(200, frame.camera.altitude * 0.04 + 20));
+    const cascadeExtents = [Math.max(8, baseExtent * 0.25), baseExtent, Math.min(800, baseExtent * 4)] as const;
+    for (let i = 0; i < cascadeExtents.length; i++) {
+      const offset = 132 + i * 4;
+      data[offset] = centerX; data[offset + 1] = centerY; data[offset + 2] = centerZ;
+      data[offset + 3] = cascadeExtents[i]!;
+    }
     previousWindKm.set(currentWindKm);
     previousWindValid = true;
   };
@@ -563,13 +577,17 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
       const primaryColorIntermediate = context.getIntermediateTexture('primaryColor');
       const primaryTransmissionIntermediate = context.getIntermediateTexture('primaryTransmission');
       const primaryDistanceIntermediate = context.getIntermediateTexture('primaryDistance');
-      const shadowIntermediate = context.getIntermediateTexture('shadow');
+      const shadowIntermediate0 = context.getIntermediateTexture('shadow0');
+      const shadowIntermediate1 = context.getIntermediateTexture('shadow1');
+      const shadowIntermediate2 = context.getIntermediateTexture('shadow2');
       const currentAssets = assetGroupFor(history.previous('color'), history.previous('transmission'), history.previous('distance'));
-      if (inputColor !== color || inputDepth !== depth || inputShadow !== shadowIntermediate || !inputGroup) {
+      if (inputColor !== color || inputDepth !== depth || inputShadows?.[0] !== shadowIntermediate0
+        || inputShadows?.[1] !== shadowIntermediate1 || inputShadows?.[2] !== shadowIntermediate2 || !inputGroup) {
         inputGroup = context.device.createBindGroup({ layout: pipeline.getBindGroupLayout(2), entries: [
-          { binding: 0, resource: color }, { binding: 1, resource: depth }, { binding: 2, resource: shadowIntermediate },
+          { binding: 0, resource: color }, { binding: 1, resource: depth },
+          { binding: 2, resource: shadowIntermediate0 }, { binding: 3, resource: shadowIntermediate1 }, { binding: 4, resource: shadowIntermediate2 },
         ] });
-        inputColor = color; inputDepth = depth; inputShadow = shadowIntermediate;
+        inputColor = color; inputDepth = depth; inputShadows = [shadowIntermediate0, shadowIntermediate1, shadowIntermediate2];
       }
       if (shadowColor !== color || shadowDepth !== depth || !shadowInputGroup) {
         shadowInputGroup = context.device.createBindGroup({ layout: shadowPipeline.getBindGroupLayout(2), entries: [
@@ -577,6 +595,7 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
           // The shadow shader only writes the Beer map, but its shared style
           // module keeps the color binding in the fixed group ABI.
           { binding: 2, resource: color },
+          { binding: 3, resource: color }, { binding: 4, resource: color },
         ] });
         shadowColor = color; shadowDepth = depth;
       }
@@ -592,11 +611,17 @@ export function createGlobeCloudPass(getOptions: () => GlobeEffectsOptions,
       }
       const shadowWidth = Math.max(1, Math.ceil(width * CLOUD_SHADOW_SCALE));
       const shadowHeight = Math.max(1, Math.ceil(height * CLOUD_SHADOW_SCALE));
-      if (!shadowAttachment) {
-        shadowAttachment = { view: shadowIntermediate, loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 0] };
-        shadowDescriptor = { label: `EP5:${CLOUD_ID}:shadow`, colorAttachments: [shadowAttachment] };
+      if (!shadowAttachments) {
+        shadowAttachments = [
+          { view: shadowIntermediate0, loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 0] },
+          { view: shadowIntermediate1, loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 0] },
+          { view: shadowIntermediate2, loadOp: 'clear', storeOp: 'store', clearValue: [1, 0, 0, 0] },
+        ];
+        shadowDescriptor = { label: `EP5:${CLOUD_ID}:shadow`, colorAttachments: shadowAttachments };
       } else {
-        shadowAttachment.view = shadowIntermediate;
+        shadowAttachments[0]!.view = shadowIntermediate0;
+        shadowAttachments[1]!.view = shadowIntermediate1;
+        shadowAttachments[2]!.view = shadowIntermediate2;
       }
       const shadowPass = encoder.beginRenderPass(shadowDescriptor!);
       try {
