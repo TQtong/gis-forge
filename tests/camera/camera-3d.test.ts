@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createCamera3D } from '../../src/packages/camera-3d/src/Camera3D.ts';
+import { geodeticToECEF } from '../../src/packages/core/src/geo/ellipsoid.ts';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -97,5 +98,47 @@ describe('Camera3D orientation contract', () => {
     });
     expectAngleDeg(state.bearing, 125);
     expectAngleDeg(state.pitch, -35);
+  });
+
+  it('places a negative-pitch lookAt camera above the target and aims at it', () => {
+    const target: [number, number, number] = [116.3974, 39.9093, 0];
+    const camera = createCamera3D({ position: { lon: 0, lat: 0, alt: 1_000_000 } });
+    camera.lookAt(target, { bearing: 0, pitch: -30 * DEG2RAD, range: 100_000 });
+
+    const targetECEF = geodeticToECEF(new Float64Array(3), target[0] * DEG2RAD, target[1] * DEG2RAD, target[2]);
+    const position = camera.getPositionECEF();
+    const direction = camera.getDirection();
+    const toTarget = new Float64Array([
+      targetECEF[0] - position[0], targetECEF[1] - position[1], targetECEF[2] - position[2],
+    ]);
+    const targetDistance = Math.hypot(...toTarget);
+    const directionError = Math.hypot(
+      direction[0] - toTarget[0] / targetDistance,
+      direction[1] - toTarget[1] / targetDistance,
+      direction[2] - toTarget[2] / targetDistance,
+    );
+
+    expect(camera.getPosition().alt).toBeGreaterThan(0);
+    expect(directionError).toBeLessThan(1e-12);
+  });
+
+  it('keeps lookAt orientation orthonormal at both poles', () => {
+    for (const lat of [-90, 90]) {
+      const camera = createCamera3D({ position: { lon: 0, lat: 0, alt: 1_000_000 } });
+      camera.lookAt([37, lat, 0], { bearing: 25 * DEG2RAD, pitch: -45 * DEG2RAD, range: 200_000 });
+      const basis = [camera.getDirection(), camera.getUp(), camera.getRight()];
+      for (const vector of basis) expect(Math.hypot(...vector)).toBeCloseTo(1, 12);
+      expect(basis[0].reduce((sum, value, i) => sum + value * basis[1][i], 0)).toBeCloseTo(0, 12);
+      expect(basis[0].reduce((sum, value, i) => sum + value * basis[2][i], 0)).toBeCloseTo(0, 12);
+      expect(basis[1].reduce((sum, value, i) => sum + value * basis[2][i], 0)).toBeCloseTo(0, 12);
+      camera.destroy();
+    }
+  });
+
+  it('rejects non-positive lookAt ranges', () => {
+    const camera = createCamera3D({ position: { lon: 0, lat: 0, alt: 1_000_000 } });
+    expect(() => camera.lookAt([0, 0, 0], { range: 0 })).toThrow();
+    expect(() => camera.lookAt([0, 0, 0], { range: Number.NaN })).toThrow();
+    camera.destroy();
   });
 });

@@ -999,6 +999,10 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
             const tLatR = target[1] * DEG2RAD;
             const tAlt = target[2] ?? 0;
             const range = offset?.range ?? 1e6;
+            if (!Number.isFinite(range) || range <= 0) {
+                throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION,
+                    'Camera lookAt range must be a finite positive distance.', { range });
+            }
             const heading = offset?.heading ?? offset?.bearing ?? 0;
             const pitch = offset?.pitch ?? -HALF_PI * 0.5;
 
@@ -1006,7 +1010,10 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
             geodeticToECEF(_targetECEF, tLonR, tLatR, tAlt);
             // 在目标点构建 ENU 坐标系
             surfaceNormal(_normalUp, tLonR, tLatR);
-            v3Cross(_tmpA, _constrainedAxis ?? _defaultAxis, _normalUp); // east
+            // 经度定义的 east 在两极仍然有效；不要用 global Z × up，那里会退化。
+            _tmpA[0] = -Math.sin(tLonR);
+            _tmpA[1] = Math.cos(tLonR);
+            _tmpA[2] = 0;
             v3Normalize(_tmpA, _tmpA);
             v3Cross(_tmpB, _normalUp, _tmpA); // north
             v3Normalize(_tmpB, _tmpB);
@@ -1020,7 +1027,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
                 _position[i] = _targetECEF[i]
                     + range * cosP * sinH * _tmpA[i]   // east
                     + range * cosP * cosH * _tmpB[i]   // north
-                    + range * sinP * _normalUp[i];     // up
+                    - range * sinP * _normalUp[i];     // up; negative pitch is above target
             }
 
             // direction = normalize(target - position)
