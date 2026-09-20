@@ -16,12 +16,13 @@ import {
     _zoomPosToTarget, _zoomPosToTargetNorm,
     _zoomCamPos, _zoomCenter, _zoomForward, _zoomUp, _zoomRight,
     _zoomPan, _zoomCMid, _zoomTmpA, _zoomTmpB, _zoomRayDir,
+    _zoomAnchorPosition, _zoomAnchorScreen, _zoomAnchorGeodetic,
     _spinCurrentECEF,
     _tiltCenterECEF, _tiltENUMat, _tiltOldAxis,
     _tiltVerticalCenterECEF, _tiltVerticalENUMat, _tiltRayDirection, _tiltRayToCenter,
     _tiltWorldConstrainedAxis, _tiltCorrectedRight, _tiltCorrectedUp,
 } from './globe-buffers.ts';
-import { closestPointOnEllipsoid, WGS84_A, WGS84_B } from '../../core/src/geo/ellipsoid.ts';
+import { closestPointOnEllipsoid, ecefToGeodetic, geodeticToECEF, WGS84_A, WGS84_B } from '../../core/src/geo/ellipsoid.ts';
 
 // ─── 常量 ────────────────────────────────────────────────────
 
@@ -828,6 +829,7 @@ function zoom3D(
 ): void {
     const vp = getViewport();
     const camPos = camera3D.getPositionECEF();
+    const originalOrientation = camera3D.getOrientation();
 
     // ─── 1. 在屏幕中心 pick 计算 distanceMeasure（对标 Cesium zoom3D:2331-2394）───
     //    Cesium 使用屏幕中心（非光标位置）来计算距离度量。
@@ -878,8 +880,112 @@ function zoom3D(
         minimumZoomDistance, centerHit,
         anchorConstraint, anchorStorage,
     );
-    // 包括内部提前返回的低空分支：位置及高度限制完成后，统一恢复精确屏幕锚点。
     anchorConstraint.restore();
+    // Cesium handleZoom 通过球面移动路径保持锚点，随后 setView 恢复原 HPR；
+    // 不能用任意最短 look 旋转补锚点，否则正俯视偏心滚轮会制造 roll。
+    const cursorIsViewportCenter =
+        Math.abs(sx - vp.width * 0.5) < 2 && Math.abs(sy - vp.height * 0.5) < 2;
+    // 中心滚轮本来就是沿视线平移；跳过 setHeadingPitchRoll 可保留 nadir
+    // 的原始浮点姿态，避免重复重建把 pitch 引入 1e-8 级漂移。
+    if (!cursorIsViewportCenter) {
+        camera3D.setHeadingPitchRoll(
+            originalOrientation.bearing, originalOrientation.pitch, originalOrientation.roll,
+        );
+    }
+    if (!cursorIsViewportCenter && state.useZoomWorldPosition && state.zoomWorldPosition) {
+        restoreZoomAnchorAtHPR(
+            camera3D, state.zoomWorldPosition, sx, sy, getViewport,
+            originalOrientation.bearing, originalOrientation.pitch, originalOrientation.roll,
+            camera3D.getPosition().alt,
+        );
+    }
+}
+
+/**
+ * 在 Cesium `handleZoom` 恢复 HPR 后，用位置而非 look 旋转消除屏幕锚点误差。
+ *
+ * 锚点的相机深度为 `d` 时，沿相机 right/up 平移 `a/b` 会分别改变投影
+ * `-fx*a/d` 与 `fy*b/d` 像素；因此可直接解出平移量，再把新位置投影回
+ * 同一大地高的 WGS84 椭球壳。迭代重新计算 ENU/HPR，避免大范围滚轮的
+ * 经纬变化让一次线性校正失效。整个过程不旋转相机基，不会重新引入 roll。
+ *
+ * @param camera3D - ECEF 相机
+ * @param anchor - 固定滚轮锚点 ECEF
+ * @param screenX - 锚点应保持的 CSS X
+ * @param screenY - 锚点应保持的 CSS Y
+ * @param getViewport - 返回 CSS 视口尺寸
+ * @param bearing - Cesium handleZoom 开始时的 bearing
+ * @param pitch - Cesium handleZoom 开始时的 pitch
+ * @param roll - Cesium handleZoom 开始时的 roll
+ * @param targetAltitude - 缩放后要保持的相机大地高（米）
+ * @returns 无返回值；退化投影或非有限输入时保持原相机
+ * @example restoreZoomAnchorAtHPR(camera, anchor, 820, 400, getViewport, 0, -Math.PI / 2, 0, 1000);
+ */
+function restoreZoomAnchorAtHPR(
+    camera3D: Camera3D,
+    anchor: Float64Array,
+    screenX: number,
+    screenY: number,
+    getViewport: () => { width: number; height: number },
+    bearing: number,
+    pitch: number,
+    roll: number,
+    targetAltitude: number,
+): void {
+    const viewport = getViewport();
+    if (!(viewport.width > 0) || !(viewport.height > 0) ||
+        !Number.isFinite(targetAltitude) || targetAltitude < 0) return;
+    const tanHalfFov = Math.tan(camera3D.state.fov * 0.5);
+    if (!(tanHalfFov > 0) || !Number.isFinite(tanHalfFov)) return;
+    const aspect = viewport.width / viewport.height;
+    const focalX = viewport.width / (2 * aspect * tanHalfFov);
+    const focalY = viewport.height / (2 * tanHalfFov);
+
+    // Large-space zooms can start with a sub-pixel-to-meter Jacobian error;
+    // retain enough iterations for the WGS84 shell reprojection to converge.
+    for (let iteration = 0; iteration < 64; iteration++) {
+        const position = camera3D.getPositionECEF();
+        v3Sub(_zoomTmpA, anchor, position);
+        const direction = camera3D.getDirection();
+        const depth = v3Dot(_zoomTmpA, direction);
+        if (!(depth > 1) || !Number.isFinite(depth)) return;
+
+        const projectedX = viewport.width * 0.5 +
+            v3Dot(_zoomTmpA, camera3D.getRight()) / depth * focalX;
+        const projectedY = viewport.height * 0.5 -
+            v3Dot(_zoomTmpA, camera3D.getUp()) / depth * focalY;
+        _zoomAnchorScreen[0] = projectedX;
+        _zoomAnchorScreen[1] = projectedY;
+        const errorX = screenX - projectedX;
+        const errorY = screenY - projectedY;
+        if (Math.hypot(errorX, errorY) < 1e-4) return;
+
+        // screenX derivative is -focalX/depth along right; screenY derivative
+        // is +focalY/depth along up because CSS Y grows downward.
+        let shiftRight = -errorX * depth / focalX;
+        let shiftUp = errorY * depth / focalY;
+        // Keep the Newton step bounded, but allow large FOV offsets at the
+        // maximum zoom shell to converge in a single gesture.
+        const maxShift = Math.max(depth * 0.5, 1);
+        shiftRight = clamp(shiftRight, -maxShift, maxShift);
+        shiftUp = clamp(shiftUp, -maxShift, maxShift);
+        v3Copy(_zoomAnchorPosition, position);
+        v3Scale(_zoomTmpB, camera3D.getRight(), shiftRight);
+        v3Add(_zoomAnchorPosition, _zoomAnchorPosition, _zoomTmpB);
+        v3Scale(_zoomTmpB, camera3D.getUp(), shiftUp);
+        v3Add(_zoomAnchorPosition, _zoomAnchorPosition, _zoomTmpB);
+
+        ecefToGeodetic(_zoomAnchorGeodetic,
+            _zoomAnchorPosition[0], _zoomAnchorPosition[1], _zoomAnchorPosition[2]);
+        if (!Number.isFinite(_zoomAnchorGeodetic[0]) || !Number.isFinite(_zoomAnchorGeodetic[1])) return;
+        geodeticToECEF(_zoomAnchorPosition,
+            _zoomAnchorGeodetic[0], _zoomAnchorGeodetic[1], targetAltitude);
+
+        camera3D.setPositionDirectionUp(
+            _zoomAnchorPosition, camera3D.getDirection(), camera3D.getUp(),
+        );
+        camera3D.setHeadingPitchRoll(bearing, pitch, roll);
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════

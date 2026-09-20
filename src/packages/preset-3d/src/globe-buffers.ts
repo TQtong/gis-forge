@@ -200,6 +200,15 @@ export const _zoomTmpB = new Float64Array(3);
 /** zoomOnVector 射线方向暂存——sub-path C */
 export const _zoomRayDir = new Float64Array(3);
 
+/** 固定 HPR 后的滚轮锚点位置校正暂存 ECEF */
+export const _zoomAnchorPosition = new Float64Array(3);
+
+/** 固定 HPR 后的滚轮锚点投影暂存 CSS 像素 */
+export const _zoomAnchorScreen = new Float64Array(2);
+
+/** 滚轮锚点位置校正的经纬高暂存（弧度、弧度、米） */
+export const _zoomAnchorGeodetic = new Float64Array(3);
+
 /** _pickECEFBuf：screenToGlobe 输出 ECEF 暂存（供 globe-interaction 持有引用） */
 export const _pickECEFBuf = new Float64Array(3);
 
