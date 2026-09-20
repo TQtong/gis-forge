@@ -156,6 +156,27 @@ async function main() {
         assert(report.nearSurfaceTilt.position.alt >= report.nearSurfaceTilt.min - 0.01, 'near-surface tilt remains above collision floor');
         console.log('near-surface tilt: camera remained above the collision floor');
 
+        // Left drag uses the Cesium trackball axis so the grabbed surface point follows the cursor.
+        await reset({lon:116.3974,lat:39.9093,alt:2_000_000,pitch:-45});
+        const dragStart = {x:520,y:350}, dragAnchor = await evaluate(`globe.screenToCartographic(${dragStart.x},${dragStart.y})`);
+        assert(dragAnchor, 'left drag start surface anchor');
+        await cdp.send('Input.dispatchMouseEvent', {type:'mousePressed',x:dragStart.x,y:dragStart.y,button:'left',buttons:1,clickCount:1});
+        const leftDrag = [];
+        for (let i = 1; i <= 12; i++) {
+            const x = dragStart.x + 8 * i, y = dragStart.y + 4 * i;
+            await evaluate('window.startFrame=globe._frameCount');
+            await cdp.send('Input.dispatchMouseEvent', {type:'mouseMoved',x,y,button:'left',buttons:1});
+            await waitFor('globe._frameCount>startFrame+1');
+            const screen = await evaluate(`globe.cartographicToScreen(...${JSON.stringify(dragAnchor)})`);
+            assert(screen, `left drag step ${i}: anchor remains visible`);
+            const drift = Math.hypot(screen[0] - x, screen[1] - y);
+            assert(drift < 0.5, `left drag step ${i}: anchor drift ${drift}px`);
+            leftDrag.push({i,x,y,screen,drift});
+        }
+        await cdp.send('Input.dispatchMouseEvent', {type:'mouseReleased',x:dragStart.x+96,y:dragStart.y+48,button:'left',buttons:0,clickCount:1});
+        report.leftDrag = {anchor:dragAnchor,steps:leftDrag};
+        console.log(`left drag: max anchor drift ${Math.max(...leftDrag.map(item=>item.drift))}px`);
+
         // A moved cursor starts a fresh anchor without requiring a mouse button reset.
         await reset({lon:116.3974,lat:39.9093,alt:2000000,pitch:-90});
         await clearAnchor(800,400);

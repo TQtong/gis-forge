@@ -9,7 +9,7 @@ import { createCameraAnchorConstraint, eastNorthUpToFixedFrame, type Camera3D, t
 import type { GlobeInteractionState, MorphState } from './globe-types.ts';
 import {
     _panEast, _panPlaneNormal, _panRejA, _panRejB,
-    _panTmpA, _panTmpB, _panBasis1, _panBasis2,
+    _panTmpA, _panTmpB, _panRotationAxis, _panBasis1, _panBasis2,
     _zoomDir, _zoomUnitPos,
     _zoomCenterHit,
     _zoomPosNormal, _zoomPickNormal, _zoomRotAxis,
@@ -298,6 +298,18 @@ function pan3D(
 
     // p0 = 上一帧交点（独立缓冲），p1 = 当前帧交点（共享缓冲但后续不再 pick）
     const p0 = _spinCurrentECEF;
+
+    // 先采用 Cesium 无约束分支的精确 trackball 旋转：把当前光标下的
+    // p1 旋回上一帧的 p0，避免在 WGS84 椭球上拆成经纬角后累积锚点漂移。
+    v3Normalize(_panTmpA, p0);
+    v3Normalize(_panTmpB, p1);
+    v3Cross(_panRotationAxis, _panTmpA, _panTmpB);
+    const trackballAxisLength = v3Length(_panRotationAxis);
+    if (trackballAxisLength > 1e-12) {
+        v3Normalize(_panRotationAxis, _panRotationAxis);
+        camera3D.rotate(_panRotationAxis, Math.acos(clamp(v3Dot(_panTmpA, _panTmpB), -1, 1)));
+        return;
+    }
 
     const axis = camera3D.getConstrainedAxis();
     if (!axis) return;

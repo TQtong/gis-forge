@@ -135,6 +135,9 @@ export const _panTmpA = new Float64Array(3);
 /** pan3D 通用临时向量 */
 export const _panTmpB = new Float64Array(3);
 
+/** pan3D 精确 trackball 旋转轴（p0 × p1） */
+export const _panRotationAxis = new Float64Array(3);
+
 /** pan3D basis1（mostOrthogonalAxis 输出） */
 export const _panBasis1 = new Float64Array(3);
 
