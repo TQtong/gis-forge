@@ -39,6 +39,12 @@ const CLOUD_PHASE_G_BACK:f32=-0.2;
 const CLOUD_PHASE_MIX:f32=0.5;
 const CLOUD_POWDER_SCALE:f32=0.8;
 const CLOUD_POWDER_EXPONENT:f32=150.0;
+// The physical atmosphere pass supplies the final sky color, but the cloud
+// pass owns its participating-medium source term. Keep a small night reserve
+// for moon/sky illumination while removing the white daylight source below
+// the solar horizon.
+const CLOUD_NIGHT_SKY_SCALE:f32=0.03;
+const CLOUD_SOLAR_VISIBILITY_END:f32=0.18;
 // The scene's solar irradiance is already normalized by the shared HDR sky pass;
 // this small factor restores the reference cloud highlight range without clipping
 // the fine density gradients into a solid white silhouette.
@@ -296,11 +302,14 @@ fn cloudApproximateMultipleScattering(opticalDepth:f32,cosTheta:f32)->f32{
 fn cloudSunSkyRadiance(positionKm:vec3<f32>,sun:vec3<f32>,light:f32,heightFraction:f32,cosTheta:f32)->vec3<f32>{
   let normal=normalize(positionKm);
   let sunFacing=clamp(dot(normal,sun),0.0,1.0);
+  let solarVisibility=cloudRemapClamped(sunFacing,0.0,CLOUD_SOLAR_VISIBILITY_END);
   let opticalDepth=max(-log(max(light,0.0001)),0.0);
   let sunMultiple=cloudApproximateMultipleScattering(opticalDepth,cosTheta);
-  let sunIrradiance=vec3<f32>(1.35,1.08,0.86)*(0.16+0.84*sunFacing)*sunMultiple;
-  let skyIrradiance=vec3<f32>(0.16,0.22,0.34)*(0.55+0.45*(1.0-heightFraction));
-  let groundBounce=vec3<f32>(0.12,0.09,0.07)*(1.0-heightFraction)*(1.0-light)*0.7;
+  let sunIrradiance=vec3<f32>(1.35,1.08,0.86)*solarVisibility
+    *(0.16+0.84*sunFacing)*sunMultiple;
+  let skyVisibility=mix(CLOUD_NIGHT_SKY_SCALE,1.0,solarVisibility);
+  let skyIrradiance=vec3<f32>(0.16,0.22,0.34)*(0.55+0.45*(1.0-heightFraction))*skyVisibility;
+  let groundBounce=vec3<f32>(0.12,0.09,0.07)*(1.0-heightFraction)*(1.0-light)*0.7*skyVisibility;
   return (sunIrradiance+skyIrradiance*0.55+groundBounce)*CLOUD_DAYLIGHT_RADIANCE_SCALE;
 }
 
