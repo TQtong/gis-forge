@@ -140,6 +140,22 @@ async function main() {
             console.log(`${name}: middle drag changed the camera basis`);
         }
 
+        // A large near-surface tilt must not rotate the ECEF eye below the collision floor.
+        await reset({lon:116.3974,lat:39.9093,alt:1_000,pitch:-90});
+        const undergroundInitial = await evaluate('({position:globe.getCameraPosition(),min:globe.camera.effectiveMinAltitude})');
+        await cdp.send('Input.dispatchMouseEvent', {type:'mousePressed',x:640,y:360,button:'middle',buttons:4,clickCount:1});
+        for (let i = 1; i <= 10; i++) {
+            await evaluate('window.startFrame=globe._frameCount');
+            await cdp.send('Input.dispatchMouseEvent', {type:'mouseMoved',x:640+10*i,y:360-8*i,button:'middle',buttons:4});
+            await waitFor('globe._frameCount>startFrame+1');
+            const position = await evaluate('globe.getCameraPosition()');
+            assert(position.alt >= undergroundInitial.min - 0.01, `near-surface tilt step ${i}: camera below collision floor`);
+        }
+        await cdp.send('Input.dispatchMouseEvent', {type:'mouseReleased',x:740,y:280,button:'middle',buttons:0,clickCount:1});
+        report.nearSurfaceTilt = await evaluate('({position:globe.getCameraPosition(),min:globe.camera.effectiveMinAltitude})');
+        assert(report.nearSurfaceTilt.position.alt >= report.nearSurfaceTilt.min - 0.01, 'near-surface tilt remains above collision floor');
+        console.log('near-surface tilt: camera remained above the collision floor');
+
         // A moved cursor starts a fresh anchor without requiring a mouse button reset.
         await reset({lon:116.3974,lat:39.9093,alt:2000000,pitch:-90});
         await clearAnchor(800,400);

@@ -1127,6 +1127,13 @@ function tilt3DCore(
 
     // 8. 恢复世界空间 + 恢复原 constrainedAxis
     camera3D.restoreTransform();
+    // ENU 旋转会同时改变相机位置；大幅斜向拖拽可能把 ECEF 位置推入椭球。
+    // 通过相机统一写入入口重新应用椭球碰撞下界，同时保留旋转后的姿态。
+    camera3D.setPositionDirectionUp(
+        camera3D.getPositionECEF(),
+        camera3D.getDirection(),
+        camera3D.getUp(),
+    );
     camera3D.setConstrainedAxis(hasOldAxis ? _tiltOldAxis : null);
 }
 
