@@ -177,6 +177,17 @@ async function main() {
         report.leftDrag = {anchor:dragAnchor,steps:leftDrag};
         console.log(`left drag: max anchor drift ${Math.max(...leftDrag.map(item=>item.drift))}px`);
 
+        // Centered wheel zoom is a pure range change and must preserve all orientation angles.
+        await reset({lon:116.3974,lat:39.9093,alt:2_000_000,pitch:-90});
+        const zoomOrientationBefore = await evaluate('globe.camera.getOrientation()');
+        for (let i = 0; i < 8; i++) await wheel(640,360,-30);
+        const zoomOrientationAfter = await evaluate('globe.camera.getOrientation()');
+        assert(Math.abs(zoomOrientationAfter.bearing - zoomOrientationBefore.bearing) < 1e-8, 'center wheel changes bearing');
+        assert(Math.abs(zoomOrientationAfter.pitch - zoomOrientationBefore.pitch) < 1e-8, 'center wheel changes pitch');
+        assert(Math.abs(zoomOrientationAfter.roll - zoomOrientationBefore.roll) < 1e-8, 'center wheel changes roll');
+        report.zoomOrientation = {before:zoomOrientationBefore,after:zoomOrientationAfter};
+        console.log('center wheel: orientation remained unchanged');
+
         // A moved cursor starts a fresh anchor without requiring a mouse button reset.
         await reset({lon:116.3974,lat:39.9093,alt:2000000,pitch:-90});
         await clearAnchor(800,400);

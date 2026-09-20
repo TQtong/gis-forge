@@ -941,6 +941,24 @@ function handleZoom(
         return;
     }
 
+    // Cesium 的 SCENE3D 缩放在每一帧都先使用 camera→target 作为移动方向，
+    // 不会把视口中心的地表命中点交给姿态恢复。中心射线与 camera.direction
+    // 重合时，曲面锚点没有唯一旋转轴；必须在 capture 前直接 zoomIn，避免
+    // zoom3D 末尾的 anchorConstraint.restore() 将数值误差放大成 roll 跳变。
+    const viewportCenter = getViewport();
+    const cursorIsViewportCenter =
+        Math.abs(cursorSX - viewportCenter.width * 0.5) < 2 &&
+        Math.abs(cursorSY - viewportCenter.height * 0.5) < 2;
+    const camPos = camera3D.getPositionECEF();
+    v3Sub(_zoomRayDir, state.zoomWorldPosition!, camPos);
+    v3Normalize(_zoomRayDir, _zoomRayDir);
+    if (cursorIsViewportCenter || v3Dot(_zoomRayDir, camera3D.getDirection()) > 1.0 - 1e-10) {
+        camera3D.zoomIn(distance);
+        state.zoomingOnVector = false;
+        state.rotatingZoom = false;
+        return;
+    }
+
     // 在所有位置变化之前保存相机局部射线；朝向校正由 zoom3D 在移动后统一完成。
     anchorConstraint.capture(state.zoomWorldPosition);
 
