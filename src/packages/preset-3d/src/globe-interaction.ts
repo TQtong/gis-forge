@@ -19,6 +19,7 @@ import {
     _spinCurrentECEF,
     _tiltCenterECEF, _tiltENUMat, _tiltOldAxis,
     _tiltVerticalCenterECEF, _tiltVerticalENUMat, _tiltRayDirection, _tiltRayToCenter,
+    _tiltWorldConstrainedAxis, _tiltCorrectedRight, _tiltCorrectedUp,
 } from './globe-buffers.ts';
 import { closestPointOnEllipsoid, WGS84_A, WGS84_B } from '../../core/src/geo/ellipsoid.ts';
 
@@ -519,6 +520,26 @@ function tilt3DOnTerrain(
     rotate3DBetween(camera3D, startSX, startSY, endSX, endSY,
         getViewport, terrainAxis, false, true);
     camera3D.restoreTransform();
+
+    // Cesium 在第二次旋转后按 constrainedAxis 重建 right/up，避免两次
+    // 局部变换的舍入误差积累为 roll。ENU 的局部 Z 轴变换回世界空间后，
+    // 对 direction 做同样的叉积重建，结果与 Cesium 的 camera basis 校正等价。
+    _tiltWorldConstrainedAxis[0] = _tiltENUMat[8];
+    _tiltWorldConstrainedAxis[1] = _tiltENUMat[9];
+    _tiltWorldConstrainedAxis[2] = _tiltENUMat[10];
+    const worldDirection = camera3D.getDirection();
+    v3Cross(_tiltCorrectedRight, worldDirection, _tiltWorldConstrainedAxis);
+    if (v3Length(_tiltCorrectedRight) > 1e-12) {
+        v3Normalize(_tiltCorrectedRight, _tiltCorrectedRight);
+        if (v3Dot(_tiltCorrectedRight, camera3D.getRight()) < 0) {
+            v3Scale(_tiltCorrectedRight, _tiltCorrectedRight, -1);
+        }
+        v3Cross(_tiltCorrectedUp, _tiltCorrectedRight, worldDirection);
+        v3Normalize(_tiltCorrectedUp, _tiltCorrectedUp);
+        camera3D.setPositionDirectionUp(
+            camera3D.getPositionECEF(), worldDirection, _tiltCorrectedUp,
+        );
+    }
 
     // ENU 旋转可能将相机压到碰撞椭球内；统一入口会在世界空间重新钳制。
     camera3D.setPositionDirectionUp(

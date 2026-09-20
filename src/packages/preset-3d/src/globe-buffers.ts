@@ -223,5 +223,12 @@ export const _tiltRayDirection = new Float64Array(3);
 /** terrain tilt 的球面射线求交二次方程暂存 */
 export const _tiltRayToCenter = new Float64Array(3);
 
+/** terrain tilt 恢复世界空间后用于重建无 roll 基的约束轴 */
+export const _tiltWorldConstrainedAxis = new Float64Array(3);
+
+/** terrain tilt 重建后的 right/up 暂存向量 */
+export const _tiltCorrectedRight = new Float64Array(3);
+export const _tiltCorrectedUp = new Float64Array(3);
+
 /** tilt 保存旧 constrainedAxis 用的缓冲（3 float64） */
 export const _tiltOldAxis = new Float64Array(3);

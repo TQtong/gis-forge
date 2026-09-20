@@ -157,6 +157,9 @@ async function main() {
         const terrainOrientation = await evaluate('({orientation:globe.camera.getOrientation(),basis:[...globe.camera.getDirection(),...globe.camera.getUp(),...globe.camera.getRight()]})');
         assert(Object.values(terrainOrientation.orientation).every(Number.isFinite), 'near-surface tilt orientation remains finite');
         assert(terrainOrientation.basis.every(Number.isFinite), 'near-surface tilt basis remains finite');
+        // Cesium terrain tilt keeps the basis aligned to the fixed pivot's up axis;
+        // the camera may move a few milliradians away from that pivot's geodetic frame.
+        assert(Math.abs(terrainOrientation.orientation.roll) < 0.01, `near-surface tilt keeps roll constrained: ${terrainOrientation.orientation.roll}`);
         console.log('near-surface tilt: camera remained above the collision floor');
 
         // Left drag uses the Cesium trackball axis so the grabbed surface point follows the cursor.
