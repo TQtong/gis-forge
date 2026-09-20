@@ -476,7 +476,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     let _lastValidBearing = opts.bearing ?? 0;
 
     // 最新 CameraState 缓存
-    let _cachedState: CameraState = _makeState({ width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 });
+    let _cachedState: CameraState;
 
     // ─── 初始化 ───────────────────────────────────────
 
@@ -532,6 +532,8 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     const initBearing = opts.bearing ?? 0;
     const initPitch = opts.pitch ?? -HALF_PI * 0.5; // 默认 -45 度俯视
     _initFromGeodetic(initPos.lon, initPos.lat, initPos.alt, initBearing, initPitch);
+    // 构造完成后立即建立真实状态，避免首帧读取到尚未初始化的原点矩阵。
+    _cachedState = _makeState({ width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 });
 
     // ─── 旋转原语（对标 Cesium Camera.rotate）────────
 

@@ -159,4 +159,22 @@ describe('Camera3D orientation contract', () => {
     expect(camera.state.position).toHaveLength(3);
     camera.destroy();
   });
+
+  it('exposes an initialized state before the first viewport update', () => {
+    const camera = createCamera3D({
+      position: { lon: 116.3974, lat: 39.9093, alt: 2_000_000 },
+      pitch: -45 * DEG2RAD,
+    });
+    const state = camera.state;
+
+    expect(state.position.every(Number.isFinite)).toBe(true);
+    expect(state.position[0]).toBeCloseTo(camera.getPositionECEF()[0], 0);
+    expect(state.position[1]).toBeCloseTo(camera.getPositionECEF()[1], 0);
+    expect(state.position[2]).toBeCloseTo(camera.getPositionECEF()[2], 0);
+    expect(state.viewMatrix).toHaveLength(16);
+    expect(state.vpMatrix.every(Number.isFinite)).toBe(true);
+    expect(state.inverseVPMatrix.every(Number.isFinite)).toBe(true);
+    expect(state.altitude).toBeCloseTo(2_000_000, 3);
+    camera.destroy();
+  });
 });
