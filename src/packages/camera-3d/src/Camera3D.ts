@@ -447,7 +447,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     let _constraints: CameraConstraints = {
         minZoom: DEFAULT_MIN_ZOOM,
         maxZoom: DEFAULT_MAX_ZOOM,
-        minPitch: 0,
+        minPitch: -HALF_PI,
         maxPitch: HALF_PI,
     };
 
@@ -829,26 +829,13 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         },
 
         setBearing(b: number) {
-            // 计算当前 bearing 差值并旋转
-            ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
-            surfaceNormal(_normalUp, _geodetic[0], _geodetic[1]);
-            v3Cross(_tmpA, _constrainedAxis ?? _defaultAxis, _normalUp);
-            const eastLen = v3Length(_tmpA);
-            if (eastLen > 1e-10) {
-                v3Normalize(_tmpA, _tmpA);
-                v3Cross(_tmpB, _normalUp, _tmpA);
-                v3Normalize(_tmpB, _tmpB);
-                const de = v3Dot(_direction, _tmpA);
-                const dn = v3Dot(_direction, _tmpB);
-                const currentBearing = Math.atan2(de, dn);
-                const delta = b - currentBearing;
-                _rotateRight(delta);
-            }
+            const orientation = _readOrientation();
+            cam.setHeadingPitchRoll(b, orientation.pitch, orientation.roll);
         },
 
-        setPitch(_p: number) {
-            // pitch 调整在 3D 模式中通过 rotateUp 实现
-            // 简化：不直接支持 setPitch，由交互层驱动
+        setPitch(p: number) {
+            const orientation = _readOrientation();
+            cam.setHeadingPitchRoll(orientation.bearing, clamp(p, _constraints.minPitch, _constraints.maxPitch), orientation.roll);
         },
 
         jumpTo(options) {

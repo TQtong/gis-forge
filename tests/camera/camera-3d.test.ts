@@ -141,4 +141,19 @@ describe('Camera3D orientation contract', () => {
     expect(() => camera.lookAt([0, 0, 0], { range: Number.NaN })).toThrow();
     camera.destroy();
   });
+
+  it('updates bearing and pitch without moving the ECEF eye', () => {
+    const camera = createCamera3D({ position: { lon: 12.5, lat: 48.25, alt: 750_000 } });
+    camera.setOrientation(0.4, -0.6, 0.2);
+    const position = camera.getPositionECEF().slice();
+
+    camera.setBearing(1.1);
+    camera.setPitch(-0.25);
+
+    expect(Array.from(camera.getPositionECEF())).toEqual(Array.from(position));
+    expect(camera.getOrientation().bearing).toBeCloseTo(1.1, 12);
+    expect(camera.getOrientation().pitch).toBeCloseTo(-0.25, 12);
+    expect(camera.state.position).toHaveLength(3);
+    camera.destroy();
+  });
 });
