@@ -121,6 +121,25 @@ async function main() {
             console.log(`${name}: ${count+8} wheel and 8 middle steps; max drift ${Math.max(...entries.concat(reversed,middle).map(item=>item.drift))}px`);
         }
 
+        // Cesium tilt3DOnEllipsoid uses a grazing pivot when the center ray sees the horizon.
+        // At low altitude it switches to look3D instead of rotating around a guessed ground point.
+        for (const [name, alt] of [['horizon-high', 20_000_000], ['horizon-low', 1_000]]) {
+            await reset({lon:116.3974,lat:39.9093,alt,pitch:0});
+            assert.equal(await evaluate('globe.screenToCartographic(640,360)'), null, `${name}: center sees sky`);
+            const before = await evaluate('[...globe.camera.getDirection(),...globe.camera.getUp(),...globe.camera.getRight()]');
+            await cdp.send('Input.dispatchMouseEvent', {type:'mousePressed',x:640,y:360,button:'middle',buttons:4,clickCount:1});
+            await evaluate('window.startFrame=globe._frameCount');
+            await cdp.send('Input.dispatchMouseEvent', {type:'mouseMoved',x:676,y:392,button:'middle',buttons:4});
+            await waitFor('globe._frameCount>startFrame+1');
+            const result = await evaluate('({position:globe.getCameraPosition(),basis:[...globe.camera.getDirection(),...globe.camera.getUp(),...globe.camera.getRight()]})');
+            await cdp.send('Input.dispatchMouseEvent', {type:'mouseReleased',x:676,y:392,button:'middle',buttons:0,clickCount:1});
+            assert(Object.values(result.position).every(Number.isFinite), `${name}: finite camera`);
+            assert(result.basis.every(Number.isFinite), `${name}: finite basis`);
+            assert(Math.hypot(...result.basis.map((v,i)=>v-before[i]))>0.001, `${name}: middle drag changes basis`);
+            report[name] = result;
+            console.log(`${name}: middle drag changed the camera basis`);
+        }
+
         // A moved cursor starts a fresh anchor without requiring a mouse button reset.
         await reset({lon:116.3974,lat:39.9093,alt:2000000,pitch:-90});
         await clearAnchor(800,400);

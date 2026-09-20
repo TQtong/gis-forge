@@ -19,8 +19,7 @@ import {
     _spinCurrentECEF,
     _tiltCenterECEF, _tiltENUMat, _tiltOldAxis,
 } from './globe-buffers.ts';
-import { geodeticToECEF, WGS84_A, WGS84_B } from '../../core/src/geo/ellipsoid.ts';
-import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
+import { closestPointOnEllipsoid, WGS84_A, WGS84_B } from '../../core/src/geo/ellipsoid.ts';
 
 // ─── 常量 ────────────────────────────────────────────────────
 
@@ -144,6 +143,9 @@ function mostOrthogonalBasis(out: Float64Array, v: Float64Array): void {
 /** 射线方向退化阈值；缩放到椭球空间后用于避免除以零。 */
 const RAY_DIRECTION_EPSILON = 1e-30;
 
+/** 掠射点计算的预分配中间点，避免每次中键移动产生临时数组。 */
+const _grazingRayPoint = new Float64Array(3);
+
 /**
  * Float64 射线-WGS84 椭球求交。返回 ECEF 交点写入 out，未命中返回 null。
  *
@@ -208,6 +210,53 @@ export function intersectWGS84Ray(
     out[1] = oy + t * dy;
     out[2] = oz + t * dz;
     return out;
+}
+
+/**
+ * 计算 WGS84 射线的近椭球掠射点，供地平线倾斜枢轴使用。
+ *
+ * @param origin - 射线起点 ECEF（米）
+ * @param dir - 射线方向（单位向量）
+ * @param out - 输出 WGS84 地表点 ECEF（米）
+ * @returns 地表掠射点，射线退离地球且无法建立前向近点时返回 null
+ * @stability internal
+ * @example `grazingWGS84Ray(cameraPosition, cameraDirection, scratch)`
+ */
+export function grazingWGS84Ray(
+    origin: Float64Array,
+    dir: Float64Array,
+    out: Float64Array,
+): Float64Array | null {
+    const ox = origin[0], oy = origin[1], oz = origin[2];
+    const dx = dir[0], dy = dir[1], dz = dir[2];
+    const qx = ox / WGS84_A, qy = oy / WGS84_A, qz = oz / WGS84_B;
+    const wx = dx / WGS84_A, wy = dy / WGS84_A, wz = dz / WGS84_B;
+    const q2 = qx * qx + qy * qy + qz * qz;
+    const qw = qx * wx + qy * wy + qz * wz;
+    const w2 = wx * wx + wy * wy + wz * wz;
+    if (!(q2 > 1.0) || !(w2 > RAY_DIRECTION_EPSILON) || !Number.isFinite(w2)) {
+        return null;
+    }
+
+    // 射线远离椭球时，最近的前向地表点就是相机的地表垂足。
+    if (qw >= 0.0) {
+        return closestPointOnEllipsoid(out, ox, oy, oz);
+    }
+
+    // 缩放空间中的 t0 是射线离椭球最近的参数；投影后的点保持地表经纬度。
+    const t0 = -qw / w2;
+    if (!(t0 >= 0.0) || !Number.isFinite(t0)) {
+        return null;
+    }
+    _grazingRayPoint[0] = ox + t0 * dx;
+    _grazingRayPoint[1] = oy + t0 * dy;
+    _grazingRayPoint[2] = oz + t0 * dz;
+    return closestPointOnEllipsoid(
+        out,
+        _grazingRayPoint[0],
+        _grazingRayPoint[1],
+        _grazingRayPoint[2],
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -374,6 +423,22 @@ function look3D(
     const dx = (state.spinLastScreenX - sx) / vp.width;
     const dy = (state.spinLastScreenY - sy) / vp.height;
 
+    camera3D.look(camera3D.getUp(), -dx * Math.PI * 0.5);
+    camera3D.look(camera3D.getRight(), -dy * Math.PI * 0.5);
+}
+
+/** 使用一对屏幕坐标执行一次低空自由观察旋转。 */
+function look3DBetween(
+    camera3D: Camera3D,
+    startSX: number,
+    startSY: number,
+    endSX: number,
+    endSY: number,
+    getViewport: () => { width: number; height: number },
+): void {
+    const vp = getViewport();
+    const dx = (startSX - endSX) / vp.width;
+    const dy = (startSY - endSY) / vp.height;
     camera3D.look(camera3D.getUp(), -dx * Math.PI * 0.5);
     camera3D.look(camera3D.getRight(), -dy * Math.PI * 0.5);
 }
@@ -982,12 +1047,12 @@ function tilt3DCore(
     const camDir = camera3D.getDirection();
     const tiltCenter = intersectWGS84Ray(camPos, camDir, _tiltCenterECEF);
     if (!tiltCenter) {
-        // 射线未命中椭球 → 用相机正下方地表点作为备用枢轴
-        const pos = camera3D.getPosition();
-        geodeticToECEF(
-            _tiltCenterECEF as Vec3d,
-            pos.lon * DEG2RAD, pos.lat * DEG2RAD, 0,
-        );
+        if (alt <= MINIMUM_COLLISION_TERRAIN_HEIGHT ||
+            !grazingWGS84Ray(camPos, camDir, _tiltCenterECEF)) {
+            // 低空没有可见椭球枢轴时，与 Cesium 一样改为自由 look。
+            look3DBetween(camera3D, startSX, startSY, endSX, endSY, getViewport);
+            return;
+        }
     }
 
     // 3. 在枢轴点构建 ENU 变换矩阵（对标 Cesium Transforms.eastNorthUpToFixedFrame）

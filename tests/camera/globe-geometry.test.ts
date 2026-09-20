@@ -10,7 +10,7 @@ import {
   tessellateGlobeTile,
 } from '../../src/packages/globe/src/globe-tile-mesh.ts';
 import { computeGlobeCamera } from '../../src/packages/preset-3d/src/globe-camera.ts';
-import { intersectWGS84Ray } from '../../src/packages/preset-3d/src/globe-interaction.ts';
+import { grazingWGS84Ray, intersectWGS84Ray } from '../../src/packages/preset-3d/src/globe-interaction.ts';
 import { WGS84_A } from '../../src/packages/core/src/geo/ellipsoid.ts';
 
 const DEG2RAD = Math.PI / 180;
@@ -141,5 +141,24 @@ describe('Globe geometry and visibility', () => {
       new Float64Array([0, 1, 0]),
       out,
     )).toBeNull();
+  });
+
+  it('returns a stable surface pivot when the view ray misses the horizon', () => {
+    const out = new Float64Array(3);
+    const grazing = grazingWGS84Ray(
+      new Float64Array([WGS84_A + 1_000_000, 0, 0]),
+      new Float64Array([0, 1, 0]),
+      out,
+    );
+
+    expect(grazing).toBe(out);
+    expect(out[0]).toBeCloseTo(WGS84_A, 3);
+    expect(out[1]).toBeCloseTo(0, 3);
+    expect(out[2]).toBeCloseTo(0, 3);
+    expect(grazingWGS84Ray(
+      new Float64Array([WGS84_A + 1_000_000, 0, 0]),
+      new Float64Array([1, 0, 0]),
+      out,
+    )).toBe(out);
   });
 });
