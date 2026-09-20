@@ -154,6 +154,9 @@ async function main() {
         await cdp.send('Input.dispatchMouseEvent', {type:'mouseReleased',x:740,y:280,button:'middle',buttons:0,clickCount:1});
         report.nearSurfaceTilt = await evaluate('({position:globe.getCameraPosition(),min:globe.camera.effectiveMinAltitude})');
         assert(report.nearSurfaceTilt.position.alt >= report.nearSurfaceTilt.min - 0.01, 'near-surface tilt remains above collision floor');
+        const terrainOrientation = await evaluate('({orientation:globe.camera.getOrientation(),basis:[...globe.camera.getDirection(),...globe.camera.getUp(),...globe.camera.getRight()]})');
+        assert(Object.values(terrainOrientation.orientation).every(Number.isFinite), 'near-surface tilt orientation remains finite');
+        assert(terrainOrientation.basis.every(Number.isFinite), 'near-surface tilt basis remains finite');
         console.log('near-surface tilt: camera remained above the collision floor');
 
         // Left drag uses the Cesium trackball axis so the grabbed surface point follows the cursor.

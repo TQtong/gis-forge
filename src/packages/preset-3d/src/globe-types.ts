@@ -638,6 +638,10 @@ export interface GlobeInteractionState {
     tiltLastScreenX: number;
     /** 上一帧鼠标屏幕坐标 Y（中键 tilt 用） */
     tiltLastScreenY: number;
+    /** 中键拖拽起始屏幕坐标 X；terrain 双枢轴分支保持不变 */
+    tiltStartScreenX: number;
+    /** 中键拖拽起始屏幕坐标 Y；terrain 双枢轴分支保持不变 */
+    tiltStartScreenY: number;
     /**
      * tilt 枢轴点 ECEF [x,y,z]。首次中键拖拽时 pick 屏幕中心填入，
      * 整个拖拽过程中保持不变。mouseUp 后置 null。

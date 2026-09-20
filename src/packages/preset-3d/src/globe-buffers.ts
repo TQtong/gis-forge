@@ -211,5 +211,17 @@ export const _tiltCenterECEF = new Float64Array(3);
 /** tilt ENU 变换矩阵（4x4 列主序 Float64） */
 export const _tiltENUMat = new Float64Array(16);
 
+/** terrain tilt 的垂直枢轴 ECEF 点；由起始鼠标纵坐标的球面射线求得 */
+export const _tiltVerticalCenterECEF = new Float64Array(3);
+
+/** terrain tilt 的垂直枢轴 ENU 变换矩阵（4x4 列主序 Float64） */
+export const _tiltVerticalENUMat = new Float64Array(16);
+
+/** terrain tilt 的屏幕射线方向 */
+export const _tiltRayDirection = new Float64Array(3);
+
+/** terrain tilt 的球面射线求交二次方程暂存 */
+export const _tiltRayToCenter = new Float64Array(3);
+
 /** tilt 保存旧 constrainedAxis 用的缓冲（3 float64） */
 export const _tiltOldAxis = new Float64Array(3);

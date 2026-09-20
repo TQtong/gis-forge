@@ -18,6 +18,7 @@ import {
     _zoomPan, _zoomCMid, _zoomTmpA, _zoomTmpB, _zoomRayDir,
     _spinCurrentECEF,
     _tiltCenterECEF, _tiltENUMat, _tiltOldAxis,
+    _tiltVerticalCenterECEF, _tiltVerticalENUMat, _tiltRayDirection, _tiltRayToCenter,
 } from './globe-buffers.ts';
 import { closestPointOnEllipsoid, WGS84_A, WGS84_B } from '../../core/src/geo/ellipsoid.ts';
 
@@ -420,6 +421,112 @@ function rotate3D(
     camera3D.rotateUp(deltaTheta);
 }
 
+/**
+ * Cesium `tilt3DOnTerrain` 的双枢轴实现。
+ *
+ * 地表附近不能只在一个 ENU 枢轴上同时 pitch/yaw：垂直拖拽需要围绕
+ * 鼠标起始点对应的地表切平面，水平拖拽则要围绕固定地表枢轴。分别执行
+ * 两次局部旋转可以避免相机在低空把地表推成错误的斜面，并保留 Cesium
+ * 对越过 up 轴的方向约束。
+ *
+ * @param camera3D - ECEF 相机
+ * @param state - 当前交互状态；保存一整个拖拽手势的地表枢轴
+ * @param startSX - 当前帧起始鼠标 X
+ * @param startSY - 当前帧起始鼠标 Y
+ * @param endSX - 当前帧结束鼠标 X
+ * @param endSY - 当前帧结束鼠标 Y
+ * @param pickGlobe - 同步椭球/地表拾取
+ * @param getViewport - CSS 视口尺寸
+ */
+function tilt3DOnTerrain(
+    camera3D: Camera3D,
+    state: GlobeInteractionState,
+    startSX: number,
+    startSY: number,
+    endSX: number,
+    endSY: number,
+    pickGlobe: (x: number, y: number) => Float64Array | null,
+    getViewport: () => { width: number; height: number },
+): void {
+    const viewport = getViewport();
+    if (!(viewport.width > 0) || !(viewport.height > 0)) return;
+
+    // Cesium 在第一次 terrain tilt 中固定起始鼠标位置对应的世界枢轴，
+    // 后续帧不重新用移动后的中心点替换它，否则拖拽会产生累积漂移。
+    if (!state.tiltCenter) {
+        const picked = pickGlobe(state.tiltStartScreenX, state.tiltStartScreenY);
+        state.tiltCenter = new Float64Array(3);
+        if (picked) {
+            v3Copy(state.tiltCenter, picked);
+        } else {
+            screenRayDirection(camera3D, state.tiltStartScreenX, state.tiltStartScreenY,
+                getViewport, _tiltRayDirection);
+            if (!intersectWGS84Ray(camera3D.getPositionECEF(), _tiltRayDirection, state.tiltCenter)) {
+                // 低空没有可见枢轴时与 Cesium 一致退化为 look，不移动相机位置。
+                look3DBetween(camera3D, startSX, startSY, endSX, endSY, getViewport);
+                return;
+            }
+        }
+    }
+
+    const center = state.tiltCenter;
+    const radius = v3Length(center);
+    screenRayDirection(camera3D, viewport.width * 0.5, state.tiltStartScreenY,
+        getViewport, _tiltRayDirection);
+    if (!intersectSupportSphere(camera3D.getPositionECEF(), _tiltRayDirection, radius,
+        _tiltVerticalCenterECEF)) {
+        look3DBetween(camera3D, startSX, startSY, endSX, endSY, getViewport);
+        return;
+    }
+
+    // 保存原 constrainedAxis；Camera3D 会原地更新轴引用，必须先复制。
+    const rawOldAxis = camera3D.getConstrainedAxis();
+    const hasOldAxis = rawOldAxis !== null;
+    if (rawOldAxis) {
+        _tiltOldAxis[0] = rawOldAxis[0];
+        _tiltOldAxis[1] = rawOldAxis[1];
+        _tiltOldAxis[2] = rawOldAxis[2];
+    }
+
+    eastNorthUpToFixedFrame(_tiltENUMat, center);
+    eastNorthUpToFixedFrame(_tiltVerticalENUMat, _tiltVerticalCenterECEF);
+
+    // 第一段在垂直枢轴局部坐标中只执行 rotateUp。
+    camera3D.setTransform(_tiltVerticalENUMat);
+    const verticalCenterLocal = camera3D.getPositionECEF();
+    const verticalTangent = _panTmpA;
+    // 垂直枢轴在自身 ENU 坐标中位于局部 Z 轴；不能把世界 ECEF 点
+    // 与已转换到局部空间的 camera.position 混合，否则极地/高纬度会错轴。
+    _panTmpB[0] = 0;
+    _panTmpB[1] = 0;
+    _panTmpB[2] = radius;
+    v3Cross(verticalTangent, _panTmpB, verticalCenterLocal);
+    const cameraUnderground = !camera3D.ellipsoidCollisionEnabled;
+    let terrainAxis: Float64Array | null = UNIT_Z;
+    if (v3Dot(camera3D.getRight(), verticalTangent) < 0) {
+        const movementDelta = startSY - endSY;
+        if ((cameraUnderground && movementDelta < 0) || (!cameraUnderground && movementDelta > 0)) {
+            terrainAxis = null;
+        }
+    }
+    rotate3DBetween(camera3D, startSX, startSY, endSX, endSY,
+        getViewport, terrainAxis, true, false);
+    camera3D.restoreTransform();
+
+    // 第二段回到固定地表枢轴，只执行 rotateRight，和 Cesium 的第二次
+    // rotate3D(..., rotateOnlyHorizontal=true) 保持相同顺序。
+    camera3D.setTransform(_tiltENUMat);
+    rotate3DBetween(camera3D, startSX, startSY, endSX, endSY,
+        getViewport, terrainAxis, false, true);
+    camera3D.restoreTransform();
+
+    // ENU 旋转可能将相机压到碰撞椭球内；统一入口会在世界空间重新钳制。
+    camera3D.setPositionDirectionUp(
+        camera3D.getPositionECEF(), camera3D.getDirection(), camera3D.getUp(),
+    );
+    camera3D.setConstrainedAxis(hasOldAxis ? _tiltOldAxis : null);
+}
+
 // ═══════════════════════════════════════════════════════════════
 // look3D — 低空自由观察（仅旋转方向不动位置）
 // ═══════════════════════════════════════════════════════════════
@@ -453,6 +560,137 @@ function look3DBetween(
     const dy = (startSY - endSY) / vp.height;
     camera3D.look(camera3D.getUp(), -dx * Math.PI * 0.5);
     camera3D.look(camera3D.getRight(), -dy * Math.PI * 0.5);
+}
+
+/**
+ * 按当前 Camera3D 的透视参数生成 CSS 像素射线。
+ *
+ * Cesium 的 terrain tilt 分支会从屏幕中心和起始纵坐标各取一条 pick ray；
+ * 这里直接使用 Float64 相机基向量重建射线，避免把上一帧 Float32 inverseVP
+ * 当作交互输入，保证布局尺寸变化和近地面高精度下的枢轴稳定。
+ *
+ * @param camera3D - 当前 ECEF 相机
+ * @param screenX - 视口内 CSS 像素 X
+ * @param screenY - 视口内 CSS 像素 Y
+ * @param getViewport - 返回当前 CSS 视口尺寸
+ * @param out - 输出归一化 ECEF 射线方向
+ * @returns `out`；输入非法时写入当前相机方向
+ */
+function screenRayDirection(
+    camera3D: Camera3D,
+    screenX: number,
+    screenY: number,
+    getViewport: () => { width: number; height: number },
+    out: Float64Array,
+): Float64Array {
+    const viewport = getViewport();
+    const width = viewport.width;
+    const height = viewport.height;
+    const fov = camera3D.state.fov;
+    if (!(width > 0) || !(height > 0) || !(fov > 0) || !Number.isFinite(screenX) || !Number.isFinite(screenY)) {
+        v3Copy(out, camera3D.getDirection());
+        return out;
+    }
+
+    // WebGPU 的透视矩阵以 y 向上为 NDC；鼠标 CSS 像素 y 轴向下，因此取反。
+    const ndcX = screenX / width * 2 - 1;
+    const ndcY = 1 - screenY / height * 2;
+    const tanHalfFov = Math.tan(fov * 0.5);
+    const aspect = width / height;
+    const x = ndcX * aspect * tanHalfFov;
+    const y = ndcY * tanHalfFov;
+    const direction = camera3D.getDirection();
+    const right = camera3D.getRight();
+    const up = camera3D.getUp();
+    out[0] = direction[0] + right[0] * x + up[0] * y;
+    out[1] = direction[1] + right[1] * x + up[1] * y;
+    out[2] = direction[2] + right[2] * x + up[2] * y;
+    v3Normalize(out, out);
+    return out;
+}
+
+/**
+ * 求射线与半径为 `radius` 的辅助球体的前向交点。
+ *
+ * Cesium `tilt3DOnTerrain` 使用起始地表点的地心距离构造辅助球，
+ * 让垂直枢轴与实际 DEM/椭球地表保持同一高度尺度。相机在球内时取远根，
+ * 在球外时取近根；两种情况都只接受 t >= 0 的前向交点。
+ *
+ * @param origin - 射线起点 ECEF
+ * @param direction - 归一化射线方向
+ * @param radius - 辅助球半径（米）
+ * @param out - 输出 ECEF 交点
+ * @returns 是否存在前向交点
+ */
+function intersectSupportSphere(
+    origin: Float64Array,
+    direction: Float64Array,
+    radius: number,
+    out: Float64Array,
+): boolean {
+    if (!(radius > 0) || !Number.isFinite(radius)) return false;
+    const b = v3Dot(origin, direction);
+    const c = v3Dot(origin, origin) - radius * radius;
+    const discriminant = b * b - c;
+    if (!(discriminant >= 0) || !Number.isFinite(discriminant)) return false;
+    const root = Math.sqrt(Math.max(0, discriminant));
+    const near = -b - root;
+    const far = -b + root;
+    const originRadius = v3Length(origin);
+    const t = originRadius > radius ? near : far;
+    if (!(t >= 0) || !Number.isFinite(t)) return false;
+    v3Scale(_tiltRayToCenter, direction, t);
+    v3Add(out, origin, _tiltRayToCenter);
+    return true;
+}
+
+/**
+ * 以 Cesium `rotate3D` 的同一速率执行一次指定方向旋转。
+ * `constrainedAxis` 由调用方管理，允许 terrain 分支在两次旋转之间切换约束轴。
+ *
+ * @param camera3D - 当前局部空间相机
+ * @param startSX - 起始 CSS 像素 X
+ * @param startSY - 起始 CSS 像素 Y
+ * @param endSX - 结束 CSS 像素 X
+ * @param endSY - 结束 CSS 像素 Y
+ * @param getViewport - 返回当前视口
+ * @param constrainedAxis - 局部约束轴；null 表示自由旋转
+ * @param rotateOnlyVertical - true 时只执行 rotateUp
+ * @param rotateOnlyHorizontal - true 时只执行 rotateRight
+ */
+function rotate3DBetween(
+    camera3D: Camera3D,
+    startSX: number,
+    startSY: number,
+    endSX: number,
+    endSY: number,
+    getViewport: () => { width: number; height: number },
+    constrainedAxis: Float64Array | null,
+    rotateOnlyVertical: boolean,
+    rotateOnlyHorizontal: boolean,
+): void {
+    camera3D.setConstrainedAxis(constrainedAxis);
+    const viewport = getViewport();
+    if (!(viewport.width > 0) || !(viewport.height > 0)) return;
+
+    const rho = v3Length(camera3D.getPositionECEF());
+    const rotateRate = clamp(rho - 1, MIN_ROTATE_RATE, MAX_ROTATE_RATE);
+    let phiWindowRatio = (startSX - endSX) / viewport.width;
+    let thetaWindowRatio = (startSY - endSY) / viewport.height;
+    phiWindowRatio = clamp(phiWindowRatio, -MAXIMUM_MOVEMENT_RATIO, MAXIMUM_MOVEMENT_RATIO);
+    thetaWindowRatio = clamp(thetaWindowRatio, -MAXIMUM_MOVEMENT_RATIO, MAXIMUM_MOVEMENT_RATIO);
+    const deltaPhi = rotateRate * phiWindowRatio * TWO_PI;
+    let deltaTheta = rotateRate * thetaWindowRatio * Math.PI;
+
+    // 约束与 Cesium rotate3D 一致：只限制向地平线外翻，允许从 nadir 离开。
+    if (constrainedAxis && !rotateOnlyHorizontal) {
+        const tilt = Math.PI - Math.acos(clamp(v3Dot(camera3D.getDirection(), constrainedAxis), -1, 1));
+        const tiltAfter = tilt + deltaTheta;
+        if (tiltAfter > MAXIMUM_TILT_ANGLE) deltaTheta -= tiltAfter - MAXIMUM_TILT_ANGLE;
+    }
+
+    if (!rotateOnlyVertical) camera3D.rotateRight(deltaPhi);
+    if (!rotateOnlyHorizontal) camera3D.rotateUp(deltaTheta);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1180,12 +1418,17 @@ function tilt3D(
     getViewport: () => { width: number; height: number },
     minimumZoomDistance: number,
 ): void {
-    // 统一路由到 tilt3DCore（ENU 方案）：
-    // 绕屏幕中心枢轴点做倾斜+旋转，
-    // 水平拖拽改变 heading（方位角），垂直拖拽改变 pitch（倾斜角），
-    // 在 nadir 时垂直被阻断、水平仍生效 → 类似极点旋转效果。
-    tilt3DCore(camera3D, state, startSX, startSY, endSX, endSY,
-              pickGlobe, getViewport, minimumZoomDistance);
+    // Cesium 在超过碰撞地形阈值后使用椭球中心枢轴；近地面则使用
+    // tilt3DOnTerrain 的地表/垂直双枢轴。两条路径的旋转顺序不同，
+    // 不能用一个 ENU 简化分支覆盖，否则低空拖拽会放大地表透视误差。
+    if (state.tiltOnEllipsoid || camera3D.getPosition().alt > MINIMUM_COLLISION_TERRAIN_HEIGHT) {
+        state.tiltOnEllipsoid = true;
+        tilt3DCore(camera3D, state, startSX, startSY, endSX, endSY,
+                  pickGlobe, getViewport, minimumZoomDistance);
+    } else {
+        tilt3DOnTerrain(camera3D, state, startSX, startSY, endSX, endSY,
+                       pickGlobe, getViewport);
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1256,6 +1499,8 @@ export function createGlobeMouseHandlers(
             state.dragButton = 1;
             state.tiltLastScreenX = sx;
             state.tiltLastScreenY = sy;
+            state.tiltStartScreenX = sx;
+            state.tiltStartScreenY = sy;
             state.tiltOnEllipsoid = false;
             // 首帧 tilt 时将确定枢轴，此处置 null 触发重新 pick
             state.tiltCenter = null;

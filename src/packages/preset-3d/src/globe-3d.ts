@@ -300,6 +300,8 @@ export class Globe3D {
         looking: false,
         tiltLastScreenX: 0,
         tiltLastScreenY: 0,
+        tiltStartScreenX: 0,
+        tiltStartScreenY: 0,
         tiltCenter: null,
         tiltOnEllipsoid: false,
         // zoom（对标 Cesium SSCC handleZoom）
