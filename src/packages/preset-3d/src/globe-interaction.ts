@@ -879,20 +879,28 @@ function zoom3D(
         pickGlobe, getViewport,
         minimumZoomDistance, centerHit,
         anchorConstraint, anchorStorage,
+        originalOrientation.bearing, originalOrientation.pitch, originalOrientation.roll,
     );
     anchorConstraint.restore();
     // Cesium handleZoom 通过球面移动路径保持锚点，随后 setView 恢复原 HPR；
     // 不能用任意最短 look 旋转补锚点，否则正俯视偏心滚轮会制造 roll。
     const cursorIsViewportCenter =
         Math.abs(sx - vp.width * 0.5) < 2 && Math.abs(sy - vp.height * 0.5) < 2;
-    // 中心滚轮本来就是沿视线平移；跳过 setHeadingPitchRoll 可保留 nadir
-    // 的原始浮点姿态，避免重复重建把 pitch 引入 1e-8 级漂移。
-    if (!cursorIsViewportCenter) {
+    // Cesium handleZoom always calls camera.setView(scratchZoomViewOptions) after
+    // moving the eye, including a center-pixel zoom. Without this restore an oblique
+    // camera keeps its old ECEF basis at a new ENU position, which looks like globe
+    // rotation and accumulates pitch/roll. Keep the exact nadir fast path untouched:
+    // its bearing is geometrically underdetermined and rebuilding it only adds noise.
+    const isNadir = Math.abs(originalOrientation.pitch + HALF_PI) < 1e-10;
+    if (!cursorIsViewportCenter || !isNadir) {
         camera3D.setHeadingPitchRoll(
             originalOrientation.bearing, originalOrientation.pitch, originalOrientation.roll,
         );
     }
-    if (!cursorIsViewportCenter && state.useZoomWorldPosition && state.zoomWorldPosition) {
+    // The picked surface point is the Cesium zoom anchor even at the viewport
+    // center. Reproject it after restoring HPR so a pitched center zoom cannot
+    // make the visible globe slide/rotate under a supposedly stationary cursor.
+    if (state.useZoomWorldPosition && state.zoomWorldPosition) {
         restoreZoomAnchorAtHPR(
             camera3D, state.zoomWorldPosition, sx, sy, getViewport,
             originalOrientation.bearing, originalOrientation.pitch, originalOrientation.roll,
@@ -1243,6 +1251,10 @@ function handleZoom(
     centerHit: Float64Array | null,
     anchorConstraint: CameraAnchorConstraint,
     anchorStorage: Float64Array,
+    /** Cesium handleZoom starts by capturing HPR and restores it after sphere-path zoom. */
+    originalBearing: number,
+    originalPitch: number,
+    originalRoll: number,
 ): void {
     // ━━━━ Phase 1: 计算缩放量 distance（对标 Cesium handleZoom:567-616）━━━━
 
@@ -1359,6 +1371,7 @@ function handleZoom(
                 // 对标 Cesium SSCC:910-911 的 camera.setView + return。
                 _handleZoomRotatingFull(camera3D, state, distance, centerHit);
                 // Sub-path B 在 return 前必须恢复 HPR（对标 Cesium SSCC:910 setView）
+                camera3D.setHeadingPitchRoll(originalBearing, originalPitch, originalRoll);
                 return;
             }
         } else {

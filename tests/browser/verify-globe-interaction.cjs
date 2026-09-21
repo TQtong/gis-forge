@@ -194,6 +194,29 @@ async function main() {
         report.zoomOrientation = {before:zoomOrientationBefore,after:zoomOrientationAfter};
         console.log('center wheel: orientation remained unchanged');
 
+        // An oblique center zoom must keep the picked surface point centered as well.
+        // This catches the Cesium SCENE3D path that restores HPR after moving the eye;
+        // without the anchor correction the globe visibly slides/rotates under the cursor.
+        await evaluate("globe.setCameraPosition({lon:116.3974,lat:39.9093,alt:2000000,bearing:20,pitch:-45,roll:0}); window.startFrame=globe._frameCount");
+        await waitFor('globe._frameCount>startFrame+5');
+        await clearAnchor(640,360);
+        const obliqueAnchor = await evaluate('globe.screenToCartographic(640,360)');
+        assert(obliqueAnchor, 'oblique center zoom surface anchor');
+        const obliqueOrientationBefore = await evaluate('globe.camera.getOrientation()');
+        for (let i = 0; i < 3; i++) await wheel(640,360,-40);
+        const obliqueOrientationAfter = await evaluate('globe.camera.getOrientation()');
+        const obliqueScreen = await evaluate(`globe.cartographicToScreen(...${JSON.stringify(obliqueAnchor)})`);
+        assert(obliqueScreen && Math.hypot(obliqueScreen[0]-640,obliqueScreen[1]-360) < 0.01,
+            `oblique center anchor drift ${JSON.stringify(obliqueScreen)}`);
+        assert(Math.abs(obliqueOrientationAfter.bearing-obliqueOrientationBefore.bearing) < 1e-8,
+            'oblique center wheel changes bearing');
+        assert(Math.abs(obliqueOrientationAfter.pitch-obliqueOrientationBefore.pitch) < 1e-8,
+            'oblique center wheel changes pitch');
+        assert(Math.abs(obliqueOrientationAfter.roll-obliqueOrientationBefore.roll) < 1e-8,
+            'oblique center wheel changes roll');
+        report.obliqueZoom = {anchor:obliqueAnchor,screen:obliqueScreen,before:obliqueOrientationBefore,after:obliqueOrientationAfter};
+        console.log('oblique center wheel: anchor and orientation remained unchanged');
+
         // A moved cursor starts a fresh anchor without requiring a mouse button reset.
         await reset({lon:116.3974,lat:39.9093,alt:2000000,pitch:-90});
         await clearAnchor(800,400);
