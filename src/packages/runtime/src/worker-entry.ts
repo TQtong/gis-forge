@@ -1,5 +1,5 @@
 // ============================================================
-// runtime/worker-entry.ts — Worker 任务入口（MVP：可测试的处理函数）
+// runtime/worker-entry.ts — Worker 任务入口
 // 层级：L3（运行时调度）
 // 职责：按任务类型调用 L0 算法（三角剖分/简化/索引/包含/相交等），
 //       返回结构化结果；真实 Worker 中可 `postMessage` 包装本模块输出。
@@ -650,14 +650,14 @@ export function installWorkerOnMessageHandler(): void {
   try {
     const scope = globalThis as unknown as {
       onmessage: ((ev: MessageEvent) => void) | null;
-      postMessage?: (msg: unknown) => void;
+      postMessage?: (msg: unknown, transfer: Transferable[]) => void;
     };
     if (typeof scope.postMessage !== 'function') {
       return;
     }
     scope.onmessage = (ev: MessageEvent): void => {
       const out = handleWorkerMessage(ev.data);
-      scope.postMessage!(out);
+      scope.postMessage!(out, out.ok ? out.transferables ?? [] : []);
     };
   } catch {
     // 非 Worker 环境：忽略

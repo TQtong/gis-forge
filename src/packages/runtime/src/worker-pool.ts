@@ -1,9 +1,6 @@
-// ============================================================
-// L3/worker-pool.ts — 主线程模拟 Worker 池（MVP）
-// 层级：L3（运行时调度）
-// 职责：任务入队、按优先级调度、超时/取消、统计；真实 Web Worker
-//       需独立 worker 入口，本实现用 setTimeout(0) 异步化，接口完整。
-// ============================================================
+// L3 WorkerPool 在每个调度槽首次使用时创建独立模块线程。
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import { handleWorkerMessage, type WorkerOutboundMessage } from './worker-entry.ts';
 
 /**
  * 支持的 Worker 任务类型（与 TileScheduler / StyleEngine 等约定对齐）。
@@ -31,7 +28,7 @@ export type WorkerTaskType =
  * 提交到池中的单个任务描述。
  *
  * @typeParam TInput - 任务输入载荷类型
- * @typeParam TOutput - 任务输出载荷类型（模拟阶段可与输入相同）
+ * @typeParam TOutput - 任务输出载荷类型
  */
 export interface WorkerTask<TInput = unknown, TOutput = unknown> {
   /** 调用方生成的全局唯一任务 ID，用于 cancel / reprioritize */
@@ -49,7 +46,7 @@ export interface WorkerTask<TInput = unknown, TOutput = unknown> {
   /** 任务输入；真实 Worker 会序列化后传入 */
   readonly input: TInput;
 
-  /** 可选 transferable，真实 Worker 路径会用于零拷贝；模拟阶段仅透传到结果 */
+  /** 随输入移交所有权的 transferable 列表 */
   readonly transferables?: Transferable[];
 
   /** 可选中止信号；已 aborted 的任务立即拒绝 */
@@ -65,7 +62,7 @@ export interface WorkerTaskResult<TOutput = unknown> {
   /** 对应 WorkerTask.id */
   readonly taskId: string;
 
-  /** 任务输出；模拟实现为 input 透传（见 createWorkerPool 说明） */
+  /** 任务处理器返回的计算结果 */
   readonly output: TOutput;
 
   /** 与任务提交时一致的 transferable 列表（若有） */
@@ -81,7 +78,7 @@ export interface WorkerTaskResult<TOutput = unknown> {
 export interface WorkerPoolConfig {
   /**
    * 并发“槽位”数量；`'auto'` 时取 `navigator.hardwareConcurrency` 启发式裁剪。
-   * 模拟实现中等于可同时运行的任务上限。
+   * 限制同时运行的任务数量。
    */
   readonly workerCount: number | 'auto';
 
@@ -102,7 +99,7 @@ export interface WorkerPoolConfig {
 }
 
 /**
- * Worker 池对外能力（MVP 为模拟池，行为与真实池一致，仅执行体不同）。
+ * Worker 池对外能力。
  */
 export interface WorkerPool {
   /**
@@ -237,7 +234,7 @@ interface InternalTaskNode {
   /** 输入载荷 */
   readonly input: unknown;
 
-  /** transferable 透传 */
+  /** 任务请求中转移的对象 */
   readonly transferables?: Transferable[];
 
   /** 用户传入的 AbortSignal（若有） */
@@ -255,10 +252,9 @@ interface InternalTaskNode {
   /** 超时定时器 ID；无超时则为 undefined */
   timeoutId?: ReturnType<typeof setTimeout>;
 
-  /** setTimeout(0) 返回的句柄，用于 terminate 时清理 */
-  runHandle?: ReturnType<typeof setTimeout>;
-
-  /** 是否已从队列移出并开始执行逻辑 */
+  /** 排队时也可立即取消，结束后解除监听。 */
+  abortListener?: () => void;
+  /** 是否已从等待队列分配到执行槽。 */
   started: boolean;
 
   /**
@@ -327,49 +323,7 @@ function resolveWorkerCount(workerCount: number | 'auto'): number {
 }
 
 /**
- * 合并用户 AbortSignal 与内部 controller，任一 abort 则触发。
- *
- * @param user - 用户信号，可缺省
- * @param internal - 内部 AbortController
- * @returns 卸载函数，用于任务结束时移除监听
- */
-function linkAbortSignals(user: AbortSignal | undefined, internal: AbortController): () => void {
-  if (!user) {
-    return () => {
-      /* noop */
-    };
-  }
-  const onAbort = (): void => {
-    internal.abort();
-  };
-  if (user.aborted) {
-    internal.abort();
-    return () => {
-      /* noop */
-    };
-  }
-  user.addEventListener('abort', onAbort, { once: true });
-  return () => {
-    user.removeEventListener('abort', onAbort);
-  };
-}
-
-/**
- * 模拟 Worker 计算：将 input 原样作为 output（类型断言），保证泛型链路可用。
- *
- * @typeParam TOutput - 输出类型
- * @param input - 输入
- * @returns 模拟输出
- */
-function simulateWorkerOutput<TOutput>(input: unknown): TOutput {
-  // MVP：无真实算法，透传 input；调用方应把 TOutput 与业务约定一致
-  return input as TOutput;
-}
-
-// ===================== 实现 =====================
-
-/**
- * 创建主线程模拟的 Worker 池实例。
+ * 创建按优先级调度的计算池。每个实例单独持有其工作线程。
  *
  * @returns WorkerPool 实现
  *
@@ -378,9 +332,9 @@ function simulateWorkerOutput<TOutput>(input: unknown): TOutput {
  * await pool.initialize({ workerCount: 2, maxQueueSize: 64, taskTimeout: 5000 });
  * const out = await pool.submit({
  *   id: 't1',
- *   type: 'mvt-decode',
+ *   type: 'split-double',
  *   priority: 10,
- *   input: new ArrayBuffer(8),
+ *   input: { value: 6378137.1 },
  * });
  * console.log(out.durationMs);
  */
@@ -390,6 +344,9 @@ export function createWorkerPool(): WorkerPool {
 
   /** 是否已终止 */
   let terminated = false;
+  // 模块线程按需创建。线程崩溃只重放一次，避免永久错误耗尽全部槽位。
+  const workers: (Worker | undefined)[] = [];
+  const maxRestarts = 1;
 
   /** 槽位数量 */
   let slots = AUTO_WORKER_FALLBACK;
@@ -596,71 +553,124 @@ export function createWorkerPool(): WorkerPool {
       node.assignedWorkerIndex = w;
       runningById.set(node.id, node);
       node.started = true;
-      startSimulatedRun(node);
+      startRun(node, w);
     }
   }
 
   /**
-   * 使用 setTimeout(0) 异步执行单任务模拟。
-   *
-   * @param node - 内部任务节点
+   * 解除线程事件与任务的绑定。发生崩溃或中途取消时必须终止正在运行的计算。
+   * @param index - 本池内的线程序号
+   * @param discard - 是否淘汰线程
+   * @example detach(0, true)
    */
-  function startSimulatedRun(node: InternalTaskNode): void {
-    const unlinkUser = linkAbortSignals(node.userAbort, node.internalAbort);
+  function detach(index: number, discard: boolean): void {
+    const worker = workers[index];
+    if (!worker) return;
+    worker.onmessage = worker.onerror = worker.onmessageerror = null;
+    if (discard) {
+      workers[index] = undefined;
+      worker.terminate();
+    }
+  }
 
+  /**
+   * 只接受仍占有该槽的任务回复，取消、超时或崩溃后的迟到结果一律失效。
+   * @param node - 出队的任务
+   * @param index - 分配到的线程序号
+   * @example startRun(node, 0)
+   */
+  function startRun(node: InternalTaskNode, index: number): void {
+    const startedAt = performance.now();
     const signal = node.internalAbort.signal;
-    if (signal.aborted) {
-      finishFailure(node, new DOMException('The task was aborted.', 'AbortError'), unlinkUser);
+    const live = (): boolean => runningByWorker[index] === node;
+    const release = (discard: boolean): void => {
+      detach(index, discard);
+      clearTimeoutIfAny(node);
+      signal.removeEventListener('abort', cancel);
+      runningById.delete(node.id);
+      runningByWorker[index] = undefined;
+      runningCount--;
+    };
+    const fail = (cause: Error, discard = true): void => {
+      if (!live()) return;
+      release(discard);
+      failedTasks++;
+      node.reject(cause);
+      schedule();
+    };
+    const cancel = (): void => fail(new DOMException('The task was aborted.', 'AbortError'));
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted || node.userAbort?.aborted) { cancel(); return; }
+
+    // 在所有重试中共用原始超时截止点，避免崩溃时无限延长请求。
+    const context = { taskId: node.id, taskType: node.type };
+    if (config && config.taskTimeout > 0) {
+      node.timeoutId = setTimeout(() => fail(new GeoForgeError(
+        GeoForgeErrorCode.WORKER_TIMEOUT, 'Worker task timed out.', context)), config.taskTimeout);
+    }
+    const complete = (message: WorkerOutboundMessage): void => {
+      if (!live()) return;
+      if (!message || message.id !== node.id || typeof message.ok !== 'boolean') {
+        fail(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Invalid worker response.', context));
+        return;
+      }
+      if (!message.ok) {
+        const code = Object.values(GeoForgeErrorCode).find(value => value === message.code);
+        fail(new GeoForgeError(code ?? GeoForgeErrorCode.TILE_DECODE_FAILED, message.error, context), false);
+        return;
+      }
+      release(false);
+      const durationMs = performance.now() - startedAt;
+      completedTasks++;
+      totalDurationMs += durationMs;
+      updateAffinityAfterSuccess(node);
+      node.resolve({ taskId: node.id, output: message.result, transferables: message.transferables, durationMs });
+      schedule();
+    };
+
+    const request = { id: node.id, type: node.type, payload: node.input };
+    // 非浏览器测试宿主共享相同的算法入口，浏览器必须使用模块线程。
+    if (typeof Worker === 'undefined' && typeof document === 'undefined') {
+      queueMicrotask(() => {
+        if (!live()) return;
+        try { complete(handleWorkerMessage(structuredClone(request, { transfer: node.transferables }))); }
+        catch (cause) { fail(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Cannot clone worker request.',
+          context, cause instanceof Error ? cause : undefined)); }
+      });
       return;
     }
 
-    const startedAt = performance.now();
-
-    // 配置超时：与内部 abort 联动
-    if (config && config.taskTimeout > 0) {
-      node.timeoutId = setTimeout(() => {
-        node.internalAbort.abort();
-      }, config.taskTimeout);
-    }
-
-    // 主线程让出：模拟 Worker 异步完成
-    node.runHandle = setTimeout(() => {
+    // 首次 postMessage 转移缓冲后原始视图失效。保留可移交的副本只用于崩溃重放。
+    let replay: typeof request;
+    let restarts = 0;
+    const dispatch = (): void => {
+      if (!live()) return;
       try {
-        if (node.internalAbort.signal.aborted) {
-          throw new DOMException('The task was aborted.', 'AbortError');
+        const worker = workers[index] ??= new Worker(new URL('./worker-thread.ts', import.meta.url), { type: 'module' });
+        const crashed = (event: Event): void => {
+          if (!live() || workers[index] !== worker) return;
+          event.preventDefault();
+          detach(index, true);
+          if (restarts++ < maxRestarts) { dispatch(); return; }
+          fail(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Worker restart failed.', context));
+        };
+        worker.onerror = crashed;
+        worker.onmessageerror = crashed;
+        worker.onmessage = (event: MessageEvent<WorkerOutboundMessage>): void => {
+          if (workers[index] === worker) complete(event.data);
+        };
+        if (restarts === 0) {
+          replay = node.transferables?.length ? structuredClone(request) : request;
+          worker.postMessage(request, node.transferables ?? []);
+        } else {
+          worker.postMessage(replay);
         }
-        const output = simulateWorkerOutput(node.input);
-        const durationMs = performance.now() - startedAt;
-        clearTimeoutIfAny(node);
-        unlinkUser();
-        runningById.delete(node.id);
-        runningCount -= 1;
-        const wDone = node.assignedWorkerIndex;
-        if (
-          wDone !== undefined &&
-          Number.isFinite(wDone) &&
-          wDone >= 0 &&
-          wDone < slots &&
-          runningByWorker[wDone] === node
-        ) {
-          runningByWorker[wDone] = undefined;
-        }
-        completedTasks += 1;
-        totalDurationMs += durationMs;
-        updateAffinityAfterSuccess(node);
-        node.resolve({
-          taskId: node.id,
-          output,
-          transferables: node.transferables,
-          durationMs,
-        });
-        schedule();
-      } catch (err) {
-        const error =
-          err instanceof Error ? err : new Error(typeof err === 'string' ? err : 'Worker task failed');
-        finishFailure(node, error, unlinkUser);
+      } catch (cause) {
+        fail(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Worker dispatch failed.', context,
+          cause instanceof Error ? cause : undefined));
       }
-    }, 0);
+    };
+    dispatch();
   }
 
   /**
@@ -669,43 +679,14 @@ export function createWorkerPool(): WorkerPool {
    * @param node - 任务节点
    */
   function clearTimeoutIfAny(node: InternalTaskNode): void {
+    if (node.abortListener) {
+      node.userAbort?.removeEventListener('abort', node.abortListener);
+      node.abortListener = undefined;
+    }
     if (node.timeoutId !== undefined) {
       clearTimeout(node.timeoutId);
       node.timeoutId = undefined;
     }
-  }
-
-  /**
-   * 失败收尾：更新统计、释放槽位并继续调度。
-   *
-   * @param node - 任务节点
-   * @param error - 错误对象
-   * @param unlinkUser - 卸载用户 abort 监听
-   */
-  function finishFailure(node: InternalTaskNode, error: Error, unlinkUser: () => void): void {
-    clearTimeoutIfAny(node);
-    if (node.runHandle !== undefined) {
-      clearTimeout(node.runHandle);
-      node.runHandle = undefined;
-    }
-    unlinkUser();
-    if (runningById.has(node.id)) {
-      runningById.delete(node.id);
-      runningCount -= 1;
-      const wFail = node.assignedWorkerIndex;
-      if (
-        wFail !== undefined &&
-        Number.isFinite(wFail) &&
-        wFail >= 0 &&
-        wFail < slots &&
-        runningByWorker[wFail] === node
-      ) {
-        runningByWorker[wFail] = undefined;
-      }
-    }
-    failedTasks += 1;
-    node.reject(error);
-    schedule();
   }
 
   /**
@@ -758,7 +739,13 @@ export function createWorkerPool(): WorkerPool {
       if (!Number.isFinite(initConfig.maxQueueSize) || initConfig.maxQueueSize < 0) {
         throw new RangeError('WorkerPool.initialize: maxQueueSize must be a non-negative finite number.');
       }
+      if (runningCount || pendingById.size) {
+        throw new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Cannot resize an active worker pool.');
+      }
       slots = resolveWorkerCount(initConfig.workerCount);
+      for (let i = slots; i < workers.length; i++) detach(i, true);
+      _workerAffinityMap.clear();
+      affinityStreakByType.clear();
       config = initConfig;
       enableTaskAffinity = initConfig.enableTaskAffinity !== false;
       ensureWorkerStructures(slots);
@@ -818,6 +805,10 @@ export function createWorkerPool(): WorkerPool {
           pendingById.delete(task.id);
           reject(new Error('WorkerPool.submit: internal worker queue is uninitialized.'));
           return;
+        }
+        if (task.abortSignal) {
+          node.abortListener = () => { pool.cancel(node.id); };
+          task.abortSignal.addEventListener('abort', node.abortListener, { once: true });
         }
         insertByPriority(pq, node);
         schedule();
@@ -963,6 +954,8 @@ export function createWorkerPool(): WorkerPool {
       for (let i = 0; i < running.length; i += 1) {
         running[i].internalAbort.abort();
       }
+      for (let i = 0; i < workers.length; i++) detach(i, true);
+      workers.length = 0;
       runningById.clear();
       runningCount = 0;
     },
