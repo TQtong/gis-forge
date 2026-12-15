@@ -16,6 +16,7 @@ import type { Layer } from '../../scene/src/scene-graph.ts';
 import type { LayerContext } from '../../scene/src/layer-manager.ts';
 import { MAX_SURFACE_TILES, RasterTerrainSurface } from './raster-terrain-surface.ts';
 import type { TerrainMeshBudget } from './terrain-mesh-budget.ts';
+import type { TerrainLight } from './terrain-light.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 
@@ -625,14 +626,22 @@ export interface RasterTileLayer extends Layer {
    */
   setRenderEnabled(enabled: boolean): void;
   /**
+   * 等待已挂载图层的统一地表管线。
+   * @returns 普通正交影像无需等候地形，地形编译失败时拒绝
+   * @example await layer.whenReady()
+   * @stability internal
+   */
+  whenReady(): Promise<void>;
+  /**
    * 切换统一地表，缺失高程时在同一网格上显示平地。
    * @param source 当前生效的高程服务工厂，null 切换回普通栅格。
    * @param budget 多图层时由地图统一注入的地形预算。
+   * @param light 已解析的全局光照，省略时沿用数据源自身山影。
    * @returns 切换后在下一次更新时登记需求。
    * @example layer.setTerrainSource(() => terrain, budget)
    * @stability internal
    */
-  setTerrainSource(source: (() => TerrainSurfaceSource | null) | null, budget?: TerrainMeshBudget): void;
+  setTerrainSource(source: (() => TerrainSurfaceSource | null) | null, budget?: TerrainMeshBudget, light?: TerrainLight): void;
   /** Rendered elevation in metres, including the current geometry transition. */
   querySurfaceElevation(lng: number, lat: number): number | null;
 
@@ -2435,6 +2444,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
   let renderEnabled = true;
   let terrainSource: (() => TerrainSurfaceSource | null) | null = null;
   let terrainBudget: TerrainMeshBudget | undefined;
+  let terrainLight: TerrainLight | undefined;
   let terrainSurface: RasterTerrainSurface | null = null;
   let styleDirty = true;
   const paintProps = new Map<string, unknown>();
@@ -2976,6 +2986,28 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     pendingKeys.clear();
   }
 
+  /**
+   * 在设备与地表配置均就绪时预热管线，兼容先添加影像再初始化地图和运行时添加。
+   * @returns 无，宿主可等待 whenReady 或订阅异步错误
+   * @example prepareSurface()
+   */
+  function prepareSurface(): void {
+    if (!terrainSource || terrainSurface || !mounted || !device ||
+        !cameraBindGroupLayout || !styleBindGroupLayout || !textureBindGroupLayout) return;
+    const services = layerContext?.services;
+    const active = new RasterTerrainSurface(device, [cameraBindGroupLayout, styleBindGroupLayout, textureBindGroupLayout],
+      layerContext?.renderServices, services?.format as GPUTextureFormat | undefined);
+    terrainSurface = active;
+    // 卸载或切换投影后，旧管线完成不得请求重绘或向新地图报告错误。
+    void active.whenReady().then(() => {
+      if (terrainSurface === active && typeof services?.requestRender === 'function') services.requestRender();
+    }, (cause: unknown) => {
+      if (terrainSurface !== active) return;
+      if (typeof services?.reportError === 'function') services.reportError(cause);
+      checkIdle();
+    });
+  }
+
   // ── 6. 释放 GPU 资源 ──
 
   /**
@@ -3062,6 +3094,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       const dev = context.gpuDevice ?? null;
       if (dev !== null && dev !== undefined) {
         initGPUResources(dev);
+        prepareSurface();
       }
 
       // 获取画布尺寸
@@ -3098,8 +3131,17 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
     },
 
+    /** @inheritdoc */
+    whenReady(): Promise<void> {
+      return terrainSurface?.whenReady() ?? Promise.resolve();
+    },
+
     onRemove(): void {
       terrainBudget?.release(layer);
+      terrainBudget = undefined;
+      terrainSource = null;
+      terrainLight = undefined;
+      layerContext = null;
       cancelAllRequests();
       cache.destroy();
       prober.destroy();
@@ -3391,10 +3433,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       cache.pinForFrame(pinKeys);
 
       // 宿主先更新全部图层，再开始场景绘制。先汇总实际工作量，避免前一层独占整帧额度。
-      if (terrainBudget && terrainSource && renderEnabled && currentVisibleTiles.length > 0 &&
-          cameraBindGroupLayout && styleBindGroupLayout && textureBindGroupLayout) {
-        terrainSurface ??= new RasterTerrainSurface(device, [cameraBindGroupLayout, styleBindGroupLayout, textureBindGroupLayout],
-          layerContext?.renderServices);
+      if (terrainBudget && terrainSource && terrainSurface && renderEnabled && currentVisibleTiles.length > 0) {
         terrainBudget.request(layer, terrainSurface.prepare(currentVisibleTiles, terrainSource()));
       } else { terrainBudget?.release(layer); }
 
@@ -3447,10 +3486,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
 
       if (terrainSource !== null) {
-        terrainSurface ??= new RasterTerrainSurface(device, [cameraBindGroupLayout!, styleBindGroupLayout!, textureBindGroupLayout!],
-          layerContext?.renderServices);
-        terrainSurface.encode(encoder, camera, currentVisibleTiles, terrainSource(), cameraBindGroup, styleBindGroup,
-          styleUniforms.opacity, terrainBudget?.take(encoder, layer));
+        terrainSurface?.encode(encoder, camera, currentVisibleTiles, terrainSource(), cameraBindGroup, styleBindGroup,
+          styleUniforms.opacity, terrainBudget?.take(encoder, layer), terrainLight);
         checkIdle();
         return;
       }
@@ -3686,11 +3723,13 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
         (!layer.visible || !renderEnabled || currentVisibleTiles.length === 0 || !terrainSurface?.needsRedraw));
     },
 
-    setTerrainSource(source, budget): void {
+    setTerrainSource(source, budget, light): void {
       if (terrainBudget !== budget || !source) { terrainBudget?.release(layer); }
       terrainBudget = source ? budget : undefined;
       terrainSource = source;
+      terrainLight = source ? light : undefined;
       if (source === null) { terrainSurface?.destroy(); terrainSurface = null; checkIdle(); }
+      else { prepareSurface(); }
     },
     querySurfaceElevation(lng, lat): number | null {
       if (!layer.visible || !renderEnabled || currentVisibleTiles.length === 0) { return null; }

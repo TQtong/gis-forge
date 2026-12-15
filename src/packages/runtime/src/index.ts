@@ -17,7 +17,7 @@ export type { ErrorCategory, ErrorEvent, RetryPolicy, ErrorRecovery } from './er
 export { createErrorRecovery } from './error-recovery.ts';
 export { DeviceRecovery, type DeviceRecoveryHooks } from './device-recovery.ts';
 export type { LayerBufferResources, RenderResourceServices, RenderResourceScope } from './render-resources.ts';
-export { createLayerBufferResources, createRenderResourceScope } from './render-resources.ts';
+export { createLayerBufferResources, createLayerShaderServices, createRenderResourceScope } from './render-resources.ts';
 export { createPerformanceManager, PerformanceManagerError, PerformanceManagerErrorCode } from './performance-manager.ts';
 export type { PerformanceManager } from './performance-manager.ts';
 export { GlobePerformanceController } from './globe-performance.ts';

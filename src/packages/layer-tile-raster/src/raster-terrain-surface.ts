@@ -1,10 +1,11 @@
-import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
+import { terrainBindings, terrainPipeline, TILE_UNIFORM_FLOATS } from './terrain-pipeline.ts';
+import type { TerrainLight } from './terrain-light.ts';
 import type { CameraState } from '../../core/src/types/viewport.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
-import { createLayerBufferResources, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/render-resources.ts';
+import { createLayerBufferResources, createLayerShaderServices, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/index.ts';
 import { MESH_BUDGET } from './terrain-mesh-budget.ts';
 
 /** 与影像覆盖预算一致，统一地表不绘制子格拼合。 */
@@ -19,56 +20,12 @@ const SAMPLE_COUNT = (N + 1) ** 2;
 const VERTEX_COUNT = SAMPLE_COUNT + (N + 1) * 4;
 /** 位置 UV、起始和目标高程各占一个浮点分量。 */
 const VERTEX_FLOATS = 4;
-/** Tile 包含 4 个 vec4。 */
-const TILE_UNIFORM_FLOATS = 16;
 /** WebGPU 默认动态 Uniform 起点对齐字节数。 */
 const DEFAULT_ALIGNMENT = 256;
 /** 已显示几何向新高程过渡的时长，毫秒。 */
 const TRANSITION_MS = 250;
 /** 默认地表光照方向。 */
 const DEFAULT_LIGHT = [-0.5, -0.7, 1] as const;
-const SHADER = /* wgsl */ `
-struct Camera { vp: mat4x4<f32> };
-@group(0) @binding(0) var<uniform> camera: Camera;
-struct Style { brightness: f32, contrast: f32, saturation: f32, hue: f32 };
-@group(1) @binding(0) var<uniform> style: Style;
-@group(2) @binding(0) var imagerySampler: sampler;
-@group(2) @binding(1) var imagery: texture_2d<f32>;
-struct Tile {
-  originSize: vec4<f32>, // camera-relative origin xy, size in pixels, pixels per metre
-  uv: vec4<f32>,         // imagery scale xy, offset xy
-  params: vec4<f32>,     // opacity, elevation transition, hillshade, unused
-  light: vec4<f32>,
-};
-@group(3) @binding(0) var<uniform> tile: Tile;
-struct Out {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-  @location(1) world: vec3<f32>,
-};
-@vertex fn vs_main(@location(0) uvHeight: vec4<f32>) -> Out {
-  let xy = tile.originSize.xy + uvHeight.xy * tile.originSize.z;
-  let height = mix(uvHeight.z, uvHeight.w, tile.params.y) * tile.originSize.w;
-  var out: Out;
-  out.world = vec3<f32>(xy, height);
-  out.position = camera.vp * vec4<f32>(out.world, 1.0);
-  out.uv = uvHeight.xy * tile.uv.xy + tile.uv.zw;
-  return out;
-}
-@fragment fn fs_main(in: Out) -> @location(0) vec4<f32> {
-  let base = textureSample(imagery, imagerySampler, in.uv);
-  var normal = normalize(cross(dpdx(in.world), dpdy(in.world)));
-  if (normal.z < 0.0) { normal = -normal; }
-  let light = normalize(tile.light.xyz);
-  let shade = 1.0 + (dot(normal, light) - light.z) * tile.params.z;
-  var rgb = base.rgb * shade + vec3<f32>(style.brightness);
-  rgb = (rgb - vec3<f32>(0.5)) * (1.0 + style.contrast) + vec3<f32>(0.5);
-  let gray = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-  rgb = mix(vec3<f32>(gray), rgb, 1.0 + style.saturation);
-  let axis = vec3<f32>(0.57735026919);
-  rgb = rgb * cos(style.hue) + cross(axis, rgb) * sin(style.hue) + axis * dot(axis, rgb) * (1.0 - cos(style.hue));
-  return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), base.a * tile.params.x);
-}`;
 
 export interface SurfaceTile {
   /** 含世界副本偏移的墨卡托显示坐标。 */
@@ -116,7 +73,11 @@ function meshKey(c: TileCoord): string {
 
 /** 统一地表。每个显示位置只有一次绘制，等待高程时复用已有几何或共享的零高程网格。 */
 export class RasterTerrainSurface {
-  private readonly pipeline: GPURenderPipeline;
+  private pipeline: GPURenderPipeline | null = null;
+  private readonly localShaders: ReturnType<typeof createLayerShaderServices> | null;
+  private readonly ready: Promise<void>;
+  private readonly sun = new Float32Array(4);
+  private uploadedLight?: TerrainLight;
   private readonly tileLayout: GPUBindGroupLayout;
   private readonly index: SurfaceBuffer;
   private readonly indexCount: number;
@@ -150,25 +111,17 @@ export class RasterTerrainSurface {
   /**
    * 创建共享索引、平地几何和按绘制位置分区的 Uniform。
    * @param device 当前设备。
-   * @param layouts 借用的相机、样式与影像布局。
+   * @param _layouts 保留独立构造签名，缓存现在按同构描述创建显式绑定布局。
    * @param services 若宿主提供共享服务则借用，独立使用时创建私有 L1 池。
+   * @param format 当前颜色附件格式
    * @example new RasterTerrainSurface(device, layouts, context.renderServices)
    * @stability internal
    */
-  constructor(device: GPUDevice, layouts: GPUBindGroupLayout[], services?: RenderResourceServices) {
+  constructor(device: GPUDevice, _layouts: GPUBindGroupLayout[], services?: RenderResourceServices,
+    format = navigator.gpu.getPreferredCanvasFormat()) {
     this.device = device;
-    this.tileLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } }] });
-    const module = device.createShaderModule({ code: SHADER });
-    this.pipeline = device.createRenderPipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [...layouts, this.tileLayout] }),
-      vertex: { module, entryPoint: 'vs_main', buffers: [{ arrayStride: 16, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }] }] },
-      fragment: { module, entryPoint: 'fs_main', targets: [{ format: navigator.gpu.getPreferredCanvasFormat(), blend: {
-        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-      } }] },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: SCENE_DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater-equal' },
-    });
+    this.tileLayout = device.createBindGroupLayout({ entries: terrainBindings() });
+    this.localShaders = services ? null : createLayerShaderServices(device);
     const indices: number[] = [];
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
       const a = y * (N + 1) + x, b = a + 1, c = a + N + 1, d = c + 1;
@@ -209,13 +162,31 @@ export class RasterTerrainSurface {
       this.flat = bufferPool.acquire(this.vertexData.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'terrain:flat');
       acquired.push(this.flat);
       device.queue.writeBuffer(this.flat.buffer, 0, this.vertexData);
-      this.tileUniform = bufferPool.acquire(this.tileStride * MAX_SURFACE_TILES, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'terrain:tiles');
+      // 独立尾段共享同一缓冲句柄和对齐规则，更新颜色不重建瓦片、绑定组或几何。
+      const sunOffset = this.tileStride * MAX_SURFACE_TILES;
+      this.tileUniform = bufferPool.acquire(sunOffset + this.sun.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'terrain:tiles');
       acquired.push(this.tileUniform);
       this.tileGroup = device.createBindGroup({ layout: this.tileLayout, entries: [
         { binding: 0, resource: { buffer: this.tileUniform.buffer, size: this.uniformData.byteLength } },
+        { binding: 1, resource: { buffer: this.tileUniform.buffer, offset: sunOffset, size: this.sun.byteLength } },
       ] });
+      // 资源完整后才启动编译，防止构造失败时留下未被监听的任务。
+      const result = terrainPipeline(services ?? this.localShaders!, device, format);
+      if (result instanceof Promise) {
+        this.ready = result.then(pipeline => {
+          if (!this.destroyed) this.pipeline = pipeline;
+        }, (cause: unknown) => {
+          if (this.destroyed) return;
+          this.destroy();
+          throw cause;
+        });
+      } else {
+        this.pipeline = result;
+        this.ready = Promise.resolve();
+      }
     } catch (cause) {
       for (const handle of acquired) { bufferPool.release(handle); }
+      this.localShaders?.pipelineCache.clear();
       this.local?.dispose();
       throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to initialize terrain buffers.',
         { reason: String(cause) }, cause instanceof Error ? cause : undefined);
@@ -365,7 +336,15 @@ export class RasterTerrainSurface {
   }
 
   /** 当前视口是否仍有几何排队或高度过渡。 @stability internal */
-  get needsRedraw(): boolean { return this.pending.size > 0 || this.animating; }
+  get needsRedraw(): boolean { return !this.destroyed && (!this.pipeline || this.pending.size > 0 || this.animating); }
+
+  /**
+   * 等待当前设备上的地形管线可用。
+   * @returns 编译出错时拒绝，已卸载的旧代次不会复活
+   * @example await surface.whenReady()
+   * @stability internal
+   */
+  whenReady(): Promise<void> { return this.ready; }
 
   /**
    * 将本帧地表编码到现有场景通道。
@@ -377,13 +356,14 @@ export class RasterTerrainSurface {
    * @param styleGroup 栅格样式绑定。
    * @param opacity 图层不透明度，范围 [0, 1]。
    * @param grant 宿主已登记需求时的配额，未指定时单独管理。
+   * @param globalLight 已校验的地图光照，未指定时保留源山影。
    * @returns 无返回值，更新当前可见网格的查询索引。
    * @example surface.encode(pass, camera, tiles, source, cameraGroup, styleGroup, 1)
    * @stability internal
    */
   encode(pass: GPURenderPassEncoder, camera: CameraState, tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null,
-    cameraGroup: GPUBindGroup, styleGroup: GPUBindGroup, opacity: number, grant?: number): void {
-    if (this.destroyed) { return; }
+    cameraGroup: GPUBindGroup, styleGroup: GPUBindGroup, opacity: number, grant?: number, globalLight?: TerrainLight): void {
+    if (this.destroyed || !this.pipeline) { return; }
     if (tiles.length > MAX_SURFACE_TILES) {
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Terrain draw count exceeds the cover budget.', { count: tiles.length });
     }
@@ -410,7 +390,30 @@ export class RasterTerrainSurface {
     this.visibleMeshes.clear();
     this.maxVisibleZoom = 0;
     this.animating = false;
-    const light = source?.lightDirection ?? DEFAULT_LIGHT;
+    const parameters = this.uniformData;
+    parameters[11] = globalLight ? 1 : 0;
+    if (globalLight) {
+      // 世界坐标为东、南、上。屏幕正北随相机方位顺时针旋转。
+      const angle = globalLight.azimuth + (globalLight.viewport ? camera.bearing : 0);
+      parameters[12] = Math.sin(angle) * globalLight.horizontal;
+      parameters[13] = -Math.cos(angle) * globalLight.horizontal;
+      parameters[14] = globalLight.up;
+      if (globalLight !== this.uploadedLight) {
+        this.sun.set(globalLight.colorIntensity);
+        try {
+          this.services.uploader.writeUniform(this.tileUniform, this.sun, this.tileStride * MAX_SURFACE_TILES);
+          this.uploadedLight = globalLight;
+        } catch (cause) {
+          // 在写入成功前保留旧标记，下一帧仍会重试这份光照。
+          throw new GeoForgeError(GeoForgeErrorCode.SUBMISSION_FAILED, 'Failed to upload terrain light.',
+            { reason: String(cause) }, cause instanceof Error ? cause : undefined);
+        }
+      }
+    } else {
+      const direction = source?.lightDirection ?? DEFAULT_LIGHT;
+      const norm = Math.hypot(...direction);
+      parameters.set(norm > 0 && Number.isFinite(norm) ? direction : DEFAULT_LIGHT, 12);
+    }
     pass.setPipeline(this.pipeline); pass.setBindGroup(0, cameraGroup); pass.setBindGroup(1, styleGroup); pass.setIndexBuffer(this.index.buffer, 'uint16');
     let offset = 0;
     for (const tile of tiles) {
@@ -429,7 +432,6 @@ export class RasterTerrainSurface {
       uniform[0] = c.x * size - cx; uniform[1] = c.y * size - cy; uniform[2] = size; uniform[3] = ppm;
       uniform.set(tile.uvScale, 4); uniform.set(tile.uvOffset, 6);
       uniform[8] = opacity; uniform[9] = t; uniform[10] = source?.hillshade ?? 0;
-      uniform.set(light, 12);
       this.services.uploader.writeUniform(this.tileUniform, uniform, offset);
       this.dynamicOffset[0] = offset;
       pass.setBindGroup(2, tile.entry.bindGroup);
@@ -470,6 +472,8 @@ export class RasterTerrainSurface {
   destroy(): void {
     if (this.destroyed) { return; }
     this.destroyed = true;
+    this.pipeline = null;
+    this.localShaders?.pipelineCache.clear();
     this.clearMeshes();
     this.source = null;
     const { bufferPool } = this.services;

@@ -24,7 +24,7 @@ import {
 import { GeoForgeError, GeoForgeErrorCode, Map2D } from '../../preset-2d/src/map-2d.ts';
 import type { AnimationOptions, Map2DOptions, PaddingOptions } from '../../preset-2d/src/map-2d.ts';
 import type { LayerSpec } from '../../scene/src/index.ts';
-import { TerrainMeshBudget, type RasterTileLayer } from '../../layer-tile-raster/src/index.ts';
+import { resolveTerrainLight, TerrainMeshBudget, type RasterTileLayer, type TerrainLight } from '../../layer-tile-raster/src/index.ts';
 
 // --- 从 L0 再导出光照类型（与 StyleSpec.light 一致） ---
 export type { LightSpec } from '../../core/src/types/style-spec.ts';
@@ -189,6 +189,31 @@ export function mergeLight(base: LightSpec, patch: Partial<LightSpec> | undefine
   };
 }
 
+/**
+ * 先解析完整候选值，避免无效位置在元组复制时被截断或空值被默认值覆盖。
+ * @param base 上一次成功提交的光照
+ * @param patch 输入样式中的部分配置
+ * @returns 已验证并可直接写入地表的光照
+ * @example compileLight(DEFAULT_LIGHT, { color: 'white' })
+ */
+function compileLight(base: LightSpec, patch: LightSpec): TerrainLight | undefined {
+  try {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return resolveTerrainLight(patch);
+    // 空补丁不应把数据源的固有山影切换到全局方向光。
+    if (patch.anchor === undefined && patch.position === undefined
+      && patch.color === undefined && patch.intensity === undefined) return undefined;
+    return resolveTerrainLight({
+      anchor: patch.anchor === undefined ? base.anchor : patch.anchor,
+      position: patch.position === undefined ? base.position : patch.position,
+      color: patch.color === undefined ? base.color : patch.color,
+      intensity: patch.intensity === undefined ? base.intensity : patch.intensity,
+    });
+  } catch (cause) {
+    throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW,
+      cause instanceof Error ? cause.message : '光照参数非法', { light: patch }, cause);
+  }
+}
+
 // ============================================================
 // Map25D 类
 // ============================================================
@@ -214,6 +239,8 @@ export class Map25D extends Map2D {
    * 当前全局光照参数（影响建筑拉伸等图层）。
    */
   private _light: LightSpec;
+  /** 未显式设置全局光照时保留数据源的原有山影风格。 */
+  private _terrainLight?: TerrainLight;
 
   /**
    * 仅用于矩阵计算的 Camera25D 实例。
@@ -255,10 +282,14 @@ export class Map25D extends Map2D {
         maxPitch: maxPitchDeg,
       });
     }
+    // 与相机参数一同预校验，避免无效样式在设备请求后留下未释放的画布。
+    const styleLight = typeof options.style === 'object' ? options.style?.light : undefined;
+    const terrainLight = styleLight === undefined ? undefined : compileLight(DEFAULT_LIGHT, styleLight);
     // 基类构造期间透视相机还不存在，初始范围延后至俯仰和方位确定后求解。
     super({ ...options, bounds: undefined });
     this._maxPitch = maxPitchDeg;
-    this._light = mergeLight(DEFAULT_LIGHT, undefined);
+    this._light = mergeLight(DEFAULT_LIGHT, styleLight);
+    this._terrainLight = terrainLight;
 
     // 创建 Camera25D（仅用于 VP 矩阵，不管理状态）
     const pDeg = clampPitchDeg(options.pitch ?? 0, maxPitchDeg);
@@ -521,7 +552,9 @@ export class Map25D extends Map2D {
   /** Every raster is draped over one surface; the terrain layer only supplies heights. */
   private _syncRasterRenderState(): void {
     for (const layer of this._layerInstances.values()) {
-      if (layer.type === 'raster') { (layer as RasterTileLayer).setTerrainSource(this._terrainSource, this._terrainBudget); }
+      if (layer.type === 'raster') {
+        (layer as RasterTileLayer).setTerrainSource(this._terrainSource, this._terrainBudget, this._terrainLight);
+      }
     }
   }
 
@@ -837,26 +870,14 @@ export class Map25D extends Map2D {
    *
    * @example
    * map.setLight({ anchor: 'map', intensity: 0.7 });
+   * @stability experimental
    */
   public setLight(light: LightSpec): this {
-    if (light === undefined || light === null) {
-      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'light 不能为空', {});
-    }
-    // 强度若提供，需为非负有限数
-    if (light.intensity !== undefined && (!Number.isFinite(light.intensity) || light.intensity < 0)) {
-      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'light.intensity 非法', {
-        intensity: light.intensity,
-      });
-    }
-    if (light.position !== undefined) {
-      const [a, b, c] = light.position;
-      if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) {
-        throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'light.position 分量非法', {
-          position: light.position,
-        });
-      }
-    }
+    const next = compileLight(this._light, light);
+    if (!next) return this;
     this._light = mergeLight(this._light, light);
+    this._terrainLight = next;
+    this._syncRasterRenderState();
     this.triggerRepaint();
     return this;
   }
@@ -868,6 +889,7 @@ export class Map25D extends Map2D {
    *
    * @example
    * const L = map.getLight();
+   * @stability experimental
    */
   public getLight(): LightSpec {
     return mergeLight(this._light, {});

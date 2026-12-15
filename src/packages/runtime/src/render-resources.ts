@@ -1,5 +1,6 @@
 /** Typed, generation-scoped rendering services supplied to scenes and their extensions. */
 import { createBufferPool, createTextureManager, createGPUUploader, createGPUMemoryTracker, TemporalHistory,
+  createPipelineCache, createShaderAssembler, createUniformLayoutBuilder,
   type BufferPool, type TextureManager, type GPUUploader, type ShaderAssembler,
   type PipelineCache, type GPUMemoryTracker } from '../../gpu/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
@@ -12,6 +13,18 @@ export interface RenderResourceServices {
   /** Uploads using the same buffer and texture owners. */ readonly uploader: GPUUploader;
   /** Device-generation module assembler; module ids must be unique. */ readonly shaderAssembler: ShaderAssembler;
   /** Shared asynchronous native pipeline cache. */ readonly pipelineCache: PipelineCache;
+}
+
+/**
+ * 为未提供共享渲染作用域的独立图层提供同一套着色器拼装及管线缓存。
+ * @param device 图层借用的设备
+ * @returns 调用方独占的拼装器和缓存，销毁时调用 pipelineCache.clear()
+ * @example const pipelines = createLayerShaderServices(device)
+ * @stability internal
+ */
+export function createLayerShaderServices(device: GPUDevice): Pick<RenderResourceServices, 'shaderAssembler' | 'pipelineCache'> {
+  const shaderAssembler = createShaderAssembler(createUniformLayoutBuilder());
+  return { shaderAssembler, pipelineCache: createPipelineCache(device, shaderAssembler) };
 }
 
 /** 只使用队列写入的独立图层资源，随图层销毁。 */

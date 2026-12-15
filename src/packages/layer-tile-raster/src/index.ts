@@ -5,4 +5,5 @@
 
 export { createRasterTileLayer } from './RasterTileLayer.ts';
 export { TerrainMeshBudget } from './terrain-mesh-budget.ts';
+export { resolveTerrainLight, type TerrainLight } from './terrain-light.ts';
 export type { RasterTileLayer, RasterTileLayerOptions } from './RasterTileLayer.ts';
