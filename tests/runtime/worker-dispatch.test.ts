@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { formatErrorWithHint } from '../../src/packages/core/src/index.ts';
 import type { ParsedGeoJSON } from '../../src/packages/runtime/src/index.ts';
 import { createWorkerPool, type WorkerPool } from '../../src/packages/runtime/src/worker-pool.ts';
 import { handleWorkerMessage, type WorkerInboundMessage } from '../../src/packages/runtime/src/worker-entry.ts';
@@ -72,6 +73,73 @@ describe('module worker slots', () => {
         vi.stubGlobal('Worker', Thread);
         await start();
     }
+
+    it('fills both slots after five serial tasks and steals from the busy slot until the queue drains', async () => {
+        await threads();
+        await pool.initialize({ workerCount: 2, maxQueueSize: 8, taskTimeout: 5000 });
+        const geo = { type: 'geojson-parse', input: { type: 'Point', coordinates: [116, 40] }, priority: 1 } as const;
+        // 五个串行任务使首槽成为 GeoJSON 的偏好线程。
+        for (let i = 0; i < 5; i++) {
+            const warm = pool.submit({ ...geo, id: 'warm' + i });
+            Thread.created[0].reply();
+            await warm;
+        }
+        const results = Promise.allSettled(Array.from({ length: 6 }, (_, i) =>
+            pool.submit({ ...geo, id: 'burst' + i })));
+        expect(pool.stats).toMatchObject({ activeWorkers: 2, idleWorkers: 0, queuedTasks: 4 });
+
+        // 首槽一直忙，另一线程应按 FIFO 完成其余任务。
+        for (let i = 1; i < 6; i++) {
+            expect(Thread.created[1].request?.id).toBe('burst' + i);
+            Thread.created[1].reply();
+        }
+        Thread.created[0].reply();
+        expect((await results).every(result => result.status === 'fulfilled')).toBe(true);
+        expect(pool.stats).toMatchObject({ activeWorkers: 0, idleWorkers: 2, queuedTasks: 0,
+            completedTasks: 11, failedTasks: 0, affinityHitCount: 1, affinityMissCount: 5 });
+    });
+
+    it('compares queue heads by current priority then global FIFO even with affinity disabled', async () => {
+        await threads();
+        await pool.initialize({ workerCount: 2, maxQueueSize: 3, taskTimeout: 5000, enableTaskAffinity: false });
+        const results = Promise.allSettled(['slow', 'fast', 'older', 'younger', 'urgent'].map((id, i) =>
+            pool.submit({ ...task, id, priority: [0, 0, 1, 5, 9][i] })));
+        expect(pool.reprioritize('older', 5)).toBe(true);
+        const overflow = Promise.allSettled([pool.submit({ ...task, id: 'overflow' })]);
+        const fast = Thread.created[1];
+        for (const id of ['urgent', 'older', 'younger']) {
+            fast.reply();
+            expect(fast.request?.id).toBe(id);
+        }
+        fast.reply();
+        Thread.created[0].reply();
+        const [rejected] = await overflow;
+        expect(rejected).toMatchObject({ status: 'rejected', reason: { code: 'WORKER_QUEUE_FULL' } });
+        if (rejected.status === 'rejected') expect(formatErrorWithHint(rejected.reason)).toContain('等待运行中的任务完成');
+        expect((await results).every(result => result.status === 'fulfilled')).toBe(true);
+        expect(pool.stats).toMatchObject({ completedTasks: 5, queuedTasks: 0, affinityHitCount: 0, affinityMissCount: 0 });
+    });
+
+    it('allows immediate work with zero queue capacity and rejects only waiting work before transfer', async () => {
+        await threads();
+        await pool.initialize({ workerCount: 2, maxQueueSize: 0, taskTimeout: 5000 });
+        const started = Promise.allSettled(['first', 'second'].map(id => pool.submit({ ...task, id })));
+        expect(pool.stats).toMatchObject({ activeWorkers: 2, queuedTasks: 0 });
+        const input = new TextEncoder().encode('{"type":"Point","coordinates":[0,0]}').buffer;
+        const next = { id: 'third', type: 'geojson-parse' as const, priority: 1, input, transferables: [input] };
+        await expect(pool.submit(next)).rejects.toMatchObject({
+            code: 'WORKER_QUEUE_FULL', context: { taskId: 'third', maxQueueSize: 0 },
+        });
+        expect(input.byteLength).toBeGreaterThan(0);
+        Thread.created[1].reply();
+        const retried = pool.submit(next);
+        expect(input.byteLength).toBe(0);
+        Thread.created[1].reply();
+        Thread.created[0].reply();
+        await expect(retried).resolves.toMatchObject({ taskId: 'third' });
+        expect((await started).every(result => result.status === 'fulfilled')).toBe(true);
+        expect(pool.stats).toMatchObject({ completedTasks: 3, activeWorkers: 0, queuedTasks: 0 });
+    });
 
     it('retries the submitted point even if the caller edits its coordinates after dispatch', async () => {
         await threads();

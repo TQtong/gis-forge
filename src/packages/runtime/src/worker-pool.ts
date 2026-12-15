@@ -82,7 +82,7 @@ export interface WorkerPoolConfig {
    */
   readonly workerCount: number | 'auto';
 
-  /** 等待队列最大长度（仅统计挂起任务，不含正在运行的任务） */
+  /** 等待队列最大长度。0 仅允许直接运行，所有槽忙时返回 WORKER_QUEUE_FULL。 */
   readonly maxQueueSize: number;
 
   /**
@@ -493,12 +493,8 @@ export function createWorkerPool(): WorkerPool {
     // 平均为 0 时仅当偏好槽位已有积压才视为过载，避免除零与误伤
     const isOverloaded =
       avg > 0 ? prefQueueLen > overloadThreshold : prefQueueLen > 0 && slots > 1;
-    if (!isOverloaded) {
-      affinityHitCount += 1;
-      return preferred;
-    }
-    affinityMissCount += 1;
-    return pickLeastLoadedWorkerIndex();
+    // 分片只决定等待位置。空槽可跨分片接手，故在实际出队时统计亲和命中率。
+    return isOverloaded ? pickLeastLoadedWorkerIndex() : preferred;
   }
 
   /**
@@ -528,24 +524,39 @@ export function createWorkerPool(): WorkerPool {
   }
 
   /**
-   * 调度下一批任务：每个空闲槽位从其等待队列取最高优先级任务并启动。
+   * 从所有有序分片的队首选出下一项，跨槽比较优先级和全局 FIFO 序号。
+   * @returns 最高优先级任务所在分片，全部为空时返回 -1。
+   * @example const owner = nextPendingQueue()
+   */
+  function nextPendingQueue(): number {
+    let best = -1;
+    for (let i = 0; i < slots; i++) {
+      const head = pendingQueues[i][0];
+      if (head && (best < 0 || shouldDequeueBefore(head, pendingQueues[best][0]))) best = i;
+    }
+    return best;
+  }
+
+  /**
+   * 调度下一批任务。偏好线程忙时允许其他空闲线程窃取任务。
+   * @returns 无返回值。
+   * @example schedule()
    */
   function schedule(): void {
-    // 终止后不再调度，避免 terminate 后仍触发回调
-    if (terminated) {
-      return;
-    }
-    for (let w = 0; w < slots; w += 1) {
-      if (runningByWorker[w]) {
-        continue;
-      }
-      const pq = pendingQueues[w];
-      if (!pq || pq.length === 0) {
-        continue;
-      }
-      const node = pq.shift();
-      if (!node) {
-        continue;
+    while (!terminated && runningCount < slots && pendingById.size > 0) {
+      // 最多比较 32 个队首，不扫描任务内容。先查空闲槽，避免无槽可用时移除请求。
+      const idle = runningByWorker.indexOf(undefined);
+      const owner = nextPendingQueue();
+      if (idle < 0 || owner < 0) return;
+      const node = pendingQueues[owner].shift()!;
+
+      // 排队期间偏好槽可能变化。命中统计以实际执行槽为准，取消排队不计入。
+      const preferred = _workerAffinityMap.get(node.type);
+      const target = preferred ?? owner;
+      const w = runningByWorker[target] ? idle : target;
+      if (preferred !== undefined) {
+        if (w === preferred) affinityHitCount++;
+        else affinityMissCount++;
       }
       pendingById.delete(node.id);
       runningCount += 1;
@@ -775,8 +786,12 @@ export function createWorkerPool(): WorkerPool {
       if (pendingById.has(task.id) || runningById.has(task.id)) {
         return Promise.reject(new Error(`WorkerPool.submit: duplicate task id "${task.id}".`));
       }
-      if (config && totalPendingCount() >= config.maxQueueSize) {
-        return Promise.reject(new Error('WorkerPool.submit: queue is full (maxQueueSize exceeded).'));
+      // 容量只限制等待者。空槽可直接接收任务，队满拒绝必须发生在移交输入之前。
+      if (config && runningCount >= slots && pendingById.size >= config.maxQueueSize) {
+        return Promise.reject(new GeoForgeError(
+          GeoForgeErrorCode.WORKER_QUEUE_FULL, 'WorkerPool.submit: queue is full (maxQueueSize exceeded).',
+          { taskId: task.id, taskType: task.type, maxQueueSize: config.maxQueueSize },
+        ));
       }
       if (task.abortSignal?.aborted) {
         return Promise.reject(new DOMException('The task was aborted.', 'AbortError'));

@@ -86,6 +86,8 @@ export const GeoForgeErrorCode = {
   WORKER_CRASH: 'WORKER_CRASH',
   /** Worker 任务超时 */
   WORKER_TIMEOUT: 'WORKER_TIMEOUT',
+  /** 没有空闲 Worker 且等待队列已满，任务尚未接收。 */
+  WORKER_QUEUE_FULL: 'WORKER_QUEUE_FULL',
 } as const;
 
 /**
@@ -342,6 +344,15 @@ export const DEVELOPER_HINTS: ReadonlyMap<string, DeveloperHint> = new Map<
       message: 'Worker 任务超时',
       suggestion:
         '增大任务时限、拆分数据块或减少单次几何复杂度；检查主线程是否阻塞 postMessage。',
+      docUrl: undefined,
+    },
+  ],
+  [
+    GeoForgeErrorCode.WORKER_QUEUE_FULL,
+    {
+      code: GeoForgeErrorCode.WORKER_QUEUE_FULL,
+      message: 'Worker 等待队列已满',
+      suggestion: '等待运行中的任务完成后再提交，或减少并发请求。若内存允许，可增大 maxQueueSize。',
       docUrl: undefined,
     },
   ],
