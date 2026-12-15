@@ -14,6 +14,38 @@
  */
 
 import type { TilingScheme } from './tiling-scheme.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../infra/errors.ts';
+
+/** Bing 道路和影像模板只接受 1～21 位四叉树键。 */
+const MAX_QUADKEY_LEVEL = 21;
+/** 和 TilingScheme 契约一致，ID 0 对应 EPSG:3857 的单根矩阵。 */
+const WEB_MERCATOR_SCHEME_ID = 0;
+const QUADKEY_PLACEHOLDER = '{quadkey}';
+
+/**
+ * 把 Web Mercator 北向 XYZ 编码为从根到叶的四叉树路径。
+ * @param z 层级整数 0～21；数学根的空串不用于发出影像请求。
+ * @param x 从西向东的列号，范围 [0, 2^z)。
+ * @param y 从北向南的行号，范围 [0, 2^z)。
+ * @returns 每级一个象限数字，依次为西北 0、东北 1、西南 2、东南 3。
+ * @throws 坐标或层级不属于有效矩阵时抛出 CONFIG_INVALID_LAYER。
+ * @example tileQuadkey(3, 3, 5) // '213'
+ * @stability stable
+ */
+export function tileQuadkey(z: number, x: number, y: number): string {
+    if (!Number.isInteger(z) || z < 0 || z > MAX_QUADKEY_LEVEL ||
+        !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC,
+            'Invalid Web Mercator XYZ coordinates for a quadkey.', { z, x, y });
+    }
+
+    // 从最高有效位向下读取，保留西北象限的前导零。21 级以内均可准确使用 32 位运算。
+    let key = '';
+    for (let bit = z - 1; bit >= 0; bit--) {
+        key += ((x >>> bit) & 1) + 2 * ((y >>> bit) & 1);
+    }
+    return key;
+}
 
 // ════════════════════════════════════════════════════════════════
 // §1 类型定义
@@ -53,6 +85,7 @@ export interface TileSource {
      * - `{y}` — 行号（XYZ 标准：y=0 在北端）
      * - `{-y}` — 翻转行号（TMS 标准：y=0 在南端），等价于 numY-1-y
      * - `{s}` — 子域名（可选，轮询 a/b/c）
+     * - `{quadkey}` — Web Mercator 影像的北向四叉树键，不能和其他占位符混用
      *
      * @example 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
      * @example 'https://tiles.example.com/{z}/{x}/{-y}.terrain'
@@ -74,10 +107,10 @@ export interface TileSource {
      */
     readonly tmsFlipY: boolean;
 
-    /** 可请求的最低 zoom（含）。默认 0 */
+    /** 可请求的最低 zoom（含）。默认 0，quadkey 固定 1。 */
     readonly minZoom: number;
 
-    /** 可请求的最高 zoom（含）。默认 22 */
+    /** 可请求的最高 zoom（含）。默认 22，quadkey 默认 21。 */
     readonly maxZoom: number;
 
     /**
@@ -131,22 +164,33 @@ export function createTileSource(config: {
     subdomains?: readonly string[];
     /** TMS Y 翻转，默认 false */
     tmsFlipY?: boolean;
-    /** 最低 zoom，默认 0 */
+    /** 最低 zoom，默认 0，quadkey 固定 1。 */
     minZoom?: number;
-    /** 最高 zoom，默认 22 */
+    /** 最高 zoom，默认 22，quadkey 默认 21。 */
     maxZoom?: number;
     /** 数据格式，默认 'raster' */
     format?: TileSourceFormat;
     /** 数据源名称，默认 'Unnamed' */
     name?: string;
 }): TileSource {
+    const quadkey = config.urlTemplate.includes(QUADKEY_PLACEHOLDER);
+    const minZoom = config.minZoom === undefined ? (quadkey ? 1 : 0) : config.minZoom;
+    const maxZoom = config.maxZoom === undefined ? (quadkey ? MAX_QUADKEY_LEVEL : 22) : config.maxZoom;
+    // 模板域名由服务元数据选定。禁止行翻转、混合占位符及不匹配的矩阵，以免请求错误区域。
+    if (quadkey && (config.scheme.id !== WEB_MERCATOR_SCHEME_ID || config.tmsFlipY ||
+        (config.format !== undefined && config.format !== 'raster') || config.subdomains?.length ||
+        minZoom !== 1 || !Number.isInteger(maxZoom) || maxZoom < minZoom || maxZoom > MAX_QUADKEY_LEVEL ||
+        /[{}]/.test(config.urlTemplate.replace(QUADKEY_PLACEHOLDER, '')))) {
+        throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC,
+            'Quadkey imagery requires a fixed Web Mercator template, north-origin XYZ and levels 1 through 21.');
+    }
     return Object.freeze({
         scheme: config.scheme,
         urlTemplate: config.urlTemplate,
         subdomains: Object.freeze(config.subdomains ?? []),
         tmsFlipY: config.tmsFlipY ?? false,
-        minZoom: config.minZoom ?? 0,
-        maxZoom: config.maxZoom ?? 22,
+        minZoom,
+        maxZoom,
         format: config.format ?? 'raster',
         name: config.name ?? 'Unnamed',
     });
@@ -165,6 +209,7 @@ export function createTileSource(config: {
  * 3. `{x}` → 列号字符串
  * 4. `{y}` → 行号（若 tmsFlipY=true 则翻转）
  * 5. `{-y}` → 始终翻转的行号（显式 TMS 占位符）
+ * 6. `{quadkey}` → 北向 XYZ 的四叉树路径，不能请求空根
  *
  * @param src - 数据源
  * @param z - zoom
@@ -181,6 +226,14 @@ export function createTileSource(config: {
  * @stability stable
  */
 export function tileUrl(src: TileSource, z: number, x: number, y: number): string {
+    // 四叉树键编码原始 XYZ，必须在任何 TMS 翻转之前处理。
+    if (src.urlTemplate.includes(QUADKEY_PLACEHOLDER)) {
+        if (z < 1 || z < src.minZoom || z > src.maxZoom) {
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC,
+                'Quadkey imagery level outside the available range.', { z, minZoom: src.minZoom, maxZoom: src.maxZoom });
+        }
+        return src.urlTemplate.replace(QUADKEY_PLACEHOLDER, tileQuadkey(z, x, y));
+    }
     const numY = src.scheme.numY(z);
     // TMS 翻转：y=0 在南端 → numY - 1 - y
     const flippedY = numY - 1 - y;

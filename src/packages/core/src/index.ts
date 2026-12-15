@@ -74,6 +74,7 @@ export {
 
 export type { VincentyDirectResult, NearestPointResult } from './geo/geodesic.ts';
 
+export { tileQuadkey } from './geo/tile-source.ts';
 export { createGlobeCelestialState, updateGlobeCelestialState } from './geo/celestial.ts';
 export type { GlobeCelestialState } from './geo/celestial.ts';
 export { sunPositionECI, moonPositionECI, moonFixedToECI, ASTRONOMICAL_UNIT_METRES,

@@ -158,6 +158,7 @@ export { Geographic } from './geographic-tiling-scheme.ts';
 export {
     createTileSource,
     tileUrl,
+    tileQuadkey,
 } from './tile-source.ts';
 
 export type {
