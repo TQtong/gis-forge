@@ -1,5 +1,5 @@
 /** Typed, generation-scoped rendering services supplied to scenes and their extensions. */
-import { createBufferPool, createTextureManager, createGPUUploader, TemporalHistory,
+import { createBufferPool, createTextureManager, createGPUUploader, createGPUMemoryTracker, TemporalHistory,
   type BufferPool, type TextureManager, type GPUUploader, type ShaderAssembler,
   type PipelineCache, type GPUMemoryTracker } from '../../gpu/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
@@ -12,6 +12,40 @@ export interface RenderResourceServices {
   /** Uploads using the same buffer and texture owners. */ readonly uploader: GPUUploader;
   /** Device-generation module assembler; module ids must be unique. */ readonly shaderAssembler: ShaderAssembler;
   /** Shared asynchronous native pipeline cache. */ readonly pipelineCache: PipelineCache;
+}
+
+/** 只使用队列写入的独立图层资源，随图层销毁。 */
+export interface LayerBufferResources {
+  /** 独立池没有 staging 提交点，仅提供普通缓冲租借。 */
+  readonly bufferPool: Pick<BufferPool, 'acquire' | 'release'>;
+  /** 逐瓦片写入直接使用队列，禁止在独立图层启动 staging 上传。 */
+  readonly uploader: Pick<GPUUploader, 'writeUniform'>;
+  /** 回收自有池中包括空闲项在内的所有资源。 */
+  dispose(): void;
+}
+
+/**
+ * 为没有宿主资源服务的独立图层提供 L1 计量和缓冲分配。
+ * @param device 宿主借给图层的设备。
+ * @returns 图层独占的缓冲池和上传器，仅用于直接写入的缓冲区。
+ * @example const local = createLayerBufferResources(device); local.dispose();
+ * @stability internal
+ */
+export function createLayerBufferResources(device: GPUDevice): LayerBufferResources {
+  // 独立图层没有提交 staging ring 的帧调度器，避免分配不会被使用的映射缓冲。
+  const tracker = createGPUMemoryTracker();
+  const bufferPool = createBufferPool(device, tracker, { stagingRingSlots: 0 });
+  const textures = createTextureManager(device, tracker);
+  const uploader = createGPUUploader(device, bufferPool, textures);
+  let disposed = false;
+  return {
+    bufferPool, uploader,
+    dispose(): void {
+      if (disposed) { return; }
+      disposed = true;
+      try { textures.destroyAll(); } finally { bufferPool.destroyAll(); }
+    },
+  };
 }
 /** Resource scope prevents late asynchronous callbacks from reviving removed scene content. */
 export interface RenderResourceScope {

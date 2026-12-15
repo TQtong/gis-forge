@@ -3,9 +3,31 @@ import type { CameraState } from '../../core/src/types/viewport.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import { createLayerBufferResources, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/render-resources.ts';
 
+/** 与影像覆盖预算一致，统一地表不绘制子格拼合。 */
+export const MAX_SURFACE_TILES = 200;
+/** 首次构建与过期网格共用的单帧预算。 */
+const MESH_BUDGET = 6;
+/** LRU 预留上一视口的部分几何，容量大于最大可见数。 */
+const MAX_CACHED_MESHES = 256;
+/** 单块地表横纵细分数。 */
 const N = 64;
-const VERTEX_COUNT = (N + 1) ** 2 + (N + 1) * 4;
+/** 不含裙边的高程样本数。 */
+const SAMPLE_COUNT = (N + 1) ** 2;
+/** 包含四条裙边的顶点数。 */
+const VERTEX_COUNT = SAMPLE_COUNT + (N + 1) * 4;
+/** 位置 UV、起始和目标高程各占一个浮点分量。 */
+const VERTEX_FLOATS = 4;
+/** Tile 包含 4 个 vec4。 */
+const TILE_UNIFORM_FLOATS = 16;
+/** WebGPU 默认动态 Uniform 起点对齐字节数。 */
+const DEFAULT_ALIGNMENT = 256;
+/** 已显示几何向新高程过渡的时长，毫秒。 */
+const TRANSITION_MS = 250;
+/** 默认地表光照方向。 */
+const DEFAULT_LIGHT = [-0.5, -0.7, 1] as const;
 const SHADER = /* wgsl */ `
 struct Camera { vp: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -50,38 +72,85 @@ struct Out {
 }`;
 
 export interface SurfaceTile {
+  /** 含世界副本偏移的墨卡托显示坐标。 */
   targetCoord: TileCoord;
-  entry: { bindGroup: GPUBindGroup | null; fadeProgress: number };
+  /** 由纹理缓存持有的绑定和渐变状态。 */
+  entry: {
+    /** 尚未加载完成时为 null。 */
+    bindGroup: GPUBindGroup | null;
+    /** 渐变完成度，范围 [0, 1]。 */
+    fadeProgress: number;
+  };
+  /** 祖先纹理中的 UV 起点。 */
   uvOffset: readonly [number, number];
+  /** 祖先纹理中的 UV 跨度。 */
   uvScale: readonly [number, number];
 }
+
+/** L1 分配的缓冲区句柄，由借用或独立池统一释放。 */
+type SurfaceBuffer = ReturnType<RenderResourceServices['bufferPool']['acquire']>;
+
 interface Mesh {
-  vertex: GPUBuffer;
-  uniform: GPUBuffer;
-  group: GPUBindGroup;
+  /** 上传的网格坐标及两组高程。 */
+  vertex: SurfaceBuffer;
+  /** 当前目标高程，单位米。 */
   heights: Float32Array;
+  /** 动画开始时的可见高程，单位米。 */
   previousHeights: Float32Array;
+  /** 最后采样的数据版本。 */
   revision: number;
-  source: TerrainSurfaceSource | null;
+  /** 动画开始时间，performance.now 毫秒。 */
   updatedAt: number;
 }
 
-/** One mesh per displayed imagery tile. Missing elevation is zero on this same mesh. */
+/**
+ * 同一地理位置的多个世界副本共享几何，绘制参数由独立动态偏移指定。
+ * @param c 墨卡托显示瓦片。
+ * @returns 规范化的网格缓存键。
+ * @example meshKey({ z: 4, x: -1, y: 8 }) // '4/15/8'
+ */
+function meshKey(c: TileCoord): string {
+  return `${c.z}/${wrapTileColumn(c.x, 2 ** c.z)}/${c.y}`;
+}
+
+/** 统一地表。每个显示位置只有一次绘制，等待高程时复用已有几何或共享的零高程网格。 */
 export class RasterTerrainSurface {
   private readonly pipeline: GPURenderPipeline;
   private readonly tileLayout: GPUBindGroupLayout;
-  private readonly index: GPUBuffer;
+  private readonly index: SurfaceBuffer;
   private readonly indexCount: number;
+  private readonly tileUniform: SurfaceBuffer;
+  private readonly tileGroup: GPUBindGroup;
+  private readonly tileStride: number;
+  private readonly local: LayerBufferResources | null;
+  private readonly services: Pick<LayerBufferResources, 'bufferPool' | 'uploader'>;
+  private readonly flat: SurfaceBuffer;
+  private readonly vertexData = new Float32Array(VERTEX_COUNT * VERTEX_FLOATS);
+  private readonly uniformData = new Float32Array(TILE_UNIFORM_FLOATS);
+  private readonly dynamicOffset = new Uint32Array(1);
   private readonly meshes = new Map<string, Mesh>();
+  /** Map 保留入队次序。版本持续变化也不会反复优先更新同一批近景。 */
+  private readonly pending = new Map<string, TileCoord>();
+  private readonly pinned = new Set<string>();
   private source: TerrainSurfaceSource | null = null;
-  /** 按规范经纬度定位实际绘制的网格，来自同一位置的副本优先取最近项。 */
-  private readonly visibleMeshes = new Map<string, Mesh>();
+  /** null 表示当前帧正在使用共享零高程网格，区别于视口外。 */
+  private readonly visibleMeshes = new Map<string, Mesh | null>();
   private maxVisibleZoom = 0;
+  private animating = false;
+  private destroyed = false;
 
   private readonly device: GPUDevice;
-  constructor(device: GPUDevice, layouts: GPUBindGroupLayout[]) {
+  /**
+   * 创建共享索引、平地几何和按绘制位置分区的 Uniform。
+   * @param device 当前设备。
+   * @param layouts 借用的相机、样式与影像布局。
+   * @param services 若宿主提供共享服务则借用，独立使用时创建私有 L1 池。
+   * @example new RasterTerrainSurface(device, layouts, context.renderServices)
+   * @stability internal
+   */
+  constructor(device: GPUDevice, layouts: GPUBindGroupLayout[], services?: RenderResourceServices) {
     this.device = device;
-    this.tileLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] });
+    this.tileLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } }] });
     const module = device.createShaderModule({ code: SHADER });
     this.pipeline = device.createRenderPipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [...layouts, this.tileLayout] }),
@@ -106,110 +175,275 @@ export class RasterTerrainSurface {
     }
     const data = new Uint16Array(indices);
     this.indexCount = data.length;
-    this.index = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(this.index, 0, data);
+    // 只写一次全覆盖的零高程网格。等待分批采样的所有瓦片直接借用该缓冲。
+    for (let y = 0; y <= N; y++) for (let x = 0; x <= N; x++) {
+      const offset = (y * (N + 1) + x) * VERTEX_FLOATS;
+      this.vertexData[offset] = x / N;
+      this.vertexData[offset + 1] = y / N;
+    }
+    this.writeSkirts(0);
+    if (services) {
+      this.services = services;
+      this.local = null;
+    } else {
+      this.local = createLayerBufferResources(device);
+      this.services = this.local;
+    }
+    const { bufferPool } = this.services;
+    const alignment = device.limits?.minUniformBufferOffsetAlignment ?? DEFAULT_ALIGNMENT;
+    this.tileStride = Math.ceil(this.uniformData.byteLength / alignment) * alignment;
+
+    // 创建中途失败也须归还已借用的句柄，不销毁宿主的池。
+    const acquired: SurfaceBuffer[] = [];
+    try {
+      this.index = bufferPool.acquire(data.byteLength, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST, 'terrain:indices');
+      acquired.push(this.index);
+      device.queue.writeBuffer(this.index.buffer, 0, data);
+      this.flat = bufferPool.acquire(this.vertexData.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'terrain:flat');
+      acquired.push(this.flat);
+      device.queue.writeBuffer(this.flat.buffer, 0, this.vertexData);
+      this.tileUniform = bufferPool.acquire(this.tileStride * MAX_SURFACE_TILES, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'terrain:tiles');
+      acquired.push(this.tileUniform);
+      this.tileGroup = device.createBindGroup({ layout: this.tileLayout, entries: [
+        { binding: 0, resource: { buffer: this.tileUniform.buffer, size: this.uniformData.byteLength } },
+      ] });
+    } catch (cause) {
+      for (const handle of acquired) { bufferPool.release(handle); }
+      this.local?.dispose();
+      throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to initialize terrain buffers.',
+        { reason: String(cause) }, cause instanceof Error ? cause : undefined);
+    }
   }
 
-  private updateMesh(coord: TileCoord, mesh: Mesh | undefined, now: number): Mesh {
-    const count = 2 ** coord.z;
-    const sourceX = wrapTileColumn(coord.x, count);
-    const data = new Float32Array(VERTEX_COUNT * 4);
-    const heights = new Float32Array((N + 1) ** 2);
-    const previousHeights = new Float32Array(heights.length);
-    const transition = mesh ? Math.max(0, Math.min(1, (now - mesh.updatedAt) / 250)) : 1;
-    let changed = !mesh;
-    let min = Infinity, max = -Infinity;
-    for (let y = 0; y <= N; y++) for (let x = 0; x <= N; x++) {
-      const i = y * (N + 1) + x;
-      // 最东端点和下一世界最西端共用同一地理样本，消除日期线两侧的高差。
-      const lng = sourceX === count - 1 && x === N ? -180 : (sourceX + x / N) / count * 360 - 180;
-      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (coord.y + y / N) / count))) * 180 / Math.PI;
-      const elevation = (this.source?.sampleElevation(lng, lat) ?? 0) * (this.source?.exaggeration ?? 1);
-      heights[i] = elevation; min = Math.min(min, elevation); max = Math.max(max, elevation);
-      changed ||= heights[i] !== mesh?.heights[i];
-      // A new elevation update may arrive before the previous transition ends.
-      // Continue from the displayed height instead of jumping to its old target.
-      previousHeights[i] = mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation;
-      data.set([x / N, y / N, previousHeights[i], elevation], i * 4);
-    }
-    if (mesh && !changed) {
-      // Loading another tile bumps the source revision too. It must not restart
-      // this tile's animation or upload an identical mesh.
-      mesh.revision = this.source?.revision ?? -1; mesh.source = this.source;
-      return mesh;
-    }
-    // Short skirts seal different LOD edges; they are part of this surface, never a second ground plane.
-    const skirt = this.source ? Math.min(200, Math.max(10, (max - min) * 0.05)) : 0;
+  /**
+   * 将每条边的高程向下延伸，封闭不同细分层级的边缝。
+   * @param skirt 裙边的长度，单位米。
+   * @returns 结果写入可复用的顶点上传区。
+   * @example this.writeSkirts(10)
+   */
+  private writeSkirts(skirt: number): void {
+    const data = this.vertexData;
     for (let edge = 0; edge < 4; edge++) for (let i = 0; i <= N; i++) {
       const a = edge === 0 ? i : edge === 1 ? N * (N + 1) + i : edge === 2 ? i * (N + 1) : i * (N + 1) + N;
-      const s = (N + 1) ** 2 + edge * (N + 1) + i;
-      data.set([data[a * 4], data[a * 4 + 1], data[a * 4 + 2] - skirt, data[a * 4 + 3] - skirt], s * 4);
+      const src = a * VERTEX_FLOATS;
+      const dst = (SAMPLE_COUNT + edge * (N + 1) + i) * VERTEX_FLOATS;
+      data[dst] = data[src]; data[dst + 1] = data[src + 1];
+      data[dst + 2] = data[src + 2] - skirt; data[dst + 3] = data[src + 3] - skirt;
     }
-    if (!mesh) {
-      const uniform = this.device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      mesh = {
-        vertex: this.device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }), uniform,
-        group: this.device.createBindGroup({ layout: this.tileLayout, entries: [{ binding: 0, resource: { buffer: uniform } }] }),
-        heights, previousHeights: heights, revision: 0, source: this.source, updatedAt: now - 250,
-      };
-    } else { mesh.updatedAt = now; mesh.previousHeights = previousHeights; }
-    this.device.queue.writeBuffer(mesh.vertex, 0, data);
-    mesh.heights = heights; mesh.revision = this.source?.revision ?? -1; mesh.source = this.source;
+  }
+
+  /**
+   * 在预算内为一个位置生成完整的 64 × 64 网格，未变化时沿用原版本动画。
+   * @param coord 连续世界显示坐标。
+   * @param source 当前高程源。
+   * @param mesh 该地理位置的已有网格。
+   * @param fromFlat 上一帧是否已经显示临时平地。
+   * @param now 本帧单调时间，毫秒。
+   * @returns 新建或复用的网格。
+   * @example this.updateMesh(coord, source, mesh, false, performance.now())
+   */
+  private updateMesh(coord: TileCoord, source: TerrainSurfaceSource, mesh: Mesh | undefined, fromFlat: boolean, now: number): Mesh {
+    const count = 2 ** coord.z;
+    const sourceX = wrapTileColumn(coord.x, count);
+    const data = this.vertexData;
+    const transition = mesh ? Math.max(0, Math.min(1, (now - mesh.updatedAt) / TRANSITION_MS)) : 1;
+    let changed = !mesh;
+    let min = Infinity, max = -Infinity;
+    for (let y = 0; y <= N; y++) {
+      // 同一行纬度相同，避免 64 次重复的反墨卡托换算。
+      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (coord.y + y / N) / count))) * 180 / Math.PI;
+      for (let x = 0; x <= N; x++) {
+        const i = y * (N + 1) + x;
+        const lng = sourceX === count - 1 && x === N ? -180 : (sourceX + x / N) / count * 360 - 180;
+        const sample = Math.fround((source.sampleElevation(lng, lat) ?? 0) * source.exaggeration);
+        const elevation = Number.isFinite(sample) ? sample : 0;
+        min = Math.min(min, elevation); max = Math.max(max, elevation);
+        changed ||= elevation !== mesh?.heights[i];
+        // 过渡中收到新版本，从屏幕上的插值高度接续。冷启动已经绘制平地时从零高度开始。
+        const previous = mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : fromFlat ? 0 : elevation;
+        const offset = i * VERTEX_FLOATS;
+        data[offset + 2] = previous;
+        data[offset + 3] = elevation;
+      }
+    }
+    if (mesh && !changed) {
+      mesh.revision = source.revision;
+      return mesh;
+    }
+    // 临时相邻平地也要封闭。裙边同时覆盖网格高差和到海平面的落差。
+    const minSkirt = 10;
+    const relief = max - min;
+    this.writeSkirts(Math.max(minSkirt, relief, max));
+
+    // 顶点写入完成才发布新版本，失败时旧几何与查询样本保持一致。
+    const { bufferPool } = this.services;
+    const firstVisible = !mesh && !fromFlat;
+    const vertex = mesh?.vertex ?? bufferPool.acquire(data.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'terrain:mesh');
+    try {
+      this.device.queue.writeBuffer(vertex.buffer, 0, data);
+    } catch (cause) {
+      if (!mesh) { bufferPool.release(vertex); }
+      throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to upload terrain grid.',
+        { coord, reason: String(cause) }, cause instanceof Error ? cause : undefined);
+    }
+    // 每个缓存项只保留两组样本，后续更新原地复用。
+    mesh ??= {
+      vertex, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
+      revision: source.revision, updatedAt: now,
+    };
+    for (let i = 0; i < SAMPLE_COUNT; i++) {
+      mesh.previousHeights[i] = data[i * VERTEX_FLOATS + 2];
+      mesh.heights[i] = data[i * VERTEX_FLOATS + 3];
+    }
+    mesh.revision = source.revision;
+    mesh.updatedAt = firstVisible ? now - TRANSITION_MS : now;
     return mesh;
   }
 
+  /**
+   * 在视口内按先入先出顺序刷新，未到预算的瓦片保留旧几何或绘制平地。
+   * @param tiles 已解析影像纹理的可见集合。
+   * @param source 当前高程源，null 表示全局平地。
+   * @param now 帧时间，毫秒。
+   * @returns 新网格保存在 LRU 中。
+   * @example this.refresh(tiles, source, performance.now())
+   */
+  private refresh(tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null, now: number): void {
+    if (this.source !== source) {
+      this.clearMeshes();
+      this.source = source;
+    }
+    this.pinned.clear();
+    if (!source) { return; }
+
+    for (const tile of tiles) {
+      if (!tile.entry.bindGroup) { continue; }
+      const c = tile.targetCoord, key = meshKey(c);
+      if (this.pinned.has(key)) { continue; }
+      this.pinned.add(key);
+      const mesh = this.meshes.get(key);
+      if (!mesh || mesh.revision !== source.revision) {
+        this.pending.set(key, c);
+      } else { this.pending.delete(key); }
+    }
+    // 移动后丢弃已离屏的请求，避免旧视口占用新视口的计算额度。
+    for (const key of this.pending.keys()) {
+      if (!this.pinned.has(key)) { this.pending.delete(key); }
+    }
+    let budget = MESH_BUDGET;
+    for (const [key, coord] of this.pending) {
+      if (budget === 0) { break; }
+      const mesh = this.updateMesh(coord, source, this.meshes.get(key), this.visibleMeshes.get(key) === null, now);
+      this.meshes.set(key, mesh);
+      this.pending.delete(key);
+      budget--;
+    }
+  }
+
+  /** 当前视口是否仍有几何排队或高度过渡。 @stability internal */
+  get needsRedraw(): boolean { return this.pending.size > 0 || this.animating; }
+
+  /**
+   * 将本帧地表编码到现有场景通道。
+   * @param pass 场景绘制通道。
+   * @param camera 相机快照。
+   * @param tiles 当前可见的影像瓦片。
+   * @param source 可选的高程源。
+   * @param cameraGroup 相机绑定。
+   * @param styleGroup 栅格样式绑定。
+   * @param opacity 图层不透明度，范围 [0, 1]。
+   * @returns 无返回值，更新当前可见网格的查询索引。
+   * @example surface.encode(pass, camera, tiles, source, cameraGroup, styleGroup, 1)
+   * @stability internal
+   */
   encode(pass: GPURenderPassEncoder, camera: CameraState, tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null,
     cameraGroup: GPUBindGroup, styleGroup: GPUBindGroup, opacity: number): void {
-    if (this.source !== source) {
-      for (const mesh of this.meshes.values()) { mesh.vertex.destroy(); mesh.uniform.destroy(); }
-      this.meshes.clear();
+    if (this.destroyed) { return; }
+    if (tiles.length > MAX_SURFACE_TILES) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Terrain draw count exceeds the cover budget.', { count: tiles.length });
     }
-    this.source = source;
     const now = performance.now(), world = 512 * 2 ** camera.zoom;
+    this.refresh(tiles, source, now);
     const cx = (camera.center[0] + 180) / 360 * world;
     const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
     const ppm = world / (40075016.68557849 * Math.cos(camera.center[1] * Math.PI / 180));
-    const pinned = new Set<string>();
     this.visibleMeshes.clear();
     this.maxVisibleZoom = 0;
-    let rebuildBudget = 6;
-    pass.setPipeline(this.pipeline); pass.setBindGroup(0, cameraGroup); pass.setBindGroup(1, styleGroup); pass.setIndexBuffer(this.index, 'uint16');
+    this.animating = false;
+    const light = source?.lightDirection ?? DEFAULT_LIGHT;
+    pass.setPipeline(this.pipeline); pass.setBindGroup(0, cameraGroup); pass.setBindGroup(1, styleGroup); pass.setIndexBuffer(this.index.buffer, 'uint16');
+    let offset = 0;
     for (const tile of tiles) {
       if (!tile.entry.bindGroup) { continue; }
-      const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
+      const c = tile.targetCoord, key = meshKey(c);
       this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
-      pinned.add(key);
-      let mesh = this.meshes.get(key);
-      if (!mesh || ((mesh.revision !== (source?.revision ?? -1) || mesh.source !== source) && rebuildBudget > 0)) {
-        mesh = this.updateMesh(c, mesh, now); rebuildBudget--;
-      }
-      this.meshes.delete(key); this.meshes.set(key, mesh);
-      const sourceKey = `${c.z}/${wrapTileColumn(c.x, 2 ** c.z)}/${c.y}`;
-      if (!this.visibleMeshes.has(sourceKey)) { this.visibleMeshes.set(sourceKey, mesh); }
+      const mesh = this.meshes.get(key);
+      if (mesh) { this.meshes.delete(key); this.meshes.set(key, mesh); }
+      this.visibleMeshes.set(key, mesh ?? null);
       const size = world / 2 ** c.z;
-      const uniform = new Float32Array([
-        c.x * size - cx, c.y * size - cy, size, ppm,
-        ...tile.uvScale, ...tile.uvOffset,
-        opacity, Math.min(1, (now - mesh.updatedAt) / 250), source?.hillshade ?? 0, 0,
-        ...(source?.lightDirection ?? [-0.5, -0.7, 1]), 0,
-      ]);
-      this.device.queue.writeBuffer(mesh.uniform, 0, uniform);
-      pass.setBindGroup(2, tile.entry.bindGroup); pass.setBindGroup(3, mesh.group); pass.setVertexBuffer(0, mesh.vertex);
+      const t = mesh ? Math.max(0, Math.min(1, (now - mesh.updatedAt) / TRANSITION_MS)) : 1;
+      this.animating ||= t < 1;
+
+      // 同帧每个绘制必须使用不同偏移。CPU 侧数据可在队列写入完成后立即复用。
+      const uniform = this.uniformData;
+      uniform[0] = c.x * size - cx; uniform[1] = c.y * size - cy; uniform[2] = size; uniform[3] = ppm;
+      uniform.set(tile.uvScale, 4); uniform.set(tile.uvOffset, 6);
+      uniform[8] = opacity; uniform[9] = t; uniform[10] = source?.hillshade ?? 0;
+      uniform.set(light, 12);
+      this.services.uploader.writeUniform(this.tileUniform, uniform, offset);
+      this.dynamicOffset[0] = offset;
+      pass.setBindGroup(2, tile.entry.bindGroup);
+      pass.setBindGroup(3, this.tileGroup, this.dynamicOffset, 0, 1);
+      pass.setVertexBuffer(0, (mesh?.vertex ?? this.flat).buffer);
       pass.drawIndexed(this.indexCount);
+      offset += this.tileStride;
     }
+    // 只释放非可见几何，Uniform 与平地网格在整个图层生命周期内复用。
     for (const [key, mesh] of this.meshes) {
-      if (this.meshes.size <= 256) { break; }
-      if (pinned.has(key)) { continue; }
-      mesh.vertex.destroy(); mesh.uniform.destroy(); this.meshes.delete(key);
+      if (this.meshes.size <= MAX_CACHED_MESHES) { break; }
+      if (this.pinned.has(key)) { continue; }
+      this.services.bufferPool.release(mesh.vertex);
+      this.meshes.delete(key);
     }
   }
 
-  destroy(): void {
-    for (const mesh of this.meshes.values()) { mesh.vertex.destroy(); mesh.uniform.destroy(); }
-    this.meshes.clear(); this.visibleMeshes.clear(); this.index.destroy();
+  /**
+   * 清空源关联的网格、待处理工作与查询索引。
+   * @returns 所有网格句柄都归还原分配池。
+   * @example this.clearMeshes()
+   */
+  private clearMeshes(): void {
+    for (const mesh of this.meshes.values()) { this.services.bufferPool.release(mesh.vertex); }
+    this.meshes.clear(); this.visibleMeshes.clear(); this.pinned.clear(); this.pending.clear();
+    this.animating = false;
   }
 
-  /** Match the triangles currently on screen, including their elevation transition. */
+  /**
+   * 只释放本地所有的资源，多次调用安全。
+   * @returns 销毁后查询返回 null。
+   * @example surface.destroy()
+   * @stability internal
+   */
+  destroy(): void {
+    if (this.destroyed) { return; }
+    this.destroyed = true;
+    this.clearMeshes();
+    this.source = null;
+    const { bufferPool } = this.services;
+    bufferPool.release(this.flat);
+    bufferPool.release(this.tileUniform);
+    bufferPool.release(this.index);
+    this.local?.dispose();
+  }
+
+  /**
+   * 对当前正在绘制的三角形插值，包括暂用的零高程和动画进度。
+   * @param lng 经度，度。
+   * @param lat 纬度，度。
+   * @returns 可见高程，单位米。无覆盖或输入无效时返回 null。
+   * @example surface.sampleElevation(120, 30)
+   * @stability internal
+   */
   sampleElevation(lng: number, lat: number): number | null {
     if (!Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
     const worldX = (lng + 180) / 360;
@@ -219,7 +453,9 @@ export class RasterTerrainSurface {
     for (let z = this.maxVisibleZoom; z >= 0; z--) {
       const n = 2 ** z, x = Math.max(0, Math.min(n - 1, Math.floor(fx * n))), y = Math.max(0, Math.min(n - 1, Math.floor(fy * n)));
       const key = `${z}/${x}/${y}`;
-      best = this.visibleMeshes.get(key);
+      const visible = this.visibleMeshes.get(key);
+      if (visible === null) { return 0; }
+      best = visible;
       if (best) { u = fx * n - x; v = Math.max(0, Math.min(1, fy * n - y)); break; }
     }
     if (!best) { return null; }

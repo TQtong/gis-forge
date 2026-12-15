@@ -51,8 +51,8 @@ describe('2.5D terrain across the antimeridian', () => {
     const device = {
       createBindGroupLayout: vi.fn(() => ({})), createRenderPipeline: vi.fn(() => ({})), createShaderModule: vi.fn(() => ({})),
       createPipelineLayout: vi.fn(() => ({})), createBindGroup: vi.fn(() => ({})), createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
-      queue: { writeBuffer: (_buffer: GPUBuffer, _offset: number, data: Float32Array) => {
-        if (data.length === 16) { origins.push(data[0]); }
+      queue: { writeBuffer: (_buffer: GPUBuffer, _offset: number, data: ArrayBuffer | ArrayBufferView) => {
+        if (data instanceof ArrayBuffer && data.byteLength === 64) { origins.push(new Float32Array(data)[0]); }
       } },
     } as unknown as GPUDevice;
     const pass = {

@@ -14,7 +14,7 @@ import type { Feature } from '../../core/src/types/feature.ts';
 import type { FilterExpression } from '../../core/src/types/style-spec.ts';
 import type { Layer } from '../../scene/src/scene-graph.ts';
 import type { LayerContext } from '../../scene/src/layer-manager.ts';
-import { RasterTerrainSurface } from './raster-terrain-surface.ts';
+import { MAX_SURFACE_TILES, RasterTerrainSurface } from './raster-terrain-surface.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 
@@ -93,7 +93,7 @@ const OPACITY_MAX = 1;
 const FADE_COMPLETE_THRESHOLD = 1.0;
 
 /** 视口覆盖枚举的父级瓦片数上限（与方案五 maxTiles 一致） */
-const MAX_COVERING_TILES = 200;
+const MAX_COVERING_TILES = MAX_SURFACE_TILES;
 
 /**
  * 单帧最多绘制的瓦片四边形数（含 zoom-out 时 2×2 子瓦片拼合，≤ MAX_COVERING_TILES×4）。
@@ -2497,14 +2497,12 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
 
   /** 检测并触发 idle 回调 */
   function checkIdle(): void {
-    if (idlePendingCount > 0 || idleDestroyed) {
+    if (idleDestroyed || !layer.isIdle() || idleTimerId !== null || idleCallbacks.length === 0) {
       return;
     }
-    if (idleTimerId !== null) {
-      clearTimeout(idleTimerId);
-    }
     idleTimerId = setTimeout(() => {
-      if (idleDestroyed || idlePendingCount > 0) {
+      idleTimerId = null;
+      if (idleDestroyed || !layer.isIdle()) {
         return;
       }
       const cbs = idleCallbacks.splice(0);
@@ -3048,6 +3046,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
 
     onAdd(context: LayerContext): void {
       mounted = true;
+      idleDestroyed = false;
       layerContext = context;
 
       // 尝试从 LayerContext 获取 GPU 设备
@@ -3109,7 +3108,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
         clearTimeout(idleTimerId);
         idleTimerId = null;
       }
-      idleCallbacks = [];
+      // 卸载后不会再有新帧，所有等待最后一帧的消费者都应结束等待。
+      for (const resolve of idleCallbacks.splice(0)) { resolve(); }
       idlePendingCount = 0;
       mounted = false;
     },
@@ -3117,6 +3117,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     onUpdate(deltaTime: number, camera: CameraState): void {
       if (device === null || !mounted || !layer.visible) {
         currentVisibleTiles = [];
+        checkIdle();
         return;
       }
       if (layerContext?.canvasSize) {
@@ -3131,12 +3132,14 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       const layerAlpha = computeLayerAlpha(camera.zoom, fadeInZoomCfg, fadeOutZoomCfg);
       if (layerAlpha <= 0) {
         currentVisibleTiles = [];
+        checkIdle();
         return;
       }
 
       // 缩放可见性判断——扩展到 maxDisplayZoom（而非 cfg.maxzoom）以支持 overzoom
       if (camera.zoom < cfg.minzoom || camera.zoom > maxDisplayZoom + 1) {
         currentVisibleTiles = [];
+        checkIdle();
         return;
       }
 
@@ -3426,8 +3429,10 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
 
       if (terrainSource !== null) {
-        terrainSurface ??= new RasterTerrainSurface(device, [cameraBindGroupLayout!, styleBindGroupLayout!, textureBindGroupLayout!]);
+        terrainSurface ??= new RasterTerrainSurface(device, [cameraBindGroupLayout!, styleBindGroupLayout!, textureBindGroupLayout!],
+          layerContext?.renderServices);
         terrainSurface.encode(encoder, camera, currentVisibleTiles, terrainSource(), cameraBindGroup, styleBindGroup, styleUniforms.opacity);
+        checkIdle();
         return;
       }
 
@@ -3545,6 +3550,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       layoutProps.set(name, value);
       if (name === 'visibility') {
         layer.visible = value === 'visible';
+        if (!layer.visible) { checkIdle(); }
       }
     },
 
@@ -3648,7 +3654,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     // ══════ 方案八 IdleDetector ══════
 
     waitForIdle(): Promise<void> {
-      if (idlePendingCount === 0 && inflightRequests.size === 0 && pendingQueue.length === 0) {
+      if (layer.isIdle()) {
         return Promise.resolve();
       }
       return new Promise<void>((resolve) => {
@@ -3657,18 +3663,21 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     },
 
     isIdle(): boolean {
-      return idlePendingCount === 0 && inflightRequests.size === 0 && pendingQueue.length === 0;
+      return idleDestroyed || (idlePendingCount === 0 && inflightRequests.size === 0 && pendingQueue.length === 0 &&
+        (!layer.visible || !renderEnabled || currentVisibleTiles.length === 0 || !terrainSurface?.needsRedraw));
     },
 
     setTerrainSource(source): void {
       terrainSource = source;
-      if (source === null) { terrainSurface?.destroy(); terrainSurface = null; }
+      if (source === null) { terrainSurface?.destroy(); terrainSurface = null; checkIdle(); }
     },
     querySurfaceElevation(lng, lat): number | null {
+      if (!layer.visible || !renderEnabled || currentVisibleTiles.length === 0) { return null; }
       return terrainSurface?.sampleElevation(lng, lat) ?? null;
     },
     setRenderEnabled(enabled: boolean): void {
       renderEnabled = enabled;
+      if (!enabled) { checkIdle(); }
     },
 
     getTextureForTile(z: number, x: number, y: number): GPUTexture | null {

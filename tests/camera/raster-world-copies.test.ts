@@ -135,4 +135,40 @@ describe('raster geometry and texture ownership', () => {
     expect(pass.drawIndexed).toHaveBeenCalledTimes(layer.visibleTiles);
     layer.onRemove();
   });
+
+  it('waits for queued terrain and interpolation even when a single root texture is already ready', async () => {
+    const { layer, pass } = rasterFixture(0);
+    const source = {
+      revision: 0, elevationRange: [0, 100] as const, exaggeration: 1, hillshade: 0,
+      lightDirection: [0, 0, 1] as const, sampleElevation: () => 100,
+    };
+    layer.setTerrainSource(() => source);
+    const camera = planar(-180, 4);
+    layer.onUpdate(0, camera);
+    await layer.waitForIdle();
+    layer.onUpdate(0, camera);
+    layer.encode(pass, camera);
+    expect(layer.visibleTiles).toBeGreaterThan(6);
+    expect(layer.isIdle()).toBe(false);
+    const settled = vi.fn();
+    const completion = layer.waitForIdle().then(settled);
+    const now = performance.now();
+    const time = vi.spyOn(performance, 'now');
+    try {
+      // 完成剩余网格时仍有高度插值，待最后一帧提交后才允许触发 idle。
+      time.mockReturnValue(now + 16);
+      layer.encode(pass, camera);
+      expect(layer.isIdle()).toBe(false);
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      time.mockReturnValue(now + 300);
+      layer.encode(pass, camera);
+      expect(layer.isIdle()).toBe(true);
+      await completion;
+      expect(settled).toHaveBeenCalledTimes(1);
+    } finally {
+      time.mockRestore();
+      layer.onRemove();
+    }
+  });
 });
