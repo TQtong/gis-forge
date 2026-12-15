@@ -10,10 +10,14 @@
 - **零依赖** — 数学库、三角剖分、空间索引、投影变换全部自研
 - **三种维度** — 同一引擎支持 2D 地图、2.5D 倾斜、3D 数字地球，运行时可切换
 - **七层架构** — L0 基础 → L1 GPU → L2 渲染 → L3 调度 → L4 场景 → L5 扩展 → L6 预设
-- **Tree-Shakable** — 2D ~120KB / 3D ~195KB / 全功能 ~350KB (gzip)
+- **Tree-Shakable** — 按需引入预设。运行 `npm run check:bundle` 可查看构建产物的原始与 gzip 大小，文件大小不影响退出码。
 - **6 个扩展点** — 自定义图层、投影、数据源、Shader Hook、后处理、交互工具
 
 ## 快速开始
+
+[2026-12-15 修复与验收记录](./doc/2026-12-15-gis-forge-repairs.md)列出了本次提交、已接通的能力、验证结果和仍待解决的问题。
+
+运行 `npm run dev` 后，主页搜索框可查找离线城镇，也可直接输入 `116.3974,39.9093` 或 `39°54′N 116°23′E`。选择结果会定位当前地图，标记五秒后自动消失。离线城镇数据来自 [Natural Earth](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/)。只有配置 `VITE_GEOCODER_URL` 才会将地名查询发给自托管服务。[服务接口与数据来源](./doc/bug-fixes/2026-12-15-place-search.md)说明了查询参数和响应格式。
 
 ```typescript
 import { Map2D } from '@gis-forge/preset-2d';
@@ -36,8 +40,15 @@ const globe = new Globe3D({
   skybox: true,
 });
 
+await globe.ready();
+globe.addEntity({
+  position: [116.39, 39.91, 0],
+  point: { pixelSize: 16, color: '#1479ff', outlineColor: '#fff', outlineWidth: 2 },
+});
 globe.flyTo({
-  destination: [116.39, 39.91, 50000],
+  center: [116.39, 39.91],
+  altitude: 50000,
+  pitch: -90,
   duration: 3000,
 });
 ```
