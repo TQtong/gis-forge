@@ -127,6 +127,12 @@ export class RasterTerrainSurface {
   private readonly services: Pick<LayerBufferResources, 'bufferPool' | 'uploader'>;
   private readonly flat: SurfaceBuffer;
   private readonly vertexData = new Float32Array(VERTEX_COUNT * VERTEX_FLOATS);
+  /** 上传平地裙边时只写入尾段，保持所有内点都在海平面。 */
+  private readonly skirtData = this.vertexData.subarray(SAMPLE_COUNT * VERTEX_FLOATS);
+  /** 当前高程源已采样到的最大海平面以下深度，单位米。 */
+  private requiredDepth = 0;
+  /** 共享平地当前实际上传的裙边下伸长度，单位米。 */
+  private uploadedDepth = 0;
   private readonly uniformData = new Float32Array(TILE_UNIFORM_FLOATS);
   private readonly dynamicOffset = new Uint32Array(1);
   private readonly meshes = new Map<string, Mesh>();
@@ -219,17 +225,19 @@ export class RasterTerrainSurface {
   /**
    * 将每条边的高程向下延伸，封闭不同细分层级的边缝。
    * @param skirt 裙边的长度，单位米。
+   * @param flat 为 true 时裙边以海平面为基准，不读取上一个网格的高程。
    * @returns 结果写入可复用的顶点上传区。
    * @example this.writeSkirts(10)
    */
-  private writeSkirts(skirt: number): void {
+  private writeSkirts(skirt: number, flat = false): void {
     const data = this.vertexData;
     for (let edge = 0; edge < 4; edge++) for (let i = 0; i <= N; i++) {
       const a = edge === 0 ? i : edge === 1 ? N * (N + 1) + i : edge === 2 ? i * (N + 1) : i * (N + 1) + N;
       const src = a * VERTEX_FLOATS;
       const dst = (SAMPLE_COUNT + edge * (N + 1) + i) * VERTEX_FLOATS;
       data[dst] = data[src]; data[dst + 1] = data[src + 1];
-      data[dst + 2] = data[src + 2] - skirt; data[dst + 3] = data[src + 3] - skirt;
+      data[dst + 2] = (flat ? 0 : data[src + 2]) - skirt;
+      data[dst + 3] = (flat ? 0 : data[src + 3]) - skirt;
     }
   }
 
@@ -258,10 +266,11 @@ export class RasterTerrainSurface {
         const lng = sourceX === count - 1 && x === N ? -180 : (sourceX + x / N) / count * 360 - 180;
         const sample = Math.fround((source.sampleElevation(lng, lat) ?? 0) * source.exaggeration);
         const elevation = Number.isFinite(sample) ? sample : 0;
-        min = Math.min(min, elevation); max = Math.max(max, elevation);
         changed ||= elevation !== mesh?.heights[i];
         // 过渡中收到新版本，从屏幕上的插值高度接续。冷启动已经绘制平地时从零高度开始。
         const previous = mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : fromFlat ? 0 : elevation;
+        // 从平地过渡到负高程时，起始高度仍要连接到相邻已完成网格的最低点。
+        min = Math.min(min, elevation, previous); max = Math.max(max, elevation, previous);
         const offset = i * VERTEX_FLOATS;
         data[offset + 2] = previous;
         data[offset + 3] = elevation;
@@ -298,6 +307,7 @@ export class RasterTerrainSurface {
     }
     mesh.revision = source.revision;
     mesh.updatedAt = firstVisible ? now - TRANSITION_MS : now;
+    this.requiredDepth = Math.max(this.requiredDepth, -min);
     return mesh;
   }
 
@@ -381,6 +391,19 @@ export class RasterTerrainSurface {
     // 共享模式已在 UPDATE 阶段登记完整需求，独立调用仍支持直接编码。
     if (grant === undefined || this.source !== source) { this.prepare(tiles, source); }
     this.refresh(Math.min(MESH_BUDGET, Math.floor(grant ?? MESH_BUDGET)), now);
+    // 低于海平面的地表无法靠向下的地形裙边连接到上方的平地。
+    // 每帧最多追加一次尾段上传，只有出现更深样本或更换数据源时才更新。
+    if (this.requiredDepth !== this.uploadedDepth) {
+      this.writeSkirts(this.requiredDepth, true);
+      try {
+        this.device.queue.writeBuffer(this.flat.buffer, this.skirtData.byteOffset, this.skirtData);
+        this.uploadedDepth = this.requiredDepth;
+      } catch (cause) {
+        // 保留旧的已上传深度，下次编码重试完整裙边。
+        throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to upload terrain skirts.',
+          { depth: this.requiredDepth, reason: String(cause) }, cause instanceof Error ? cause : undefined);
+      }
+    }
     const cx = (camera.center[0] + 180) / 360 * world;
     const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
     const ppm = world / (40075016.68557849 * Math.cos(camera.center[1] * Math.PI / 180));
@@ -434,6 +457,7 @@ export class RasterTerrainSurface {
   private clearMeshes(): void {
     for (const mesh of this.meshes.values()) { this.services.bufferPool.release(mesh.vertex); }
     this.meshes.clear(); this.visibleMeshes.clear(); this.pinned.clear(); this.pending.clear();
+    this.requiredDepth = 0;
     this.animating = false;
   }
 

@@ -36,7 +36,14 @@ function fixture() {
   vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
   vi.stubGlobal('GPUBufferUsage', { INDEX: 1, VERTEX: 2, UNIFORM: 4, COPY_DST: 8 });
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
-  const write = vi.fn();
+  const geometry = new Map<GPUBuffer, Float32Array>();
+  const drawsByTile: GPUBuffer[] = [];
+  const write = vi.fn((buffer: GPUBuffer, offset: number, input: ArrayBufferView | ArrayBuffer) => {
+    // 模拟队列对上传数据的即时复制，后续复用 CPU 临时数组不会篡改快照。
+    if (!(input instanceof Float32Array)) { return; }
+    if (offset === 0) { geometry.set(buffer, input.slice()); }
+    else { geometry.get(buffer)!.set(input, offset / Float32Array.BYTES_PER_ELEMENT); }
+  });
   const device = {
     limits: { minUniformBufferOffsetAlignment: 256 },
     createBindGroupLayout: vi.fn(() => ({})), createRenderPipeline: vi.fn(() => ({})), createShaderModule: vi.fn(() => ({})),
@@ -46,7 +53,7 @@ function fixture() {
   } as unknown as GPUDevice;
   const pass = {
     setPipeline: vi.fn(), setIndexBuffer: vi.fn(), drawIndexed: () => { draws++; },
-    setVertexBuffer: (_slot: number, vertex: GPUBuffer) => { vertices.add(vertex); },
+    setVertexBuffer: (_slot: number, vertex: GPUBuffer) => { vertices.add(vertex); drawsByTile.push(vertex); },
     setBindGroup: (slot: number, _group: GPUBindGroup, values: Uint32Array) => {
       if (slot === 3) { offsets.add(values[0]); }
     },
@@ -61,16 +68,47 @@ function fixture() {
     surface, source, write, offsets, vertices,
     frame(visible: SurfaceTile[], dem: TerrainSurfaceSource | null = source) {
       samples = draws = 0;
-      offsets.clear(); vertices.clear();
+      offsets.clear(); vertices.clear(); drawsByTile.length = 0;
       surface.encode(pass, camera, visible, dem, group, group, 1);
       return { samples, draws, allocations, releases };
     },
     height(column: number) { return surface.sampleElevation((column + 0.5) / 1024 * 360 - 180, -0.1); },
+    geometry(draw: number) { return geometry.get(drawsByTile[draw])!; },
     advance(ms: number) { now += ms; },
   };
 }
 
 describe('terrain mesh budget', () => {
+  it('closes the lower edge of a flat placeholder next to negative DEM through the entire transition', () => {
+    const f = fixture();
+    const visible = tiles(7);
+    const source = { ...f.source, elevationRange: [-100, 0] as const, sampleElevation: () => -100 };
+    // 第七块的西边缘在前一块 -100 米的地形旁。检查真正写入 GPU 缓冲的端点。
+    const westEdge = (65 * 65 + 2 * 65) * 4;
+    f.frame(visible, source);
+    const placeholder = f.geometry(6);
+    expect(placeholder[2]).toBe(0);
+    expect(placeholder[3]).toBe(0);
+    expect(placeholder[westEdge + 2]).toBeLessThanOrEqual(-100);
+    expect(placeholder[westEdge + 3]).toBeLessThanOrEqual(-100);
+    f.advance(16);
+    f.frame(visible, source);
+    const transition = f.geometry(6);
+    expect(transition[2]).toBe(0);
+    expect(transition[3]).toBe(-100);
+    expect(transition[westEdge + 2]).toBeLessThanOrEqual(-100);
+    expect(transition[westEdge + 3]).toBeLessThanOrEqual(-100);
+    f.advance(125);
+    f.frame(visible, source);
+    expect(f.height(306)).toBeCloseTo(-50);
+    f.advance(125);
+    f.frame(visible, source);
+    expect(f.height(306)).toBeCloseTo(-100);
+    f.frame(visible, null);
+    expect(f.geometry(6)[westEdge + 2]).toBe(0);
+    f.surface.destroy();
+  });
+
   it('draws all 200 images every frame, completes 200 full meshes in 34 frames and settles', () => {
     const f = fixture();
     const visible = tiles(200);
