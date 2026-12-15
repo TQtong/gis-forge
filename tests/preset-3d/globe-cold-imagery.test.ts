@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCamera3D } from '../../src/packages/camera-3d/src/index.ts';
-import { createTileSource, Geographic } from '../../src/packages/core/src/geo/index.ts';
+import { createTileSource, Geographic, WebMercator } from '../../src/packages/core/src/geo/index.ts';
+import { connectGlobeImagery } from '../../src/globe-imagery.ts';
 import { createInternalBus } from '../../src/packages/core/src/infra/internal-bus.ts';
 import { GeoForgeError } from '../../src/packages/core/src/index.ts';
 import { Globe3D } from '../../src/packages/preset-3d/src/index.ts';
@@ -78,7 +79,7 @@ function createScene(maxZoom: number, minZoom = 0) {
   const draw = () => {
     uniforms.clear();
     textures.length = 0;
-    return renderGlobeTiles(device, pass, frame, tiles, refs, state, Geographic, 1, () => false);
+    return renderGlobeTiles(device, pass, frame, tiles, refs, state, state.tileSource?.scheme ?? Geographic, 1, () => false);
   };
   const clear = () => {
     clearTileCache(state, refs.resources);
@@ -102,6 +103,180 @@ function createGlobe(state: TileManagerState, refs: GlobeGPURefs): Globe3D {
   (globe as unknown as { _bindImageryEvents(): void })._bindImageryEvents();
   return globe;
 }
+
+describe('globe imagery deadlines', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('releases four global slots for the next four when an online endpoint stalls for an hour', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.stubGlobal('navigator', { onLine: true });
+    const scene = createScene(4);
+    for (const x of [26, 27, 28, 29, 30]) {
+      scene.tiles.push({ ...scene.tiles[0], x, key: tileKeyAuto(Geographic.id, 4, x, 6) });
+    }
+    const globe = createGlobe(scene.state, scene.refs);
+    const failed = vi.fn();
+    globe.on('imageryTile:error', failed);
+    scene.fetch.mockImplementation((_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+
+    try {
+      scene.draw();
+      expect(scene.fetch).toHaveBeenCalledTimes(4);
+      expect(scene.state.tileCache.size).toBe(8);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledTimes(4);
+      expect(scene.fetch).toHaveBeenCalledTimes(8);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(failed).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(3_600_000 - 59_999);
+      const loading = [...scene.state.tileCache.values()].filter(tile => tile.loading).length;
+      const aborted = scene.fetch.mock.calls.filter(([, init]) => init?.signal?.aborted).length;
+      expect({ loading, aborted, calls: scene.fetch.mock.calls.length }).toEqual({ loading: 0, aborted: 8, calls: 8 });
+      expect(failed).toHaveBeenCalledTimes(8);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      scene.clear();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+  it('lets a second globe start once the first globe releases its four stalled downloads', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const stalled = createScene(4);
+    stalled.tiles.push({ ...stalled.tiles[0], x: 26, key: tileKeyAuto(Geographic.id, 4, 26, 6) });
+    stalled.fetch.mockImplementation((_url, init) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }));
+    stalled.draw();
+    const waiting = createScene(2);
+    try {
+      waiting.draw();
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(waiting.fetch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waiting.fetch).toHaveBeenCalledTimes(2);
+      expect(waiting.state.tileCache.get('2/6/1')?.textureReady).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      stalled.clear();
+      waiting.clear();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  it.each(['fetch', 'body', 'decode'])('falls back when %s ignores abort and closes late results', async stage => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { location: new URL('https://app.invalid/') }));
+    const scene = createScene(4);
+    const globe = createGlobe(scene.state, scene.refs);
+    const loaded = vi.fn(), failed = vi.fn(), publish = vi.fn();
+    globe.on('imageryTile:error', failed);
+    globe.on('imageryTile:loaded', loaded);
+    const disconnect = connectGlobeImagery(globe, publish, {});
+
+    // Four valid WebMercator detail tiles and the root share the same online service.
+    const localTiles = scene.tiles.slice();
+    scene.tiles.length = 0;
+    for (const x of [8, 9, 10, 11]) {
+      scene.tiles.push({ ...localTiles[0], x, schemeId: WebMercator.id, key: tileKeyAuto(WebMercator.id, 4, x, 6) });
+    }
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    const network = scene.fetch.getMockImplementation()!;
+    const remoteBlob = new Blob(['delayed'], { type: 'image/png' });
+    const remoteClosed = vi.fn();
+    scene.fetch.mockImplementation(async (url, init) => {
+      if (url.startsWith('/NaturalEarthII/')) return network(url, init);
+      if (stage === 'fetch') await gate;
+      const response = new Response(remoteBlob);
+      response.blob = async () => {
+        if (stage === 'body') await gate;
+        return remoteBlob;
+      };
+      return response;
+    });
+    vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+      if (stage === 'decode' && blob === remoteBlob) await gate;
+      return { width: 256, height: 256, close: blob === remoteBlob ? remoteClosed : scene.close };
+    });
+
+    try {
+      scene.draw();
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(failed).toHaveBeenCalledTimes(3);
+      expect(failed.mock.calls[0][0].error).toMatchObject({
+        code: 'DATA_TILE_LOAD', context: { timeoutMs: 30_000, retryCount: 0 }, cause: { name: 'TimeoutError' },
+      });
+      expect(scene.state.tileSource?.scheme).toBe(Geographic);
+      expect(publish.mock.calls.at(-1)![0].notice).toBe('在线底图不可用');
+      const retiredCount = scene.fetch.mock.calls.length;
+      expect(scene.fetch.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
+
+      // Local imagery must be able to use the slots before any stalled request has actually completed.
+      scene.tiles.splice(0, scene.tiles.length, ...localTiles);
+      scene.draw();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scene.state.tileCache.get('2/6/1')?.textureReady).toBe(true);
+      expect(loaded).toHaveBeenCalledTimes(2);
+      resume();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(remoteClosed).toHaveBeenCalledTimes(retiredCount);
+      expect(loaded).toHaveBeenCalledTimes(2);
+      expect(failed).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      resume();
+      disconnect();
+      scene.clear();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+
+  it('releases slots immediately on source cancellation even when the transport never acknowledges abort', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const scene = createScene(4);
+    const globe = createGlobe(scene.state, scene.refs);
+    globe.addImageryLayer({ url: '/{z}/{x}/{y}.jpg', id: 'old', scheme: 'geographic', maximumLevel: 4 });
+    const failed = vi.fn();
+    globe.on('imageryTile:error', failed);
+    scene.tiles.push({ ...scene.tiles[0], x: 26, key: tileKeyAuto(Geographic.id, 4, 26, 6) });
+    const network = scene.fetch.getMockImplementation()!;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    scene.fetch.mockImplementation(async (url, init) => {
+      await gate;
+      return network(url, init);
+    });
+    try {
+      scene.draw();
+      expect(scene.fetch).toHaveBeenCalledTimes(4);
+      globe.removeImageryLayer('old');
+      globe.addImageryLayer({ url: '/new/{z}/{x}/{y}.jpg', scheme: 'geographic', maximumLevel: 4 });
+      scene.fetch.mockImplementation(network);
+      scene.draw();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(scene.fetch).toHaveBeenCalledTimes(8);
+      expect([...scene.state.tileCache.values()].every(tile => tile.textureReady)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      resume();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(scene.close).toHaveBeenCalledTimes(8);
+      expect(failed).not.toHaveBeenCalled();
+    } finally {
+      resume();
+      scene.clear();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+  });
+});
 
 describe('cold globe imagery coverage', () => {
   it('reports only the active source, suppresses stale callbacks and releases obsolete requests', async () => {

@@ -35,6 +35,9 @@ const MAX_TILE_RETRIES = 3;
 const RETRY_BASE_DELAY_MS = 500;
 const RETRY_MAX_DELAY_MS = 30_000;
 
+/** 与 L3 RequestScheduler 的请求超时默认值保持一致，排队时间不计入。 */
+const TILE_REQUEST_TIMEOUT_MS = 30_000;
+
 /** 在基准退避时间上增加最多 20% 抖动，错开同帧失败的祖先和原生请求。 */
 const RETRY_JITTER_RATIO = 0.2;
 
@@ -93,6 +96,48 @@ function scheduleTileFetch(run: () => Promise<void>, isRoot: boolean, signal: Ab
         if (isRoot) _tileFetchWaitQueue.unshift(start);
         else _tileFetchWaitQueue.push(start);
     }
+}
+
+/**
+ * 给已获得并发槽的任务计时。即使底层读取或解码无法响应中止，也要结束本次调度。
+ * @param url 已解析的瓦片地址。
+ * @param lifetime 缓存淘汰、切源与销毁时由上层中止。
+ * @returns 有效时限内取得的位图，超时或取消时拒绝，迟到的位图由本函数关闭。
+ * @example const bitmap = await fetchScheduledTile(url, request.signal);
+ */
+function fetchScheduledTile(url: string, lifetime: AbortSignal): Promise<ImageBitmap> {
+    // 下载信号独立于条目的业务生命周期，超时后当前条目仍须记录失败并进入退避。
+    const transfer = new AbortController();
+    return new Promise<ImageBitmap>((resolve, reject) => {
+        const cleanup = (): void => {
+            clearTimeout(timer);
+            lifetime.removeEventListener('abort', cancel);
+        };
+        const stop = (reason: unknown): void => {
+            cleanup();
+            transfer.abort(reason);
+            reject(reason);
+        };
+        const cancel = (): void => stop(lifetime.reason);
+        const timer = setTimeout(() => {
+            stop(new DOMException('Globe imagery request timed out.', 'TimeoutError'));
+        }, TILE_REQUEST_TIMEOUT_MS);
+        lifetime.addEventListener('abort', cancel, { once: true });
+
+        // fetch、读取响应体和 createImageBitmap 共用一段时限。迟到结果不能进入已被复用的缓存。
+        void fetchTileImage(url, transfer.signal).then(bitmap => {
+            if (transfer.signal.aborted) {
+                bitmap.close();
+                return;
+            }
+            cleanup();
+            resolve(bitmap);
+        }, (cause: unknown) => {
+            if (transfer.signal.aborted) return;
+            cleanup();
+            reject(cause);
+        });
+    });
 }
 
 /**
@@ -171,7 +216,7 @@ export function loadTileTexture(
         if (!isCurrent()) {
             return Promise.resolve();
         }
-        return fetchTileImage(url, request.signal)
+        return fetchScheduledTile(url, request.signal)
             .then((bitmap) => {
                 let handle: TextureHandle | null = null;
                 try {
@@ -222,8 +267,10 @@ export function loadTileTexture(
                 if (!isCurrent()) {
                     return;
                 }
+                const timeout = cause instanceof DOMException && cause.name === 'TimeoutError';
                 const err = new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED,
-                    'Globe imagery tile could not be loaded.', { key, retryCount: entry.retryCount },
+                    timeout ? 'Globe imagery request timed out.' : 'Globe imagery tile could not be loaded.',
+                    { key, retryCount: entry.retryCount, ...(timeout ? { timeoutMs: TILE_REQUEST_TIMEOUT_MS } : {}) },
                     cause instanceof Error ? cause : undefined);
                 devWarn(`[Globe3D] Failed to load tile ${key} (retry ${entry.retryCount}/${MAX_TILE_RETRIES}):`, err);
                 entry.loading = false;
