@@ -17,7 +17,10 @@ import { RightPanel } from '@/components/layout/RightPanel';
 import { MapViewport } from '@/components/layout/MapViewport';
 import { StatusBar } from '@/components/layout/StatusBar';
 import type { MapViewMode } from '@/components/toolbar/ViewModeSwitch';
-import { connectGlobeImagery, OSM_BASEMAP, type BasemapCredit } from './globe-imagery.ts';
+import {
+    addPlanarBasemap, connectGlobeImagery, selectHomeImagery, watchAerialTiles,
+    type BasemapCredit, type HomeImagery,
+} from './globe-imagery.ts';
 import {
     APP_MAX_PITCH, captureGlobeView, capturePlanarView, planarOptions, restoreGlobeView,
     watchReadyView, type SurfaceView,
@@ -58,8 +61,12 @@ interface BootContext {
     setTileCountLabel: React.Dispatch<React.SetStateAction<string>>;
     setFpsLabel: React.Dispatch<React.SetStateAction<string>>;
     setMemLabel: React.Dispatch<React.SetStateAction<string>>;
-    /** 当前地球影像署名及回退操作。 */
-    setGlobeCredit: (credit: BasemapCredit) => void;
+    /** 同一次启动只解析一次底图，避免不同模式抢改旧图源。 */
+    imagery: HomeImagery;
+    /** 当前影像署名及回退操作。 */
+    publishCredit: (credit: BasemapCredit) => void;
+    /** 影像服务恢复后用相同视图重试。 */
+    retryImagery: () => void;
 }
 
 /**
@@ -91,9 +98,15 @@ function observeStartup<T extends EngineInstance>(
     ctx: BootContext, engine: T, connect: () => void, disconnect: () => void,
 ): { engine: T; teardown: () => void } {
     let navigation: SearchNavigation | undefined;
+    let stopAerial: (() => void) | undefined;
     const { teardown, fail } = watchReadyView(engine.ready(), {
         connect: () => {
             connect();
+            if (engine instanceof Map2D && ctx.imagery.aerial) {
+                stopAerial = watchAerialTiles(engine, credit => ctx.publishCredit({
+                    ...credit, notice: 'Cesium ion 影像加载超时', retry: ctx.retryImagery,
+                }), fail);
+            }
             navigation = createSearchNavigation(engine, () => ctx.el.clientHeight);
             ctx.setNavigation(navigation);
             ctx.setEngineProgress(100);
@@ -108,6 +121,7 @@ function observeStartup<T extends EngineInstance>(
         },
         release: () => {
             try {
+                stopAerial?.();
                 ctx.setNavigation(undefined);
                 navigation?.dispose();
             } finally {
@@ -191,7 +205,7 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
         };
 
         // 等本轮 ready 兑现后再挂载图源。加载中切走的场景不会留下网络监听和图层请求。
-        const disconnectImagery = connectGlobeImagery(globe, ctx.setGlobeCredit, import.meta.env);
+        const disconnectImagery = connectGlobeImagery(globe, ctx.publishCredit, import.meta.env, ctx.imagery);
         teardownEvents = (): void => {
             disconnectImagery();
             globe.off('move', onViewChange);
@@ -222,20 +236,7 @@ function bootMap2D(ctx: BootContext): { engine: Map2D; teardown: () => void } {
     ctx.own(map);
     ctx.setEngineProgress(35);
 
-    map.addSource('osm-raster', {
-        type: 'raster',
-        tiles: [OSM_BASEMAP.url],
-        tileSize: 256,
-        maxzoom: OSM_BASEMAP.maximumLevel,
-        attribution: OSM_BASEMAP.attribution,
-    });
-
-    map.addLayer({
-        id: 'osm-tiles',
-        type: 'raster',
-        source: 'osm-raster',
-        paint: { 'raster-opacity': 1, 'raster-fade-duration': 300 },
-    });
+    ctx.publishCredit(addPlanarBasemap(map, ctx.imagery));
 
     let teardownEvents: (() => void) | undefined;
 
@@ -315,20 +316,7 @@ function bootMap25D(ctx: BootContext): { engine: Map25D; teardown: () => void } 
     ctx.own(map);
     ctx.setEngineProgress(35);
 
-    map.addSource('osm-raster', {
-        type: 'raster',
-        tiles: [OSM_BASEMAP.url],
-        tileSize: 256,
-        maxzoom: OSM_BASEMAP.maximumLevel,
-        attribution: OSM_BASEMAP.attribution,
-    });
-
-    map.addLayer({
-        id: 'osm-tiles',
-        type: 'raster',
-        source: 'osm-raster',
-        paint: { 'raster-opacity': 1, 'raster-fade-duration': 300 },
-    });
+    ctx.publishCredit(addPlanarBasemap(map, ctx.imagery));
 
     // Cesium quantized-mesh 真实地形（自建 ugis terrain 服务）
     map.addSource('ugis-terrain', {
@@ -432,8 +420,7 @@ export function App(): React.ReactElement {
 
     const [viewMode, setViewMode] = React.useState<MapViewMode>('globe');
     const [activeGlobe, setActiveGlobe] = React.useState<Globe3D | null>(null);
-    const [globeCredit, setGlobeCredit] = React.useState<BasemapCredit | null>(null);
-    const credit: BasemapCredit | null = viewMode === 'globe' ? globeCredit : OSM_BASEMAP;
+    const [credit, setCredit] = React.useState<BasemapCredit | null>(null);
 
     const [engineStatus, setEngineStatus] = React.useState<'loading' | 'ready' | 'error'>('loading');
     const [attempt, setAttempt] = React.useState(0);
@@ -475,62 +462,54 @@ export function App(): React.ReactElement {
         markStepDone(setEngineSteps, 0);
         setEngineProgress(12);
 
+        const lifetime = new AbortController();
+        const { signal } = lifetime;
         let pending: EngineInstance | undefined;
+        let result: { engine: EngineInstance; teardown: () => void } | undefined;
         const fail = (cause: unknown): void => {
+            if (signal.aborted) return;
             console.error(`[App] ${viewMode} 地图启动或运行失败`, cause);
             setActiveGlobe(null);
             setEngineStatus('error');
         };
-        const ctx: BootContext = {
-            fail,
-            setNavigation,
-            view: previousView.current,
-            remember: view => { previousView.current = view; },
-            own: engine => { pending = engine; },
-            el,
-            setEngineProgress,
-            setEngineSteps,
-            setEngineStatus,
-            setCursorLabel,
-            setZoomLabel,
-            setTileCountLabel,
-            setFpsLabel,
-            setMemLabel,
-            setGlobeCredit,
+        const retryImagery = (): void => {
+            if (signal.aborted) return;
+            setEngineSteps(createInitialEngineSteps());
+            setEngineStatus('loading');
+            setAttempt(value => value + 1);
         };
 
-        let result: { engine: EngineInstance; teardown: () => void } | null = null;
-
-        try {
-            if (viewMode === '2d') {
-                result = bootMap2D(ctx);
-            } else if (viewMode === '2.5d') {
-                result = bootMap25D(ctx);
-            } else {
-                result = bootGlobe(ctx);
-            }
-        } catch (err) {
-            // 即使图层配置在返回 teardown 前抛错，刚创建的画布和设备也有明确归属。
-            fail(err);
+        // 先取得公开图源，再创建场景。快速切换模式不会令已退出的视图抢占画布。
+        void selectHomeImagery(viewMode === 'globe', import.meta.env, signal).then(imagery => {
+            if (signal.aborted) return;
+            if (imagery.notice) window.addEventListener('online', retryImagery, { once: true, signal });
+            const ctx: BootContext = {
+                fail, setNavigation, imagery, retryImagery,
+                view: previousView.current,
+                remember: view => { previousView.current = view; },
+                own: engine => { pending = engine; },
+                el, setEngineProgress, setEngineSteps, setEngineStatus, setCursorLabel,
+                setZoomLabel, setTileCountLabel, setFpsLabel, setMemLabel,
+                publishCredit: current => {
+                    if (!signal.aborted) setCredit(imagery.notice
+                        ? { ...current, notice: imagery.notice, retry: retryImagery } : current);
+                },
+            };
+            result = viewMode === '2d' ? bootMap2D(ctx) : viewMode === '2.5d' ? bootMap25D(ctx) : bootGlobe(ctx);
+            setActiveGlobe(result.engine instanceof Globe3D ? result.engine : null);
+        }).catch(error => {
+            if (signal.aborted) return;
+            fail(error);
             pending?.remove();
-            return;
-        }
-
-        if (result.engine instanceof Globe3D) {
-            setActiveGlobe(result.engine);
-        } else {
-            setActiveGlobe(null);
-        }
-
-        const { teardown } = result;
+        });
 
         return () => {
+            lifetime.abort();
+            setCredit(null);
             if (result?.engine instanceof Globe3D) {
-                setActiveGlobe((current) => current === result?.engine ? null : current);
-                // 释放可能持有该实例的重试闭包。
-                setGlobeCredit(null);
+                setActiveGlobe(current => current === result?.engine ? null : current);
             }
-            teardown();
+            result?.teardown();
         };
     }, [viewMode, attempt]);
 
@@ -559,6 +538,22 @@ export function App(): React.ReactElement {
                         {engineStatus === 'ready' && credit && (
                             <div aria-live="polite"
                                 className="absolute right-4 bottom-4 left-4 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs text-white pointer-events-none">
+                                {credit.ion && (
+                                    <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded bg-black/80 px-2 py-1">
+                                        <a href="https://cesium.com/" target="_blank" rel="noopener noreferrer">
+                                            <img className="h-6" src="https://assets.ion.cesium.com/ion-credit.png" alt="Cesium ion" />
+                                        </a>
+                                        <img className="h-5" src="https://dev.virtualearth.net/Branding/logo_powered_by.png" alt="Powered by Bing" />
+                                        {credit.ion.upgrade && (
+                                            <a href="https://cesium.com/pricing/" target="_blank" rel="noopener noreferrer"
+                                                className="underline underline-offset-2">Upgrade for commercial use.</a>
+                                        )}
+                                        <details className="max-w-full">
+                                            <summary className="cursor-pointer">影像署名</summary>
+                                            <p className="max-w-sm break-words py-1">{credit.ion.providers.join(' · ')}</p>
+                                        </details>
+                                    </div>
+                                )}
                                 <span className="pointer-events-auto max-w-full rounded bg-black/75 px-2 py-1 break-words">
                                     {credit.notice && <span>{credit.notice} · </span>}
                                     {credit.href ? (

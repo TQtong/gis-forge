@@ -17,6 +17,17 @@
 
 [2026-12-15 修复与验收记录](./doc/2026-12-15-gis-forge-repairs.md)列出了本次提交、已接通的能力、验证结果和仍待解决的问题。
 
+### Cesium ion 航空影像
+
+在项目根目录的 `.env.local` 设置 `CESIUM_ION_TOKEN`，使用有权读取资产 2 的 [Cesium ion 访问令牌](https://cesium.com/learn/ion/cesium-ion-access-tokens/)。启动 `npm run dev` 或运行 `npm run build` 后用 `npm run preview` 查看。2D、2.5D 和 3D 主页都会优先加载 [Bing Maps Aerial](https://cesium.com/platform/cesium-ion/content/bing-maps-imagery/)，右下角显示影像来源和[署名](https://cesium.com/learn/ion/content-usage-and-attribution-guide/)。瓦片由浏览器直接读取，继续使用 GIS-Forge 的 WebGPU 管线。
+
+- 令牌仅保存在服务端，勿使用 `VITE_` 前缀。可选的 `CESIUM_HTTPS_PROXY` 供服务端通过本机代理读取元数据，已在 Node 22.23.2 验证。浏览器的瓦片连接使用浏览器自身网络配置。
+- 部署到生产环境时，除 `dist` 外还需在同源服务挂载 [createCesiumImagery](./server/cesium-imagery.ts)。传入服务端的 `token` 和与 Vite 一致的 `base`，在单页应用回退路由之前处理 `GET <base>api/cesium/imagery`。接口只返回版本、子域、层级和署名。单独复制静态资源无法完成服务端鉴权。
+- 未配置令牌时沿用 OpenStreetMap。服务异常或连续 30 秒没有可用影像时，三维切回本地 Natural Earth II，平面视图切回 OpenStreetMap，后者需要联网。用户可重试。显式配置 `VITE_GLOBE_IMAGERY_URL` 仍可覆盖三维图源，设为 `off` 或空串可让地球只用本地底图。
+- 高层缺图时按四叉树寻找有图的父层。[平面图层](./doc/bug-fixes/2026-12-15-planar-ion-imagery.md)、[地球图层](./doc/bug-fixes/2026-12-15-globe-ion-imagery.md)和[当前视口覆盖](./doc/bug-fixes/2026-12-15-visible-imagery.md)的回归记录说明了测试条件及限制。
+
+### 地名搜索与定位
+
 运行 `npm run dev` 后，主页搜索框可查找离线城镇，也可直接输入 `116.3974,39.9093` 或 `39°54′N 116°23′E`。选择结果会定位当前地图，标记五秒后自动消失。离线城镇数据来自 [Natural Earth](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/)。只有配置 `VITE_GEOCODER_URL` 才会将地名查询发给自托管服务。[服务接口与数据来源](./doc/bug-fixes/2026-12-15-place-search.md)说明了查询参数和响应格式。
 
 ```typescript
