@@ -15,6 +15,13 @@ async function start(): Promise<void> {
 afterEach(() => { pool?.terminate(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('scheduled computation', () => {
+    it('isolates local execution from edits before the next microtask', async () => {
+        await start();
+        const input = { type: 'Point', coordinates: [116, 40] };
+        const result = pool.submit<typeof input, ParsedGeoJSON>({ ...task, type: 'geojson-parse', input });
+        input.coordinates[0] = 10;
+        expect(Array.from((await result).output.circlePoints)).toEqual([0, 116, 40]);
+    });
     it('transfers encoded GeoJSON and returns an owned point index with stable source ids', async () => {
         await start();
         const input = new TextEncoder().encode(JSON.stringify({type: 'Feature', id: 0,
@@ -65,6 +72,57 @@ describe('module worker slots', () => {
         vi.stubGlobal('Worker', Thread);
         await start();
     }
+
+    it('retries the submitted point even if the caller edits its coordinates after dispatch', async () => {
+        await threads();
+        const input = { type: 'Point', coordinates: [116, 40] };
+        const result = pool.submit<typeof input, ParsedGeoJSON>({ ...task, type: 'geojson-parse', input });
+        input.coordinates[0] = 10;
+        const initial = Thread.created[0];
+        expect(initial.request?.payload).toMatchObject({ coordinates: [116, 40] });
+        initial.onerror!(new Event('error'));
+        Thread.created[1].reply();
+        expect(Array.from((await result).output.circlePoints)).toEqual([0, 116, 40]);
+    });
+
+    it('owns the input and the transfer list while waiting for the first free slot', async () => {
+        await threads();
+        const blocker = pool.submit(task);
+        const input = { type: 'Point', coordinates: [116, 40] };
+        const queued = pool.submit<typeof input, ParsedGeoJSON>({ ...task, id: 'point', type: 'geojson-parse', input });
+        const bytes = new TextEncoder().encode(JSON.stringify(input)).buffer;
+        const transferables = [bytes];
+        const binary = pool.submit<ArrayBuffer, ParsedGeoJSON>({
+            ...task, id: 'binary', type: 'geojson-parse', input: bytes, transferables,
+        });
+        // 提交后调用方可复用原数组，队列中已保存的数据及所有权不受影响。
+        const afterSubmit = bytes.byteLength;
+        transferables.length = 0;
+        input.coordinates[0] = 10;
+        const worker = Thread.created[0];
+        worker.reply();
+        await blocker;
+        worker.reply();
+        worker.onerror!(new Event('error'));
+        Thread.created[1].reply();
+        const [point, encoded] = await Promise.all([queued, binary]);
+        expect(Array.from(point.output.circlePoints)).toEqual([0, 116, 40]);
+        expect(Array.from(encoded.output.circlePoints)).toEqual([0, 116, 40]);
+        expect(afterSubmit).toBe(0);
+    });
+
+    it('rejects uncloneable input before allocating a thread and leaves the task ID reusable', async () => {
+        await threads();
+        const buffer = new ArrayBuffer(8);
+        await expect(pool.submit({ ...task, input: { buffer, fn: Math.abs }, transferables: [buffer] }))
+            .rejects.toMatchObject({ code: 'WORKER_CRASH', context: { taskId: task.id, taskType: task.type } });
+        expect(buffer.byteLength).toBe(8);
+        expect(pool.stats).toMatchObject({ activeWorkers: 0, queuedTasks: 0, failedTasks: 1 });
+        expect(Thread.created).toHaveLength(0);
+        const valid = pool.submit(task);
+        Thread.created[0].reply();
+        await expect(valid).resolves.toMatchObject({ taskId: task.id });
+    });
 
     it('replays transferred coordinates once and ignores replies from retired workers', async () => {
         await threads();

@@ -43,10 +43,10 @@ export interface WorkerTask<TInput = unknown, TOutput = unknown> {
    */
   readonly priority: number;
 
-  /** 任务输入；真实 Worker 会序列化后传入 */
+  /** 任务输入，入队时取得结构化克隆快照，重试沿用该快照。 */
   readonly input: TInput;
 
-  /** 随输入移交所有权的 transferable 列表 */
+  /** 提交时即随输入移交所有权的对象列表，排队或取消不会退回已转移的缓冲区。 */
   readonly transferables?: Transferable[];
 
   /** 可选中止信号；已 aborted 的任务立即拒绝 */
@@ -65,7 +65,7 @@ export interface WorkerTaskResult<TOutput = unknown> {
   /** 任务处理器返回的计算结果 */
   readonly output: TOutput;
 
-  /** 与任务提交时一致的 transferable 列表（若有） */
+  /** 任务处理器返回的可转移对象，归结果接收方所有。 */
   readonly transferables?: Transferable[];
 
   /** 从调度开始到 resolve 的耗时（毫秒，performance.now） */
@@ -633,15 +633,13 @@ export function createWorkerPool(): WorkerPool {
     if (typeof Worker === 'undefined' && typeof document === 'undefined') {
       queueMicrotask(() => {
         if (!live()) return;
-        try { complete(handleWorkerMessage(structuredClone(request, { transfer: node.transferables }))); }
-        catch (cause) { fail(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Cannot clone worker request.',
+        try { complete(handleWorkerMessage(request)); }
+        catch (cause) { fail(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Cannot execute worker request.',
           context, cause instanceof Error ? cause : undefined)); }
       });
       return;
     }
 
-    // 首次 postMessage 转移缓冲后原始视图失效。保留可移交的副本只用于崩溃重放。
-    let replay: typeof request;
     let restarts = 0;
     const dispatch = (): void => {
       if (!live()) return;
@@ -659,11 +657,13 @@ export function createWorkerPool(): WorkerPool {
         worker.onmessage = (event: MessageEvent<WorkerOutboundMessage>): void => {
           if (workers[index] === worker) complete(event.data);
         };
-        if (restarts === 0) {
-          replay = node.transferables?.length ? structuredClone(request) : request;
-          worker.postMessage(request, node.transferables ?? []);
+        // 转移会使缓冲区失效。首发转移副本，保留入队快照供最后一次重试直接移交。
+        // 普通对象由 postMessage 自行克隆，每次都读取相同快照。
+        if (node.transferables?.length && restarts < maxRestarts) {
+          const outgoing = structuredClone({ request, transferables: node.transferables });
+          worker.postMessage(outgoing.request, outgoing.transferables);
         } else {
-          worker.postMessage(replay);
+          worker.postMessage(request, node.transferables ?? []);
         }
       } catch (cause) {
         fail(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Worker dispatch failed.', context,
@@ -783,6 +783,19 @@ export function createWorkerPool(): WorkerPool {
       }
 
       return new Promise<WorkerTaskResult<TOutput>>((resolve, reject) => {
+        // 必须先接管载荷再占用队列或线程。把输入和转移列表一起克隆，
+        // 使嵌套视图与列表中的 ArrayBuffer 在新对象图中仍指向同一内存。
+        let snapshot: Pick<InternalTaskNode, 'input' | 'transferables'>;
+        try {
+          const transferables = task.transferables;
+          snapshot = structuredClone({ input: task.input, transferables }, { transfer: transferables });
+        } catch (cause) {
+          failedTasks++;
+          reject(new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Cannot clone worker request.',
+            { taskId: task.id, taskType: task.type }, cause instanceof Error ? cause : undefined));
+          return;
+        }
+
         const internalAbort = new AbortController();
         const sequence = globalSequence++;
         const node: InternalTaskNode = {
@@ -790,8 +803,8 @@ export function createWorkerPool(): WorkerPool {
           type: task.type,
           priority: task.priority,
           sequence,
-          input: task.input,
-          transferables: task.transferables,
+          input: snapshot.input,
+          transferables: snapshot.transferables,
           userAbort: task.abortSignal,
           internalAbort,
           resolve: resolve as (v: WorkerTaskResult<unknown>) => void,
