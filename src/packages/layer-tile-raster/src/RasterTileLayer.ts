@@ -16,7 +16,7 @@ import type { Layer } from '../../scene/src/scene-graph.ts';
 import type { LayerContext } from '../../scene/src/layer-manager.ts';
 import { RasterTerrainSurface } from './raster-terrain-surface.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
-import { computePerspectiveTileCover } from '../../core/src/geo/perspective-tile-cover.ts';
+import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 
 // ---------------------------------------------------------------------------
 // __DEV__ 全局标记声明（生产构建定义为 false 以便 tree-shake 剥离调试代码）
@@ -1189,7 +1189,10 @@ function screenToHorizonRel(
  * @param canvasHeight - CSS 画布高度
  * @param minZoom      - 图层最小缩放级别
  * @param maxZoom      - 图层最大缩放级别（数据源最大级别）
- * @returns 需要的瓦片坐标列表，按距中心排序
+ * @param previousTiles - 上一帧的显示瓦片，用于细分滞回。
+ * @returns 按距中心排序的显示瓦片。x 是连续列，允许跨世界，获取数据时才取模。
+ * @example computeRasterCoveringTiles(camera, 1024, 512, 0, 22)
+ * @stability internal
  */
 export function computeRasterCoveringTiles(
   camera: CameraState,
@@ -1199,11 +1202,14 @@ export function computeRasterCoveringTiles(
   maxZoom: number,
   previousTiles?: readonly TileCoord[],
 ): TileCoord[] {
+  if (!Number.isFinite(canvasWidth) || !Number.isFinite(canvasHeight) ||
+      canvasWidth <= 0 || canvasHeight <= 0 || !Number.isFinite(camera.zoom) ||
+      !Number.isFinite(camera.center[0]) || !Number.isFinite(camera.center[1])) { return []; }
   if (camera.projectionMatrix[15] === 0) {
     return computePerspectiveTileCover(camera, {
       scheme: 'mercator', minZoom, maxZoom: Math.min(maxZoom, Math.ceil(camera.zoom) + 1),
       maxTiles: MAX_COVERING_TILES, viewportHeight: canvasHeight,
-      previousTiles,
+      previousTiles, wrapX: true,
       minElevation: camera.terrainElevationRange?.[0] ?? (camera.targetElevation === undefined ? 0 : -500),
       maxElevation: camera.terrainElevationRange?.[1] ?? (camera.targetElevation === undefined ? 0 : Math.max(18000, camera.targetElevation)),
     });
@@ -1283,10 +1289,13 @@ export function computeRasterCoveringTiles(
   }
 
   const tileSizePx = worldSize / n;
-  let minTileX = Math.max(0, Math.floor(minAbsX / tileSizePx));
+  // 显示坐标保留世界副本的列号。只裁剪南北边界，避免左右边缘在日界线处中断。
+  let minTileX = Math.floor(minAbsX / tileSizePx);
   let minTileY = Math.max(0, Math.floor(minAbsY / tileSizePx));
-  let maxTileX = Math.min(n - 1, Math.ceil(maxAbsX / tileSizePx));
+  let maxTileX = Math.ceil(maxAbsX / tileSizePx);
   let maxTileY = Math.min(n - 1, Math.ceil(maxAbsY / tileSizePx));
+  if (!Number.isSafeInteger(minTileX) || !Number.isSafeInteger(maxTileX) ||
+      !Number.isSafeInteger(minTileY) || !Number.isSafeInteger(maxTileY) || maxTileY < minTileY) { return []; }
 
   // 安全检查：如果估算瓦片数量过大（可能由精度问题导致），截断范围
   const estTileCount = (maxTileX - minTileX + 1) * (maxTileY - minTileY + 1);
@@ -1296,7 +1305,7 @@ export function computeRasterCoveringTiles(
     const requestedW = Math.max(1, maxTileX - minTileX + 1);
     const requestedH = Math.max(1, maxTileY - minTileY + 1);
     const targetW = Math.max(1, Math.min(
-      requestedW,
+      requestedW, MAX_COVERING_TILES,
       Math.floor(Math.sqrt(MAX_COVERING_TILES * requestedW / requestedH)),
     ));
     const targetH = Math.max(1, Math.min(requestedH, Math.floor(MAX_COVERING_TILES / targetW)));
@@ -1449,7 +1458,7 @@ function resolveChildrenOrAncestors(
   let anyResolved = false;
 
   for (const child of children) {
-    const ck = tileKey(child.z, child.x, child.y);
+    const ck = tileKey(child.z, wrapTileColumn(child.x, 2 ** child.z), child.y);
     const ce = cache.get(ck);
 
     if (ce !== undefined && ce.state === 'ready' && ce.texture !== null) {
@@ -1491,7 +1500,7 @@ function resolveVisibleTiles(
   const result: VisibleTile[] = [];
 
   for (const tile of needed) {
-    const key = tileKey(tile.z, tile.x, tile.y);
+    const key = tileKey(tile.z, wrapTileColumn(tile.x, 2 ** tile.z), tile.y);
     const entry = cache.get(key);
 
     // ① 当前 zoom 瓦片已就绪
@@ -1534,16 +1543,16 @@ function findAncestor(tile: TileCoord, cache: TileCache): VisibleTile | null {
   const maxDepth = Math.min(tile.z, MAX_ANCESTOR_SEARCH_DEPTH);
   for (let dz = 1; dz <= maxDepth; dz++) {
     const pz = tile.z - dz;
-    // 父瓦片坐标：右移 dz 位
-    const px = tile.x >> dz;
-    const py = tile.y >> dz;
-    const parentKey = tileKey(pz, px, py);
+    // 在同一世界副本中计算父子差值，只有缓存键回到主世界。
+    const n = 2 ** dz;
+    const px = Math.floor(tile.x / n);
+    const py = Math.floor(tile.y / n);
+    const parentKey = tileKey(pz, wrapTileColumn(px, 2 ** pz), py);
     const parent = cache.get(parentKey);
     if (parent !== undefined && parent.state === 'ready' && parent.texture !== null) {
       // 计算 UV 子区域：当前瓦片在祖先瓦片中的位置
-      const n = 1 << dz;
-      const sx = tile.x - (px << dz);
-      const sy = tile.y - (py << dz);
+      const sx = tile.x - px * n;
+      const sy = tile.y - py * n;
       return {
         targetCoord: tile,
         entry: parent,
@@ -1670,6 +1679,7 @@ function makeResolvedTile(
   dz: number, dx: number, dy: number,
   rz: number, rx: number, ry: number,
 ): ResolvedTile {
+  rx = wrapTileColumn(rx, 2 ** rz);
   return {
     displayZ: dz, displayX: dx, displayY: dy,
     displayKey: `${dz}/${dx}/${dy}`,
@@ -1716,10 +1726,11 @@ function makeResolvedTileWithUV(
   shift: number,
 ): ResolvedTile {
   // n = 一个 request 瓦片在 display zoom 下被分成 n×n 格
-  const n = 1 << shift;
-  // display 瓦片在 request 瓦片内部的 x/y 偏移
-  const subX = dx - (rx << shift);
-  const subY = dy - (ry << shift);
+  const n = 2 ** shift;
+  // 先在连续显示坐标中求 UV，再转换为合法的源列。位移会截断较远副本的高位。
+  const subX = dx - rx * n;
+  const subY = dy - ry * n;
+  rx = wrapTileColumn(rx, 2 ** rz);
   return {
     displayZ: dz, displayX: dx, displayY: dy,
     displayKey: `${dz}/${dx}/${dy}`,
@@ -1781,11 +1792,11 @@ function resolveTile(
       return null;
     }
 
-    // 计算 request 坐标：右移 shift 位将 display 坐标映射到 maxZ 级别
+    // 保留连续世界坐标，负列使用向下取整确定其父瓦片。
     const shift = levels;
     const rz = maxZ;
-    const rx = displayX >> shift;
-    const ry = displayY >> shift;
+    const rx = Math.floor(displayX / 2 ** shift);
+    const ry = Math.floor(displayY / 2 ** shift);
     return makeResolvedTileWithUV(displayZ, displayX, displayY, rz, rx, ry, shift);
   }
 
@@ -1804,7 +1815,7 @@ function resolveTile(
     const rz = minZ;
     // display(z=3, x=2, y=1) 对应 minZ(z=5) 中 x=8..11, y=4..7 的区域
     // 请求中心瓦片 (8+11)/2=9, (4+7)/2=5
-    const centerX = (displayX << shift) + ((1 << shift) >> 1);
+    const centerX = (wrapTileColumn(displayX, 2 ** displayZ) + 0.5) * 2 ** shift;
     const centerY = (displayY << shift) + ((1 << shift) >> 1);
     // clamp 到合法坐标范围
     const rx = Math.min(centerX, (1 << rz) - 1);
@@ -3063,8 +3074,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       // 确保 findAncestor 在任何 zoom 下都至少找到 z≤2 的纹理，
       // 彻底消除 zoom-out 时边缘区域因无祖先纹理导致的闪烁。
       if (urlTemplates.length > 0) {
-        const maxPreloadZ = Math.min(PRELOAD_ANCESTOR_MAX_ZOOM, cfg.maxzoom);
-        for (let pz = 0; pz <= maxPreloadZ; pz++) {
+        const maxPreloadZ = Math.min(PRELOAD_ANCESTOR_MAX_ZOOM, sourceZoomRange.maxNativeZoom);
+        for (let pz = sourceZoomRange.minNativeZoom; pz <= maxPreloadZ; pz++) {
           const n = 1 << pz;
           for (let py = 0; py < n; py++) {
             for (let px = 0; px < n; px++) {
@@ -3140,12 +3151,15 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
         maxDisplayZoom,
       );
       const viewBBox = computeViewBBox(camera, canvasWidth, canvasHeight);
-      const perspectiveView = camera.projectionMatrix[15] === 0
-        ? `${camera.center}/${camera.bearing}/${camera.pitch}/${camera.targetElevation ?? 0}/${camera.zoom}/${camera.terrainElevationRange}/${camera.projectionMatrix[0]}/${camera.projectionMatrix[10]}/${camera.projectionMatrix[14]}` : '';
+      // 正交视口即使只跨过一像素，改变了覆盖边界也必须立即调度新列。
+      const cell = TILE_PIXEL_SIZE * 2 ** (camera.zoom - idealTileZ);
+      const viewKey = camera.projectionMatrix[15] === 0
+        ? `${camera.center}/${camera.bearing}/${camera.pitch}/${camera.targetElevation ?? 0}/${camera.zoom}/${camera.terrainElevationRange}/${camera.projectionMatrix[0]}/${camera.projectionMatrix[10]}/${camera.projectionMatrix[14]}`
+        : `${Math.floor(viewBBox[0] / cell)}/${Math.floor(viewBBox[1] / cell)}/${Math.ceil(viewBBox[2] / cell)}/${Math.ceil(viewBBox[3] / cell)}`;
       schedFrameCount++;
 
       const shouldRecalc =
-        schedLastView !== perspectiveView ||
+        schedLastView !== viewKey ||
         schedLastTileZ !== idealTileZ ||
         schedLastBBox === null ||
         bboxIoU(schedLastBBox, viewBBox) < SCHEDULE_IOU_THRESHOLD ||
@@ -3158,7 +3172,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
           sourceZoomRange, overzoomConfig, schedCachedResolved,
         );
         schedLastTileZ = idealTileZ;
-        schedLastView = perspectiveView;
+        schedLastView = viewKey;
         schedLastBBox = viewBBox;
         schedFrameCount = 0;
       }
@@ -3206,7 +3220,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
       // 预加载 z=0~2 瓦片始终保留——不被 cancelStale 杀死
       const maxPreZ2 = Math.min(PRELOAD_ANCESTOR_MAX_ZOOM, sourceZoomRange.maxNativeZoom);
-      for (let pz = 0; pz <= maxPreZ2; pz++) {
+      for (let pz = sourceZoomRange.minNativeZoom; pz <= maxPreZ2; pz++) {
         const pn = 1 << pz;
         for (let py = 0; py < pn; py++) {
           for (let px = 0; px < pn; px++) {
@@ -3222,7 +3236,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       // 重试未就绪的预加载祖先（onAdd 时 device 可能尚未就绪导致首次加载跳过）
       // ════════════════════════════════════════════════════
       if (urlTemplates.length > 0) {
-        for (let pz = 0; pz <= maxPreZ2; pz++) {
+        for (let pz = sourceZoomRange.minNativeZoom; pz <= maxPreZ2; pz++) {
           const pn = 1 << pz;
           for (let py = 0; py < pn; py++) {
             for (let px = 0; px < pn; px++) {
@@ -3280,7 +3294,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
           const ce = cache.get(r.requestKey);
           // 只对 error-permanent（已知 404/缺失）的瓦片触发祖先探查
           if (ce !== undefined && ce.state === 'error-permanent') {
-            const ancestor = prober.findAncestor(r.requestZ, r.requestX, r.requestY);
+            const ancestor = prober.findAncestor(r.requestZ, r.requestX, r.requestY,
+              Math.min(PROBER_MAX_LEVELS_UP, r.requestZ - sourceZoomRange.minNativeZoom));
             if (ancestor !== null && !cache.has(ancestor.requestKey)) {
               cache.getOrCreate(ancestor.requestKey, {
                 z: ancestor.requestZ, x: ancestor.requestX, y: ancestor.requestY,
@@ -3352,7 +3367,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
       // 永久 pin z=0~2 预加载瓦片——它们是全局兜底祖先
       const maxPreZ = Math.min(PRELOAD_ANCESTOR_MAX_ZOOM, sourceZoomRange.maxNativeZoom);
-      for (let pz = 0; pz <= maxPreZ; pz++) {
+      for (let pz = sourceZoomRange.minNativeZoom; pz <= maxPreZ; pz++) {
         const pn = 1 << pz;
         for (let py = 0; py < pn; py++) {
           for (let px = 0; px < pn; px++) {
@@ -3657,7 +3672,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     },
 
     getTextureForTile(z: number, x: number, y: number): GPUTexture | null {
-      const key = tileKey(z, x, y);
+      const key = tileKey(z, wrapTileColumn(x, 2 ** z), y);
       const entry = cache.get(key);
       if (entry === undefined || entry.state !== 'ready' || entry.texture === null) {
         return null;
@@ -3666,9 +3681,13 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     },
 
     requireTile(z: number, x: number, y: number): void {
+      // 借用方可能传显示列。校验层级和行后与普通请求共用缓存和生命周期。
+      if (!mounted || !Number.isInteger(z) || z < sourceZoomRange.minNativeZoom || z > sourceZoomRange.maxNativeZoom ||
+          !Number.isSafeInteger(x) || !Number.isInteger(y) || y < 0 || y >= 2 ** z) { return; }
+      x = wrapTileColumn(x, 2 ** z);
       const key = tileKey(z, x, y);
-      const entry = cache.get(key);
-      if (entry !== undefined && entry.state === 'ready') { return; }
+      const entry = cache.getOrCreate(key, { z, x, y });
+      if (entry.state === 'ready' || entry.state === 'error-permanent') { return; }
       if (inflightRequests.has(key)) { return; }
       // 以中等优先级入队（真实调度会在下一帧 onUpdate 中重排）
       scheduleTileLoad(key, z, x, y, 50);

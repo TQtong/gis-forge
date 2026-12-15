@@ -2,22 +2,57 @@ import type { CameraState } from '../types/viewport.ts';
 import type { TileCoord } from '../types/tile.ts';
 
 export interface PerspectiveCoverOptions {
+  /** 瓦片投影，地理坐标系的根层有两列。 */
   scheme: 'mercator' | 'geographic';
+  /** 允许返回的最小瓦片层级，从 0 开始。 */
   minZoom: number;
+  /** 允许细分到的最大瓦片层级。 */
   maxZoom: number;
+  /** 所有世界副本共享的叶节点数量上限。 */
   maxTiles: number;
+  /** CSS 像素高度，用于计算焦距。 */
   viewportHeight: number;
+  /** 可见瓦片的目标像素宽度，默认 512。 */
   tilePixels?: number;
+  /** 视锥裁剪的最低高程，默认 0 米。 */
   minElevation?: number;
+  /** 视锥裁剪的最高高程，默认 0 米。 */
   maxElevation?: number;
+  /** 启用横向世界副本，返回连续的显示列号，默认仅处理主世界。 */
+  wrapX?: boolean;
   /** Last coverage for split/merge hysteresis. Geometry coverage is still recomputed. */
   previousTiles?: readonly TileCoord[];
+  /** 数据源可用性查询，传入规范化的源列号。 */
   isAvailable?: (z: number, x: number, y: number) => boolean;
 }
 
-/** A budget limits refinement, never geographical coverage. Leaves do not overlap. */
+/**
+ * 将任意世界的显示列映射到数据源的列，负列也向下取整。
+ * @param x 连续显示列号。
+ * @param columns 每世界的列数，必须是正整数。
+ * @returns [0, columns) 的源列号，无效输入返回 NaN。
+ * @example wrapTileColumn(-1, 16) // 15
+ * @stability internal
+ */
+export function wrapTileColumn(x: number, columns: number): number {
+  if (!Number.isSafeInteger(x) || !Number.isSafeInteger(columns) || columns < 1) { return NaN; }
+  return x - Math.floor(x / columns) * columns;
+}
+
+/**
+ * 按屏幕误差细分视锥内瓦片，所有根节点共享预算，不重叠绘制父子瓦片。
+ * @param camera 相机相对坐标系下的透视相机。
+ * @param options 投影、精度、覆盖上限及可用性约束。
+ * @returns 按距离从近到远排列的显示瓦片。
+ * @example computePerspectiveTileCover(camera, { scheme: 'mercator', minZoom: 0, maxZoom: 18, maxTiles: 200, viewportHeight: 720 })
+ * @stability internal
+ */
 export function computePerspectiveTileCover(camera: CameraState, options: PerspectiveCoverOptions): TileCoord[] {
+  if (!Number.isSafeInteger(options.maxTiles) || options.maxTiles < 1 ||
+      !Number.isFinite(options.viewportHeight) || options.viewportHeight <= 0 ||
+      !Number.isFinite(camera.center[0]) || !Number.isFinite(camera.center[1])) { return []; }
   const world = 512 * 2 ** camera.zoom;
+  if (!Number.isFinite(world) || world <= 0) { return []; }
   const mercY = (lat: number): number => {
     const rad = Math.max(-85.0511287798066, Math.min(85.0511287798066, lat)) * Math.PI / 180;
     return (1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2 * world;
@@ -43,8 +78,9 @@ export function computePerspectiveTileCover(camera: CameraState, options: Perspe
   }
   type Node = TileCoord & { priority: number; distance: number };
   const makeNode = (z: number, x: number, y: number): Node | null => {
-    if (z >= minZoom && options.isAvailable && !options.isAvailable(z, x, y)) { return null; }
     const n = 2 ** z;
+    // 根层的可用性在裁剪后单独检查，缺失的根瓦片不代表更远的世界不可见。
+    if (z > 0 && z >= minZoom && options.isAvailable && !options.isAvailable(z, wrapTileColumn(x, n * roots), y)) { return null; }
     const x0 = x / (n * roots) * world - cx;
     const x1 = (x + 1) / (n * roots) * world - cx;
     const y0 = options.scheme === 'geographic' ? mercY(-90 + (y + 1) / n * 180) - cy : y / n * world - cy;
@@ -69,9 +105,26 @@ export function computePerspectiveTileCover(camera: CameraState, options: Perspe
     return { z, x, y, distance, priority: z < minZoom ? Infinity : size * focal / distance / (options.tilePixels ?? 512) / threshold };
   };
   const leaves: Node[] = [];
-  for (let x = 0; x < roots; x++) {
-    const node = makeNode(0, x, 0);
-    if (node) { leaves.push(node); }
+  // 每个裁剪平面对根列 x 的约束都是半区间。由视点目标所在列向两侧扫描，
+  // 该方向首次落在视锥外即可停止。用预算限制极宽视口和掠射视角的枚举量。
+  const start = options.wrapX ? Math.floor(cx / world * roots) : 0;
+  if (!Number.isSafeInteger(start)) { return []; }
+  const limit = options.wrapX ? options.maxTiles : roots;
+  let left = !!options.wrapX, right = true;
+  for (let offset = 0; offset < limit && (left || right) && leaves.length < options.maxTiles; offset++) {
+    for (let side = offset === 0 ? 1 : -1; side <= 1 && leaves.length < options.maxTiles; side += 2) {
+      if (side < 0 ? !left : !right) { continue; }
+      const x = start + side * offset;
+      const node = makeNode(0, x, 0);
+      if (!node) {
+        if (side < 0) { left = false; }
+        else if (options.wrapX && offset > 0) { right = false; }
+        continue;
+      }
+      if (minZoom > 0 || !options.isAvailable || options.isAvailable(0, wrapTileColumn(x, roots), 0)) {
+        leaves.push(node);
+      }
+    }
   }
   // Best-first refinement spends the budget on foreground detail and preserves distant parents.
   for (;;) {
