@@ -6,3 +6,4 @@
 
 export { createCamera2D } from './Camera2D.ts';
 export type { Camera2D, Camera2DOptions } from './Camera2D.ts';
+export { PlanarProjection } from './planar-projection.ts';

@@ -4,6 +4,7 @@
 // 零 npm 依赖；类型从 L0（@gis-forge/core）引用。
 // ============================================================
 
+import { PlanarProjection } from '../../camera-2d/src/index.ts';
 import type { BBox2D } from '../../core/src/math/bbox.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
 import type { FilterExpression, StyleSpec } from '../../core/src/types/style-spec.ts';
@@ -716,6 +717,9 @@ export class Map2D {
     /** 地图是否完成首次 load（MVP：ready 后即 true）。 */
     private _loaded = false;
 
+    /** 每个地图独占投影工作区，避免事件之间共享可变向量。 */
+    private readonly _projection = new PlanarProjection();
+
     /** 当前中心 [lng,lat]。 */
     private _center: [number, number];
 
@@ -1097,6 +1101,36 @@ export class Map2D {
     }
 
     /**
+     * 返回真实地面命中，透视子类允许射线落在天空。
+     * @param point - 画布 CSS 像素坐标
+     * @returns 经纬度（度）或无交点
+     * @example this._unprojectGround([100, 80])
+     * @stability internal
+     */
+    protected _unprojectGround(point: [number, number]): [number, number] | null {
+        return this.unproject(point);
+    }
+
+    /**
+     * 用同一条地面校正路径处理双击和连续滚轮。
+     * @param point - 画布 CSS 像素坐标
+     * @param requestedZoom - 未钳制的目标缩放
+     * @example this._zoomAtPoint([100, 80], 4)
+     */
+    private _zoomAtPoint(point: [number, number], requestedZoom: number): void {
+        if (this._destroyed || !Number.isFinite(requestedZoom) || !point.every(Number.isFinite)) return;
+        const zoom = clampZoom(requestedZoom, this._minZoom, this._maxZoom);
+        if (zoom === this._zoom) return;
+
+        // 先保存真实交点。缩放前后任一射线落在天空时，只改变缩放级别。
+        const before = this._unprojectGround(point);
+        this._zoom = zoom;
+        const after = this._unprojectGround(point);
+        this._center = this._projection.align(this._center, zoom, before, after);
+        this._emitZoomEvents();
+    }
+
+    /**
      * 绑定画布与窗口上的指针/滚轮监听：拖拽平移、滚轮缩放、双击放大，并派发 MapMouseEvent。
      * 受 {@link Map2DOptions.interactive} / dragPan / scrollZoom / doubleClickZoom 控制。
      */
@@ -1121,9 +1155,9 @@ export class Map2D {
                 return;
             }
             const p = this._getPointerCanvasPoint(e);
-            const ll = this.unproject(p);
-            const ll0 = this.unproject(this._lastDragPoint);
-            this._center = [this._center[0] - (ll[0] - ll0[0]), this._center[1] - (ll[1] - ll0[1])];
+            const before = this._unprojectGround(this._lastDragPoint);
+            const after = this._unprojectGround(p);
+            this._center = this._projection.align(this._center, this._zoom, before, after);
             this._lastDragPoint = p;
             this._emitBase('move', { type: 'move', target: this });
             this._emitPointerEvent('mousemove', e);
@@ -1195,15 +1229,7 @@ export class Map2D {
             }
             e.preventDefault();
             const p = this._getPointerCanvasPoint(e);
-            const ll = this.unproject(p);
-            const newZoom = clampZoom(this._zoom + 1, this._minZoom, this._maxZoom);
-            if (newZoom === this._zoom) {
-                return;
-            }
-            this._zoom = newZoom;
-            const after = this.unproject(p);
-            this._center = [this._center[0] + ll[0] - after[0], this._center[1] + ll[1] - after[1]];
-            this._emitZoomEvents();
+            this._zoomAtPoint(p, this._zoom + 1);
         };
 
         const wheelOpts: AddEventListenerOptions = { passive: false };
@@ -1213,17 +1239,8 @@ export class Map2D {
             }
             if (scrollZoom) {
                 e.preventDefault();
-                const z = this._zoom;
-                const delta = -e.deltaY * 0.001;
-                const newZoom = clampZoom(z + delta, this._minZoom, this._maxZoom);
-                if (newZoom !== z) {
-                    const p = this._getPointerCanvasPoint(e);
-                    const ll = this.unproject(p);
-                    this._zoom = newZoom;
-                    const after = this.unproject(p);
-                    this._center = [this._center[0] + ll[0] - after[0], this._center[1] + ll[1] - after[1]];
-                    this._emitZoomEvents();
-                }
+                const levelsPerPixel = 0.001;
+                this._zoomAtPoint(this._getPointerCanvasPoint(e), this._zoom - e.deltaY * levelsPerPixel);
             }
             this._emitPointerEvent('wheel', e);
         };
@@ -2737,25 +2754,8 @@ export class Map2D {
         const rect = this._canvas.getBoundingClientRect();
         const w = Math.max(1, rect.width);
         const h = Math.max(1, rect.height);
-        const worldSize = 512 * Math.pow(2, this._zoom);
-
-        // 目标点的世界像素坐标
-        const lng = lngLat[0];
-        const cLat = Math.max(-85.05, Math.min(85.05, lngLat[1]));
-        const latRad = cLat * Math.PI / 180;
-        const px = ((lng + 180) / 360) * worldSize;
-        const py = (1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * worldSize;
-
-        // 相机中心的世界像素坐标
-        const cCLat = Math.max(-85.05, Math.min(85.05, this._center[1]));
-        const cLatRad = cCLat * Math.PI / 180;
-        const cx = ((this._center[0] + 180) / 360) * worldSize;
-        const cy = (1 - Math.log(Math.tan(cLatRad) + 1 / Math.cos(cLatRad)) / Math.PI) / 2 * worldSize;
-
-        // 相对偏移 → 屏幕坐标
-        const screenX = (px - cx) + w / 2;
-        const screenY = (py - cy) + h / 2;
-        return [screenX, screenY];
+        const offset = this._projection.offset(this._center, this._zoom, lngLat);
+        return [offset[0] + w / 2, offset[1] + h / 2];
     }
 
     /**
@@ -2770,23 +2770,7 @@ export class Map2D {
         const rect = this._canvas.getBoundingClientRect();
         const w = Math.max(1, rect.width);
         const h = Math.max(1, rect.height);
-        const worldSize = 512 * Math.pow(2, this._zoom);
-
-        // 相机中心世界像素
-        const cCLat = Math.max(-85.05, Math.min(85.05, this._center[1]));
-        const cLatRad = cCLat * Math.PI / 180;
-        const cx = ((this._center[0] + 180) / 360) * worldSize;
-        const cy = (1 - Math.log(Math.tan(cLatRad) + 1 / Math.cos(cLatRad)) / Math.PI) / 2 * worldSize;
-
-        // 屏幕偏移 → 世界像素
-        const worldPx = cx + (point[0] - w / 2);
-        const worldPy = cy + (point[1] - h / 2);
-
-        // 世界像素 → 经纬度
-        const lng = (worldPx / worldSize) * 360 - 180;
-        const yNorm = 1 - (2 * worldPy) / worldSize;
-        const lat = Math.atan(Math.sinh(Math.PI * yNorm)) * (180 / Math.PI);
-        return [lng, lat];
+        return this._projection.location(this._center, this._zoom, point[0] - w / 2, point[1] - h / 2);
     }
 
     /**
