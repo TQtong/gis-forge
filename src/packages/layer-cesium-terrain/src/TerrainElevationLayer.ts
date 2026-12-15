@@ -5,6 +5,7 @@ import { CesiumTerrainProvider } from './cesium-terrain-provider.ts';
 import { computeGeographicCoveringTiles } from './geographic-tile-scheduler.ts';
 import { QuantizedMeshSampler } from './quantized-mesh-sampler.ts';
 import { DEFAULT_TERRAIN_ELEVATION_RANGE } from '../../core/src/geo/terrain-elevation-range.ts';
+import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 
 export type TerrainElevationLayer = Layer & TerrainSurfaceSource & { readonly provider: CesiumTerrainProvider };
@@ -55,17 +56,22 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
         minZoom, maxZoom: Math.min(opts.maxZoom ?? 14, provider.metadata!.maxZoom), maxScreenSpaceError: sse,
         minElevation: camera.terrainElevationRange?.[0] ?? elevationRange[0] * exaggeration,
         maxElevation: camera.terrainElevationRange?.[1] ?? elevationRange[1] * exaggeration,
-        previousTiles,
+        previousTiles, wrapX: true,
       });
       previousTiles = tiles;
       // Ancestors are requested first so a cold zoom/pan gets broad coverage quickly.
       const jobs = new Map<string, { z: number; x: number; y: number }>();
       for (const tile of tiles) {
         const z = Math.max(minZoom, tile.z - 2), divisor = 2 ** (tile.z - z);
-        const parent = { z, x: Math.floor(tile.x / divisor), y: Math.floor(tile.y / divisor) };
+        // 地理瓦片的根层是两列。保留原显示列用于 LOD 滞回，数据请求统一回到主世界。
+        const x = wrapTileColumn(Math.floor(tile.x / divisor), 2 ** (z + 1));
+        const parent = { z, x, y: Math.floor(tile.y / divisor) };
         if (provider.isTileAvailable(parent.z, parent.x, parent.y)) { jobs.set(`${z}/${parent.x}/${parent.y}`, parent); }
       }
-      for (const tile of tiles) { jobs.set(`${tile.z}/${tile.x}/${tile.y}`, tile); }
+      for (const tile of tiles) {
+        const x = wrapTileColumn(tile.x, 2 ** (tile.z + 1));
+        jobs.set(`${tile.z}/${x}/${tile.y}`, { z: tile.z, x, y: tile.y });
+      }
       wanted = new Set(jobs.keys());
       provider.retainRequests(wanted);
       for (const [key, tile] of jobs) {
@@ -94,7 +100,10 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
     },
     encode() { /* Elevations only: the raster surface owns every ground draw call. */ },
     sampleElevation(lng, lat) {
-      if (!mounted || !layer.visible || layer.opacity <= 0 || !provider.metadata) { return null; }
+      if (!mounted || !layer.visible || layer.opacity <= 0 || !provider.metadata ||
+          !Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
+      // 统一相机、网格边界和鼠标反投影传入的等价经度，避免把下一世界误判为越界。
+      if (lng < -180 || lng >= 180) { lng -= 360 * Math.floor((lng + 180) / 360); }
       const bounds = provider.metadata.bounds;
       if (lng < bounds[0] || lng > bounds[2] || lat < bounds[1] || lat > bounds[3]) { return null; }
       for (let z = Math.min(opts.maxZoom ?? 14, provider.metadata.maxZoom); z >= provider.metadata.minZoom; z--) {

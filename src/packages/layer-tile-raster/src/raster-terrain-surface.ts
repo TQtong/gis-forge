@@ -2,6 +2,7 @@ import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
 import type { CameraState } from '../../core/src/types/viewport.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
+import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 
 const N = 64;
 const VERTEX_COUNT = (N + 1) ** 2 + (N + 1) * 4;
@@ -73,7 +74,8 @@ export class RasterTerrainSurface {
   private readonly indexCount: number;
   private readonly meshes = new Map<string, Mesh>();
   private source: TerrainSurfaceSource | null = null;
-  private visibleKeys = new Set<string>();
+  /** 按规范经纬度定位实际绘制的网格，来自同一位置的副本优先取最近项。 */
+  private readonly visibleMeshes = new Map<string, Mesh>();
   private maxVisibleZoom = 0;
 
   private readonly device: GPUDevice;
@@ -110,6 +112,7 @@ export class RasterTerrainSurface {
 
   private updateMesh(coord: TileCoord, mesh: Mesh | undefined, now: number): Mesh {
     const count = 2 ** coord.z;
+    const sourceX = wrapTileColumn(coord.x, count);
     const data = new Float32Array(VERTEX_COUNT * 4);
     const heights = new Float32Array((N + 1) ** 2);
     const previousHeights = new Float32Array(heights.length);
@@ -118,7 +121,8 @@ export class RasterTerrainSurface {
     let min = Infinity, max = -Infinity;
     for (let y = 0; y <= N; y++) for (let x = 0; x <= N; x++) {
       const i = y * (N + 1) + x;
-      const lng = (coord.x + x / N) / count * 360 - 180;
+      // 最东端点和下一世界最西端共用同一地理样本，消除日期线两侧的高差。
+      const lng = sourceX === count - 1 && x === N ? -180 : (sourceX + x / N) / count * 360 - 180;
       const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (coord.y + y / N) / count))) * 180 / Math.PI;
       const elevation = (this.source?.sampleElevation(lng, lat) ?? 0) * (this.source?.exaggeration ?? 1);
       heights[i] = elevation; min = Math.min(min, elevation); max = Math.max(max, elevation);
@@ -166,7 +170,7 @@ export class RasterTerrainSurface {
     const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
     const ppm = world / (40075016.68557849 * Math.cos(camera.center[1] * Math.PI / 180));
     const pinned = new Set<string>();
-    this.visibleKeys = pinned;
+    this.visibleMeshes.clear();
     this.maxVisibleZoom = 0;
     let rebuildBudget = 6;
     pass.setPipeline(this.pipeline); pass.setBindGroup(0, cameraGroup); pass.setBindGroup(1, styleGroup); pass.setIndexBuffer(this.index, 'uint16');
@@ -180,6 +184,8 @@ export class RasterTerrainSurface {
         mesh = this.updateMesh(c, mesh, now); rebuildBudget--;
       }
       this.meshes.delete(key); this.meshes.set(key, mesh);
+      const sourceKey = `${c.z}/${wrapTileColumn(c.x, 2 ** c.z)}/${c.y}`;
+      if (!this.visibleMeshes.has(sourceKey)) { this.visibleMeshes.set(sourceKey, mesh); }
       const size = world / 2 ** c.z;
       const uniform = new Float32Array([
         c.x * size - cx, c.y * size - cy, size, ppm,
@@ -200,18 +206,21 @@ export class RasterTerrainSurface {
 
   destroy(): void {
     for (const mesh of this.meshes.values()) { mesh.vertex.destroy(); mesh.uniform.destroy(); }
-    this.meshes.clear(); this.index.destroy();
+    this.meshes.clear(); this.visibleMeshes.clear(); this.index.destroy();
   }
 
   /** Match the triangles currently on screen, including their elevation transition. */
   sampleElevation(lng: number, lat: number): number | null {
-    const fx = (lng + 180) / 360;
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
+    const worldX = (lng + 180) / 360;
+    const fx = worldX - Math.floor(worldX);
     const fy = (1 - Math.asinh(Math.tan(Math.max(-85.0511287798066, Math.min(85.0511287798066, lat)) * Math.PI / 180)) / Math.PI) / 2;
     let best: Mesh | undefined, u = 0, v = 0;
     for (let z = this.maxVisibleZoom; z >= 0; z--) {
       const n = 2 ** z, x = Math.max(0, Math.min(n - 1, Math.floor(fx * n))), y = Math.max(0, Math.min(n - 1, Math.floor(fy * n)));
       const key = `${z}/${x}/${y}`;
-      if (this.visibleKeys.has(key)) { best = this.meshes.get(key); u = fx * n - x; v = fy * n - y; break; }
+      best = this.visibleMeshes.get(key);
+      if (best) { u = fx * n - x; v = Math.max(0, Math.min(1, fy * n - y)); break; }
     }
     if (!best) { return null; }
     const x = Math.min(N - 1, Math.floor(u * N)), y = Math.min(N - 1, Math.floor(v * N));

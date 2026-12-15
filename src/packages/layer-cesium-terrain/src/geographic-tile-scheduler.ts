@@ -18,6 +18,8 @@ export interface GeographicScheduleOptions {
   readonly minElevation?: number;
   readonly maxElevation?: number;
   readonly previousTiles?: readonly TileCoord[];
+  /** 返回跨日界线的连续显示列。调用方请求 DEM 时须规范化列号，默认关闭。 */
+  readonly wrapX?: boolean;
 }
 export interface AvailabilityChecker {
   isTileAvailable(z: number, x: number, y: number): boolean;
@@ -31,7 +33,7 @@ export function computeGeographicCoveringTiles(camera: CameraState, availability
     tilePixels: 512 * (Number.isFinite(sse) && sse > 0 ? sse / 4 : 1),
     minElevation: opts.minElevation ?? camera.terrainElevationRange?.[0] ?? DEFAULT_TERRAIN_ELEVATION_RANGE[0],
     maxElevation: opts.maxElevation ?? camera.terrainElevationRange?.[1] ?? DEFAULT_TERRAIN_ELEVATION_RANGE[1],
-    previousTiles: opts.previousTiles,
+    previousTiles: opts.previousTiles, wrapX: opts.wrapX,
     isAvailable: (z, x, y) => availability.isTileAvailable(z, x, y),
   }).map((tile, distance) => ({ ...tile, distance }));
 }
