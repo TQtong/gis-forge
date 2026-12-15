@@ -17,6 +17,10 @@ import { MapViewport } from '@/components/layout/MapViewport';
 import { StatusBar } from '@/components/layout/StatusBar';
 import type { MapViewMode } from '@/components/toolbar/ViewModeSwitch';
 import { connectGlobeImagery, OSM_BASEMAP, type BasemapCredit } from './globe-imagery.ts';
+import {
+    APP_MAX_PITCH, captureGlobeView, capturePlanarView, planarOptions, restoreGlobeView,
+    watchReadyView, type SurfaceView,
+} from './view-transfer.ts';
 
 function createInitialEngineSteps(): Array<{ label: string; done: boolean }> {
     return [
@@ -35,6 +39,10 @@ type EngineInstance = Globe3D | Map2D | Map25D;
 
 interface BootContext {
     el: HTMLElement;
+    /** 只保留地表数值，旧地图释放后不再引用其相机或画布。 */
+    view: SurfaceView | undefined;
+    /** 在已就绪的实例退出并释放设备之前保存当前视图。 */
+    remember: (view: SurfaceView) => void;
     setEngineProgress: React.Dispatch<React.SetStateAction<number>>;
     setEngineSteps: React.Dispatch<React.SetStateAction<Array<{ label: string; done: boolean }>>>;
     /** 接收仍在当前页面的引擎启动失败或设备丢失。 */
@@ -79,33 +87,29 @@ function markStepDone(
 function observeStartup<T extends EngineInstance>(
     ctx: BootContext, engine: T, connect: () => void, disconnect: () => void,
 ): { engine: T; teardown: () => void } {
-    let cancelled = false;
-    const teardown = (): void => {
-        if (cancelled) return;
-        cancelled = true;
-        try { disconnect(); } finally { engine.remove(); }
-    };
-
-    // 只有依赖和事件全部就绪才结束遮罩，不用固定延时猜测 GPU 的启动时间。
-    void engine.ready().then(() => {
-        if (cancelled) return;
-        connect();
-        ctx.setEngineProgress(100);
-        ctx.setEngineSteps(prev => prev.map(step => ({ ...step, done: true })));
-        ctx.setEngineStatus('ready');
-    }).catch((cause: unknown) => {
-        if (cancelled) return;
-        ctx.fail(cause);
-        teardown();
+    const { teardown, fail } = watchReadyView(engine.ready(), {
+        connect: () => {
+            connect();
+            ctx.setEngineProgress(100);
+            ctx.setEngineSteps(prev => prev.map(step => ({ ...step, done: true })));
+            ctx.setEngineStatus('ready');
+        },
+        remember: () => {
+            const view = engine instanceof Globe3D
+                ? captureGlobeView(engine.camera, ctx.el.clientHeight)
+                : capturePlanarView(engine, ctx.view);
+            if (view) ctx.remember(view);
+        },
+        release: () => {
+            try { disconnect(); } finally { engine.remove(); }
+        },
+        fail: ctx.fail,
     });
 
     // 平面预设在设备意外丢失时会停止渲染，用户可从错误面板重新初始化。
     if (engine instanceof Map2D) {
         engine.on('error', event => {
-            if (!cancelled && event.error?.code === 'GPU_DEVICE_LOST') {
-                ctx.fail(event.error);
-                teardown();
-            }
+            if (event.error?.code === 'GPU_DEVICE_LOST') fail(event.error);
         });
     }
     return { engine, teardown };
@@ -116,9 +120,9 @@ function observeStartup<T extends EngineInstance>(
 function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } {
     const globe = new Globe3D({
         container: ctx.el,
-        center: [116.3974, 39.9093],
+        center: ctx.view?.center ?? [116.3974, 39.9093],
         altitude: 20_000_000,
-        bearing: 0,
+        bearing: ctx.view?.bearing ?? 0,
         pitch: -90,
         atmosphere: true,
         skybox: true,
@@ -134,9 +138,24 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
     ctx.own(globe);
     ctx.setEngineProgress(35);
 
+    // 在首帧前先定位，避免新地球从错误高度请求瓦片。布局改变时按 ready 的尺寸重算。
+    const initialHeight = ctx.el.clientHeight;
+    const restored = ctx.view && restoreGlobeView(globe.camera, initialHeight, ctx.view);
     let teardownEvents: (() => void) | undefined;
+    let pendingSize: ResizeObserver | undefined;
 
     const wireEvents = (): void => {
+        // 设备创建期间面板可能被拖动。使用 ready 时的布局，隐藏视口等到有实际高度。
+        const view = ctx.view;
+        if (view && (!restored || initialHeight !== ctx.el.clientHeight)
+            && !restoreGlobeView(globe.camera, ctx.el.clientHeight, view)) {
+            pendingSize = new ResizeObserver(() => {
+                if (!pendingSize || !restoreGlobeView(globe.camera, ctx.el.clientHeight, view)) return;
+                pendingSize.disconnect();
+                pendingSize = undefined;
+            });
+            pendingSize.observe(ctx.el);
+        }
         const onViewChange = (): void => {
             const z = globe.getZoom().toFixed(2);
             const p = globe.getPitch().toFixed(1);
@@ -173,7 +192,11 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
         onViewChange();
     };
 
-    return observeStartup(ctx, globe, wireEvents, () => teardownEvents?.());
+    return observeStartup(ctx, globe, wireEvents, () => {
+        pendingSize?.disconnect();
+        pendingSize = undefined;
+        teardownEvents?.();
+    });
 }
 
 // ─── Map2D（正射 2D）引导 ──────────────────────────────────
@@ -181,8 +204,7 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
 function bootMap2D(ctx: BootContext): { engine: Map2D; teardown: () => void } {
     const map = new Map2D({
         container: ctx.el,
-        center: [116.3974, 39.9093],
-        zoom: 10,
+        ...(ctx.view ? planarOptions(ctx.view) : { center: [116.3974, 39.9093] as [number, number], zoom: 10 }),
         accessibleTitle: 'GIS-Forge 二维地图',
     });
 
@@ -272,11 +294,10 @@ function bootMap2D(ctx: BootContext): { engine: Map2D; teardown: () => void } {
 function bootMap25D(ctx: BootContext): { engine: Map25D; teardown: () => void } {
     const map = new Map25D({
         container: ctx.el,
-        center: [116.3974, 39.9093],
-        zoom: 10,
-        pitch: 45,
-        bearing: 0,
-        maxPitch: 85,
+        ...(ctx.view ? planarOptions(ctx.view) : { center: [116.3974, 39.9093] as [number, number], zoom: 10 }),
+        pitch: ctx.view?.pitch ?? 45,
+        bearing: ctx.view?.bearing ?? 0,
+        maxPitch: APP_MAX_PITCH,
         accessibleTitle: 'GIS-Forge 2.5D 地图',
     });
 
@@ -394,6 +415,7 @@ function bootMap25D(ctx: BootContext): { engine: Map25D; teardown: () => void } 
  */
 export function App(): React.ReactElement {
     const mapContainerRef = React.useRef<HTMLDivElement | null>(null);
+    const previousView = React.useRef<SurfaceView | undefined>(undefined);
     const leftPanelRef = React.useRef<ImperativePanelHandle>(null);
     const rightPanelRef = React.useRef<ImperativePanelHandle>(null);
 
@@ -449,6 +471,8 @@ export function App(): React.ReactElement {
         };
         const ctx: BootContext = {
             fail,
+            view: previousView.current,
+            remember: view => { previousView.current = view; },
             own: engine => { pending = engine; },
             el,
             setEngineProgress,
