@@ -3,6 +3,7 @@ import { createCamera25D } from '../../src/packages/camera-25d/src/index.ts';
 import { computePerspectiveTileCover, wrapTileColumn } from '../../src/packages/core/src/geo/perspective-tile-cover.ts';
 import type { CameraState } from '../../src/packages/core/src/types/viewport.ts';
 import { createRasterTileLayer, computeRasterCoveringTiles } from '../../src/packages/layer-tile-raster/src/RasterTileLayer.ts';
+import { TerrainMeshBudget } from '../../src/packages/layer-tile-raster/src/index.ts';
 import type { LayerContext } from '../../src/packages/scene/src/layer-manager.ts';
 
 const viewport = { width: 1024, height: 512, physicalWidth: 1024, physicalHeight: 512, pixelRatio: 1 };
@@ -97,6 +98,71 @@ function rasterFixture(maxNativeZoom: number) {
 }
 
 describe('raster geometry and texture ownership', () => {
+  it('rotates across more participants than available slots and never grants twice per pass', () => {
+    const budget = new TerrainMeshBudget();
+    const owners = Array.from({ length: 13 }, () => ({}));
+    const visited = new Set<object>();
+    for (let frame = 0; frame < 3; frame++) {
+      for (const owner of owners) { budget.request(owner, 6); }
+      const pass = {} as GPURenderPassEncoder;
+      let total = 0;
+      // 领取顺序与登记顺序相反，验证公平性独立于绘制顺序。
+      for (const owner of [...owners].reverse()) {
+        const slots = budget.take(pass, owner);
+        if (slots > 0) { visited.add(owner); }
+        total += slots;
+        expect(budget.take(pass, owner)).toBe(0);
+      }
+      expect(total).toBe(6);
+    }
+    expect(visited.size).toBe(owners.length);
+    // 隐藏和移除的图层不参与下一帧，未用份额允许流向剩余图层。
+    const pass = {} as GPURenderPassEncoder;
+    budget.request(owners[0], 1);
+    budget.request(owners[1], 9);
+    budget.request(owners[2], 5);
+    budget.release(owners[2]);
+    expect(budget.take(pass, owners[0])).toBe(1);
+    expect(budget.take(pass, owners[1])).toBe(5);
+    expect(budget.take(pass, owners[2])).toBe(0);
+    const other = new TerrainMeshBudget();
+    other.request(owners[0], 6);
+    expect(other.take(pass, owners[0])).toBe(6);
+  });
+
+  it('shares one six-grid budget between two layers under a continuously changing DEM', async () => {
+    const maps = [rasterFixture(0), rasterFixture(0)];
+    const budget = new TerrainMeshBudget();
+    let samples = 0;
+    const source = {
+      revision: 0, elevationRange: [0, 100] as const, exaggeration: 1, hillshade: 0,
+      lightDirection: [0, 0, 1] as const, sampleElevation: () => { samples++; return 50; },
+    };
+    const camera = planar(-180, 4);
+    for (const { layer } of maps) {
+      layer.setTerrainSource(() => source, budget);
+      layer.onUpdate(0, camera);
+    }
+    await Promise.all(maps.map(m => m.layer.waitForIdle()));
+    try {
+      for (let i = 0; i < 4; i++) {
+        source.revision++;
+        const pass = Object.create(maps[0].pass) as GPURenderPassEncoder;
+        for (const { layer } of maps) { layer.onUpdate(1 / 60, camera); }
+        const work: number[] = [];
+        for (const { layer } of maps) {
+          const before = samples;
+          layer.encode(pass, camera);
+          work.push(samples - before);
+        }
+        expect(work[0] + work[1]).toBe(25350);
+        expect(work).toEqual([12675, 12675]);
+      }
+    } finally {
+      for (const { layer } of maps) { layer.onRemove(); }
+    }
+  });
+
   it.each([0, 4, 5])('uses wrapped UVs for overzoom and ancestors at native zoom %i', async maxZoom => {
     const { layer, urls, writes, destroy, pass } = rasterFixture(maxZoom);
     const camera = planar(-180, 4);

@@ -24,7 +24,7 @@ import {
 import { GeoForgeError, GeoForgeErrorCode, Map2D } from '../../preset-2d/src/map-2d.ts';
 import type { AnimationOptions, Map2DOptions, PaddingOptions } from '../../preset-2d/src/map-2d.ts';
 import type { LayerSpec } from '../../scene/src/index.ts';
-import type { RasterTileLayer } from '../../layer-tile-raster/src/index.ts';
+import { TerrainMeshBudget, type RasterTileLayer } from '../../layer-tile-raster/src/index.ts';
 
 // --- 从 L0 再导出光照类型（与 StyleSpec.light 一致） ---
 export type { LightSpec } from '../../core/src/types/style-spec.ts';
@@ -224,6 +224,8 @@ export class Map25D extends Map2D {
 
   /** 渲染与同步查询共用分配器，查询不能覆盖仍在使用的渲染矩阵。 */
   private readonly _cameraPool = createTerrainCameraPool();
+  /** 所有贴地影像共享同一张地图的帧预算，避免叠加图层放大采样开销。 */
+  private readonly _terrainBudget = new TerrainMeshBudget();
 
   /** 持有到下一次渲染或 remove。 */
   private _terrainFrame: TerrainCameraFrame | null = null;
@@ -509,7 +511,7 @@ export class Map25D extends Map2D {
   /** Every raster is draped over one surface; the terrain layer only supplies heights. */
   private _syncRasterRenderState(): void {
     for (const layer of this._layerInstances.values()) {
-      if (layer.type === 'raster') { (layer as RasterTileLayer).setTerrainSource(this._terrainSource); }
+      if (layer.type === 'raster') { (layer as RasterTileLayer).setTerrainSource(this._terrainSource, this._terrainBudget); }
     }
   }
 

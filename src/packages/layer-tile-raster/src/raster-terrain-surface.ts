@@ -5,11 +5,10 @@ import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { createLayerBufferResources, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/render-resources.ts';
+import { MESH_BUDGET } from './terrain-mesh-budget.ts';
 
 /** 与影像覆盖预算一致，统一地表不绘制子格拼合。 */
 export const MAX_SURFACE_TILES = 200;
-/** 首次构建与过期网格共用的单帧预算。 */
-const MESH_BUDGET = 6;
 /** LRU 预留上一视口的部分几何，容量大于最大可见数。 */
 const MAX_CACHED_MESHES = 256;
 /** 单块地表横纵细分数。 */
@@ -303,20 +302,21 @@ export class RasterTerrainSurface {
   }
 
   /**
-   * 在视口内按先入先出顺序刷新，未到预算的瓦片保留旧几何或绘制平地。
+   * 按当前可见集合更新队列，多图层地图先统一上报再分配。
    * @param tiles 已解析影像纹理的可见集合。
    * @param source 当前高程源，null 表示全局平地。
-   * @param now 帧时间，毫秒。
-   * @returns 新网格保存在 LRU 中。
-   * @example this.refresh(tiles, source, performance.now())
+   * @returns 去除重复世界副本后的网格需求量。
+   * @example const count = surface.prepare(tiles, source)
+   * @stability internal
    */
-  private refresh(tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null, now: number): void {
+  prepare(tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null): number {
+    if (this.destroyed) { return 0; }
     if (this.source !== source) {
       this.clearMeshes();
       this.source = source;
     }
     this.pinned.clear();
-    if (!source) { return; }
+    if (!source) { return 0; }
 
     for (const tile of tiles) {
       if (!tile.entry.bindGroup) { continue; }
@@ -332,9 +332,21 @@ export class RasterTerrainSurface {
     for (const key of this.pending.keys()) {
       if (!this.pinned.has(key)) { this.pending.delete(key); }
     }
-    let budget = MESH_BUDGET;
+    return this.pending.size;
+  }
+
+  /**
+   * 按图层获得的额度先入先出地处理网格，超出额度的工作保留至后续帧。
+   * @param budget 分配给本层的本帧网格数。
+   * @param now 单调时间，毫秒。
+   * @returns 更新已生成的网格缓存。
+   * @example this.refresh(3, performance.now())
+   */
+  private refresh(budget: number, now: number): void {
+    const source = this.source;
+    if (!source) { return; }
     for (const [key, coord] of this.pending) {
-      if (budget === 0) { break; }
+      if (!(budget > 0)) { break; }
       const mesh = this.updateMesh(coord, source, this.meshes.get(key), this.visibleMeshes.get(key) === null, now);
       this.meshes.set(key, mesh);
       this.pending.delete(key);
@@ -354,18 +366,21 @@ export class RasterTerrainSurface {
    * @param cameraGroup 相机绑定。
    * @param styleGroup 栅格样式绑定。
    * @param opacity 图层不透明度，范围 [0, 1]。
+   * @param grant 宿主已登记需求时的配额，未指定时单独管理。
    * @returns 无返回值，更新当前可见网格的查询索引。
    * @example surface.encode(pass, camera, tiles, source, cameraGroup, styleGroup, 1)
    * @stability internal
    */
   encode(pass: GPURenderPassEncoder, camera: CameraState, tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null,
-    cameraGroup: GPUBindGroup, styleGroup: GPUBindGroup, opacity: number): void {
+    cameraGroup: GPUBindGroup, styleGroup: GPUBindGroup, opacity: number, grant?: number): void {
     if (this.destroyed) { return; }
     if (tiles.length > MAX_SURFACE_TILES) {
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Terrain draw count exceeds the cover budget.', { count: tiles.length });
     }
     const now = performance.now(), world = 512 * 2 ** camera.zoom;
-    this.refresh(tiles, source, now);
+    // 共享模式已在 UPDATE 阶段登记完整需求，独立调用仍支持直接编码。
+    if (grant === undefined || this.source !== source) { this.prepare(tiles, source); }
+    this.refresh(Math.min(MESH_BUDGET, Math.floor(grant ?? MESH_BUDGET)), now);
     const cx = (camera.center[0] + 180) / 360 * world;
     const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
     const ppm = world / (40075016.68557849 * Math.cos(camera.center[1] * Math.PI / 180));

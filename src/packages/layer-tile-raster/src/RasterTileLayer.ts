@@ -15,6 +15,7 @@ import type { FilterExpression } from '../../core/src/types/style-spec.ts';
 import type { Layer } from '../../scene/src/scene-graph.ts';
 import type { LayerContext } from '../../scene/src/layer-manager.ts';
 import { MAX_SURFACE_TILES, RasterTerrainSurface } from './raster-terrain-surface.ts';
+import type { TerrainMeshBudget } from './terrain-mesh-budget.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 
@@ -623,8 +624,15 @@ export interface RasterTileLayer extends Layer {
    * 停绘期间仍可访问缓存。2.5D 统一地表通过 setTerrainSource 配置。
    */
   setRenderEnabled(enabled: boolean): void;
-  /** Switch to the unified ground mesh, using zero height when the source has no data. */
-  setTerrainSource(source: (() => TerrainSurfaceSource | null) | null): void;
+  /**
+   * 切换统一地表，缺失高程时在同一网格上显示平地。
+   * @param source 当前生效的高程服务工厂，null 切换回普通栅格。
+   * @param budget 多图层时由地图统一注入的地形预算。
+   * @returns 切换后在下一次更新时登记需求。
+   * @example layer.setTerrainSource(() => terrain, budget)
+   * @stability internal
+   */
+  setTerrainSource(source: (() => TerrainSurfaceSource | null) | null, budget?: TerrainMeshBudget): void;
   /** Rendered elevation in metres, including the current geometry transition. */
   querySurfaceElevation(lng: number, lat: number): number | null;
 
@@ -2426,6 +2434,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
   /** 是否编码实际 draw call（2.5D 下地形接管底图时可关闭） */
   let renderEnabled = true;
   let terrainSource: (() => TerrainSurfaceSource | null) | null = null;
+  let terrainBudget: TerrainMeshBudget | undefined;
   let terrainSurface: RasterTerrainSurface | null = null;
   let styleDirty = true;
   const paintProps = new Map<string, unknown>();
@@ -3090,6 +3099,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     },
 
     onRemove(): void {
+      terrainBudget?.release(layer);
       cancelAllRequests();
       cache.destroy();
       prober.destroy();
@@ -3380,6 +3390,14 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
       cache.pinForFrame(pinKeys);
 
+      // 宿主先更新全部图层，再开始场景绘制。先汇总实际工作量，避免前一层独占整帧额度。
+      if (terrainBudget && terrainSource && renderEnabled && currentVisibleTiles.length > 0 &&
+          cameraBindGroupLayout && styleBindGroupLayout && textureBindGroupLayout) {
+        terrainSurface ??= new RasterTerrainSurface(device, [cameraBindGroupLayout, styleBindGroupLayout, textureBindGroupLayout],
+          layerContext?.renderServices);
+        terrainBudget.request(layer, terrainSurface.prepare(currentVisibleTiles, terrainSource()));
+      } else { terrainBudget?.release(layer); }
+
       // ════════════════════════════════════════════════════
       // 渐显动画推进
       // ════════════════════════════════════════════════════
@@ -3431,7 +3449,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       if (terrainSource !== null) {
         terrainSurface ??= new RasterTerrainSurface(device, [cameraBindGroupLayout!, styleBindGroupLayout!, textureBindGroupLayout!],
           layerContext?.renderServices);
-        terrainSurface.encode(encoder, camera, currentVisibleTiles, terrainSource(), cameraBindGroup, styleBindGroup, styleUniforms.opacity);
+        terrainSurface.encode(encoder, camera, currentVisibleTiles, terrainSource(), cameraBindGroup, styleBindGroup,
+          styleUniforms.opacity, terrainBudget?.take(encoder, layer));
         checkIdle();
         return;
       }
@@ -3667,7 +3686,9 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
         (!layer.visible || !renderEnabled || currentVisibleTiles.length === 0 || !terrainSurface?.needsRedraw));
     },
 
-    setTerrainSource(source): void {
+    setTerrainSource(source, budget): void {
+      if (terrainBudget !== budget || !source) { terrainBudget?.release(layer); }
+      terrainBudget = source ? budget : undefined;
       terrainSource = source;
       if (source === null) { terrainSurface?.destroy(); terrainSurface = null; checkIdle(); }
     },
