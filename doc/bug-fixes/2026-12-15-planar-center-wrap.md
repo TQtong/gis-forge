@@ -21,3 +21,15 @@
 ## 2026-12-15 补充检查动画路径
 
 2286a75 版本下创建中心 [179°, 0°] 的 Map2D，flyTo 目标 [−179°, 0°]，100 ms 动画运行至 50 ms 时中心经度为 0°。直接插值两个规范化经度跨过了 358°。改用最短经度差逐帧插值后再规范化中心。`npm test -- tests/camera/planar-orientation.test.ts` 中点为 ±180°，终点为 −179°。浏览器验收仍未验证。
+
+## 2026-12-15 补充回归，跨日期线的坐标回写
+
+独立复审基于 7d0f0f0，Windows、Node 22、Vitest 模拟 DOM 与设备，DPR 1，无底图。使用实际 Map2D 相机，视口 1024 × 512 CSS px，zoom 4，pitch、bearing 为零。
+
+1. 以 [179°, 0°] 为中心，调用 `unproject([612, 256])` 得到连续经度 183.39453125°。
+2. 将坐标传回 setCenter、jumpTo 和 flyTo。预期中心等于相邻世界的同一位置，经度 −176.60546875°。原校验会拒绝回写。
+3. 镜像到西经 179° 并在 Map25D 和多世界输入下交叉检查。
+
+修复前 [回写回归](../../tests/camera/planar-center-roundtrip.test.ts) 的 6 项测试均失败。反投影保留副本有助于区分视口范围，问题出在相机将经度按单世界校验。现在构造、setCenter、jumpTo、flyTo 和 easeTo 接受有限经度，写入时统一用 L0 wrapLongitude 归一化，仍拒绝非有限值和超范围纬度。动画的目标与终点采用同一份规范化坐标。
+
+`npm test -- tests/camera/planar-center-roundtrip.test.ts tests/camera/planar-pointer.test.ts tests/camera/planar-orientation.test.ts tests/camera/planar-bounds.test.ts tests/preset-25d --maxWorkers=2` 通过 9 文件 44 项。相邻世界回写后原地标回到视口中央，多绕两周仍落在同一中心，初始 725° 归一化为 5°，纬度非法时原中心不变。`npx tsc --noEmit` 通过。Chrome 扩展未连接（Browser is not available: chrome），真实 WebGPU 绘制和浏览器操作未验证。

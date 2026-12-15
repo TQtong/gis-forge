@@ -528,24 +528,23 @@ class MapInternalEmitter {
 // ===================== 纯函数：校验与地理辅助 =====================
 
 /**
- * 校验经纬度对是否有限且范围合法（宽松 WGS84 边界）。
- *
- * @param c - [lng, lat]
- * @returns 合法返回 true
- *
- * @example
- * assertValidLngLat([116, 39]); // true
+ * 校验相机中心。经度允许连续世界坐标，纬度仍限于地理范围。
+ * @param c - 经纬度，单位为度
+ * @returns 是否可规范化为有效地图中心
+ * @example assertValidLngLat([183, 39])
  */
 function assertValidLngLat(c: [number, number]): boolean {
-    const lng = c[0];
-    const lat = c[1];
-    if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
-        return false;
-    }
-    if (lng < -180 || lng > 180 || lat < -90 || lat > 90) {
-        return false;
-    }
-    return true;
+    return Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]) && Math.abs(c[1]) <= 90;
+}
+
+/**
+ * 在相机入口统一规范化反投影的经度副本，并保留调用方原有坐标。
+ * @param center - 已校验的连续经纬度，单位为度
+ * @returns 当前墨卡托世界的相机中心
+ * @example normalizedCenter([183, 0])
+ */
+function normalizedCenter(center: [number, number]): [number, number] {
+    return [wrapLongitude(center[0]), clampLatitude(center[1])];
 }
 
 /**
@@ -770,7 +769,7 @@ export class Map2D {
                 { center: initialCenter },
             );
         }
-        this._center = [initialCenter[0], clampLatitude(initialCenter[1])];
+        this._center = normalizedCenter(initialCenter);
         this._zoom = clampZoom(options.zoom ?? 1, this._minZoom, this._maxZoom);
         this._bearing = 0;
         this._pitch = 0;
@@ -1539,12 +1538,12 @@ export class Map2D {
             );
         }
         if (duration === 0) {
-            this._center = [center[0], clampLatitude(center[1])];
+            this._center = normalizedCenter(center);
             this._emitBase('move', { type: 'move', target: this });
             return this;
         }
         this._animateCameraTo(
-            { center: [center[0], clampLatitude(center[1])], zoom: this._zoom, bearing: this._bearing, pitch: this._pitch },
+            { center: normalizedCenter(center), zoom: this._zoom, bearing: this._bearing, pitch: this._pitch },
             duration,
             options?.easing ?? DEFAULT_EASING_FN,
             false,
@@ -1696,7 +1695,7 @@ export class Map2D {
         }
         this._animateCameraTo(
             {
-                center: [targetCenter[0], clampLatitude(targetCenter[1])],
+                center: normalizedCenter(targetCenter),
                 zoom: targetZoom,
                 bearing: this._maxPitchRadians > 0 ? targetBearing : 0,
                 pitch: Math.min(this._maxPitchRadians, Math.max(0, targetPitch)),
@@ -1741,7 +1740,7 @@ export class Map2D {
             throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '相机方向必须为有限数', { bearing, pitch });
         }
         this._cancelAnimations();
-        this._center = [c[0], clampLatitude(c[1])];
+        this._center = normalizedCenter(c);
         if (options.zoom !== undefined) {
             this._zoom = clampZoom(options.zoom, this._minZoom, this._maxZoom);
         }
