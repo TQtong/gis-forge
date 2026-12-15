@@ -385,6 +385,16 @@ export class Map25D extends Map2D {
   // 否则拖拽时屏幕 Y 方向像素变化对应的 lat 变化会被严重低估，造成
   // "只能左右拖不能上下拖"的假象。
 
+  /**
+   * 为基类的 jumpTo 和动画统一提供透视视角约束。
+   * @returns 配置的最大俯仰角，弧度
+   * @example this._maxPitchRadians
+   * @stability internal
+   */
+  protected override get _maxPitchRadians(): number {
+    return this._maxPitch * DEG2RAD;
+  }
+
   protected override _usesUnifiedTerrain(): boolean { return true; }
 
   private _terrainSource = (): TerrainSurfaceSource | null => {

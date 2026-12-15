@@ -4,6 +4,8 @@
 // 零 npm 依赖；类型从 L0（@gis-forge/core）引用。
 // ============================================================
 
+import { clampLatitude } from '../../core/src/geo/mercator.ts';
+import { wrapLongitude } from '../../core/src/math/trigonometry.ts';
 import { PlanarProjection } from '../../camera-2d/src/index.ts';
 import type { BBox2D } from '../../core/src/math/bbox.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
@@ -614,6 +616,16 @@ export class Map2D {
     /** 每个地图独占投影工作区，避免事件之间共享可变向量。 */
     private readonly _projection = new PlanarProjection();
 
+    /**
+     * 透视子类提供自身上限。正交视图不允许俯仰或方位旋转。
+     * @returns 最大俯仰角，弧度
+     * @example this._maxPitchRadians
+     * @stability internal
+     */
+    protected get _maxPitchRadians(): number {
+        return 0;
+    }
+
     /** 当前中心 [lng,lat]。 */
     private _center: [number, number];
 
@@ -751,7 +763,7 @@ export class Map2D {
                 { center: initialCenter },
             );
         }
-        this._center = [initialCenter[0], initialCenter[1]];
+        this._center = [initialCenter[0], clampLatitude(initialCenter[1])];
         this._zoom = clampZoom(options.zoom ?? 1, this._minZoom, this._maxZoom);
         this._bearing = 0;
         this._pitch = 0;
@@ -1244,7 +1256,7 @@ export class Map2D {
 
         // 相机位置（世界像素坐标——用于 LOD / fog 等）
         const worldSize = 512 * Math.pow(2, this._zoom);
-        const cLat = Math.max(-85.05, Math.min(85.05, this._center[1]));
+        const cLat = clampLatitude(this._center[1]);
         const latRad = cLat * Math.PI / 180;
         const cpx = ((this._center[0] + 180) / 360) * worldSize;
         const cpy = (1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * worldSize;
@@ -1519,12 +1531,12 @@ export class Map2D {
             );
         }
         if (duration === 0) {
-            this._center = [center[0], center[1]];
+            this._center = [center[0], clampLatitude(center[1])];
             this._emitBase('move', { type: 'move', target: this });
             return this;
         }
         this._animateCameraTo(
-            { center: [center[0], center[1]], zoom: this._zoom, bearing: this._bearing, pitch: this._pitch },
+            { center: [center[0], clampLatitude(center[1])], zoom: this._zoom, bearing: this._bearing, pitch: this._pitch },
             duration,
             options?.easing ?? DEFAULT_EASING_FN,
             false,
@@ -1618,7 +1630,7 @@ export class Map2D {
      * @returns 可立即应用或作为动画终点的视图
      * @example this._fitView(bounds, { left: 100 })
      */
-    private _fitView(bounds: BBox2D, padding?: PaddingOptions, maxZoom = this._maxZoom):
+    protected _fitView(bounds: BBox2D, padding?: PaddingOptions, maxZoom = this._maxZoom):
         { center: [number, number]; zoom: number } {
         const pad = normalizePadding(padding);
         if (!Number.isFinite(maxZoom) || Object.values(pad).some(v => !Number.isFinite(v) || v < 0)) {
@@ -1676,10 +1688,10 @@ export class Map2D {
         }
         this._animateCameraTo(
             {
-                center: [targetCenter[0], targetCenter[1]],
+                center: [targetCenter[0], clampLatitude(targetCenter[1])],
                 zoom: targetZoom,
-                bearing: targetBearing,
-                pitch: targetPitch,
+                bearing: this._maxPitchRadians > 0 ? targetBearing : 0,
+                pitch: Math.min(this._maxPitchRadians, Math.max(0, targetPitch)),
             },
             duration,
             options.easing ?? DEFAULT_EASING_FN,
@@ -1714,16 +1726,20 @@ export class Map2D {
                 { center: c },
             );
         }
-        this._center = [c[0], c[1]];
+        // 所有输入必须在修改相机前验证，避免部分应用失败的跳转。
+        const bearing = options.bearing ?? this._bearing;
+        const pitch = options.pitch ?? this._pitch;
+        if (!Number.isFinite(bearing) || !Number.isFinite(pitch)) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '相机方向必须为有限数', { bearing, pitch });
+        }
+        this._cancelAnimations();
+        this._center = [c[0], clampLatitude(c[1])];
         if (options.zoom !== undefined) {
             this._zoom = clampZoom(options.zoom, this._minZoom, this._maxZoom);
         }
-        if (options.bearing !== undefined) {
-            this._bearing = options.bearing;
-        }
-        if (options.pitch !== undefined) {
-            this._pitch = options.pitch;
-        }
+        // 保持正交状态与投影一致，同时让透视子类的手势和编程入口遵守同一限制。
+        this._bearing = this._maxPitchRadians > 0 ? bearing : 0;
+        this._pitch = Math.min(this._maxPitchRadians, Math.max(0, pitch));
         this._emitBase('move', { type: 'move', target: this });
         return this;
     }
@@ -1820,6 +1836,8 @@ export class Map2D {
     ): void {
         this._cancelAnimations();
         const startCenter: [number, number] = [this._center[0], this._center[1]];
+        // 在距离起点最近的经度副本上插值，避免跨越日期线时绕行一整圈。
+        const longitudeDelta = wrapLongitude(target.center[0] - startCenter[0]);
         const startZoom = this._zoom;
         const startBearing = this._bearing;
         const startPitch = this._pitch;
@@ -1836,10 +1854,11 @@ export class Map2D {
             if (this._destroyed) {
                 return;
             }
-            const t = Math.min(1, (now - start) / durationMs);
-            const k = easing(t);
+            const t = durationMs === 0 ? 1 : Math.max(0, Math.min(1, (now - start) / durationMs));
+            const eased = t === 1 ? 1 : easing(t);
+            const k = Number.isFinite(eased) ? Math.max(0, Math.min(1, eased)) : t;
             this._center = [
-                startCenter[0] + (target.center[0] - startCenter[0]) * k,
+                wrapLongitude(startCenter[0] + longitudeDelta * k),
                 startCenter[1] + (target.center[1] - startCenter[1]) * k,
             ];
             this._zoom = startZoom + (target.zoom - startZoom) * k;
@@ -1866,7 +1885,9 @@ export class Map2D {
                 this._emitBase('idle', { type: 'idle', target: this });
             }
         };
-        this._animFrameId = requestAnimationFrame(step);
+        // 零时长在当前调用完成，避免等待下一帧并杜绝零除。
+        if (durationMs === 0) step(start);
+        else this._animFrameId = requestAnimationFrame(step);
     }
 
     /**

@@ -17,3 +17,7 @@
 ## 验证和结论
 
 `npm test -- tests/camera/planar-pointer.test.ts` 4 项通过。向左拖动后中心 -145.84375°，沿原路径返回 179°，-179° 地标在 x=557.511111 px。`npx tsc --noEmit` 和 `npm run check:deps` 通过。中心环绕逻辑已修正，另需独立验证瓦片请求与绘制。Chrome 扩展未连接（Browser is not available: chrome），真实 WebGPU 绘制和浏览器操作未验证。
+
+## 2026-12-15 补充检查动画路径
+
+2286a75 版本下创建中心 [179°, 0°] 的 Map2D，flyTo 目标 [−179°, 0°]，100 ms 动画运行至 50 ms 时中心经度为 0°。直接插值两个规范化经度跨过了 358°。改用最短经度差逐帧插值后再规范化中心。`npm test -- tests/camera/planar-orientation.test.ts` 中点为 ±180°，终点为 −179°。浏览器验收仍未验证。
