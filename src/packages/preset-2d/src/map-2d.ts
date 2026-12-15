@@ -1157,9 +1157,12 @@ export class Map2D {
             const p = this._getPointerCanvasPoint(e);
             const before = this._unprojectGround(this._lastDragPoint);
             const after = this._unprojectGround(p);
-            this._center = this._projection.align(this._center, this._zoom, before, after);
+            // 每段拖动都更新屏幕起点，回到地面时丢弃经过天空的整段位移。
             this._lastDragPoint = p;
-            this._emitBase('move', { type: 'move', target: this });
+            if (before && after) {
+                this._center = this._projection.align(this._center, this._zoom, before, after);
+                this._emitBase('move', { type: 'move', target: this });
+            }
             this._emitPointerEvent('mousemove', e);
         };
 

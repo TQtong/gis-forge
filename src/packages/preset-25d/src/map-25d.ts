@@ -415,11 +415,29 @@ export class Map25D extends Map2D {
     return projectTerrainPoint(this._cameraState, Math.max(1, rect.width), Math.max(1, rect.height), lngLat, this._sampleTerrain);
   }
 
+  /**
+   * 反投影屏幕坐标，保留历史元组接口在天空方向返回中心的约定。
+   * @param point - 画布 CSS 像素
+   * @returns 经纬度（度）
+   * @example map.unproject([600, 400])
+   * @stability stable
+   */
   public override unproject(point: [number, number]): [number, number] {
-    // Recompute after wheel/drag changes so cursor-anchored zoom uses the new view.
+    return this._unprojectGround(point) ?? this.getCenter();
+  }
+
+  /**
+   * 对交互保留真实射线求交结果，禁止将中心作为无交点时的拖动锚点。
+   * @param point - 画布 CSS 像素
+   * @returns 经纬度（度），射线未击中地面时返回 null
+   * @example this._unprojectGround([600, 295])
+   * @stability internal
+   */
+  protected override _unprojectGround(point: [number, number]): [number, number] | null {
+    // 滚轮和拖动可发生在同一渲染帧中，必须按最新中心和缩放重建相机。
     const camera = this._computeCameraState();
     const rect = this._canvas.getBoundingClientRect();
-    return unprojectTerrainPoint(camera, Math.max(1, rect.width), Math.max(1, rect.height), point, this._sampleTerrain) ?? this.getCenter();
+    return unprojectTerrainPoint(camera, Math.max(1, rect.width), Math.max(1, rect.height), point, this._sampleTerrain);
   }
 
   // ==================== 地形接管底图渲染 ====================
