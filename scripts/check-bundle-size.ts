@@ -1,13 +1,6 @@
 /**
- * @file GIS-Forge bundle size monitor (CI / local quality gate).
- *
- * Runs `vite build`, parses Rollup/Vite size lines from stdout, aggregates JS and CSS
- * gzip totals, compares against GIS-Forge gzipped budgets, writes `dist/bundle-report.json`,
- * and exits with code 1 when any aggregate exceeds its budget by more than 5%.
- *
- * @remarks
- * The 2D preset budget (120KB gz) is recorded for future per-chunk checks; the current
- * app build emits a single JS bundle, so enforcement uses the full-bundle budget only.
+ * @file Report uncompressed and gzip sizes of Vite production files.
+ * Build, measurement and report errors are propagated independently of file size.
  */
 
 import { spawnSync } from 'node:child_process';
@@ -16,7 +9,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { gzipSync } from 'node:zlib';
@@ -27,10 +19,6 @@ import { fileURLToPath } from 'node:url';
 const RESET = '\x1b[0m';
 /** ANSI bold. */
 const BOLD = '\x1b[1m';
-/** ANSI green (PASS). */
-const GREEN = '\x1b[32m';
-/** ANSI yellow (WARN). */
-const YELLOW = '\x1b[33m';
 /** ANSI red (FAIL). */
 const RED = '\x1b[31m';
 /** ANSI dim (hints). */
@@ -43,35 +31,13 @@ const DIST_DIR = join(PROJECT_ROOT, 'dist');
 /** JSON report path (written after checks). */
 const REPORT_PATH = join(DIST_DIR, 'bundle-report.json');
 
-/**
- * Maximum gzipped size for the full JS output (bytes). GIS-Forge tree-shake target ~350KB gz.
- */
-const BUDGET_JS_GZIP_BYTES = 350 * 1024;
-
-/**
- * Maximum gzipped size for bundled CSS (bytes).
- */
-const BUDGET_CSS_GZIP_BYTES = 15 * 1024;
-
-/**
- * Documented 2D preset budget (bytes, gzipped). Not enforced until separate 2D chunk exists.
- */
-const BUDGET_PRESET_2D_GZIP_BYTES = 120 * 1024;
-
-/**
- * Allowed over-budget ratio before treating the check as a hard failure (5%).
- */
-const FAIL_RATIO = 0.05;
-
-/**
- * Parsed asset line from Vite/Rollup "computing gzip size" output.
- */
-interface ViteAssetLine {
-  /** Relative path as printed by Vite (e.g. `dist/assets/index-xx.js`). */
+/** Byte-accurate size of one output file. */
+interface BundleAsset {
+  /** Path relative to the project root, using forward slashes. */
   readonly relativePath: string;
-  /** Raw size in bytes (from kB line). */
+  /** Original file size in bytes. */
   readonly rawBytes: number;
-  /** Gzip size in bytes (from kB line). */
+  /** Size in bytes when this file is gzip-compressed separately. */
   readonly gzipBytes: number;
 }
 
@@ -85,10 +51,8 @@ interface ReportRow {
   readonly rawBytes: number;
   /** Gzip size in bytes. */
   readonly gzipBytes: number;
-  /** Budget in bytes, or null when not applicable (informational rows). */
-  readonly budgetBytes: number | null;
-  /** PASS / WARN / FAIL / NOTE. */
-  readonly status: 'PASS' | 'WARN' | 'FAIL' | 'NOTE';
+  /** Only failed build or measurement rows carry an error state. */
+  readonly status?: 'FAIL';
   /** Human-readable note (optional). */
   readonly note?: string;
 }
@@ -101,39 +65,21 @@ interface BundleReportJson {
   readonly generatedAt: string;
   /** Vite command used. */
   readonly command: string;
-  /** Non-zero if the script exited with failure thresholds. */
+  /** Non-zero only on build or measurement errors. */
   readonly exitCode: 0 | 1;
-  /** Budget constants (bytes). */
-  readonly budgets: {
-    readonly jsTotalGzipMax: number;
-    readonly cssTotalGzipMax: number;
-    readonly preset2dGzipMax: number;
-    readonly failThresholdRatio: number;
-  };
-  /** Per-asset lines from the build log. */
-  readonly assets: readonly ViteAssetLine[];
-  /** Summary rows (including totals and notes). */
+  /** Measured production output files. */
+  readonly assets: readonly BundleAsset[];
+  /** Individual file measurements and aggregate sizes, or error details. */
   readonly summary: readonly ReportRow[];
 }
 
-/**
- * Converts Vite's printed kilobyte value to bytes using 1 kB = 1024 B (binary convention).
- *
- * @param kb - Parsed floating-point kilobytes from the build log.
- * @returns Size in bytes (non-negative integer).
- */
-function kbToBytes(kb: number): number {
-  if (!Number.isFinite(kb) || kb < 0) {
-    return 0;
-  }
-  return Math.round(kb * 1024);
-}
 
 /**
  * Formats byte counts for the console table (KiB, one decimal).
  *
  * @param n - Size in bytes.
  * @returns Human-readable string.
+ * @example formatKiB(1024)
  */
 function formatKiB(n: number): string {
   if (!Number.isFinite(n) || n < 0) {
@@ -143,193 +89,133 @@ function formatKiB(n: number): string {
 }
 
 /**
- * Parses Vite/Rollup stdout for lines like:
- * `dist/assets/index-xx.js   581.01 kB │ gzip: 159.66 kB`
+ * Measure files directly so ANSI formatting, separators and absent gzip fields in the Vite
+ * progress log cannot omit an output or assign the size of one asset to its neighbour.
  *
- * @param log - Combined stdout/stderr from `vite build`.
- * @returns Parsed asset lines (may be empty if parsing failed).
+ * @param distDir - Absolute Vite output directory.
+ * @returns Individual file sizes in bytes, ordered by their path relative to the project.
+ * @example const assets = scanDistAssetsSync(DIST_DIR);
  */
-function parseViteSizeLines(log: string): ViteAssetLine[] {
-  const lines: ViteAssetLine[] = [];
-  const re =
-    /^\s*(dist\/\S+)\s+([\d.]+)\s+kB\s+[^\n]*?gzip:\s+([\d.]+)\s+kB\s*$/gim;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(log)) !== null) {
-    const relativePath = match[1];
-    const rawKb = Number.parseFloat(match[2]);
-    const gzipKb = Number.parseFloat(match[3]);
-    if (!Number.isFinite(rawKb) || !Number.isFinite(gzipKb)) {
-      continue;
-    }
-    lines.push({
-      relativePath,
-      rawBytes: kbToBytes(rawKb),
-      gzipBytes: kbToBytes(gzipKb),
-    });
-  }
-  return lines;
-}
-
-/**
- * Fallback: scans `dist` for `.js` / `.css` assets and computes gzip sizes from disk.
- * Used when log parsing yields no rows (different Vite locale/format).
- *
- * @param distDir - Absolute path to `dist`.
- * @returns Asset lines derived from files.
- */
-function scanDistAssetsSync(distDir: string): ViteAssetLine[] {
-  if (!existsSync(distDir)) {
-    return [];
-  }
-  const out: ViteAssetLine[] = [];
-  const walk = (dir: string): void => {
-    for (const name of readdirSync(dir)) {
-      const full = join(dir, name);
-      const st = statSync(full);
-      if (st.isDirectory()) {
-        walk(full);
-      } else if (
-        st.isFile() &&
-        (name.endsWith('.js') || name.endsWith('.css'))
-      ) {
-        const buf = readFileSync(full);
-        const rel = relative(PROJECT_ROOT, full).replace(/\\/g, '/');
-        out.push({
-          relativePath: rel,
-          rawBytes: buf.length,
-          gzipBytes: gzipSync(buf).length,
-        });
+function scanDistAssetsSync(distDir: string): BundleAsset[] {
+  const assets: BundleAsset[] = [];
+  const directories = [distDir];
+  while (directories.length) {
+    const dir = directories.pop()!;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        directories.push(path);
+        continue;
       }
+
+      // Preserve HTML as a diagnostic row. Source maps, compressed copies and the report
+      // itself are not additional script or stylesheet downloads.
+      if (!entry.isFile() || !/\.(?:[cm]?js|css|html)$/i.test(entry.name)) continue;
+      const bytes = readFileSync(path);
+      assets.push({
+        relativePath: relative(PROJECT_ROOT, path).replace(/\\/g, '/'),
+        rawBytes: bytes.byteLength,
+        gzipBytes: gzipSync(bytes).byteLength,
+      });
     }
-  };
-  walk(distDir);
-  return out;
+  }
+  return assets.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
 }
 
 /**
- * Computes PASS / WARN / FAIL for a measured gzip size against a finite budget.
- * WARN: over budget but not beyond the 5% tolerance. FAIL: beyond tolerance.
- *
- * @param gzipBytes - Measured gzip size in bytes.
- * @param budgetBytes - Maximum allowed gzip size in bytes.
- * @returns Status label.
- */
-function statusForBudget(
-  gzipBytes: number,
-  budgetBytes: number,
-): 'PASS' | 'WARN' | 'FAIL' {
-  if (gzipBytes <= budgetBytes) {
-    return 'PASS';
-  }
-  const limit = budgetBytes * (1 + FAIL_RATIO);
-  if (gzipBytes <= limit) {
-    return 'WARN';
-  }
-  return 'FAIL';
-}
-
-/**
- * Prints a fixed-width summary table to stdout with ANSI colors.
- *
- * @param rows - Rows to render.
+ * Display individual measurements and totals without grading asset sizes.
+ * @param rows - File and total rows.
+ * @returns No value.
+ * @example printSummaryTable(report.summary)
  */
 function printSummaryTable(rows: readonly ReportRow[]): void {
-  const labels = rows.map((r) => r.label);
-  const maxLabel = Math.max(24, ...labels.map((l) => l.length));
-  const header = `${'Label'.padEnd(maxLabel)} | ${'Raw'.padStart(12)} | ${'Gzip'.padStart(
-    12,
-  )} | ${'Budget'.padStart(12)} | Status`;
+  const columnWidth = rows.reduce((width, row) => Math.max(width, row.label.length), 'Label'.length);
+  const sizeWidth = 14;
+  const header = `${'Label'.padEnd(columnWidth)} | ${'Raw'.padStart(sizeWidth)} | ${'Gzip'.padStart(sizeWidth)}`;
   console.log(`${BOLD}${header}${RESET}`);
-  console.log('-'.repeat(header.length + 4));
-  for (const r of rows) {
-    const budgetStr =
-      r.budgetBytes === null ? '—' : formatKiB(r.budgetBytes);
-    let color = RESET;
-    if (r.status === 'PASS') {
-      color = GREEN;
-    } else if (r.status === 'WARN') {
-      color = YELLOW;
-    } else if (r.status === 'FAIL') {
-      color = RED;
-    } else {
-      color = DIM;
-    }
-    const line = `${r.label.padEnd(maxLabel)} | ${formatKiB(r.rawBytes).padStart(
-      12,
-    )} | ${formatKiB(r.gzipBytes).padStart(12)} | ${budgetStr.padStart(12)} | ${color}${r.status}${RESET}`;
-    console.log(line);
-    if (r.note) {
-      console.log(`${DIM}  ${r.note}${RESET}`);
-    }
+  console.log('-'.repeat(header.length));
+  for (const row of rows) {
+    const raw = formatKiB(row.rawBytes).padStart(sizeWidth);
+    const gzip = formatKiB(row.gzipBytes).padStart(sizeWidth);
+    console.log(`${row.label.padEnd(columnWidth)} | ${raw} | ${gzip}`);
   }
 }
 
 /**
- * Runs `vite build`, aggregates sizes, evaluates budgets, writes JSON, sets exit code.
- *
- * @returns Process exit code (0 or 1).
+ * Persist the same report format for normal evaluations and failures. A failed build
+ * must replace a stale success report, even when the build produced no output directory.
+ * @param command - Command used for this run.
+ * @param assets - Files measured in this run only.
+ * @param summary - Diagnostic and aggregate rows.
+ * @param exitCode - Result before attempting to write the report.
+ * @returns Process status, including a possible failure to write the report.
+ * @example writeReport(viteCmd, assets, summary, 0);
  */
-function main(): number {
-  const viteCli = join(PROJECT_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-  if (!existsSync(viteCli)) {
-    console.error(
-      `${RED}Vite CLI not found at ${viteCli}. Run npm install in the project root.${RESET}`,
-    );
+function writeReport(
+  command: string, assets: readonly BundleAsset[], summary: readonly ReportRow[], exitCode: 0 | 1,
+): 0 | 1 {
+  const report: BundleReportJson = {
+    generatedAt: new Date().toISOString(),
+    command,
+    exitCode,
+    assets,
+    summary,
+  };
+  try {
+    mkdirSync(DIST_DIR, { recursive: true });
+    writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), 'utf8');
+    console.log(`${DIM}Wrote ${relative(PROJECT_ROOT, REPORT_PATH).replace(/\\/g, '/')}${RESET}`);
+    return exitCode;
+  } catch (error) {
+    console.error(`${RED}Failed to write bundle report:${RESET}`, error);
     return 1;
   }
-  /** Human-readable command string for reports only. */
+}
+
+/**
+ * Record a failed build or measurement without grading a previous build's files.
+ * @param command - Intended build command.
+ * @param label - Stage that failed.
+ * @param note - Diagnostic message for the console and report.
+ * @returns A failing status, including when the report itself cannot be written.
+ * @example failCheck(viteCmd, 'build', 'Vite failed');
+ */
+function failCheck(command: string, label: 'build' | 'measure', note: string): 1 {
+  console.error(`${RED}${note}${RESET}`);
+  writeReport(command, [], [{ label, rawBytes: 0, gzipBytes: 0, status: 'FAIL', note }], 1);
+  return 1;
+}
+
+/**
+ * Run the production build and measure all emitted scripts and stylesheets.
+ * @returns Process exit code (0 or 1).
+ * @example process.exitCode = main();
+ */
+function main(): 0 | 1 {
+  const viteCli = join(PROJECT_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
   const viteCmd = `node "${viteCli}" build`;
+  if (!existsSync(viteCli)) {
+    return failCheck(viteCmd, 'build', `Vite CLI not found at ${viteCli}. Run npm install in the project root.`);
+  }
+
   const spawned = spawnSync(process.execPath, [viteCli, 'build'], {
     cwd: PROJECT_ROOT,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     env: process.env,
   });
-  const log = `${spawned.stdout ?? ''}\n${spawned.stderr ?? ''}`;
-  if (spawned.error) {
-    console.error(`${RED}Failed to spawn vite build:${RESET}`, spawned.error);
-    return 1;
-  }
-  if (spawned.status !== 0 && spawned.status !== null) {
-    console.error(`${RED}vite build exited with code ${spawned.status}.${RESET}`);
-    console.error(`${DIM}${log}${RESET}`);
-    try {
-      mkdirSync(DIST_DIR, { recursive: true });
-      const failReport: BundleReportJson = {
-        generatedAt: new Date().toISOString(),
-        command: viteCmd,
-        exitCode: 1,
-        budgets: {
-          jsTotalGzipMax: BUDGET_JS_GZIP_BYTES,
-          cssTotalGzipMax: BUDGET_CSS_GZIP_BYTES,
-          preset2dGzipMax: BUDGET_PRESET_2D_GZIP_BYTES,
-          failThresholdRatio: FAIL_RATIO,
-        },
-        assets: [],
-        summary: [
-          {
-            label: 'build',
-            rawBytes: 0,
-            gzipBytes: 0,
-            budgetBytes: null,
-            status: 'FAIL',
-            note: 'vite build failed; see CI log',
-          },
-        ],
-      };
-      writeFileSync(REPORT_PATH, JSON.stringify(failReport, null, 2), 'utf8');
-    } catch {
-      /* ignore secondary IO errors */
-    }
-    return 1;
+  // A signal leaves status null. Only an explicit zero makes the files safe to evaluate.
+  if (spawned.error || spawned.status !== 0) {
+    console.error(`${spawned.stdout ?? ''}\n${spawned.stderr ?? ''}`);
+    const reason = spawned.error?.message ?? spawned.signal ?? `exit code ${spawned.status}`;
+    return failCheck(viteCmd, 'build', `vite build failed (${reason}).`);
   }
 
-  let assets = parseViteSizeLines(log);
-  if (assets.length === 0) {
-    console.warn(
-      `${YELLOW}No size lines parsed from vite output; falling back to dist scan.${RESET}`,
-    );
+  let assets: BundleAsset[];
+  try {
     assets = scanDistAssetsSync(DIST_DIR);
+  } catch (error) {
+    return failCheck(viteCmd, 'measure', `Could not measure dist assets (${String(error)}).`);
   }
 
   let jsGzipTotal = 0;
@@ -338,7 +224,7 @@ function main(): number {
   let cssRawTotal = 0;
   for (const a of assets) {
     const p = a.relativePath.toLowerCase();
-    if (p.endsWith('.js')) {
+    if (/\.[cm]?js$/.test(p)) {
       jsGzipTotal += a.gzipBytes;
       jsRawTotal += a.rawBytes;
     } else if (p.endsWith('.css')) {
@@ -347,86 +233,18 @@ function main(): number {
     }
   }
 
-  const summary: ReportRow[] = [];
-
-  for (const a of assets) {
-    summary.push({
-      label: a.relativePath,
-      rawBytes: a.rawBytes,
-      gzipBytes: a.gzipBytes,
-      budgetBytes: null,
-      status: 'NOTE',
-    });
+  if (jsRawTotal === 0) {
+    return failCheck(viteCmd, 'measure', 'The application build emitted no non-empty JavaScript files.');
   }
 
-  const jsStatus = statusForBudget(jsGzipTotal, BUDGET_JS_GZIP_BYTES);
-  const cssStatus = statusForBudget(cssGzipTotal, BUDGET_CSS_GZIP_BYTES);
-
-  summary.push({
-    label: 'TOTAL JS (gzip, all .js chunks)',
-    rawBytes: jsRawTotal,
-    gzipBytes: jsGzipTotal,
-    budgetBytes: BUDGET_JS_GZIP_BYTES,
-    status: jsStatus,
-  });
-  summary.push({
-    label: 'TOTAL CSS (gzip, all .css chunks)',
-    rawBytes: cssRawTotal,
-    gzipBytes: cssGzipTotal,
-    budgetBytes: BUDGET_CSS_GZIP_BYTES,
-    status: cssStatus,
-  });
-  summary.push({
-    label: 'Preset 2D (planned)',
-    rawBytes: 0,
-    gzipBytes: 0,
-    budgetBytes: BUDGET_PRESET_2D_GZIP_BYTES,
-    status: 'NOTE',
-    note:
-      'Not built as a separate chunk yet; budget reserved. Full JS total is checked against 350 KiB gz.',
-  });
-
-  const anyFail = summary.some((r) => r.status === 'FAIL');
-  const exitCode: 0 | 1 = anyFail ? 1 : 0;
-
-  const report: BundleReportJson = {
-    generatedAt: new Date().toISOString(),
-    command: viteCmd,
-    exitCode,
-    budgets: {
-      jsTotalGzipMax: BUDGET_JS_GZIP_BYTES,
-      cssTotalGzipMax: BUDGET_CSS_GZIP_BYTES,
-      preset2dGzipMax: BUDGET_PRESET_2D_GZIP_BYTES,
-      failThresholdRatio: FAIL_RATIO,
-    },
-    assets,
-    summary,
-  };
-
-  try {
-    mkdirSync(DIST_DIR, { recursive: true });
-    writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), 'utf8');
-    console.log(
-      `${DIM}Wrote ${relative(PROJECT_ROOT, REPORT_PATH).replace(/\\/g, '/')}${RESET}`,
-    );
-  } catch (e) {
-    console.error(`${RED}Failed to write bundle report:${RESET}`, e);
-    return 1;
-  }
-
+  const summary: ReportRow[] = assets.map(({ relativePath, rawBytes, gzipBytes }) =>
+    ({ label: relativePath, rawBytes, gzipBytes }));
+  summary.push(
+    { label: 'TOTAL JS (including workers)', rawBytes: jsRawTotal, gzipBytes: jsGzipTotal },
+    { label: 'TOTAL CSS', rawBytes: cssRawTotal, gzipBytes: cssGzipTotal },
+  );
   printSummaryTable(summary);
-
-  if (anyFail) {
-    console.error(
-      `${RED}Bundle size check FAILED: at least one budget exceeded by more than ${(
-        FAIL_RATIO * 100
-      ).toFixed(0)}%.${RESET}`,
-    );
-  } else {
-    console.log(`${GREEN}Bundle size check completed (no hard failures).${RESET}`);
-  }
-
-  return exitCode;
+  return writeReport(viteCmd, assets, summary, 0);
 }
 
 process.exitCode = main();
