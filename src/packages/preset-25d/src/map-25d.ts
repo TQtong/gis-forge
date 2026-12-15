@@ -229,9 +229,6 @@ export class Map25D extends Map2D {
   /** 中键拖拽事件监听器清理函数（remove 时调用）。 */
   private _pitchDragCleanup: (() => void) | null = null;
 
-  /** 防止异步 ready 回调在实例已销毁后重新安装交互。 */
-  private _removed25D = false;
-
   /**
    * @param options - 2D + 2.5D 选项
    *
@@ -279,12 +276,11 @@ export class Map25D extends Map2D {
       );
     }
 
-    // GPU 初始化完成后安装 2.5D 专属交互（中键拖拽 pitch/bearing）
-    void this.ready().then(() => {
-      if (!this._removed25D) {
-        this._install25DInteractions();
-      }
-    });
+    // 与基类共享交互总开关。单独关闭旋转时保留基类的平移与缩放。
+    // load 只在初始化成功时安装监听，提前 remove 会清空订阅，也不派生额外的拒绝 Promise。
+    if (options.interactive !== false && options.dragRotate !== false) {
+      this.once('load', () => this._install25DInteractions());
+    }
   }
 
   // ==================== 2.5D 交互 ====================
@@ -450,7 +446,6 @@ export class Map25D extends Map2D {
   }
 
   public override remove(): void {
-    this._removed25D = true;
     // 清理 2.5D 专属交互监听器
     if (this._pitchDragCleanup !== null) {
       this._pitchDragCleanup();
