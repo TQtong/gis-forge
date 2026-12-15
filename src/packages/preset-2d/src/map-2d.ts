@@ -18,9 +18,6 @@ import { createDepthManager, type DepthManager, type TextureHandle } from '../..
 
 // ===================== 常量（避免魔法数字）=====================
 
-/** Web 墨卡托瓦片世界宽度（像素），与 MapLibre / Mapbox 默认 512 瓦片一致。 */
-const WORLD_SIZE_PX = 512;
-
 /** 默认 flyTo / easeTo 动画时长（毫秒）。 */
 const DEFAULT_FLIGHT_DURATION_MS = 1500;
 
@@ -33,9 +30,6 @@ const MIN_ZOOM_LEVEL = 0;
 
 /** 合法缩放级别上界（含）。 */
 const MAX_ZOOM_LEVEL = 22;
-
-/** 浮点比较 epsilon（包围盒包含判定）。 */
-const BOUNDS_EPSILON = 1e-9;
 
 /**
  * 是否为开发模式（构建工具可注入 `globalThis.__DEV__`）。
@@ -567,106 +561,6 @@ function clampZoom(z: number, minZ: number, maxZ: number): number {
 }
 
 /**
- * 根据中心、缩放与画布尺寸估算视口地理包围盒（Web 墨卡托近似，MVP）。
- *
- * @param center - [lng, lat]
- * @param zoom - 缩放级别
- * @param width - CSS 像素宽
- * @param height - CSS 像素高
- * @returns 轴对齐包围盒
- *
- * @example
- * const b = approximateBoundsFromView([0,0], 2, 800, 600);
- */
-function approximateBoundsFromView(
-    center: [number, number],
-    zoom: number,
-    width: number,
-    height: number,
-): BBox2D {
-    const safeW = Math.max(1, width);
-    const safeH = Math.max(1, height);
-    const z = clampZoom(zoom, MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
-    const scale = WORLD_SIZE_PX * Math.pow(2, z);
-    const lng = center[0];
-    const lat = center[1];
-    const latRad = (lat * Math.PI) / 180;
-    const cosLat = Math.max(Math.cos(latRad), 1e-6);
-    const halfLng = ((safeW / scale) * 180) / cosLat;
-    const halfLat = ((safeH / scale) * 180) / Math.PI;
-    return {
-        west: lng - halfLng,
-        east: lng + halfLng,
-        south: lat - halfLat,
-        north: lat + halfLat,
-    };
-}
-
-/**
- * 判定 a 是否完全包含 b（轴对齐，带 epsilon）。
- *
- * @param outer - 外盒
- * @param inner - 内盒
- * @returns outer ⊇ inner 时 true
- */
-function boundsContains(outer: BBox2D, inner: BBox2D): boolean {
-    return (
-        outer.west <= inner.west + BOUNDS_EPSILON &&
-        outer.east >= inner.east - BOUNDS_EPSILON &&
-        outer.south <= inner.south + BOUNDS_EPSILON &&
-        outer.north >= inner.north - BOUNDS_EPSILON
-    );
-}
-
-/**
- * 根据包围盒与画布尺寸计算合适的中心与最大可用缩放（MVP 线性近似）。
- *
- * @param bounds - 目标地理范围
- * @param width - 可用像素宽（已扣 padding）
- * @param height - 可用像素高（已扣 padding）
- * @param minZ - 地图允许最小缩放
- * @param maxZ - 地图允许最大缩放
- * @returns 中心与缩放
- */
-function fitCenterZoom(
-    bounds: BBox2D,
-    width: number,
-    height: number,
-    minZ: number,
-    maxZ: number,
-): { center: [number, number]; zoom: number } {
-    const spanLng = bounds.east - bounds.west;
-    const spanLat = bounds.north - bounds.south;
-    if (!(spanLng > 0 && spanLat > 0)) {
-        throw new GeoForgeError(
-            GeoForgeErrorCode.CONFIG_INVALID_VIEW,
-            'bounds 必须具有正的经纬跨度',
-            { bounds },
-        );
-    }
-    const center: [number, number] = [
-        (bounds.west + bounds.east) * 0.5,
-        (bounds.south + bounds.north) * 0.5,
-    ];
-    if (!assertValidLngLat(center)) {
-        throw new GeoForgeError(
-            GeoForgeErrorCode.CONFIG_INVALID_VIEW,
-            'bounds 推导的中心点不合法',
-            { center, bounds },
-        );
-    }
-    let chosenZ = minZ;
-    for (let z = maxZ; z >= minZ; z--) {
-        const vb = approximateBoundsFromView(center, z, width, height);
-        if (boundsContains(vb, bounds)) {
-            chosenZ = z;
-            break;
-        }
-    }
-    return { center, zoom: chosenZ };
-}
-
-/**
  * 解析 padding 四边为数值（默认 0）。
  *
  * @param p - 用户 padding
@@ -733,10 +627,10 @@ export class Map2D {
     private _pitch: number;
 
     /** 最小缩放。 */
-    private readonly _minZoom: number;
+    protected readonly _minZoom: number;
 
     /** 最大缩放。 */
-    private readonly _maxZoom: number;
+    protected readonly _maxZoom: number;
 
     /** 主画布元素。子类（Map25D）需访问以计算 Viewport。 */
     protected readonly _canvas: HTMLCanvasElement;
@@ -1504,16 +1398,7 @@ export class Map2D {
      * @param bounds - 地理包围盒
      */
     private _applyInitialBounds(bounds: BBox2D): void {
-        const pad = normalizePadding(undefined);
-        const w = Math.max(
-            1,
-            this._container.clientWidth - pad.left - pad.right,
-        );
-        const h = Math.max(
-            1,
-            this._container.clientHeight - pad.top - pad.bottom,
-        );
-        const { center, zoom } = fitCenterZoom(bounds, w, h, this._minZoom, this._maxZoom);
+        const { center, zoom } = this._fitView(bounds);
         this._center = center;
         this._zoom = zoom;
     }
@@ -1698,7 +1583,9 @@ export class Map2D {
     }
 
     /**
-     * 获取当前视口近似地理包围盒。
+     * 获取当前视口的地理包围盒。跨日期线时东界可大于 180°，西界可小于 -180°。
+     * @stability stable
+     * @example map.getBounds()
      *
      * @returns BBox2D
      */
@@ -1707,49 +1594,48 @@ export class Map2D {
         const rect = this._canvas.getBoundingClientRect();
         const cssW = Math.max(1, rect.width);
         const cssH = Math.max(1, rect.height);
-        return approximateBoundsFromView(this._center, this._zoom, cssW, cssH);
+        return this._projection.bounds(this._center, this._zoom, cssW, cssH);
     }
 
     /**
      * 将视图适配到给定 bounds（可选动画）。
+     * @stability stable
+     * @example map.setBounds(bounds)
      *
      * @param bounds - 目标范围
      * @param options - padding 与 duration
      * @returns this
      */
     public setBounds(bounds: BBox2D, options?: { padding?: PaddingOptions; duration?: number }): this {
-        this._ensureAlive();
-        const pad = normalizePadding(options?.padding);
-        const cssW = Math.max(
-            1,
-            this._container.clientWidth - pad.left - pad.right,
-        );
-        const cssH = Math.max(
-            1,
-            this._container.clientHeight - pad.top - pad.bottom,
-        );
-        const { center, zoom } = fitCenterZoom(bounds, cssW, cssH, this._minZoom, this._maxZoom);
-        const duration = options?.duration ?? 0;
-        if (!Number.isFinite(duration) || duration < 0) {
-            throw new GeoForgeError(
-                GeoForgeErrorCode.CONFIG_INVALID_VIEW,
-                'duration 必须为非负有限数',
-                { duration },
-            );
+        return this.fitBounds(bounds, options);
+    }
+
+    /**
+     * 将画布尺寸及用户约束转换为相机包可用的布局参数。
+     * @param bounds - 目标经纬度范围
+     * @param padding - 四边 CSS 间距
+     * @param maxZoom - 此次适配允许的最大缩放
+     * @returns 可立即应用或作为动画终点的视图
+     * @example this._fitView(bounds, { left: 100 })
+     */
+    private _fitView(bounds: BBox2D, padding?: PaddingOptions, maxZoom = this._maxZoom):
+        { center: [number, number]; zoom: number } {
+        const pad = normalizePadding(padding);
+        if (!Number.isFinite(maxZoom) || Object.values(pad).some(v => !Number.isFinite(v) || v < 0)) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '无效的视口边距或缩放上限', { padding, maxZoom });
         }
-        if (duration === 0) {
-            this._center = center;
-            this._zoom = zoom;
-            this._emitBase('move', { type: 'move', target: this });
-            return this;
+
+        // 使用与 project 相同的 CSS 坐标系，初始化阶段画布可能尚未获得布局尺寸。
+        const rect = this._canvas.getBoundingClientRect();
+        const width = Math.max(1, rect.width || this._container.clientWidth);
+        const height = Math.max(1, rect.height || this._container.clientHeight);
+        const view = this._projection.fit(bounds, width - pad.left - pad.right, height - pad.top - pad.bottom,
+            (pad.left - pad.right) / 2, (pad.top - pad.bottom) / 2, this._minZoom,
+            clampZoom(maxZoom, this._minZoom, this._maxZoom));
+        if (!view) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '目标范围或可用视口无效', { bounds, padding });
         }
-        this._animateCameraTo(
-            { center, zoom, bearing: this._bearing, pitch: this._pitch },
-            duration,
-            DEFAULT_EASING_FN,
-            true,
-        );
-        return this;
+        return view;
     }
 
     /**
@@ -1844,6 +1730,8 @@ export class Map2D {
 
     /**
      * 将视图适配 bounds，可选最大 zoom 与动画。
+     * @stability stable
+     * @example map.fitBounds(bounds, { maxZoom: 14 })
      *
      * @param bounds - 数据范围
      * @param options - padding / duration / maxZoom
@@ -1854,27 +1742,7 @@ export class Map2D {
         options?: { padding?: PaddingOptions; duration?: number; maxZoom?: number },
     ): this {
         this._ensureAlive();
-        const pad = normalizePadding(options?.padding);
-        const cssW = Math.max(
-            1,
-            this._container.clientWidth - pad.left - pad.right,
-        );
-        const cssH = Math.max(
-            1,
-            this._container.clientHeight - pad.top - pad.bottom,
-        );
-        let { center, zoom } = fitCenterZoom(bounds, cssW, cssH, this._minZoom, this._maxZoom);
-        if (options?.maxZoom !== undefined) {
-            const mz = clampZoom(options.maxZoom, this._minZoom, this._maxZoom);
-            if (!Number.isFinite(mz)) {
-                throw new GeoForgeError(
-                    GeoForgeErrorCode.CONFIG_INVALID_VIEW,
-                    'maxZoom 非法',
-                    { maxZoom: options.maxZoom },
-                );
-            }
-            zoom = Math.min(zoom, mz);
-        }
+        const { center, zoom } = this._fitView(bounds, options?.padding, options?.maxZoom);
         const duration = options?.duration ?? 0;
         if (!Number.isFinite(duration) || duration < 0) {
             throw new GeoForgeError(
