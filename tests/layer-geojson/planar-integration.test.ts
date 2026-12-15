@@ -29,6 +29,11 @@ const points: FeatureCollection = {
 function installWorker() {
     const received = vi.fn<(type: string) => void>();
     const stopped = vi.fn();
+    let held: Promise<void> | undefined;
+    /** 仅延迟下一次回包。@param gate - 允许回包的信号 @returns 无 @example worker.holdNext(gate.promise) */
+    function holdNext(gate: Promise<void>): void {
+        held = gate;
+    }
     class LocalWorker {
         /** 工作线程消息回调，终止后置空。 */
         onmessage: ((event: MessageEvent<WorkerOutboundMessage>) => void) | null = null;
@@ -46,7 +51,10 @@ function installWorker() {
         postMessage(message: WorkerInboundMessage, transfer: Transferable[] = []): void {
             const job = structuredClone(message, { transfer });
             received(job.type);
-            queueMicrotask(() => {
+            const gate = held;
+            held = undefined;
+            queueMicrotask(async () => {
+                if (gate) await gate;
                 const result = handleWorkerMessage(job);
                 const data = structuredClone(result, { transfer: result.ok ? result.transferables ?? [] : [] });
                 this.onmessage?.(new MessageEvent('message', { data }));
@@ -54,17 +62,18 @@ function installWorker() {
         }
     }
     vi.stubGlobal('Worker', LocalWorker);
-    return { received, stopped };
+    return { received, stopped, holdNext };
 }
 
 /**
  * 保留预设、相机、WorkerPool、资源池和管线组装，仅替换浏览器设备、帧调度和消息端口。
  * @param tilted - 是否使用 45 度俯仰和 30 度方位
  * @param compilation - 用于控制异步 GPU 管线就绪时机的测试信号
+ * @param initial - 默认添加测试圆点，empty 由场景指定初始源与挂载时机
  * @returns 地图、帧推进函数与外部 API 调用记录
  * @example const scene = createScene(true)
  */
-function createScene(tilted: boolean, compilation?: Promise<void>) {
+function createScene(tilted: boolean, compilation?: Promise<void>, initial: 'places' | 'empty' = 'places') {
     const container = planarContainer(width, height);
     Object.defineProperty(window, 'devicePixelRatio', { value: pixelRatio });
     const worker = installWorker();
@@ -121,8 +130,10 @@ function createScene(tilted: boolean, compilation?: Promise<void>) {
     const error = vi.fn();
     map.on('error', error);
     // 应用在构造和 ready 之间添加图层，真实接入不得假设 GPU 已存在。
-    map.addSource('places', { type: 'geojson', data: points });
-    map.addLayer({ id: 'poi', type: 'circle', source: 'places', paint: { 'circle-radius': 8 } });
+    if (initial === 'places') {
+        map.addSource('places', { type: 'geojson', data: points });
+        map.addLayer({ id: 'poi', type: 'circle', source: 'places', paint: { 'circle-radius': 8 } });
+    }
 
     /** 执行本次调度的全部帧回调，保留下一帧请求。 @returns 无 @example render() */
     function render(): void {
@@ -133,6 +144,55 @@ function createScene(tilted: boolean, compilation?: Promise<void>) {
         expect(error).not.toHaveBeenCalled();
     }
     return { map, canvas, worker, pass, encoder, queue, compile, createBuffer, device, texture, surface, frames, render, error };
+}
+
+/**
+ * 在测试端控制一次异步任务的履约或拒绝，避免用超时猜测执行先后。
+ * @returns 独立的任务与其完成回调
+ * @example const gate = taskGate(); gate.resolve()
+ */
+function taskGate() {
+    let resolve!: () => void;
+    let reject!: (cause: unknown) => void;
+    const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+    return { promise, resolve, reject };
+}
+
+/**
+ * 等 GPU 表面创建后再送达 Worker 结果，复现 sourcedata 在异步边界后挂载图层。
+ * @param tilted - 选择 2D 或旋转俯仰的 2.5D 预设
+ * @returns 可控制初始管线的地图及 load 触发瞬间的图层就绪记录
+ * @example const scene = createLateLayerScene(false); await scene.begin()
+ */
+function createLateLayerScene(tilted: boolean) {
+    const source = taskGate();
+    const pipeline = taskGate();
+    const scene = createScene(tilted, pipeline.promise, 'empty');
+    const { map, worker, surface, compile } = scene;
+    const loaded = vi.fn<(ready: boolean | undefined) => void>();
+    map.on('load', () => loaded(map.scene.layers.get('pts')?.isLoaded));
+    map.on('sourcedata', async event => {
+        if (event.sourceId !== 'data') return;
+        await map.whenSourceReady('data');
+        map.addLayer({ id: 'pts', type: 'circle', source: 'data' });
+    });
+    worker.holdNext(source.promise);
+    map.addSource('data', { type: 'geojson', data: points });
+
+    /** 在启动进入源等待后交付解析结果。@returns 图层发起编译的信号 @example await scene.begin() */
+    async function begin(): Promise<void> {
+        await vi.waitFor(() => expect(surface.configure).toHaveBeenCalledOnce());
+        expect(worker.received).toHaveBeenCalledOnce();
+        source.resolve();
+        await vi.waitFor(() => expect(compile).toHaveBeenCalledOnce());
+    }
+    /** 释放所有仍在等待的替身，避免失败用例污染后续地图。@returns 无 @example scene.dispose() */
+    function dispose(): void {
+        map.remove();
+        source.resolve();
+        pipeline.resolve();
+    }
+    return { ...scene, loaded, pipeline, begin, dispose };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -209,6 +269,88 @@ describe.each([['Map2D', false], ['Map25D', true]] as const)('%s GeoJSON 圆点�
             release();
             map.remove();
         }
+    });
+
+    it('启动等待 sourcedata 异步回调添加的图层，load 时已可在首帧绘制', async () => {
+        const scene = createLateLayerScene(tilted);
+        const { map, loaded, pipeline, frames, render, pass } = scene;
+        try {
+            await scene.begin();
+            expect(map.scene.layers.get('pts')?.isLoaded).toBe(false);
+            expect(loaded).not.toHaveBeenCalled();
+            expect(map.loaded()).toBe(false);
+            expect(frames.size).toBe(0);
+
+            pipeline.resolve();
+            await map.ready();
+            expect(loaded).toHaveBeenCalledExactlyOnceWith(true);
+            render();
+            expect(pass.draw.mock.calls).toEqual([[6, 3]]);
+            expect(await map.queryRenderedFeatures(middle)).toMatchObject([{ id: 0, _layerId: 'pts' }]);
+        } finally { scene.dispose(); }
+    });
+
+    it('启动期间后加图层编译拒绝时 ready 失败一次，禁止先发 load 再报错', async () => {
+        const scene = createLateLayerScene(tilted);
+        const { map, pipeline, error, loaded, frames, device } = scene;
+        try {
+            await scene.begin();
+            pipeline.reject(new DOMException('pipeline rejected'));
+            await expect(map.ready()).rejects.toMatchObject({
+                code: GeoForgeErrorCode.GPU_INIT_FAILED, context: { stage: 'layers' },
+                cause: { code: CoreErrors.SHADER_COMPILE_FAILED },
+            });
+            expect(error).toHaveBeenCalledOnce();
+            expect(loaded).not.toHaveBeenCalled();
+            expect(frames.size).toBe(0);
+            expect(device.destroy).toHaveBeenCalledOnce();
+        } finally { scene.dispose(); }
+    });
+
+    it('管线等待期间同名替换源和图层，旧任务完成不能让新代次提前就绪', async () => {
+        const scene = createLateLayerScene(tilted);
+        const { map, loaded, worker, pipeline, render, pass, frames } = scene;
+        const replacement = taskGate();
+        try {
+            await scene.begin();
+            map.removeLayer('pts').removeSource('data');
+            worker.holdNext(replacement.promise);
+            map.addSource('data', { type: 'geojson', data: points.features[1] });
+            await vi.waitFor(() => expect(worker.received).toHaveBeenCalledTimes(2));
+
+            // 原管线完成，跨过本轮微任务后新源仍受控挂起。
+            pipeline.resolve();
+            await new Promise<void>(resolve => setTimeout(resolve, 0));
+            expect(loaded).not.toHaveBeenCalled();
+            expect(frames.size).toBe(0);
+            replacement.resolve();
+            await map.ready();
+            expect(loaded).toHaveBeenCalledExactlyOnceWith(true);
+            render();
+            expect(pass.draw.mock.calls).toEqual([[6, 1]]);
+            expect(await map.queryRenderedFeatures(middle)).toEqual([]);
+            expect(await map.queryRenderedFeatures(map.project(north))).toMatchObject([{ id: 'a', _layerId: 'pts' }]);
+        } finally {
+            replacement.resolve();
+            scene.dispose();
+        }
+    });
+
+    it('销毁等待后加图层的地图，ready 拒绝且迟到的编译结果不能启动帧', async () => {
+        const scene = createLateLayerScene(tilted);
+        const { map, loaded, pipeline, error, device, worker, frames } = scene;
+        const ready = map.ready();
+        try {
+            await scene.begin();
+            map.remove();
+            pipeline.resolve();
+            await expect(ready).rejects.toMatchObject({ code: GeoForgeErrorCode.MAP_DESTROYED });
+            expect(loaded).not.toHaveBeenCalled();
+            expect(error).not.toHaveBeenCalled();
+            expect(frames.size).toBe(0);
+            expect(device.destroy).toHaveBeenCalledOnce();
+            expect(worker.stopped).toHaveBeenCalledOnce();
+        } finally { scene.dispose(); }
     });
 
     it('初次管线编译失败时只派发一次错误，停止帧循环并归还设备资源', async () => {

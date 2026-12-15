@@ -640,6 +640,10 @@ export class Map2D {
 
     /** 内部异步初始化是否已完成。 */
     private _initialized = false;
+    /** 初始化等待期间的场景注册代次，区分同名数据源与图层被替换的情况。 */
+    private _startupRevision = 0;
+    /** 注册变化或销毁时立即唤醒就绪检查，不等待已卸载的异步管线。 */
+    private _wakeStartup?: () => void;
 
     /** 实例是否已销毁。 */
     private _destroyed = false;
@@ -897,18 +901,23 @@ export class Map2D {
 
             stage = 'sources';
             await this._workerReady;
-            await this._waitForSources();
             this._ensureAlive();
             if (this._device !== device) {
                 throw new GeoForgeError(GeoForgeErrorCode.GPU_DEVICE_LOST, '加载地图源时设备丢失', { stage });
             }
             stage = 'layers';
             this._depthManager = createDepthManager(device, { antialias: false, reversedZ: true });
-            await this._initializeExistingLayers();
-            this._ensureAlive();
-            if (this._device !== device) {
-                throw new GeoForgeError(GeoForgeErrorCode.GPU_DEVICE_LOST, '准备图层时设备丢失', { stage });
-            }
+            this._initializeExistingLayers();
+            // sourcedata 回调可以异步添加图层。最后一次代次核对与开始帧循环之间不能再让出执行权。
+            let revision: number;
+            do {
+                revision = this._startupRevision;
+                await this._waitForScene(revision);
+                this._ensureAlive();
+                if (this._device !== device) {
+                    throw new GeoForgeError(GeoForgeErrorCode.GPU_DEVICE_LOST, '准备图层时设备丢失', { stage });
+                }
+            } while (revision !== this._startupRevision);
             this._installInteractionHandlers();
 
             // 请求动画帧本身也可能失败，因此成功标记必须晚于调度。
@@ -932,6 +941,7 @@ export class Map2D {
      */
     private _releaseRendering(): void {
         this._initialized = false;
+        this._invalidateStartup();
         this._loaded = false;
         this._stopFrameLoop();
         this._teardownInteractionHandlers();
@@ -963,27 +973,52 @@ export class Map2D {
     }
 
     /**
-     * 为设备初始化前创建的图层注入服务，并等待当前挂载代次。
-     * @returns 仍在场景中的图层全部就绪
-     * @example await this._initializeExistingLayers()
+     * 为设备初始化前创建的图层注入服务。后续图层在注册时直接挂载。
+     * @returns 无返回值
+     * @example this._initializeExistingLayers()
      */
-    private async _initializeExistingLayers(): Promise<void> {
-        for (const [id, layerInstance] of this._layerInstances) {
-            const ctx = this._buildLayerContext(id);
-            layerInstance.onAdd(ctx);
-        }
-        // 管线编译可并行，任一初始图层失败均不可向外宣布 load。
+    private _initializeExistingLayers(): void {
         for (const [id, layer] of this._layerInstances) {
-            if (!layer.whenReady) continue;
-            try {
-                await layer.whenReady();
-            } catch (cause) {
-                // 移除或同名替换的旧实例不应令新场景初始化失败。
-                if (this._layerInstances.get(id) === layer) throw cause;
-            }
+            layer.onAdd(this._buildLayerContext(id));
         }
-        // 编译期间允许异步添加数据源，load 也必须覆盖这批源。
-        await this._waitForSources();
+    }
+
+    /**
+     * 在增删源、图层或释放设备时唤醒就绪检查。
+     * @returns 无返回值
+     * @example this._invalidateStartup()
+     */
+    private _invalidateStartup(): void {
+        if (this._initialized) return;
+        this._startupRevision++;
+        this._wakeStartup?.();
+    }
+
+    /**
+     * 并行等待本次启动的源和管线。注册变更时只保留下一代的错误和加载结果。
+     * @param revision 进入检查时的场景代次
+     * @returns 当前代次就绪或注册关系变化
+     * @example await this._waitForScene(this._startupRevision)
+     */
+    private async _waitForScene(revision: number): Promise<void> {
+        const changed = new Promise<void>(resolve => { this._wakeStartup = resolve; });
+        try {
+            const tasks: Promise<void>[] = [];
+            for (const [id, record] of this._geoSources) {
+                tasks.push(record.ready.then(() => undefined, (cause: unknown) => {
+                    if (this._geoSources.get(id) === record) throw this._sourceError(id, cause);
+                }));
+            }
+            // Promise.all 也会接收已被替换的旧任务的延迟拒绝，避免产生未处理的异常。
+            for (const layer of this._layerInstances.values()) {
+                if (layer.whenReady) tasks.push(layer.whenReady());
+            }
+            await Promise.race([changed, Promise.all(tasks)]);
+        } catch (cause) {
+            if (this._startupRevision === revision) throw cause;
+        } finally {
+            this._wakeStartup = undefined;
+        }
     }
 
     /**
@@ -2063,6 +2098,7 @@ export class Map2D {
             }
             const record = createGeoJSONSource('geo-' + ++this._sourceSerial, input, this._requests, this._workers);
             this._geoSources.set(id, record);
+            this._invalidateStartup();
             void record.ready.then(() => {
                 if (this._geoSources.get(id) !== record) return;
                 // 每个源只解析一次，全部样式图层借用相同的点索引。
@@ -2118,6 +2154,7 @@ export class Map2D {
         }
         this._geoSources.get(id)?.dispose();
         this._geoSources.delete(id);
+        this._invalidateStartup();
         this._sources.delete(id);
         const prefix = `${id.length}:${id}:`;
         for (const key of this._featureStates.keys()) {
@@ -2213,6 +2250,7 @@ export class Map2D {
         // 创建实际 Layer 实例
         try {
             this._createLayerInstance(layer);
+            this._invalidateStartup();
         } catch (error) {
             // 设备服务或图层配置失败时撤销本次注册，保留已存在的其他图层。
             this.removeLayer(id);
@@ -2245,6 +2283,7 @@ export class Map2D {
         if (layerInst !== undefined) {
             layerInst.onRemove();
             this._layerInstances.delete(id);
+            this._invalidateStartup();
         }
 
         this._circleLayers.delete(id);
@@ -2664,20 +2703,6 @@ export class Map2D {
         const network = cause instanceof Error && 'code' in cause && cause.code === CoreErrors.TILE_LOAD_FAILED;
         return new GeoForgeError(network ? GeoForgeErrorCode.SOURCE_LOAD_FAILED : GeoForgeErrorCode.SOURCE_PARSE_FAILED,
             cause instanceof Error ? cause.message : '加载源失败', { sourceId: id }, cause);
-    }
-
-    /**
-     * 等待所有启动期间注册的源，包括等待网络期间后加的源。被移除的代次不再影响启动。
-     * @returns 当前全部数据就绪
-     * @example await this._waitForSources()
-     */
-    private async _waitForSources(): Promise<void> {
-        for (const [id, record] of this._geoSources) {
-            try { await record.ready; }
-            catch (cause) {
-                if (this._geoSources.get(id) === record) throw this._sourceError(id, cause);
-            }
-        }
     }
 
     /**
