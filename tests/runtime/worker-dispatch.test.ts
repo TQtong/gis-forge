@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ParsedGeoJSON } from '../../src/packages/runtime/src/index.ts';
 import { createWorkerPool, type WorkerPool } from '../../src/packages/runtime/src/worker-pool.ts';
 import { handleWorkerMessage, type WorkerInboundMessage } from '../../src/packages/runtime/src/worker-entry.ts';
 
@@ -14,6 +15,20 @@ async function start(): Promise<void> {
 afterEach(() => { pool?.terminate(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe('scheduled computation', () => {
+    it('transfers encoded GeoJSON and returns an owned point index with stable source ids', async () => {
+        await start();
+        const input = new TextEncoder().encode(JSON.stringify({type: 'Feature', id: 0,
+            geometry: { type: 'MultiPoint', coordinates: [[116.3974,39.9093], [10,20]] }, properties: {name:'北京'} })).buffer;
+        const result = await pool.submit<ArrayBuffer, ParsedGeoJSON>({
+            type: 'geojson-parse', id: 'points', priority: 1, input, transferables: [input],
+        });
+        expect(input.byteLength).toBe(0);
+        expect(result.output.features[0]).toMatchObject({id: 0, properties: {name:'北京'}});
+        expect(Array.from(result.output.circlePoints)).toEqual([0,116.3974,39.9093,0,10,20]);
+        expect(result.transferables?.[0]).toBe(result.output.circlePoints.buffer);
+        await expect(pool.submit({type:'geojson-parse', id:'bad', priority:0, input:'{'}))
+            .rejects.toMatchObject({code:'DATA_GEOJSON_PARSE'});
+    });
     it('runs algorithms and propagates structured failures in a workerless host', async () => {
         await start();
         const { output } = await pool.submit<typeof task.input, {triangles: number[]}>(task);

@@ -22,6 +22,7 @@ import {
   visvalingam,
 } from '../../core/src/index.ts';
 
+import { parseGeoJSON } from './geojson-parser.ts';
 import type { BBox2D, RTreeItem } from '../../core/src/index.ts';
 
 // ---------------------------------------------------------------------------
@@ -575,7 +576,6 @@ function dispatchTask(type: string, payload: unknown): unknown {
 
     case 'mvt-decode':
     case 'raster-decode':
-    case 'geojson-parse':
     case 'label-collision':
     case 'text-shaping':
     case 'terrain-mesh':
@@ -623,6 +623,11 @@ export function handleWorkerMessage(raw: unknown): WorkerOutboundMessage {
   }
 
   try {
+    // 浮点索引移交图层所有，避免为每个点再复制一份坐标。
+    if (inbound.type === 'geojson-parse') {
+      const result = parseGeoJSON(inbound.payload);
+      return { id: inbound.id, ok: true, result, transferables: [result.circlePoints.buffer] };
+    }
     const result = dispatchTask(inbound.type, inbound.payload);
     return {
       id: inbound.id,

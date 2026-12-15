@@ -32,6 +32,7 @@ export type { RequestConfig, RequestPriority, ScheduledRequest, RequestScheduler
 export { createRequestScheduler } from './request-scheduler.ts';
 
 export type { WorkerTaskType, WorkerTask, WorkerTaskResult, WorkerPoolConfig, WorkerPool } from './worker-pool.ts';
+export type { ParsedGeoJSON } from './geojson-parser.ts';
 export { createWorkerPool } from './worker-pool.ts';
 
 export type {
