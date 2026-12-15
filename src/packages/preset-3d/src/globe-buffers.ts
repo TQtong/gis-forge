@@ -18,13 +18,7 @@ import * as mat4d from '../../core/src/math/mat4d.ts';
 import * as vec3d from '../../core/src/math/vec3d.ts';
 
 /**
- * 通用 ECEF 三维点暂存（Float64），供 `geodeticToECEF`、`cartographicToScreen` 等写入。
- * 长度固定为 3，类型为 `Vec3d` 以与椭球模块签名一致。
- */
-export const _ecefTmp = new Float64Array(3) as Vec3d;
-
-/**
- * 法线或其它三维向量暂存（Float64），例如 `surfaceNormal` 输出；与 `_ecefTmp` 分离避免调用链互相覆盖。
+ * 法线或其它三维向量暂存（Float64），例如 `surfaceNormal` 输出。
  */
 export const _normTmp = new Float64Array(3) as Vec3d;
 

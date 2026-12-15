@@ -1346,6 +1346,79 @@ function mulMat4Vec4(
 }
 
 /**
+ * 在椭球归一化空间中判断从相机到目标的有限线段是否被地球遮挡。
+ * @param eye 相机 ECEF 位置，米。
+ * @param target 目标 ECEF 位置，米。负海拔目标传入对应椭球面位置。
+ * @param ellipsoid 与坐标转换一致的旋转椭球。
+ * @returns 线段穿入椭球内部时返回 true，切线和表面端点不被遮挡。
+ * @example isGlobePointOccluded(camera.cameraECEF, position, WGS84_ELLIPSOID)
+ */
+function isGlobePointOccluded(eye: GlobeCamera['cameraECEF'], target: Vec3d, ellipsoid: Ellipsoid): boolean {
+    // 三个轴分别缩放后，单位球内的任一点都在原椭球内。不能直接使用赤道半径代替极半径。
+    const px = target[0] / ellipsoid.a;
+    const py = target[1] / ellipsoid.a;
+    const pz = target[2] / ellipsoid.b;
+    const dx = (eye[0] - target[0]) / ellipsoid.a;
+    const dy = (eye[1] - target[1]) / ellipsoid.a;
+    const dz = (eye[2] - target[2]) / ellipsoid.b;
+
+    // 从目标端出发可避免地表点抵消大尺度相机坐标。仅考察视线段，排除目标后方的交点。
+    const lengthSquared = dx * dx + dy * dy + dz * dz;
+    if (!Number.isFinite(lengthSquared) || lengthSquared <= 0) return true;
+    const t = Math.max(0, Math.min(1, -(px * dx + py * dy + pz * dz) / lengthSquared));
+    const x = px + t * dx, y = py + t * dy, z = pz + t * dz;
+
+    // 为三角函数、缩放、点积与求和保留舍入余量，WGS84 表面等价误差小于 0.1 微米。
+    const squaredRadiusTolerance = 64 * Number.EPSILON;
+    return x * x + y * y + z * z < 1 - squaredRadiusTolerance;
+}
+
+/**
+ * 使用绘制帧的 Float64 相机投影地理位置，并剔除椭球背面和有限视锥外的点。
+ * @param lon 经度，度。
+ * @param lat 纬度，度，范围 [-90, 90]。
+ * @param altitude 相对椭球面的高程，米。
+ * @param camera 最后成功绘制帧的相机快照。
+ * @returns 左上原点的 CSS 像素，或位置无效、不可见时返回 null。
+ * @example globeToScreen(116.3974, 39.9093, 0, camera)
+ * @stability internal
+ */
+export function globeToScreen(
+    lon: number, lat: number, altitude: number, camera: GlobeCamera,
+): [number, number] | null {
+    const { viewportWidth, viewportHeight, cameraECEF, vpMatrix, ellipsoid = WGS84_ELLIPSOID } = camera;
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || lat < -90 || lat > 90
+        || !Number.isFinite(altitude) || altitude <= -ellipsoid.b
+        || !Number.isFinite(viewportWidth) || viewportWidth <= 0
+        || !Number.isFinite(viewportHeight) || viewportHeight <= 0 || vpMatrix.length !== 16
+        || !Number.isFinite(ellipsoid.a) || !Number.isFinite(ellipsoid.b)
+        || ellipsoid.a <= 0 || ellipsoid.b <= 0
+        || !Number.isFinite(ellipsoid.e2) || ellipsoid.e2 < 0 || ellipsoid.e2 >= 1) return null;
+
+    // GPU 深度拾取可能落在椭球网格的弦上。负高程按对应地表点判断可见面，投影仍保留真实高程。
+    const longitude = lon * DEG2RAD, latitude = lat * DEG2RAD;
+    localGeodeticToECEF(_ecefBuf, longitude, latitude, Math.max(altitude, 0), ellipsoid);
+    if (isGlobePointOccluded(cameraECEF, _ecefBuf, ellipsoid)) return null;
+    if (altitude < 0) localGeodeticToECEF(_ecefBuf, longitude, latitude, altitude, ellipsoid);
+
+    // RTE 差值先在 Float64 中计算，避免低空投影随 ECEF 大坐标损失精度。
+    const rx = _ecefBuf[0] - cameraECEF[0];
+    const ry = _ecefBuf[1] - cameraECEF[1];
+    const rz = _ecefBuf[2] - cameraECEF[2];
+
+    // 直接读取列主序分量，批量投影地标时避免创建临时齐次向量。
+    const cx = vpMatrix[0] * rx + vpMatrix[4] * ry + vpMatrix[8] * rz + vpMatrix[12];
+    const cy = vpMatrix[1] * rx + vpMatrix[5] * ry + vpMatrix[9] * rz + vpMatrix[13];
+    const cz = vpMatrix[2] * rx + vpMatrix[6] * ry + vpMatrix[10] * rz + vpMatrix[14];
+    const cw = vpMatrix[3] * rx + vpMatrix[7] * ry + vpMatrix[11] * rz + vpMatrix[15];
+
+    // 在齐次空间检查有限 Reversed-Z 视锥，再做透视除法。正向条件同时拒绝 NaN。
+    if (!(Number.isFinite(cw) && cw > 0 && Math.abs(cx) <= cw && Math.abs(cy) <= cw
+        && cz >= 0 && cz <= cw)) return null;
+    return [(cx / cw + 1) * 0.5 * viewportWidth, (1 - cy / cw) * 0.5 * viewportHeight];
+}
+
+/**
  * 屏幕像素 → 椭球面经纬度（度）。
  * 使用 ECEF 空间的 inverseVP 矩阵构造射线，与椭球体 (x/a)²+(y/a)²+(z/b)²=1 求交。
  *

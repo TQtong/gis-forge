@@ -28,6 +28,7 @@ import { GeoForgeError as CoreError, GeoForgeErrorCode as CoreErrorCode } from '
 import { createCamera3D, type Camera3D } from '../../camera-3d/src/index.ts';
 import {
     coveringTilesGlobe,
+    globeToScreen,
     screenToGlobe,
 } from '../../globe/src/index.ts';
 import type {
@@ -37,7 +38,6 @@ import { tileKeyAuto, type TilingScheme } from '../../core/src/geo/tiling-scheme
 import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
     updateGlobeCelestialState, type GlobeCelestialState } from '../../core/src/geo/index.ts';
 
-import { _ecefTmp } from './globe-buffers.ts';
 import { GlobeFrameRenderer, computeCSMCascades, type CSMCascades, type ShadowCaster } from '../../gpu/src/index.ts';
 import { createRenderResourceScope, createSimulationClock, readSimulationDate, DeviceRecovery, GlobePerformanceController, GlobeMoonTexture, GlobeStarCatalog, GlobeAtmosphere,
     type GlobePerformanceControls, type SimulationClock } from '../../runtime/src/index.ts';
@@ -1542,6 +1542,7 @@ export class Globe3D {
      * @param lat - 纬度（度）
      * @param alt - 海拔（米），默认 0
      * @returns [screenX, screenY] CSS 像素坐标，或 null
+     * @stability experimental
      *
      * @example
      * const px = globe.cartographicToScreen(116.39, 39.91);
@@ -1550,44 +1551,9 @@ export class Globe3D {
     public cartographicToScreen(lon: number, lat: number, alt?: number): [number, number] | null {
         this._ensureAlive();
 
-        const globeCam = this._lastGlobeCam;
-        if (!globeCam || !Number.isFinite(lon) || !Number.isFinite(lat)
-            || !Number.isFinite(alt ?? 0) || lat < -90 || lat > 90) { return null; }
-
-        // 经纬度→ECEF；采用实际绘制帧的 Float64 原点，避免低空投影偏移。
-        const lonRad = lon * DEG2RAD;
-        const latRad = lat * DEG2RAD;
-        geodeticToECEF(_ecefTmp, lonRad, latRad, alt ?? 0);
-
-        // ECEF→RTE（相对相机位置）
-        const camPos = globeCam.cameraECEF;
-        const rx = _ecefTmp[0] - camPos[0];
-        const ry = _ecefTmp[1] - camPos[1];
-        const rz = _ecefTmp[2] - camPos[2];
-
-        // RTE → clip space (vpMatrix × [rx, ry, rz, 1])
-        const vp = globeCam.vpMatrix;
-        const cx = vp[0] * rx + vp[4] * ry + vp[8] * rz + vp[12];
-        const cy = vp[1] * rx + vp[5] * ry + vp[9] * rz + vp[13];
-        const cz = vp[2] * rx + vp[6] * ry + vp[10] * rz + vp[14];
-        const cw = vp[3] * rx + vp[7] * ry + vp[11] * rz + vp[15];
-
-        // 透视除法
-        if (!Number.isFinite(cw) || cw <= 1e-10) { return null; }
-        const ndcX = cx / cw;
-        const ndcY = cy / cw;
-        const ndcZ = cz / cw;
-
-        // 裁剪检查：NDC 必须在 [-1,1] 范围内，Z 在 [0,1]
-        if (ndcX < -1 || ndcX > 1 || ndcY < -1 || ndcY > 1 || ndcZ < 0 || ndcZ > 1) {
-            return null;
-        }
-
-        // NDC → 屏幕像素
-        const screenX = (ndcX * 0.5 + 0.5) * globeCam.viewportWidth;
-        const screenY = (1 - (ndcY * 0.5 + 0.5)) * globeCam.viewportHeight;
-
-        return [screenX, screenY];
+        // 与反投影共用最后一次成功提交的相机快照，保持帧内可见性和像素位置一致。
+        const frame = this._lastGlobeCam;
+        return frame ? globeToScreen(lon, lat, alt === undefined ? 0 : alt, frame) : null;
     }
 
     /**
