@@ -27,14 +27,15 @@ import { vec3d, hasGeometryDepth } from '../../core/src/math/index.ts';
 import { GeoForgeError as CoreError, GeoForgeErrorCode as CoreErrorCode } from '../../core/src/infra/errors.ts';
 import { createCamera3D, type Camera3D } from '../../camera-3d/src/index.ts';
 import {
-    coveringTilesGlobe,
+    createGlobeTileCover,
+    type GlobeTileID,
     globeToScreen,
     screenToGlobe,
 } from '../../globe/src/index.ts';
 import type {
     GlobeCamera,
 } from '../../globe/src/index.ts';
-import { tileKeyAuto, type TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
+import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
 import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
     updateGlobeCelestialState, type GlobeCelestialState } from '../../core/src/geo/index.ts';
 
@@ -223,8 +224,9 @@ export class Globe3D {
     private _stopExtensionErrors = this._extensionLifecycle.onError(this._onExtensionError);
     /** Synchronous graph callbacks borrow these inputs only during the current encoding. */
     private _frameGlobeCam: ReturnType<typeof computeGlobeCamera> | null = null;
-    /** Current visible geometry; the graph never retains it for asynchronous completion. */
-    private _frameGlobeTiles: ReturnType<typeof coveringTilesGlobe> = [];
+    /** This scene owns the tile pool. No graph callback retains it across frames. */
+    private readonly _coverGlobeTiles = createGlobeTileCover();
+    private _frameGlobeTiles: GlobeTileID[] = [];
     /** Stable cancellation predicate shared by tile requests. */
     private readonly _isDestroyed = (): boolean => this._destroyed;
 
@@ -2164,27 +2166,7 @@ export class Globe3D {
         this._gpuRefs.depthH = targets.depth.height;
 
         // 几何细分只依赖相机和瓦片矩阵。纹理层级在绘制时解析，不能覆盖相机的碰撞约束。
-        let tiles = coveringTilesGlobe(globeCam, this._imageryScheme);
-
-        // 视锥内无叶节点时仅使用有界的几何兜底，避免高 zoom 时枚举整张矩阵。
-        if (tiles.length === 0) {
-            const fallbackZoom = Math.min(2, Math.max(0, Math.floor(globeCam.zoom)));
-            const numFallbackX = this._imageryScheme.numX(fallbackZoom);
-            const numFallbackY = this._imageryScheme.numY(fallbackZoom);
-            tiles = [];
-            for (let y = 0; y < numFallbackY; y++) {
-                for (let x = 0; x < numFallbackX; x++) {
-                    tiles.push({
-                        z: fallbackZoom,
-                        x,
-                        y,
-                        key: tileKeyAuto(this._imageryScheme.id, fallbackZoom, x, y),
-                        distToCamera: 0,
-                        schemeId: this._imageryScheme.id,
-                    });
-                }
-            }
-        }
+        const tiles = this._coverGlobeTiles(globeCam, this._imageryScheme);
 
         // ── 更新相机 uniforms ──
         updateGlobeCelestialState(this._celestial, this._clock.timeMs, globeCam.cameraECEF);

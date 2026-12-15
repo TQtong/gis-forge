@@ -25,6 +25,7 @@ import {
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
+import { createObjectPool, type ObjectPool } from '../../core/src/infra/index.ts';
 import {
     tileBoundsInto,
     tileCenterInto,
@@ -47,8 +48,8 @@ const RAD2DEG = 180 / Math.PI;
 /** 圆周率 */
 const PI = Math.PI;
 
-/** coveringTilesGlobe 返回的最大瓦片数量上限（防止极端 zoom/pitch 暴增） */
-const MAX_GLOBE_TILES = 300;
+/** 帧预算为 200 个 draw，地球表面最多占用 192 个，为天空与合成等 Pass 保留余量。 */
+const MAX_GLOBE_TILES = 192;
 
 /** 与 Globe3D 影像配置和 tileKeyAuto 兼容的最大网格层级。 */
 const MAX_GLOBE_ZOOM = 24;
@@ -278,7 +279,7 @@ export interface GlobeCamera {
     /**
      * 可选椭球体参数。
      * 默认 WGS84。设为月球/火星椭球体可渲染非地球天体。
-     * 影响 coveringTilesGlobe 中的 screenToGlobe 和 isTileVisible_Horizon。
+     * 影响球面视锥、地平线裁剪和投影误差计算。
      */
     readonly ellipsoid?: Ellipsoid;
 }
@@ -1711,285 +1712,246 @@ function _testSphereAgainstCachedFrustum(
 // §4.4 coveringTilesGlobe
 // ════════════════════════════════════════════════════════════════
 
-/** SSE 阈值（像素）。瓦片在屏幕上的几何误差低于此值则不再分裂。 */
-const SSE_THRESHOLD = 2.0;
+/** 256 像素原生影像，允许单个像素的投影对角线最大为 2 CSS 像素。 */
+const TILE_TEXELS = 256;
+const SSE_THRESHOLD = 2;
 
-/** 四叉树递归栈上限（防止无限递归） */
-const MAX_RECURSE_DEPTH = 25;
+/** 四叉树分裂时一个父块至多净增加三个叶节点。 */
+const CHILD_COUNT = 4;
+/** 比较半空间边界时，为双精度 ECEF 坐标变换和投影保留浮点余量。 */
+const SUPPORT_TOLERANCE = 128 * Number.EPSILON;
 
-// ── per-frame frustum-culling 工具（模块级复用） ──
-/** 当前 coveringTilesGlobe 调用的 vpMatrix Float32 副本（避免每次 _subdivide 转换） */
-const _vpF32 = new Float32Array(16);
-/** 当前 coveringTilesGlobe 调用的相机 ECEF 元组 */
-const _camEcefTuple: [number, number, number] = [0, 0, 0];
-
-// ── per-tile geometric error 缓存 ──
-//
-// SSE 公式 = (geomError × viewportH) / (camDist × 2 × tanHalfFov)
-// 其中 geomError = 瓦片地面对角线长度（米）只取决于 (z, x, y)，与相机无关，
-// 可以**永久缓存**，避免每帧 / 每子分裂时重算 sin/cos/sqrt。
-//
-// 对于 WebMercator scheme，几何误差只取决于 (z, y)（相同纬度行的瓦片大小相同），
-// 但为了支持 Geographic / 自定义 scheme，我们仍按 (schemeId, z, x, y) 缓存。
-// 用 Map<number, number> 比 Map<string, number> 更快。
-/** 几何误差缓存：精确字符串键 `(schemeId,z,x,y)` → meters。 */
-const _geomErrorCache = new Map<string, number>();
-/** 缓存命中阈值：超过这个值就清空（防止极端缩放下无限增长） */
-const GEOM_ERROR_CACHE_LIMIT = 65536;
-
-function _geomErrorKey(
-    schemeId: number,
-    z: number,
-    x: number,
-    y: number,
-    ellipsoid: Ellipsoid,
-): string {
-    // 旧 57-bit Number 编码超过 JS 的 53-bit 安全整数范围，在高 zoom 会碰撞。
-    // 椭球参数也必须参与缓存键，否则地球缓存会污染月球/火星等自定义椭球。
-    return `${schemeId}:${ellipsoid.a}:${ellipsoid.b}:${ellipsoid.e2}:${z}/${x}/${y}`;
+/** 单位球参数空间中的半空间法向和偏移，视锥和地平线共用。 */
+interface SurfacePlane {
+    /** 水平法向的方位角，弧度，[-π, π]。 */
+    longitude: number;
+    /** 水平法向的模，非负。 */
+    horizontal: number;
+    /** 垂直法向分量，向北为正。 */
+    vertical: number;
+    /** 代入相机 ECEF 原点后的平面偏移，米。 */
+    offset: number;
 }
 
-function _getOrComputeGeomError(
-    scheme: TilingScheme,
-    z: number, x: number, y: number,
-    ell: Ellipsoid,
-): number {
-    const key = _geomErrorKey(scheme.id, z, x, y, ell);
-    const cached = _geomErrorCache.get(key);
-    if (cached !== undefined) return cached;
-
-    const bounds = tileBoundsInto(scheme, z, x, y);
-    const latSpan = (bounds[3] - bounds[1]) * DEG2RAD;
-    const lngSpan = (bounds[2] - bounds[0]) * DEG2RAD;
-    const avgLatRad = ((bounds[3] + bounds[1]) / 2) * DEG2RAD;
-    const dLat = latSpan * ell.a;
-    const dLng = lngSpan * ell.a * Math.cos(avgLatRad);
-    const diag = Math.sqrt(dLat * dLat + dLng * dLng);
-
-    if (_geomErrorCache.size >= GEOM_ERROR_CACHE_LIMIT) {
-        _geomErrorCache.clear();
-    }
-    _geomErrorCache.set(key, diag);
-    return diag;
-}
+/** 用于所有可见性测试的六个归一化视锥平面，复用到下一帧。 */
+const _coveragePlanes: SurfacePlane[] = Array.from({ length: _frustumPlanes.length }, () => ({
+    longitude: 0, horizontal: 0, vertical: 0, offset: 0,
+}));
+/** 地平线半空间使用椭球半轴归一化后的相机位置，点积无量纲。 */
+const _horizon: SurfacePlane = { longitude: 0, horizontal: 0, vertical: 0, offset: -1 };
 
 /**
- * 计算瓦片的真实 ECEF 包围球。
- *
- * **必须用真实 3D 坐标**——之前的平面近似 `0.5 * sqrt(dLat² + dLng²)` 在低 z
- * （大瓦片）下严重偏小，因为地球曲率导致角落到中心的 3D 距离远大于
- * 投影到切平面的距离。例如 z=1 的 90°×85° 瓦片：
- *   - 平面近似 ≈ 6 M 米（错误）
- *   - 真实 3D 距离 ≈ 4.5 M 米但中心点也偏离（综合更大）
- *
- * 实现：取瓦片中心 + 4 个角共 5 个 ECEF 点，半径 = max(centerToCorner)。
- *
- * @param scheme - 瓦片方案
- * @param z - zoom
- * @param x - 列号
- * @param y - 行号
- * @param ell - 椭球体参数
- * @param outCenter - 输出中心 ECEF [x, y, z]
- * @returns 半径（米）
+ * 计算法向量与经纬矩形内所有单位球面点的最大点积。
+ * @param plane 已旋入缩放空间的平面法向。
+ * @param middle 瓦片中央经线，弧度。
+ * @param halfWidth 经度跨度的一半，弧度。
+ * @param southSin 南边缘归化纬度的正弦。
+ * @param southCos 南边缘归化纬度的余弦。
+ * @param northSin 北边缘归化纬度的正弦。
+ * @param northCos 北边缘归化纬度的余弦。
+ * @returns 最大点积，不包括平面常数项。
+ * @example maximumSurfaceDot(_horizon, 0, Math.PI, -1, 0, 1, 0)
  */
-function _tileBoundingSphere(
-    scheme: TilingScheme,
-    z: number, x: number, y: number,
-    ell: Ellipsoid,
-    outCenter: [number, number, number],
+function maximumSurfaceDot(
+    plane: SurfacePlane, middle: number, halfWidth: number,
+    southSin: number, southCos: number, northSin: number, northCos: number,
 ): number {
-    // 检查缓存
-    const cacheKey = _geomErrorKey(scheme.id, z, x, y, ell);
-    const cachedBS = _bsCache.get(cacheKey);
-    if (cachedBS !== undefined) {
-        outCenter[0] = cachedBS[0];
-        outCenter[1] = cachedBS[1];
-        outCenter[2] = cachedBS[2];
-        return cachedBS[3];
+    // 归化纬度 β 的 cos 非负，先取与法向经度最接近的经线。日期线两侧取较短弧。
+    const delta = Math.abs(plane.longitude - middle);
+    const separation = Math.max(0, Math.min(delta, 2 * PI - delta) - halfWidth);
+    const h = plane.horizontal * Math.cos(separation);
+    const v = plane.vertical;
+
+    // h cosβ + v sinβ 的极大值要么位于南北边缘，要么位于导数由正转负的内部驻点。
+    if (h > 0 && v * southCos >= h * southSin && v * northCos <= h * northSin) {
+        return Math.sqrt(h * h + v * v);
     }
-
-    // 中心 ECEF
-    const center = tileCenterInto(scheme, z, x, y);
-    const cLngR = center[0] * DEG2RAD;
-    const cLatR = center[1] * DEG2RAD;
-    localGeodeticToECEF(_ecefBuf, cLngR, cLatR, 0, ell);
-    const cx = _ecefBuf[0];
-    const cy = _ecefBuf[1];
-    const cz = _ecefBuf[2];
-
-    // 4 个角 ECEF
-    const bounds = tileBoundsInto(scheme, z, x, y);
-    const w = bounds[0] * DEG2RAD;
-    const s = bounds[1] * DEG2RAD;
-    const e = bounds[2] * DEG2RAD;
-    const n = bounds[3] * DEG2RAD;
-
-    let maxR2 = 0;
-    const corners: Array<[number, number]> = [[w, s], [e, s], [e, n], [w, n]];
-    for (let i = 0; i < 4; i++) {
-        localGeodeticToECEF(_ecefBuf, corners[i][0], corners[i][1], 0, ell);
-        const dx = _ecefBuf[0] - cx;
-        const dy = _ecefBuf[1] - cy;
-        const dz = _ecefBuf[2] - cz;
-        const r2 = dx * dx + dy * dy + dz * dz;
-        if (r2 > maxR2) maxR2 = r2;
-    }
-    const radius = Math.sqrt(maxR2) + 1.0; // +1m 数值边距
-
-    outCenter[0] = cx;
-    outCenter[1] = cy;
-    outCenter[2] = cz;
-
-    // 缓存
-    if (_bsCache.size >= GEOM_ERROR_CACHE_LIMIT) {
-        _bsCache.clear();
-    }
-    _bsCache.set(cacheKey, new Float64Array([cx, cy, cz, radius]));
-
-    return radius;
+    return Math.max(h * southCos + v * southSin, h * northCos + v * northSin);
 }
 
-/** 包围球缓存：key 编码同 _geomErrorCache，值 = Float64Array[4] = [cx, cy, cz, radius] */
-const _bsCache = new Map<string, Float64Array>();
-
 /**
- * 把 Float64 vpMatrix 截断为 Float32（写入模块级 _vpF32 缓冲）。
+ * 为当前相机生成视锥与可见半球约束。
+ * @param camera 已完成更新的渲染相机。
+ * @param ell 当前旋转椭球。
+ * @returns 归一化相机到原点的距离平方，供最近点距离复用。
+ * @example prepareCoveragePlanes(camera, WGS84_ELLIPSOID)
  */
-function _toF32VP(vp64: Float64Array): void {
-    for (let i = 0; i < 16; i++) _vpF32[i] = vp64[i];
+function prepareCoveragePlanes(camera: GlobeCamera, ell: Ellipsoid): number {
+    // RTE 裁剪条件 n·(P-E)+d ≥ 0。P 用 (a cosβ cosλ, a cosβ sinλ, b sinβ) 表示。
+    writeReversedFrustumPlanes(_frustumPlanes, camera.vpMatrix);
+    const [x, y, z] = camera.cameraECEF;
+    for (let i = 0; i < _frustumPlanes.length; i++) {
+        const p = _frustumPlanes[i], plane = _coveragePlanes[i];
+        plane.longitude = Math.atan2(p[1], p[0]);
+        plane.horizontal = ell.a * Math.hypot(p[0], p[1]);
+        plane.vertical = ell.b * p[2];
+        plane.offset = p[3] - (p[0] * x + p[1] * y + p[2] * z);
+    }
+
+    // 单位球面上法向量就是该点本身，点与归一化相机的点积大于等于 1 时可见。
+    _horizon.longitude = Math.atan2(y, x);
+    _horizon.horizontal = Math.hypot(x, y) / ell.a;
+    _horizon.vertical = z / ell.b;
+    return _horizon.horizontal ** 2 + _horizon.vertical ** 2;
 }
 
 /**
- * 计算 3D Globe 视口覆盖的瓦片列表。
- *
- * v3 变更：
- * - 新增 `scheme` 参数（默认 WebMercator，保持向后兼容）
- * - 算法从 AABB 扁平枚举改为**四叉树自顶向下遍历**
- * - 移除 MERCATOR_LAT_LIMIT 极地 hack（scheme.latRange 自动处理）
- * - 移除 lodDrop hack（SSE 屏幕空间误差判定替代）
- *
- * 算法（四叉树）：
- * 1. 从 zoom=0 根瓦片开始递归
- * 2. 每个节点先做 Horizon Cull——背面则整棵子树跳过
- * 3. SSE 判定：屏幕空间误差 < 阈值则停止分裂，输出当前节点
- * 4. 否则分裂为 4 个子节点递归
- * 5. 到达 targetZoom 上限也输出
- *
- * @param camera - Globe 相机状态（不含 scheme——scheme 是数据源属性）
- * @param scheme - 要计算覆盖的瓦片方案，默认 WebMercator
- * @returns 瓦片列表，按距相机排序
- *
- * @complexity O(T × log(z)) 其中 T = 输出瓦片数，z = 目标 zoom
- *   Horizon cull 在 zoom 0~2 即可剪掉 ~50% 子树
- *
- * @example
- * // WebMercator（默认，与改造前行为一致）
- * const tiles = coveringTilesGlobe(camera);
- *
- * @example
- * // Geographic scheme
- * import { Geographic } from '../../core/src/geo/geographic-tiling-scheme';
- * const tiles = coveringTilesGlobe(camera, Geographic);
+ * 评估网格可见性及单个纹理像素的投影误差。四个角和中心都在视口外时仍可能可见。
+ * @param scheme 当前瓦片矩阵。
+ * @param z 网格层级。
+ * @param x 网格列号。
+ * @param y 网格行号。
+ * @param ell 当前旋转椭球。
+ * @param eyeSquared 归一化相机到原点的距离平方。
+ * @param minimumDistance 以米计的最小投影距离，避免贴地时舍入到零。
+ * @param focalScale 垂直焦距除以纹理边长，单位为屏幕像素每纹素。
+ * @returns 确认不可见返回 -1，其余返回非负的屏幕误差。
+ * @example coverageError(Geographic, 0, 0, 0, ell, eyeSquared, 100, 3)
+ */
+function coverageError(
+    scheme: TilingScheme, z: number, x: number, y: number, ell: Ellipsoid,
+    eyeSquared: number, minimumDistance: number, focalScale: number,
+): number {
+    const bounds = tileBoundsInto(scheme, z, x, y);
+    const middle = (bounds[0] + bounds[2]) * DEG2RAD * 0.5;
+    const halfWidth = (bounds[2] - bounds[0]) * DEG2RAD * 0.5;
+
+    // 网格首尾行延伸到两极。裁剪边界必须与 tessellateGlobeTile 一致，纹理分辨率仍按原始范围计算。
+    const south = y === scheme.numY(z) - 1 ? -PI / 2 : bounds[1] * DEG2RAD;
+    const north = y === 0 ? PI / 2 : bounds[3] * DEG2RAD;
+    const ratio = ell.b / ell.a;
+    const s = Math.atan2(ratio * Math.sin(south), Math.cos(south));
+    const n = Math.atan2(ratio * Math.sin(north), Math.cos(north));
+    const ss = Math.sin(s), sc = Math.cos(s), ns = Math.sin(n), nc = Math.cos(n);
+
+    // 用整个球面区间的支撑值排除确实不可见的节点，避免按中心剔除地平线和跨极区瓦片。
+    const closestDot = maximumSurfaceDot(_horizon, middle, halfWidth, ss, sc, ns, nc);
+    if (closestDot < 1 - SUPPORT_TOLERANCE) return -1;
+    for (let i = 0; i < _coveragePlanes.length; i++) {
+        const plane = _coveragePlanes[i];
+        const side = maximumSurfaceDot(plane, middle, halfWidth, ss, sc, ns, nc) + plane.offset;
+        if (side < -SUPPORT_TOLERANCE * ell.a) return -1;
+    }
+
+    // 最近点距离来自 |E-P|² = |E|² + 1 - 2 E·P。短半轴给出实际米制距离的保守下界。
+    const distance = Math.max(minimumDistance, ell.b * Math.sqrt(Math.max(0, eyeSquared + 1 - 2 * closestDot)));
+    const latitude = Math.max(bounds[1], Math.min(bounds[3], 0)) * DEG2RAD;
+    const width = 2 * halfWidth * Math.cos(latitude);
+    const height = (bounds[3] - bounds[1]) * DEG2RAD;
+    return Math.hypot(width, height) * ell.a * focalScale / distance;
+}
+
+/** 按优先级细分叶节点的同步暂存，使用不同数值精度，保留 Geographic 的 25 位列号。 */
+const _leafX = new Uint32Array(MAX_GLOBE_TILES);
+const _leafY = new Uint32Array(MAX_GLOBE_TILES);
+const _leafZ = new Uint8Array(MAX_GLOBE_TILES);
+const _leafError = new Float64Array(MAX_GLOBE_TILES);
+
+/**
+ * 从根节点开始细分可见瓦片。优先处理单纹素屏幕误差最大的叶节点。
+ * @param camera 当前渲染相机。几何分辨率取决于实际视口、焦距和距离。
+ * @param scheme 纹理与网格共享的瓦片矩阵，默认 WebMercator。
+ * @returns 按距离排序的完整可见叶节点集，预算不足时保留未细分的父瓦片。
+ * @example const tiles = coveringTilesGlobe(camera, Geographic);
+ * @stability experimental
  */
 export function coveringTilesGlobe(
     camera: GlobeCamera,
     scheme: TilingScheme = WebMercator,
 ): GlobeTileID[] {
-    const targetZoom = Math.max(0, Math.min(MAX_GLOBE_ZOOM, Math.floor(camera.zoom)));
-    const result: GlobeTileID[] = [];
-    const ell = camera.ellipsoid ?? WGS84_ELLIPSOID;
-
-    // ── 准备 frustum culling 所需缓冲（每帧一次） ──
-    _toF32VP(camera.vpMatrix);
-    _camEcefTuple[0] = camera.cameraECEF[0];
-    _camEcefTuple[1] = camera.cameraECEF[1];
-    _camEcefTuple[2] = camera.cameraECEF[2];
-    // **每帧一次**提取 6 个 frustum 平面，写入 _frustumPlanes 缓冲。
-    // _subdivide 内部直接读 _frustumPlanes，不再每瓦片重提取。
-    extractFrustumPlanes(_vpF32);
-
-    // 从 zoom=0 根瓦片开始递归（Geographic: 2×1, WebMercator: 1×1）
-    const rootNumX = scheme.numX(0);
-    const rootNumY = scheme.numY(0);
-
-    for (let y = 0; y < rootNumY; y++) {
-        for (let x = 0; x < rootNumX; x++) {
-            _subdivide(scheme, 0, x, y, targetZoom, camera, ell, result);
-        }
-    }
-
-    // 按距离排序（近→远，利于 early-Z）
-    result.sort((a, b) => a.distToCamera - b.distToCamera);
-    // 上限截断
-    if (result.length > MAX_GLOBE_TILES) {
-        result.length = MAX_GLOBE_TILES;
-    }
-    return result;
+    return collectGlobeTiles(camera, scheme, []);
 }
 
-/** _subdivide 内复用的瓦片包围球中心缓冲 */
-const _subdivBSCenter: [number, number, number] = [0, 0, 0];
+/** 可写节点仅由实例池持有，交给绘制阶段的节点仍按只读契约使用。 */
+type FrameTile = { -readonly [K in keyof GlobeTileID]: GlobeTileID[K] };
 
 /**
- * 四叉树递归：Horizon Cull → SSE 判定 → 分裂或输出。
- *
- * @param scheme - 瓦片方案
- * @param z - 当前递归 zoom
- * @param x - 当前列号
- * @param y - 当前行号
- * @param targetZoom - 目标最大 zoom
- * @param camera - Globe 相机
- * @param ell - 椭球体
- * @param result - 输出数组
+ * 创建独立于其他场景的同步瓦片选择器，返回值仅在下一次调用之前有效。
+ * @returns 每帧接收相机和矩阵的选择函数，异步请求应复制坐标值。
+ * @example const cover = createGlobeTileCover(); const tiles = cover(camera, Geographic);
+ * @stability internal
  */
-function _subdivide(
-    scheme: TilingScheme,
-    z: number, x: number, y: number,
-    targetZoom: number,
-    camera: GlobeCamera,
-    ell: Ellipsoid,
-    result: GlobeTileID[],
-): void {
-    // 防御：递归深度保护
-    if (z > MAX_RECURSE_DEPTH) return;
+export function createGlobeTileCover(): (camera: GlobeCamera, scheme: TilingScheme) => GlobeTileID[] {
+    const tiles: FrameTile[] = [];
+    const pool = createObjectPool<FrameTile>(
+        () => ({ z: 0, x: 0, y: 0, key: 0, distToCamera: 0, schemeId: 0 }),
+        tile => { tile.key = 0; },
+    );
 
-    // 1. Horizon Cull——背面则整棵子树跳过（廉价检查，先做）
-    if (!isTileVisible_Horizon(x, y, z, camera.cameraECEF, ell, scheme)) {
-        return;
-    }
+    // RenderGraph 同步编码结束后所有读取均已完成。请求与网格缓存仅持有独立的数值和键。
+    return (camera, scheme) => {
+        for (let i = 0; i < tiles.length; i++) pool.release(tiles[i]);
+        tiles.length = 0;
+        return collectGlobeTiles(camera, scheme, tiles, pool);
+    };
+}
 
-    // 2. Frustum Cull——视锥外则整棵子树跳过
-    //    z=0 不做（一定可见且 root 必须递归进入）
-    //    使用 _testSphereAgainstCachedFrustum：依赖 coveringTilesGlobe 入口已调用
-    //    extractFrustumPlanes，此处零分配。
-    if (z > 0) {
-        const radius = _tileBoundingSphere(scheme, z, x, y, ell, _subdivBSCenter);
-        if (!_testSphereAgainstCachedFrustum(_subdivBSCenter, radius, _camEcefTuple)) {
-            return;
+/**
+ * 在固定的叶节点预算内生成覆盖集。
+ * @param camera 视锥与相机位置。
+ * @param scheme 当前瓦片矩阵。
+ * @param result 由调用方清空的结果数组。
+ * @param pool 传入时复用帧内节点，省略时独立持有结果。
+ * @returns 从近到远的可见叶节点。
+ * @example collectGlobeTiles(camera, Geographic, [])
+ */
+function collectGlobeTiles(
+    camera: GlobeCamera, scheme: TilingScheme, result: FrameTile[], pool?: ObjectPool<FrameTile>,
+): GlobeTileID[] {
+    const ell = camera.ellipsoid ?? WGS84_ELLIPSOID;
+    if (!Number.isFinite(camera.viewportHeight) || camera.viewportHeight <= 0
+        || !Number.isFinite(camera.viewportWidth) || camera.viewportWidth <= 0
+        || !Number.isFinite(camera.fov) || camera.fov <= 0 || camera.fov >= PI
+        || !camera.cameraECEF.every(Number.isFinite) || !Number.isFinite(camera.altitude)
+        || !camera.center.every(Number.isFinite) || !Number.isFinite(camera.nearPlane) || camera.nearPlane <= 0
+        || !Number.isFinite(ell.a) || !Number.isFinite(ell.b) || ell.a <= 0 || ell.b <= 0) return result;
+
+    // 每帧只做一次视锥提取。屏幕焦距与可见距离直接决定分辨率，独立于影像源的原生层级。
+    const eyeSquared = prepareCoveragePlanes(camera, ell);
+    const focalScale = camera.viewportHeight / (2 * Math.tan(camera.fov * 0.5) * TILE_TEXELS);
+    const minimumDistance = Math.max(camera.nearPlane, camera.altitude);
+    let count = 0;
+    for (let y = 0; y < scheme.numY(0); y++) {
+        for (let x = 0; x < scheme.numX(0); x++) {
+            const error = coverageError(scheme, 0, x, y, ell, eyeSquared, minimumDistance, focalScale);
+            if (error < 0) continue;
+            _leafX[count] = x; _leafY[count] = y; _leafZ[count] = 0;
+            _leafError[count++] = error;
         }
     }
 
-    // 3. 到达最大 zoom → 输出
-    if (z >= targetZoom) {
-        _emitTile(scheme, z, x, y, camera, result);
-        return;
+    // 每次预留完整兄弟组的空间。预算耗尽时未分裂的父块仍覆盖屏幕，不能从排序后的结果裁掉远处网格。
+    while (count + CHILD_COUNT - 1 <= MAX_GLOBE_TILES) {
+        let best = -1;
+        let maximum = SSE_THRESHOLD;
+        for (let i = 0; i < count; i++) {
+            if (_leafError[i] > maximum && _leafZ[i] < MAX_GLOBE_ZOOM) {
+                best = i;
+                maximum = _leafError[i];
+            }
+        }
+        if (best < 0) break;
+
+        // 先移出父节点，再加入所有可见子节点。无可见子节点表示父块由不同区域分别通过了各半空间测试。
+        const z = _leafZ[best] + 1, x0 = _leafX[best] * 2, y0 = _leafY[best] * 2;
+        count--;
+        _leafX[best] = _leafX[count]; _leafY[best] = _leafY[count];
+        _leafZ[best] = _leafZ[count]; _leafError[best] = _leafError[count];
+        for (let child = 0; child < CHILD_COUNT; child++) {
+            const x = x0 + (child & 1), y = y0 + (child >> 1);
+            const error = coverageError(scheme, z, x, y, ell, eyeSquared, minimumDistance, focalScale);
+            if (error < 0) continue;
+            _leafX[count] = x; _leafY[count] = y; _leafZ[count] = z;
+            _leafError[count++] = error;
+        }
     }
 
-    // 4. SSE 判定——屏幕空间误差低于阈值则不再分裂
-    const sse = _estimateSSE(scheme, z, x, y, camera);
-    if (sse < SSE_THRESHOLD) {
-        _emitTile(scheme, z, x, y, camera, result);
-        return;
+    // 仅最终叶节点需要稳定的缓存键及排序距离，不为已分裂的中间节点分配对象。
+    for (let i = 0; i < count; i++) {
+        _emitTile(scheme, _leafZ[i], _leafX[i], _leafY[i], camera, result, pool);
     }
-
-    // 5. 分裂为 4 个子节点
-    const cz = z + 1;
-    const cx = x * 2;
-    const cy = y * 2;
-    _subdivide(scheme, cz, cx,     cy,     targetZoom, camera, ell, result);
-    _subdivide(scheme, cz, cx + 1, cy,     targetZoom, camera, ell, result);
-    _subdivide(scheme, cz, cx,     cy + 1, targetZoom, camera, ell, result);
-    _subdivide(scheme, cz, cx + 1, cy + 1, targetZoom, camera, ell, result);
+    result.sort((a, b) => a.distToCamera - b.distToCamera);
+    return result;
 }
 
 /**
@@ -2002,60 +1964,32 @@ function _subdivide(
  * @param y - 行号
  * @param camera - Globe 相机
  * @param result - 输出数组
+ * @param pool - 场景独立的帧内节点池。
+ * @returns 将叶节点追加至输出数组。
+ * @example _emitTile(Geographic, 0, 0, 0, camera, result)
  */
 function _emitTile(
     scheme: TilingScheme, z: number, x: number, y: number,
-    camera: GlobeCamera, result: GlobeTileID[],
+    camera: GlobeCamera, result: FrameTile[], pool?: ObjectPool<FrameTile>,
 ): void {
     const center = tileCenterInto(scheme, z, x, y);
     const dist = haversineDistance(
         camera.center[0] * DEG2RAD, camera.center[1] * DEG2RAD,
         center[0] * DEG2RAD, center[1] * DEG2RAD,
     );
-    result.push({
-        z, x, y,
-        key: tileKeyAuto(scheme.id, z, x, y),
-        distToCamera: dist,
-        schemeId: scheme.id,
-    });
-}
+    const key = tileKeyAuto(scheme.id, z, x, y);
+    if (!pool) {
+        result.push({ z, x, y, key, distToCamera: dist, schemeId: scheme.id });
+        return;
+    }
 
-/**
- * 估算瓦片在屏幕上的几何误差（像素）。
- * 公式：SSE = (tileGeometricError × viewportHeight) / (distance × 2 × tan(fov/2))
- *
- * geometricError ≈ 瓦片对角线长度（地面米数）
- * distance = 相机到瓦片中心的直线距离 + 海拔
- *
- * @param scheme - 瓦片方案
- * @param z - zoom
- * @param x - 列号
- * @param y - 行号
- * @param camera - Globe 相机
- * @returns SSE 像素值
- */
-function _estimateSSE(
-    scheme: TilingScheme, z: number, x: number, y: number,
-    camera: GlobeCamera,
-): number {
-    const center = tileCenterInto(scheme, z, x, y);
-    // 瓦片中心到相机注视点的大圆距离（米）
-    const dist = haversineDistance(
-        camera.center[0] * DEG2RAD, camera.center[1] * DEG2RAD,
-        center[0] * DEG2RAD, center[1] * DEG2RAD,
-    );
-
-    // 瓦片地面对角线长度（米）——从永久缓存读取
-    const ell = camera.ellipsoid ?? WGS84_ELLIPSOID;
-    const diag = _getOrComputeGeomError(scheme, z, x, y, ell);
-
-    // 到相机的距离（米），取大圆距离 + 海拔，至少 1m 防除零
-    const camDist = Math.max(dist + camera.altitude, 1.0);
-    // 透视缩放因子
-    const tanHalfFov = Math.tan(camera.fov * 0.5);
-
-    // SSE = 瓦片地面尺寸 × 视口高度 / (距离 × 2 × tan(fov/2))
-    return (diag * camera.viewportHeight) / (camDist * 2 * tanHalfFov);
+    // 覆盖所有字段，避免复用时残留前一帧的层级或矩阵。
+    const tile = pool.acquire();
+    tile.z = z; tile.x = x; tile.y = y;
+    tile.key = key;
+    tile.distToCamera = dist;
+    tile.schemeId = scheme.id;
+    result.push(tile);
 }
 
 // ════════════════════════════════════════════════════════════════

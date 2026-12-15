@@ -34,6 +34,7 @@ export {
     isTileVisible_Horizon,
     isTileVisible_Frustum,
     coveringTilesGlobe,
+    createGlobeTileCover,
     computeMorphFactor,
     computeMorphVertices,
     lngToTileX,
