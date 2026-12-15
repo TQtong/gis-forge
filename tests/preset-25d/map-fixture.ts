@@ -1,5 +1,19 @@
 import { expect, vi } from 'vitest';
 import { Map25D, type Map25DOptions } from '../../src/packages/preset-25d/src/index.ts';
+import type { CameraState } from '../../src/packages/core/src/types/viewport.ts';
+
+/** 公开帧循环中实际使用的相机快照，避免 Node 用例需要提交 GPU 命令。 */
+class TestMap extends Map25D {
+  /**
+   * 使用与父类帧循环相同的计算与存储顺序。
+   * @returns 存入的相机快照
+   * @example const frame = map.captureFrame();
+   */
+  captureFrame(): CameraState {
+    this._cameraState = this._computeCameraState();
+    return this._cameraState;
+  }
+}
 
 /** 模拟 1200 × 800 的布局与 WebGPU 初始化，不执行帧回调。 */
 class MapElement extends EventTarget {
@@ -33,7 +47,7 @@ export async function createMap(options: Omit<Map25DOptions, 'container'>) {
   vi.stubGlobal('requestAnimationFrame', vi.fn().mockReturnValue(1));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
-  const map = new Map25D({
+  const map = new TestMap({
     container: new MapElement() as unknown as HTMLElement,
     center: [116.3974, 39.9093], zoom: 10, pitch: 30, ...options,
   });

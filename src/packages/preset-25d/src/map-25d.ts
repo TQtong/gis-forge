@@ -12,10 +12,12 @@
 
 import type { LightSpec } from '../../core/src/types/style-spec.ts';
 import type { CameraState, Viewport } from '../../core/src/types/viewport.ts';
-import { constrainCameraToTerrain, projectTerrainPoint, unprojectTerrainPoint } from '../../camera-25d/src/terrain-camera.ts';
 import type { TerrainElevationLayer } from '../../layer-cesium-terrain/src/TerrainElevationLayer.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
-import { createCamera25D, type Camera25D } from '../../camera-25d/src/index.ts';
+import {
+  constrainCameraToTerrain, createCamera25D, createTerrainCameraPool, projectTerrainPoint, unprojectTerrainPoint,
+  type Camera25D, type TerrainCameraFrame,
+} from '../../camera-25d/src/index.ts';
 
 import { GeoForgeError, GeoForgeErrorCode, Map2D } from '../../preset-2d/src/map-2d.ts';
 import type { AnimationOptions, Map2DOptions } from '../../preset-2d/src/map-2d.ts';
@@ -218,6 +220,12 @@ export class Map25D extends Map2D {
    */
   private readonly _cam25d: Camera25D;
 
+  /** 渲染与同步查询共用分配器，查询不能覆盖仍在使用的渲染矩阵。 */
+  private readonly _cameraPool = createTerrainCameraPool();
+
+  /** 持有到下一次渲染或 remove。 */
+  private _terrainFrame: TerrainCameraFrame | null = null;
+
   // ── 中键拖拽 pitch/bearing 状态 ──
 
   /** 中键拖拽是否激活。 */
@@ -409,10 +417,19 @@ export class Map25D extends Map2D {
     return Math.max(actual * source!.exaggeration, rendered ?? -Infinity);
   };
 
+  /**
+   * 以当前透视视图投影地表，包括第一帧之前或两次渲染之间的视图修改。
+   * @param lngLat 经纬度，度
+   * @returns 画布 CSS 像素
+   * @example map.project([116.4, 39.9])
+   * @stability stable
+   */
   public override project(lngLat: [number, number]): [number, number] {
-    if (!this._cameraState) { return super.project(lngLat); }
-    const rect = this._canvas.getBoundingClientRect();
-    return projectTerrainPoint(this._cameraState, Math.max(1, rect.width), Math.max(1, rect.height), lngLat, this._sampleTerrain);
+    if (!lngLat || !Number.isFinite(lngLat[0]) || !Number.isFinite(lngLat[1]) || Math.abs(lngLat[1]) > 90) {
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '投影经纬度非法', { lngLat });
+    }
+    return this._withCurrentCamera((camera, viewport) =>
+      projectTerrainPoint(camera, viewport.width, viewport.height, lngLat, this._sampleTerrain));
   }
 
   /**
@@ -435,9 +452,11 @@ export class Map25D extends Map2D {
    */
   protected override _unprojectGround(point: [number, number]): [number, number] | null {
     // 滚轮和拖动可发生在同一渲染帧中，必须按最新中心和缩放重建相机。
-    const camera = this._computeCameraState();
-    const rect = this._canvas.getBoundingClientRect();
-    return unprojectTerrainPoint(camera, Math.max(1, rect.width), Math.max(1, rect.height), point, this._sampleTerrain);
+    if (!point || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '反投影屏幕坐标非法', { point });
+    }
+    return this._withCurrentCamera((camera, viewport) =>
+      unprojectTerrainPoint(camera, viewport.width, viewport.height, point, this._sampleTerrain));
   }
 
   // ==================== 地形接管底图渲染 ====================
@@ -473,6 +492,13 @@ export class Map25D extends Map2D {
     this._pitchDragLastPt = null;
     // 调用父类销毁（GPU 资源 / 图层 / Map2D 交互 / 事件）
     super.remove();
+    if (this._terrainFrame) {
+      this._cameraPool.release(this._terrainFrame);
+      this._terrainFrame = null;
+    }
+    this._cameraState = null;
+    this._cameraPool.clear();
+    this._cam25d.destroy();
   }
 
   // ==================== 透视投影覆盖 ====================
@@ -487,45 +513,82 @@ export class Map25D extends Map2D {
    * 4. 将该矩阵直接交给使用相机相对顶点坐标的图层
    *
    * @returns CameraState 快照（vpMatrix 为相机相对透视投影）
+   * @example this._computeCameraState()
+   * @stability internal
    */
   protected override _computeCameraState(): CameraState {
-    // --- 1. 从 Map2D 读取权威状态 ---
-    const center = this.getCenter();
-    const zoom = this.getZoom();
-    // camera.getBearing/getPitch 返回 Map2D 内部弧度值
-    const bearingRad = this.camera.getBearing();
-    const pitchRad = this.camera.getPitch();
+    const frame = this._cameraPool.acquire();
+    try {
+      const camera = this._cameraForView(frame, this._viewport25D(), this.getCenter(), this.getZoom());
+      if (this._terrainFrame) this._cameraPool.release(this._terrainFrame);
+      this._terrainFrame = frame;
+      return camera;
+    } catch (error) {
+      this._cameraPool.release(frame);
+      throw error;
+    }
+  }
 
-    // --- 2. 同步到 Camera25D（仅用于矩阵生成，不触发外部回调） ---
-    this._cam25d.jumpTo({
-      center,
-      zoom,
-      bearing: bearingRad,
-      pitch: pitchRad,
-    });
-
-    // --- 3. 构建 Viewport 并让 Camera25D 计算透视矩阵 ---
+  /**
+   * 使用实际画布缓冲区计算受 maxPixelRatio 限制的尺寸。
+   * @returns 与本次屏幕计算共享的视口
+   * @example this._viewport25D()
+   */
+  private _viewport25D(): Viewport {
     const rect = this._canvas.getBoundingClientRect();
-    const w = Math.max(1, rect.width);
-    const h = Math.max(1, rect.height);
-    const dpr = typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1;
-    const viewport: Viewport = {
-      width: w,
-      height: h,
-      physicalWidth: Math.round(w * dpr),
-      physicalHeight: Math.round(h * dpr),
-      pixelRatio: dpr,
-    };
+    const width = Math.max(1, rect.width), height = Math.max(1, rect.height);
+    const physicalWidth = this._canvas.width, physicalHeight = this._canvas.height;
+    return { width, height, physicalWidth, physicalHeight, pixelRatio: physicalWidth / width };
+  }
 
+  /**
+   * 同步计算查询结果，独立于上一帧的渲染快照。
+   * @param read 在本次调用内使用相机和视口，禁止保留引用
+   * @returns 查询结果
+   * @example this._withCurrentCamera(camera => camera.pitch)
+   */
+  private _withCurrentCamera<T>(read: (camera: CameraState, viewport: Viewport) => T): T {
+    const frame = this._cameraPool.acquire();
+    try {
+      const viewport = this._viewport25D();
+      return read(this._cameraForView(frame, viewport, this.getCenter(), this.getZoom()), viewport);
+    } finally {
+      this._cameraPool.release(frame);
+    }
+  }
+
+  /**
+   * 用同一地形采样、碰撞规则和透视投影计算渲染与交互相机。
+   * @param frame 独占快照存储
+   * @param viewport 当前视口
+   * @param center 注视点经纬度，度
+   * @param zoom 连续缩放级别
+   * @returns 已考虑碰撞与高程的相机
+   * @example this._cameraForView(frame, viewport, [116, 40], 12)
+   */
+  private _cameraForView(frame: TerrainCameraFrame, viewport: Viewport, center: [number, number], zoom: number): CameraState {
+    // 使用未约束的用户目标。退出山脊后仍可恢复原俯仰，不把碰撞结果再写回目标。
+    const view = super.camera;
+    this._cam25d.jumpTo({ center, zoom, bearing: view.getBearing(), pitch: view.getPitch() });
     const source = this._terrainSource();
     const elevationRange: readonly [number, number] = source
       ? [source.elevationRange[0] * source.exaggeration, source.elevationRange[1] * source.exaggeration] : [0, 0];
     // The orbit target follows source elevation, independent of display LOD.
     // Collision checks still include the transitioning surface the user sees.
-    return constrainCameraToTerrain(this._cam25d.update(0, viewport), viewport, this._sourceElevation, elevationRange, this._collisionTerrain);
+    return constrainCameraToTerrain(this._cam25d.update(0, viewport), viewport, this._sourceElevation, elevationRange, this._collisionTerrain, frame);
   }
 
   // ==================== 2.5D 公共 API ====================
+
+  /**
+   * 同步暴露当前地形约束后的实际俯仰角。
+   * @returns 相机访问器，方向角使用弧度
+   * @example map.camera.getPitch()
+   * @stability stable
+   */
+  public override get camera(): Map2D['camera'] {
+    return { ...super.camera, getPitch: () => this._withCurrentCamera(camera => camera.pitch) };
+  }
 
   /**
    * 返回当前俯仰角（度）。
