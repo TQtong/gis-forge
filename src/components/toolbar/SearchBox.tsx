@@ -1,326 +1,228 @@
-import {
-    useCallback,
-    useEffect,
-    useId,
-    useMemo,
-    useRef,
-    useState,
-    type KeyboardEvent as ReactKeyboardEvent,
-    type ReactElement,
-} from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import { Loader2, MapPin, Search } from 'lucide-react';
+import { searchLocalPlaces } from './local-places.ts';
+import { createPlaceSearch, moveHighlight, parseSearchInput, type PlacePage, type SearchCandidate } from './place-search.ts';
 
-/**
- * One geocoding candidate shown in the search dropdown.
- */
-export interface SearchCandidate {
-    /** Stable id for keyboard navigation. */
-    id: string;
-    /** Primary place label. */
-    name: string;
-    /** Secondary region or admin label. */
-    region: string;
-    /** Destination center in degrees `[lng, lat]`. */
-    center: [number, number];
-    /** Optional zoom hint. */
-    zoom?: number;
-}
+export type { SearchCandidate } from './place-search.ts';
 
-/**
- * Parses decimal degree pair like `116.4, 39.9` (optional spaces).
- *
- * @param raw - User input string.
- * @returns Parsed `[lng, lat]` or null when not matched.
- */
-function parseDecimalCoordinatePair(raw: string): [number, number] | null {
-    const s = raw.trim();
-    const m = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(s);
-    if (!m) return null;
-    const lng = Number(m[1]);
-    const lat = Number(m[2]);
-    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
-    if (lng < -180 || lng > 180 || lat < -90 || lat > 90) return null;
-    return [lng, lat];
-}
-
-/**
- * Parses DMS like `116°23'12"E 39°54'36"N` (flexible spacing).
- *
- * @param raw - User input string.
- * @returns Parsed `[lng, lat]` in degrees or null.
- */
-function parseDmsCoordinatePair(raw: string): [number, number] | null {
-    const s = raw.trim();
-    const re =
-        /^\s*(\d{1,3})°\s*(\d{1,2})′\s*(\d{1,2}(?:\.\d+)?)″\s*([EWew])\s+(\d{1,2})°\s*(\d{1,2})′\s*(\d{1,2}(?:\.\d+)?)″\s*([NSns])\s*$/;
-    const m = re.exec(s);
-    if (!m) return null;
-    const d1 = Number(m[1]);
-    const m1 = Number(m[2]);
-    const s1 = Number(m[3]);
-    const hemi1 = m[4].toUpperCase();
-    const d2 = Number(m[5]);
-    const m2 = Number(m[6]);
-    const s2 = Number(m[7]);
-    const hemi2 = m[8].toUpperCase();
-    let lng = d1 + m1 / 60 + s1 / 3600;
-    if (hemi1 === 'W') lng = -lng;
-    let lat = d2 + m2 / 60 + s2 / 3600;
-    if (hemi2 === 'S') lat = -lat;
-    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
-    if (lng < -180 || lng > 180 || lat < -90 || lat > 90) return null;
-    return [lng, lat];
-}
-
-/**
- * Builds mock candidates from the current query (deterministic, offline).
- *
- * @param q - Non-empty trimmed query.
- * @returns Up to five {@link SearchCandidate} rows.
- */
-function mockCandidates(q: string): SearchCandidate[] {
-    const baseLng = 116.4 + (q.length % 7) * 0.01;
-    const baseLat = 39.9 + (q.length % 5) * 0.01;
-    const names = ['示例地点', '公园', '广场', '道路交叉口', '地标建筑'];
-    const regions = ['北京市', '海淀区', '朝阳区', '丰台区', '城市副中心'];
-    return Array.from({ length: 5 }).map((_, i) => ({
-        id: `mock-${i}`,
-        name: `${names[i % names.length]} · ${q}`,
-        region: regions[i % regions.length],
-        center: [baseLng + i * 0.02, baseLat + i * 0.01] as [number, number],
-        zoom: 14,
-    }));
-}
-
+/** 搜索框由地图提供定位回调，设备尚未就绪时禁用。 */
 export interface SearchBoxProps {
-    /** 选中候选或坐标后飞行到目标；未接引擎时可省略（仅关闭下拉）。 */
+    /** 目标为 [经度, 纬度]，缩放提示可省略。 */
     onFlyTo?: (center: [number, number], zoom?: number) => void;
 }
 
 /**
- * Top-toolbar geocoder input with offline mock results and coordinate jump.
- *
- * @returns Search field + dropdown UI.
+ * 地名搜索与坐标定位。输入和选择均保留焦点，列表通过 aria-activedescendant 导航。
+ * @param props 地图提供的飞行回调
+ * @returns 带搜索状态和候选列表的组合框
+ * @example <SearchBox onFlyTo={flyTo} />
+ * @stability internal
  */
 export function SearchBox({ onFlyTo }: SearchBoxProps = {}): ReactElement {
-    const flyTo = onFlyTo ?? ((_center: [number, number], _zoom?: number) => undefined);
-
     const inputId = useId();
     const listId = useId();
-
+    const statusId = useId();
+    const activeRef = useRef<HTMLButtonElement>(null);
     const [value, setValue] = useState('');
     const [open, setOpen] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState(false);
+    const [composing, setComposing] = useState(false);
+    const [locationError, setLocationError] = useState('');
     const [highlight, setHighlight] = useState(0);
-    const containerRef = useRef<HTMLDivElement>(null);
-    const requestRef = useRef<number>(0);
+    const [page, setPage] = useState<PlacePage>();
+    const [retry, setRetry] = useState(0);
+    const endpoint = import.meta.env.VITE_GEOCODER_URL as string | undefined;
+    const places = useMemo(() => createPlaceSearch(searchLocalPlaces, endpoint), [endpoint]);
 
-    const trimmed = value.trim();
-    const coordDecimal = useMemo(() => parseDecimalCoordinatePair(trimmed), [trimmed]);
-    const coordDms = useMemo(() => parseDmsCoordinatePair(trimmed), [trimmed]);
-    const coordParsed = coordDecimal ?? coordDms;
-
-    const candidates = useMemo(() => {
-        if (trimmed.length === 0) return [] as SearchCandidate[];
-        return mockCandidates(trimmed);
-    }, [trimmed]);
+    const disabled = !onFlyTo;
+    const query = value.trim();
+    const input = useMemo(() => parseSearchInput(query), [query]);
+    const expanded = !disabled && !composing && open && input.kind !== 'empty';
+    const search = expanded && input.kind === 'place';
+    const current = search && page?.query === query ? page : undefined;
+    const loading = search && !current;
+    const options = input.kind === 'coordinate' ? [input.candidate] : current?.candidates ?? [];
+    // ArrowUp 从关闭状态打开时，列表长度可能要等异步检索结束才知道。
+    const index = highlight < 0 ? options.length - 1 : Math.min(highlight, options.length - 1);
+    const selected = options[index];
 
     useEffect(() => {
-        if (!open) return;
-        setHighlight(0);
-    }, [open, trimmed, coordParsed]);
-
-    useEffect(() => {
-        const onDocMouseDown = (e: MouseEvent) => {
-            const root = containerRef.current;
-            if (!root) return;
-            if (e.target instanceof Node && !root.contains(e.target)) setOpen(false);
+        if (!search) return;
+        let live = true;
+        void places.search(query).then(result => {
+            if (live && result) setPage(result);
+        });
+        return () => {
+            live = false;
+            places.cancel();
         };
-        document.addEventListener('mousedown', onDocMouseDown);
-        return () => document.removeEventListener('mousedown', onDocMouseDown);
-    }, []);
+    }, [places, query, retry, search]);
 
     useEffect(() => {
-        if (!open || trimmed.length === 0 || coordParsed) {
-            setLoading(false);
-            return;
-        }
-        const id = ++requestRef.current;
-        setLoading(true);
-        setError(false);
-        const t = window.setTimeout(() => {
-            if (requestRef.current !== id) return;
-            setLoading(false);
-            if (trimmed.toLowerCase() === 'error') {
-                setError(true);
-                return;
-            }
-            if (trimmed.toLowerCase() === 'empty') {
-                setError(false);
-            }
-        }, 420);
-        return () => window.clearTimeout(t);
-    }, [open, trimmed, coordParsed]);
-
-    const showDropdown = open && trimmed.length > 0;
-    const showNoResults =
-        showDropdown && !coordParsed && !loading && !error && trimmed.toLowerCase() === 'empty';
-    const showErrorState = showDropdown && !coordParsed && !loading && error;
-    const showResults =
-        showDropdown && !coordParsed && !loading && !error && trimmed.toLowerCase() !== 'empty' && candidates.length > 0;
-
-    const totalItems = coordParsed ? 1 : candidates.length;
-
-    const selectCandidate = useCallback(
-        (c: SearchCandidate) => {
-            flyTo(c.center, c.zoom);
-            // Temporary marker hook point (engine integration later).
-            console.info('[SearchBox] flyTo + temporary marker', c.center, c.zoom);
+        // 切换地图或销毁引擎时不能在下次就绪后自动定位旧搜索。
+        if (disabled) {
+            setLocationError('');
             setOpen(false);
-            setValue('');
-        },
-        [flyTo],
-    );
+            setPage(undefined);
+            setComposing(false);
+        }
+    }, [disabled]);
 
-    const onSelectCoordinate = useCallback(() => {
-        if (!coordParsed) return;
-        flyTo(coordParsed, 15);
-        console.info('[SearchBox] flyTo coordinate + temporary marker', coordParsed);
+    useEffect(() => {
+        if (expanded && selected) activeRef.current?.scrollIntoView({ block: 'nearest' });
+    }, [expanded, index, selected]);
+
+    /**
+     * 立即终止旧请求，保留输入文本便于重新展开。
+     * @returns 无
+     * @example closeList()
+     */
+    function closeList(): void {
+        places.cancel();
         setOpen(false);
+        setPage(undefined);
+        setHighlight(0);
+    }
+
+    /**
+     * 编辑时立即移除可被 Enter 选中的旧结果。
+     * @param text 新的输入原文
+     * @returns 无
+     * @example edit('南京')
+     */
+    function edit(text: string): void {
+        if (text.trim() !== query) {
+            places.cancel();
+            setPage(undefined);
+            setHighlight(0);
+        }
+        setLocationError('');
+        setValue(text);
+        setOpen(true);
+    }
+
+    /**
+     * 只向已就绪的地图交付当前候选，不把索引持有的元组暴露给调用方。
+     * @param candidate 当前地点或坐标
+     * @returns 无
+     * @example selectCandidate(selected)
+     */
+    function selectCandidate(candidate: SearchCandidate): void {
+        if (!onFlyTo || !expanded) return;
+        try {
+            onFlyTo([...candidate.center], candidate.zoom);
+            setLocationError('');
+        } catch (cause) {
+            setLocationError(cause instanceof Error ? cause.message : '地图定位失败，请重试');
+            return;
+        }
+        closeList();
         setValue('');
-    }, [coordParsed, flyTo]);
+    }
 
-    const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-        if (e.key === 'Escape') {
-            e.preventDefault();
-            setOpen(false);
+    /**
+     * 处理组合框导航，避开中文输入法正在使用的方向键和确认键。
+     * @param event 键盘输入
+     * @returns 无
+     * @example onKeyDown(event)
+     */
+    function onKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+        if (disabled || composing || event.nativeEvent.isComposing) return;
+        const key = event.key;
+        if (key === 'Escape' && expanded) {
+            event.preventDefault();
+            event.stopPropagation();
+            closeList();
             return;
         }
-        if (!showDropdown) return;
-        if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            if (totalItems <= 0) return;
-            setHighlight((h) => Math.min(totalItems - 1, h + 1));
+        if (!query) return;
+        if (key === 'ArrowDown' || key === 'ArrowUp') {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(true);
+            setHighlight(moveHighlight(key, expanded ? index : -1, options.length));
             return;
         }
-        if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            if (totalItems <= 0) return;
-            setHighlight((h) => Math.max(0, h - 1));
-            return;
+        if (key !== 'Enter' || !expanded) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (selected) selectCandidate(selected);
+        else if (current?.failed) {
+            setPage(undefined);
+            setRetry(n => n + 1);
         }
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            if (loading && !coordParsed) return;
-            if (coordParsed) {
-                onSelectCoordinate();
-                return;
-            }
-            const c = candidates[highlight];
-            if (c) selectCandidate(c);
-        }
-    };
+    }
 
+    const message = input.kind === 'invalid' ? '坐标格式或范围有误，请检查经度、纬度及分秒'
+        : loading ? '正在搜索…'
+        : current?.failed ? (endpoint?.trim() ? '搜索服务不可用，请检查网络。按 Enter 重试' : '离线地名索引不可用，按 Enter 重试')
+        : options.length === 0 ? '未找到匹配地点' : '';
     return (
-        <div ref={containerRef} className="relative w-full min-w-[280px] max-w-[400px]">
-            <label className="sr-only" htmlFor={inputId}>
-                搜索地点或坐标
-            </label>
+        <div className="relative w-full min-w-[280px] max-w-[400px]">
+            <label className="sr-only" htmlFor={inputId}>搜索地点或输入坐标</label>
             <div className="relative">
-                <Search
-                    className="absolute left-2.5 top-1/2 -translate-y-1/2 size-4 text-[var(--text-muted)] pointer-events-none"
-                    aria-hidden
-                />
+                <Search aria-hidden className="absolute left-2.5 top-1/2 -translate-y-1/2 size-4 text-[var(--text-muted)] pointer-events-none" />
                 <input
                     id={inputId}
                     type="search"
                     role="combobox"
-                    aria-expanded={showDropdown}
-                    aria-controls={listId}
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={disabled}
+                    aria-expanded={expanded}
+                    aria-controls={expanded ? listId : undefined}
+                    aria-describedby={expanded || disabled ? statusId : undefined}
+                    aria-activedescendant={expanded && selected ? listId + '-' + index : undefined}
                     aria-autocomplete="list"
-                    placeholder="搜索地点或输入坐标..."
+                    aria-invalid={expanded && input.kind === 'invalid'}
+                    placeholder={disabled ? '地图就绪后可搜索' : '搜索地点或输入坐标...'}
                     value={value}
-                    onChange={(e) => {
-                        setValue(e.target.value);
-                        setOpen(true);
-                        setError(false);
-                    }}
+                    onChange={event => edit(event.currentTarget.value)}
+                    onCompositionStart={() => setComposing(true)}
+                    onCompositionEnd={event => { setComposing(false); edit(event.currentTarget.value); }}
                     onFocus={() => setOpen(true)}
+                    onClick={() => setOpen(true)}
+                    onBlur={closeList}
                     onKeyDown={onKeyDown}
-                    className="w-full h-8 pl-9 pr-9 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] text-sm outline-none focus:border-[var(--accent)]"
+                    className="w-full h-8 pl-9 pr-9 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] text-sm outline-none focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
                 />
-                {loading && (
-                    <Loader2
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 size-4 text-[var(--accent)] animate-spin"
-                        aria-hidden
-                    />
+                {loading && <Loader2 aria-hidden className="absolute right-2.5 top-1/2 -translate-y-1/2 size-4 text-[var(--accent)] animate-spin motion-reduce:animate-none" />}
+            </div>
+            <div className={expanded ? 'absolute z-50 mt-1 w-full overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] shadow-lg' : 'sr-only'}>
+                {expanded && locationError && (
+                    <div role="alert" className="px-3 py-2 text-xs text-[var(--text-primary)]">{locationError}</div>
+                )}
+                <div id={statusId} role="status" aria-live="polite" aria-atomic="true"
+                    className={!expanded || !message ? 'sr-only' : current?.failed || input.kind === 'invalid'
+                        ? 'px-3 py-2 text-xs text-[var(--error)]' : 'px-3 py-2 text-xs text-[var(--text-secondary)]'}>
+                    {disabled ? '地图就绪后可搜索' : expanded ? message || ('共 ' + options.length + ' 个候选，使用方向键选择，按 Enter 定位') : ''}
+                </div>
+                {expanded && (
+                    <div id={listId} role="listbox" aria-label="搜索候选" aria-busy={loading} className="max-h-[300px] overflow-y-auto">
+                        {options.map((candidate, i) => (
+                            <button
+                                key={candidate.id}
+                                ref={i === index ? activeRef : undefined}
+                                id={listId + '-' + i}
+                                type="button"
+                                role="option"
+                                tabIndex={-1}
+                                aria-selected={i === index}
+                                onMouseDown={event => event.preventDefault()}
+                                onMouseEnter={() => setHighlight(i)}
+                                onClick={() => selectCandidate(candidate)}
+                                className={'w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-[var(--bg-panel-hover)] ' +
+                                    (i === index ? 'bg-[var(--highlight)]' : '')}
+                            >
+                                <MapPin aria-hidden className="size-4 mt-0.5 text-[var(--accent)] shrink-0" />
+                                <span className="min-w-0">
+                                    <span className="block text-sm text-[var(--text-primary)] truncate">{candidate.name}</span>
+                                    {candidate.region && <span className="block mt-0.5 text-xs text-[var(--text-muted)] truncate">{candidate.region}</span>}
+                                </span>
+                            </button>
+                        ))}
+                    </div>
                 )}
             </div>
-
-            {showDropdown && (
-                <div
-                    id={listId}
-                    role="listbox"
-                    className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] shadow-lg max-h-[300px] overflow-y-auto"
-                >
-                    {coordParsed && (
-                        <button
-                            type="button"
-                            role="option"
-                            aria-selected={highlight === 0}
-                            className={`w-full text-left px-3 py-2 text-sm hover:bg-[var(--bg-panel-hover)] ${
-                                highlight === 0 ? 'bg-[var(--highlight)]' : ''
-                            }`}
-                            onMouseEnter={() => setHighlight(0)}
-                            onClick={() => onSelectCoordinate()}
-                        >
-                            <div className="text-[var(--text-primary)]">飞行到此坐标</div>
-                            <div className="text-xs text-[var(--text-secondary)] font-mono">
-                                {coordParsed[0].toFixed(5)}, {coordParsed[1].toFixed(5)}
-                            </div>
-                        </button>
-                    )}
-
-                    {loading && !coordParsed && (
-                        <div className="px-3 py-2 text-xs text-[var(--text-secondary)]">正在搜索…</div>
-                    )}
-
-                    {showErrorState && (
-                        <div className="px-3 py-2 text-xs text-[var(--error)]">搜索服务不可用，请检查网络</div>
-                    )}
-
-                    {showNoResults && (
-                        <div className="px-3 py-2 text-xs text-[var(--text-muted)]">未找到匹配地点</div>
-                    )}
-
-                    {showResults &&
-                        candidates.map((c, idx) => {
-                            const active = idx === highlight;
-                            return (
-                                <button
-                                    key={c.id}
-                                    type="button"
-                                    role="option"
-                                    aria-selected={active}
-                                    className={`w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-[var(--bg-panel-hover)] ${
-                                        active ? 'bg-[var(--highlight)]' : ''
-                                    }`}
-                                    onMouseEnter={() => setHighlight(idx)}
-                                    onClick={() => selectCandidate(c)}
-                                >
-                                    <MapPin className="size-4 mt-0.5 text-[var(--accent)] shrink-0" aria-hidden />
-                                    <div className="min-w-0">
-                                        <div className="text-sm text-[var(--text-primary)] truncate">{c.name}</div>
-                                        <div className="text-[10px] text-[var(--text-muted)] inline-block mt-0.5 px-1.5 py-0.5 rounded border border-[var(--border)]">
-                                            {c.region}
-                                        </div>
-                                    </div>
-                                </button>
-                            );
-                        })}
-                </div>
-            )}
         </div>
     );
 }

@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GIS-Forge 平面定位验收</title>
+<style>
+  body { margin: 2rem auto; padding: 0 1rem; max-width: 1150px; background: #eef3f6; color: #162b42; font: 16px/1.55 system-ui; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); gap: 1rem; }
+  section { padding: 1rem; background: white; border: 1px solid #cbd6de; border-radius: 12px; }
+  h1, h2, p { margin: 0 0 .6rem; }
+  .map { height: 310px; }
+  output { display: block; margin-top: .6rem; overflow-wrap: anywhere; }
+  [data-status=PASS] { color: #126343; }
+  [data-status=FAIL] { color: #ab2535; }
+  button { padding: .5rem 1rem; font: inherit; }
+</style>
+<h1>平面定位 · WebGPU</h1>
+<p>自动检查橙色原点、蓝色定位点、查询及五秒清理。2.5D 以本地白色瓦片验证平坦地表光照。</p>
+<p>自动检查期间请保持页面可见。手动点击两张地图中的橙点，各自的点击结果会显示在下方。</p>
+<main>
+  <section><h2>2D · 正交</h2><div class="map"></div><output class="status">等待启动</output><output class="click">尚未收到图层点击</output></section>
+  <section><h2>2.5D · 俯仰 45°</h2><div class="map"></div><output class="status">等待启动</output><output class="click">尚未收到图层点击</output></section>
+</main>
+<p><strong id="result" role="status">正在检查 WebGPU</strong></p>
+<button type="button" id="again">重新验收</button>
+<script type="module">
+import { Map2D } from '/src/packages/preset-2d/src/index.ts';
+import { Map25D } from '/src/packages/preset-25d/src/index.ts';
+import { createSearchNavigation } from '/src/search-navigation.ts';
+
+const origin = [116.3974, 39.9093], destination = [116.3987, 39.9093];
+const whiteTile = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+const sections = [...document.querySelectorAll('section')];
+const result = document.querySelector('#result');
+document.querySelector('#again').onclick = () => location.reload();
+
+/** 检查浏览器验收条件。@param {boolean} ok 条件 @param {string} message 失败原因 @returns {void} @example check(!!navigator.gpu, 'WebGPU 不可用') */
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+/**
+ * 在真实 GPU 提交后、浏览器展示前读取画布物理像素，不申请第二个画布上下文。
+ * @param {Map2D} map 待测地图
+ * @param {number} dx 离中心的 CSS 像素偏移
+ * @returns {Promise<Uint8Array>} 中心附近一个 RGBA 像素
+ * @example const rgba = await pixel(map)
+ */
+function pixel(map, dx = 0) {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('未收到 WebGPU 帧')), 12000);
+    map.once('postrender', async () => {
+      let frame;
+      try {
+        const canvas = map.getCanvas();
+        frame = new VideoFrame(canvas, { timestamp: 0 });
+        const x = Math.floor(canvas.width / 2 + dx * canvas.width / canvas.clientWidth);
+        const y = Math.floor(canvas.height / 2);
+        const bytes = new Uint8Array(4);
+        await frame.copyTo(bytes, { format: 'RGBA', rect: { x, y, width: 1, height: 1 } });
+        resolve(bytes);
+      } catch (error) { reject(error); }
+      finally { frame?.close(); clearTimeout(timeout); }
+    });
+  });
+}
+
+/**
+ * 用相同白色栅格依次检查两种入射光，异步瓦片上传完成前继续采样。
+ * @param {Map25D} map 地表地图
+ * @returns {Promise<void>} 色彩变化验证完成
+ * @example await checkLight(map)
+ */
+async function checkLight(map) {
+  for (const [color, channel] of [['#ff0000', 0], ['#0000ff', 2]]) {
+    map.setLight({ anchor: 'map', color, position: [1, 90, 0], intensity: .9 });
+    const deadline = performance.now() + 8000;
+    let rgba;
+    do {
+      rgba = await pixel(map, 50);
+      if (rgba[channel] > 180 && rgba[2 - channel] < 100) break;
+      check(performance.now() < deadline, '地表光照未变为 ' + color + '，读回 ' + rgba);
+    } while (true);
+  }
+  map.setLight({ color: '#23374a', intensity: 1 });
+}
+
+/**
+ * 启动各预设的真实帧循环，自动检查颜色、命中和清理，点击由用户自行触发。
+ * @param {HTMLElement} panel 本模式的验收区
+ * @param {number} index 模式索引
+ * @returns {Promise<void>} 自动检查结束，保留地图供手工复核
+ * @example await run(sections[0], 0)
+ */
+async function run(panel, index) {
+  const container = panel.querySelector('.map'), status = panel.querySelector('.status');
+  const clicked = panel.querySelector('.click');
+  /** 保留第一个错误，避免后续成功覆盖失败。@param {unknown} error 错误 @returns {void} @example fail('设备丢失') */
+  function fail(error) {
+    if (status.dataset.status === 'FAIL') return;
+    status.dataset.status = result.dataset.status = 'FAIL';
+    status.textContent = 'FAIL · ' + (error?.message ?? String(error));
+    result.textContent = 'FAIL · 请查看对应地图的错误信息';
+  }
+  try {
+    check(navigator.gpu && window.VideoFrame, '需要启用 WebGPU 和 WebCodecs 的 Chrome');
+    const options = { container, center: origin, zoom: 15 };
+    const map = index ? new Map25D({ ...options, pitch: 45, bearing: 30 }) : new Map2D(options);
+    let navigation;
+    window.addEventListener('pagehide', () => { navigation?.dispose(); map.remove(); }, { once: true });
+    map.on('error', event => fail(event.error));
+    status.textContent = '准备 GPU 管线与本地数据';
+    if (index) {
+      map.addSource('white', { type: 'raster', tiles: [whiteTile], tileSize: 256 });
+      map.addLayer({ id: 'ground', type: 'raster', source: 'white', paint: { 'raster-fade-duration': 0 } });
+    }
+    map.addSource('places', { type: 'geojson', data: {
+      type: 'Feature', id: 0, geometry: { type: 'Point', coordinates: origin }, properties: { name: '原点' },
+    } });
+    map.addLayer({ id: 'poi', type: 'circle', source: 'places',
+      paint: { 'circle-radius': 14, 'circle-color': '#ff701a' } });
+    map.on('click', 'poi', event => {
+      const hit = event.features?.[0];
+      const ok = hit?.featureId === 0 && hit.layerId === 'poi' && hit.sourceId === 'places';
+      clicked.dataset.status = ok ? 'PASS' : 'FAIL';
+      clicked.textContent = ok ? 'PASS · 点击原点，ID 0，坐标 ' + hit.coordinates.join(', ') : 'FAIL · 点击数据不符';
+      if (!ok) fail(clicked.textContent);
+    });
+    await map.ready();
+    map.renderer.device.addEventListener('uncapturederror', event => fail(event.error));
+    const middle = [container.clientWidth / 2, container.clientHeight / 2];
+    const initial = await pixel(map);
+    check(initial[0] > 200 && initial[1] < 170 && initial[2] < 85, '橙点像素不符 ' + initial);
+    check((await map.queryRenderedFeatures(middle))[0]?.id === 0, '初始圆点未命中');
+    check(!(await map.queryRenderedFeatures([10, 10])).length, '空白处误命中');
+    if (index) await checkLight(map);
+    if (status.dataset.status === 'FAIL') return;
+
+    navigation = createSearchNavigation(map, () => container.clientHeight);
+    status.textContent = '原点通过，正在定位并等待五秒清理';
+    const start = performance.now();
+    navigation.locate(destination, 15);
+    const marker = [...map.scene.layers.keys()].find(id => id !== 'poi' && id !== 'ground');
+    check(!!marker, '未创建定位图层');
+    await map.whenSourceReady(marker);
+    while (map.isMoving()) {
+      check(performance.now() - start < 4500, '定位未及时完成');
+      await pixel(map);
+    }
+    const located = await pixel(map);
+    check(located[2] > 200 && located[0] < 100, '蓝点像素不符 ' + located);
+    check((await map.queryRenderedFeatures(middle))[0]?._layerId === marker, '定位点未命中');
+
+    // 实际计时，先确认图层在到期前仍存在，再检查过期后的查询和帧像素。
+    await new Promise(resolve => setTimeout(resolve, 4600 - (performance.now() - start)));
+    check(!!map.getLayer(marker), '定位点提前消失');
+    await new Promise(resolve => setTimeout(resolve, 5150 - (performance.now() - start)));
+    const cleared = await pixel(map);
+    check(!map.getLayer(marker) && !map.getSource(marker), '定位资源未回收');
+    check(cleared[2] < 150 && !(await map.queryRenderedFeatures(middle)).length, '清理后仍有定位点');
+    check((await map.queryRenderedFeatures(map.project(origin)))[0]?.id === 0, '原点丢失');
+    if (status.dataset.status === 'FAIL') return;
+    status.dataset.status = 'PASS';
+    status.textContent = 'PASS · 绘制、查询、定位、五秒清理' + (index ? '、红蓝光照' : '');
+  } catch (error) { fail(error); }
+}
+
+await Promise.all(sections.map(run));
+if (result.dataset.status !== 'FAIL') {
+  result.dataset.status = 'PASS';
+  result.textContent = 'PASS · 两种模式自动检查完成，点击结果请在各地图下方查看';
+}
+</script>
+</html>

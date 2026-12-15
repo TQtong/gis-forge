@@ -10,6 +10,8 @@ import type { MapViewMode } from '@/components/toolbar/ViewModeSwitch';
 export interface TopToolbarProps {
     /** 当前激活的视图模式 */
     viewMode: MapViewMode;
+    /** 地图完成初始化后提供的地名与坐标定位入口。 */
+    onFlyTo?: (center: [number, number], zoom?: number) => void;
     /** 用户点击模式切换按钮时触发 */
     onViewModeChange: (next: MapViewMode) => void;
 }
@@ -17,7 +19,7 @@ export interface TopToolbarProps {
 /**
  * 顶栏：品牌、视图模式、搜索、工具与导出。交互状态用本地 React state（不接 store）。
  */
-export function TopToolbar({ viewMode, onViewModeChange }: TopToolbarProps): React.ReactElement {
+export function TopToolbar({ viewMode, onViewModeChange, onFlyTo }: TopToolbarProps): React.ReactElement {
     const [historyPanelOpen, setHistoryPanelOpen] = React.useState(false);
     const [splitViewEnabled, setSplitViewEnabled] = React.useState(false);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -39,7 +41,7 @@ export function TopToolbar({ viewMode, onViewModeChange }: TopToolbarProps): Rea
                 </div>
 
                 <div className="flex min-w-0 flex-1 justify-center px-2">
-                    <SearchBox />
+                    <SearchBox onFlyTo={onFlyTo} />
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createSearchNavigation, type SearchNavigation } from './search-navigation.ts';
 import {
     Panel,
     PanelGroup,
@@ -39,6 +40,8 @@ type EngineInstance = Globe3D | Map2D | Map25D;
 
 interface BootContext {
     el: HTMLElement;
+    /** 仅在引擎就绪且当前模式仍有效时开放搜索定位。 */
+    setNavigation: (navigation: SearchNavigation | undefined) => void;
     /** 只保留地表数值，旧地图释放后不再引用其相机或画布。 */
     view: SurfaceView | undefined;
     /** 在已就绪的实例退出并释放设备之前保存当前视图。 */
@@ -87,9 +90,12 @@ function markStepDone(
 function observeStartup<T extends EngineInstance>(
     ctx: BootContext, engine: T, connect: () => void, disconnect: () => void,
 ): { engine: T; teardown: () => void } {
+    let navigation: SearchNavigation | undefined;
     const { teardown, fail } = watchReadyView(engine.ready(), {
         connect: () => {
             connect();
+            navigation = createSearchNavigation(engine, () => ctx.el.clientHeight);
+            ctx.setNavigation(navigation);
             ctx.setEngineProgress(100);
             ctx.setEngineSteps(prev => prev.map(step => ({ ...step, done: true })));
             ctx.setEngineStatus('ready');
@@ -101,7 +107,12 @@ function observeStartup<T extends EngineInstance>(
             if (view) ctx.remember(view);
         },
         release: () => {
-            try { disconnect(); } finally { engine.remove(); }
+            try {
+                ctx.setNavigation(undefined);
+                navigation?.dispose();
+            } finally {
+                try { disconnect(); } finally { engine.remove(); }
+            }
         },
         fail: ctx.fail,
     });
@@ -426,6 +437,7 @@ export function App(): React.ReactElement {
 
     const [engineStatus, setEngineStatus] = React.useState<'loading' | 'ready' | 'error'>('loading');
     const [attempt, setAttempt] = React.useState(0);
+    const [navigation, setNavigation] = React.useState<SearchNavigation>();
     const [engineProgress, setEngineProgress] = React.useState(0);
     const [engineSteps, setEngineSteps] = React.useState(createInitialEngineSteps);
 
@@ -471,6 +483,7 @@ export function App(): React.ReactElement {
         };
         const ctx: BootContext = {
             fail,
+            setNavigation,
             view: previousView.current,
             remember: view => { previousView.current = view; },
             own: engine => { pending = engine; },
@@ -528,7 +541,8 @@ export function App(): React.ReactElement {
     return (
         <>
             <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)]">
-                <TopToolbar viewMode={viewMode} onViewModeChange={handleViewModeChange} />
+                <TopToolbar viewMode={viewMode} onViewModeChange={handleViewModeChange}
+                    onFlyTo={engineStatus === 'ready' ? navigation?.locate : undefined} />
                 <PanelGroup direction="horizontal" className="min-h-0 flex-1">
                     <Panel
                         ref={leftPanelRef}

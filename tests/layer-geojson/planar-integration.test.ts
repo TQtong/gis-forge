@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSearchNavigation } from '../../src/search-navigation.ts';
 import type { FeatureCollection } from '../../src/packages/core/src/types/feature.ts';
 import { GeoForgeErrorCode as CoreErrors } from '../../src/packages/core/src/infra/errors.ts';
 import { GeoForgeErrorCode, Map2D, type MapMouseEvent } from '../../src/packages/preset-2d/src/index.ts';
@@ -686,5 +687,146 @@ describe.each([['Map2D', false], ['Map25D', true]] as const)('%s GeoJSON 圆点�
             expect.soft(map.querySourceFeatures('places')[0].properties).toEqual(original);
             expect((await map.queryRenderedFeatures(middle)).map(f => f.properties)).toEqual([original, original]);
         } finally { map.remove(); }
+    });
+
+    describe('搜索定位', () => {
+        const flightMs = 1_200;
+        const markerMs = 5_000;
+
+        /**
+         * 只接管超时和相机时间，地图仍通过真实 Worker 分发器解析并逐帧执行飞行。
+         * @returns 已绑定导航的地图及资源释放方法
+         * @example const scene = await navigationScene()
+         */
+        async function navigationScene() {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+            const scene = createScene(tilted, undefined, 'empty');
+            const { map } = scene;
+            try {
+                await map.ready();
+                const navigation = createSearchNavigation(map, () => height);
+                /** 清理计时器、定位标记和地图。@returns 无 @example scene.dispose() */
+                function dispose(): void {
+                    navigation.dispose();
+                    map.remove();
+                }
+                return { ...scene, navigation, dispose };
+            } catch (cause) {
+                map.remove();
+                throw cause;
+            }
+        }
+
+        afterEach(() => vi.useRealTimers());
+
+        it('定位飞行结束后中心命中临时圆点，满五秒同时移除图层和内联源', async () => {
+            const { map, worker, navigation, render, pass, dispose } = await navigationScene();
+            try {
+                navigation.locate(east, 15);
+                const [id] = map.scene.layers.keys();
+                expect(map.scene.layers.size).toBe(1);
+                expect(map.getLayer(id)).toMatchObject({ type: 'circle', paint: {
+                    'circle-radius': 8, 'circle-color': '#1479ff', 'circle-stroke-width': 2, 'circle-stroke-color': '#fff',
+                } });
+                expect(map.isMoving()).toBe(true);
+                await map.whenSourceReady(id);
+                expect(worker.received.mock.calls).toEqual([['geojson-parse']]);
+                expect(map.querySourceFeatures(id)).toMatchObject([{ geometry: { type: 'Point', coordinates: east } }]);
+
+                // 第一轮帧回调推进相机，下一轮才会以终点视图重新提交圆点。
+                await vi.advanceTimersByTimeAsync(flightMs);
+                render();
+                expect(map.isMoving()).toBe(false);
+                expect(map.getCenter()[0]).toBeCloseTo(east[0], 8);
+                expect(map.getCenter()[1]).toBeCloseTo(east[1], 8);
+                expect(map.getZoom()).toBe(15);
+                pass.draw.mockClear();
+                render();
+                expect(pass.draw.mock.calls).toEqual([[6, 1]]);
+                expect(await map.queryRenderedFeatures(middle)).toMatchObject([
+                    { _layerId: id, _sourceId: id, geometry: { type: 'Point', coordinates: east } },
+                ]);
+
+                await vi.advanceTimersByTimeAsync(markerMs - flightMs - 1);
+                expect(map.getLayer(id)).toBeDefined();
+                await vi.advanceTimersByTimeAsync(1);
+                expect(map.getLayer(id)).toBeUndefined();
+                expect(map.getSource(id)).toBeUndefined();
+                pass.draw.mockClear();
+                render();
+                expect(pass.draw).not.toHaveBeenCalled();
+                expect(await map.queryRenderedFeatures(middle)).toEqual([]);
+            } finally { dispose(); }
+        });
+
+        it('重定位避让已有源和图层，越界纬度保留当前结果，释放后禁止再次定位', async () => {
+            const { map, navigation, render, dispose } = await navigationScene();
+            try {
+                // 同名源与背景层都属于应用，生命周期不受定位会话管理。
+                const sourceId = 'search-location-1';
+                const layerId = 'search-location-2';
+                map.addSource(sourceId, { type: 'geojson', data: points });
+                map.addLayer({ id: layerId, type: 'background' });
+                navigation.locate(east, 15);
+                const [first] = map.scene.layers.keys();
+                expect([sourceId, layerId]).not.toContain(first);
+                await map.whenSourceReady(first);
+
+                // 相机尚未结束第一次飞行就发起第二次定位，旧定时器不可清除新结果。
+                const elapsed = 1_000;
+                await vi.advanceTimersByTimeAsync(elapsed);
+                render();
+                navigation.locate(north, 15);
+                const [second] = map.scene.layers.keys();
+                expect(second).not.toBe(first);
+                expect(map.getLayer(first)).toBeUndefined();
+                expect(map.getSource(first)).toBeUndefined();
+                await map.whenSourceReady(second);
+                for (const latitude of [-86, 86]) {
+                    expect(() => navigation.locate([east[0], latitude], 15)).toThrowError(
+                        expect.objectContaining({ code: CoreErrors.INVALID_PROJECTION }));
+                }
+                await vi.advanceTimersByTimeAsync(markerMs - elapsed);
+                render();
+                render();
+                expect(await map.queryRenderedFeatures(middle)).toMatchObject([
+                    { _layerId: second, geometry: { coordinates: north } },
+                ]);
+
+                navigation.dispose();
+                expect(map.getLayer(second)).toBeUndefined();
+                expect(map.getSource(second)).toBeUndefined();
+                expect(() => navigation.locate(center, 15)).toThrowError(
+                    expect.objectContaining({ code: CoreErrors.RESOURCE_DESTROYED }));
+                await vi.advanceTimersByTimeAsync(markerMs);
+                expect(map.querySourceFeatures(sourceId)).toHaveLength(2);
+                expect(map.getLayer(layerId)).toMatchObject({ type: 'background' });
+            } finally { dispose(); }
+        });
+
+        it.each(['timeout', 'dispose'])('用户移除标记并同名重建，%s 不得误删新实例', async end => {
+            const { map, navigation, render, dispose } = await navigationScene();
+            try {
+                navigation.locate(center, 15);
+                const [id] = map.scene.layers.keys();
+                const marker = map.scene.layers.get(id);
+                await map.whenSourceReady(id);
+                map.removeLayer(id);
+                expect(map.getSource(id)).toBeUndefined();
+
+                // 同名的新实例由应用持有，过期回调须校验实例身份。
+                map.addLayer({ id, type: 'circle', source: { type: 'geojson', data: points } });
+                await map.whenSourceReady(id);
+                const replacement = map.scene.layers.get(id);
+                expect(replacement).not.toBe(marker);
+                if (end === 'dispose') navigation.dispose();
+                await vi.advanceTimersByTimeAsync(markerMs);
+                expect(map.scene.layers.get(id)).toBe(replacement);
+                expect(map.querySourceFeatures(id)).toHaveLength(2);
+                render();
+                render();
+                expect(await map.queryRenderedFeatures(middle)).toMatchObject([{ id: 0, _layerId: id }]);
+            } finally { dispose(); }
+        });
     });
 });
