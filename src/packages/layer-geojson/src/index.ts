@@ -4,6 +4,7 @@
 // ============================================================
 
 export { createGeoJSONLayer } from './GeoJSONLayer.ts';
+export { matchesGeoJSONFilter } from './circle-style.ts';
 export type { GeoJSONIncrementalDiffStats, GeoJSONLayer, GeoJSONLayerOptions } from './GeoJSONLayer.ts';
 
 // --- GeoJSON 瓦片切片器 ---

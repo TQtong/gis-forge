@@ -6,7 +6,7 @@
 // 依赖层级：L4（场景层），消费 L0 类型 + L4 Layer 接口。
 // ============================================================
 
-import type { CameraState } from '../../core/src/types/viewport.ts';
+import type { CameraState, PickResult } from '../../core/src/types/viewport.ts';
 import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
@@ -15,6 +15,8 @@ import type { FilterExpression } from '../../core/src/types/style-spec.ts';
 import type { Geometry, PointGeometry } from '../../core/src/types/geometry.ts';
 import type { Layer } from '../../scene/src/scene-graph.ts';
 import type { LayerContext } from '../../scene/src/layer-manager.ts';
+import { CircleRenderer, isParsedGeoJSON, type CircleQuery } from './circle-renderer.ts';
+import { matchesGeoJSONFilter } from './circle-style.ts';
 
 // ---------------------------------------------------------------------------
 // 错误码常量
@@ -103,6 +105,9 @@ export interface GeoJSONLayerOptions {
    * 必填。
    */
   readonly id: string;
+
+  /** 宿主源标识，内嵌数据未指定时使用图层 ID。 */
+  readonly source?: string;
 
   /**
    * GeoJSON 数据来源。
@@ -283,6 +288,41 @@ export interface GeoJSONIncrementalDiffStats {
  * const expansion = layer.getClusterExpansionZoom(42);
  */
 export interface GeoJSONLayer extends Layer {
+  /**
+   * 等待当前图层 GPU 管线及帧绑定完成。
+   * @returns 初始化状态，失败时拒绝
+   * @example await layer.whenReady()
+   * @stability experimental
+   */
+  whenReady(): Promise<void>;
+
+  /**
+   * 更新图层过滤条件。
+   * @param filter 过滤表达式，null 表示清除
+   * @returns 无
+   * @example layer.setFilter(null)
+   * @stability experimental
+   */
+  setFilter(filter: FilterExpression | null): void;
+
+  /**
+   * 从最后绘制的圆点实例查询屏幕覆盖，供地图异步查询和事件使用。
+   * @param pointOrBox CSS 像素点或矩形，不传表示整个视口
+   * @returns 顶层优先的去重要素
+   * @example layer.hitTest([400, 300])
+   * @stability internal
+   */
+  hitTest(pointOrBox?: CircleQuery): Feature[];
+
+  /**
+   * 读取命中的实际子点及其裁剪空间深度，供地图派发图层事件。
+   * @param point 当前画布 CSS 坐标
+   * @returns 顶层优先的屏幕命中结果
+   * @example layer.pickCircles([400, 300])
+   * @stability internal
+   */
+  pickCircles(point: [number, number]): PickResult[];
+
   /** 图层渲染子类型 */
   readonly type: string;
 
@@ -588,10 +628,10 @@ function normalizeToFeatures(data: object): Feature[] {
  */
 function normalizeFeature(raw: unknown, index: number): Feature {
   if (raw === null || raw === undefined || typeof raw !== 'object') {
-    // 非法输入，构造空要素
+    // 缺失几何保留空集合，不能在零经纬度伪造一个点。
     return {
       type: 'Feature' as const,
-      geometry: { type: 'Point', coordinates: [0, 0] } as PointGeometry,
+      geometry: { type: 'GeometryCollection', geometries: [] },
       properties: {},
     };
   }
@@ -603,10 +643,10 @@ function normalizeFeature(raw: unknown, index: number): Feature {
     ? record['id'] as string | number
     : undefined;
 
-  // 提取 geometry，缺省为空点
-  const geometry = (record['geometry'] !== undefined && record['geometry'] !== null)
+  // 保留无几何要素在输入中的顺序，绘制阶段跳过空集合。
+  const geometry: Geometry = (record['geometry'] !== undefined && record['geometry'] !== null)
     ? record['geometry'] as Geometry
-    : { type: 'Point', coordinates: [0, 0] } as PointGeometry;
+    : { type: 'GeometryCollection', geometries: [] };
 
   // 提取 properties，缺省为空对象
   const properties = (record['properties'] !== undefined && record['properties'] !== null && typeof record['properties'] === 'object')
@@ -1062,11 +1102,14 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
 
   // 图层挂载状态
   let mounted = false;
-  let layerContext: LayerContext | null = null;
+  let circle: CircleRenderer | undefined;
+  let filter: FilterExpression | null | undefined = cfg.filter;
   let dataReady = false;
 
   // 当前帧可见要素计数
   let currentVisibleCount = 0;
+  // 单独调用图层空间查询时，缩放表达式与最近一次更新或绘制一致。
+  let currentZoom = 0;
 
   /** 最近一次 `setDataIncremental` 的统计；未执行过时为 `null`。 */
   let lastIncrementalDiffStats: GeoJSONIncrementalDiffStats | null = null;
@@ -1074,16 +1117,13 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
   // ── 3. 数据处理入口 ──
 
   /**
-   * 处理 GeoJSON 数据（同步）——解析 → 聚合。
-   * 异步 URL 加载在 MVP 中不实现（需要 RequestScheduler）。
+   * 源管理器经 Worker 解码后交付快照。直接创建的内嵌对象在此规范化。
    *
    * @param data - GeoJSON 对象或 URL 字符串
    */
   function processData(data: string | object): void {
-    // 如果是 URL 字符串，MVP 阶段存储引用但不执行 fetch
+    // URL 的请求、取消和失败由源管理器拥有，图层只等待 setData 交付。
     if (typeof data === 'string') {
-      // MVP: URL 数据需要通过 RequestScheduler fetch，此处仅记录引用
-      // 完整实现：requestScheduler.fetch(url).then(json => processData(json))
       rawFeatures = [];
       clusterMap.clear();
       dataReady = false;
@@ -1091,7 +1131,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
     }
 
     // 解析 GeoJSON 对象为 Feature 数组
-    rawFeatures = normalizeToFeatures(data);
+    rawFeatures = isParsedGeoJSON(data) ? data.features : normalizeToFeatures(data);
 
     // 如果启用了聚合，构建聚合索引
     if (cfg.cluster && rawFeatures.length > 0) {
@@ -1106,7 +1146,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
     }
 
     // 标记数据就绪
-    dataReady = rawFeatures.length > 0;
+    dataReady = cfg.renderType === 'circle' || rawFeatures.length > 0;
   }
 
   /**
@@ -1175,7 +1215,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
     }
 
     rawFeatures = newNormalized;
-    dataReady = rawFeatures.length > 0;
+    dataReady = cfg.renderType === 'circle' || rawFeatures.length > 0;
 
     const rebuildClusters = shouldRebuildPointClusters(
       cfg.cluster,
@@ -1230,11 +1270,11 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
     // ==================== 只读标识属性 ====================
     id: cfg.id,
     type: cfg.renderType,
-    source: cfg.id, // GeoJSON 图层的 source 默认与 id 相同（内嵌数据源）
+    source: opts.source ?? cfg.id,
     projection: cfg.projection,
 
     // ==================== 可变渲染属性 ====================
-    visible: true,
+    visible: layoutProps.get('visibility') !== 'none',
     opacity: cfg.opacity,
     zIndex: 0,
 
@@ -1244,13 +1284,15 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
      * 数据是否已就绪。
      */
     get isLoaded(): boolean {
-      return dataReady;
+      return dataReady && (!circle || circle.isReady);
     },
 
     /**
      * 是否包含半透明内容。
      */
     get isTransparent(): boolean {
+      // 抗锯齿外缘始终可能有半透明像素。
+      if (cfg.renderType === 'circle') return true;
       if (layer.opacity < OPACITY_MAX) return true;
       const fillOpacity = paintProps.get('fill-opacity');
       if (typeof fillOpacity === 'number' && fillOpacity < OPACITY_MAX) return true;
@@ -1295,19 +1337,27 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
      * @param context - 引擎上下文
      */
     onAdd(context: LayerContext): void {
-      layerContext = context;
+      if (mounted) return;
+      if (cfg.renderType === 'circle') circle = new CircleRenderer(cfg.id, context);
+      if (!dataReady && typeof currentDataRef === 'object') processData(currentDataRef);
       mounted = true;
+    },
+
+    /** @inheritdoc */
+    whenReady(): Promise<void> {
+      return circle?.ready ?? Promise.resolve();
     },
 
     /**
      * 图层卸载——释放所有数据。
      */
     onRemove(): void {
+      circle?.dispose();
+      circle = undefined;
       rawFeatures = [];
       clusterMap.clear();
       featureStateMap.clear();
       mounted = false;
-      layerContext = null;
       dataReady = false;
       currentVisibleCount = 0;
       lastIncrementalDiffStats = null;
@@ -1321,45 +1371,40 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
      */
     onUpdate(deltaTime: number, camera: CameraState): void {
       const zoom = camera.zoom;
+      currentZoom = zoom;
 
       // 缩放级别可见性判断
-      if (zoom < cfg.minzoom || zoom > cfg.maxzoom) {
+      if (!layer.visible || zoom < cfg.minzoom || (opts.maxzoom !== undefined && zoom >= cfg.maxzoom)) {
         currentVisibleCount = 0;
         return;
       }
 
-      // MVP: 所有已解析要素视为可见
-      // 完整实现需要视锥体剔除 + geojson-vt 瓦片切片
-      currentVisibleCount = rawFeatures.length;
+      // 圆点要等实际编码完成才能发布本帧数量。
+      if (!circle) currentVisibleCount = rawFeatures.length;
     },
 
     /**
-     * GPU 编码桩。
+     * 提交当前可见缩放范围内的圆点实例。
      *
-     * @param _encoder - RenderPass 编码器
-     * @param _camera - 当前相机快照
+     * @param encoder RenderPass 编码器
+     * @param camera 当前相机快照
+     * @returns 无
+     * @example layer.encode(pass, camera)
+     * @stability internal
      */
-    encode(_encoder: GPURenderPassEncoder, _camera: CameraState): void {
-      if (__DEV__) {
-        if (currentVisibleCount > 0) {
-          console.debug(
-            `[GeoJSONLayer:${cfg.id}] encode stub: ` +
-              `${currentVisibleCount} features, ` +
-              `${clusterMap.size} clusters, ` +
-              `renderType=${cfg.renderType}`,
-          );
-        }
-      }
+    encode(encoder: GPURenderPassEncoder, camera: CameraState): void {
+      if (!circle) return;
+      currentZoom = camera.zoom;
+      const visible = layer.visible && camera.zoom >= cfg.minzoom
+        && (opts.maxzoom === undefined || camera.zoom < cfg.maxzoom);
+      currentVisibleCount = circle.encode(encoder, camera, rawFeatures, currentDataRef, paintProps, filter,
+        visible ? layer.opacity : 0);
     },
 
-    /**
-     * 拾取 Pass 编码桩。
-     *
-     * @param _encoder - RenderPass 编码器
-     * @param _camera - 当前相机快照
-     */
-    encodePicking(_encoder: GPURenderPassEncoder, _camera: CameraState): void {
-      // MVP 桩
+    /** @inheritdoc */
+    setFilter(value: FilterExpression | null): void {
+      filter = value;
+      circle?.invalidate();
     },
 
     // ==================== 样式属性方法 ====================
@@ -1372,6 +1417,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
      */
     setPaintProperty(name: string, value: unknown): void {
       paintProps.set(name, value);
+      circle?.invalidate();
     },
 
     /**
@@ -1383,7 +1429,8 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
     setLayoutProperty(name: string, value: unknown): void {
       layoutProps.set(name, value);
       if (name === 'visibility') {
-        layer.visible = value === 'visible';
+        layer.visible = value !== 'none';
+        circle?.invalidate();
       }
     },
 
@@ -1426,6 +1473,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
       if (
         typeof data === 'object' &&
         !Array.isArray(data) &&
+        !isParsedGeoJSON(data) &&
         rawFeatures.length > 0
       ) {
         const rec = data as Record<string, unknown>;
@@ -1433,6 +1481,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
           try {
             applySetDataIncremental(data as FeatureCollection);
             currentDataRef = data;
+            circle?.invalidate(true);
             return;
           } catch (err) {
             if (__DEV__) {
@@ -1458,13 +1507,17 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
 
       // 处理数据
       processData(data);
+      circle?.invalidate(true);
     },
 
     /**
      * @inheritdoc
      */
     setDataIncremental(newData: FeatureCollection): GeoJSONIncrementalDiffStats {
-      return applySetDataIncremental(newData);
+      const result = applySetDataIncremental(newData);
+      currentDataRef = newData;
+      circle?.invalidate(true);
+      return result;
     },
 
     /**
@@ -1581,7 +1634,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
      * 按包围盒查询要素。
      *
      * @param bbox - 查询包围盒
-     * @param filter - 可选过滤表达式（MVP 不求值）
+     * @param filter - 可选源过滤表达式
      * @returns 匹配要素数组
      */
     queryFeatures(bbox: BBox2D, filter?: FilterExpression): Feature[] {
@@ -1600,7 +1653,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
         const fBBox = featureBBox(feature);
         if (fBBox === null) continue;
 
-        if (bboxIntersects(bbox, fBBox)) {
+        if (bboxIntersects(bbox, fBBox) && matchesGeoJSONFilter(feature, filter, currentZoom)) {
           results.push(feature);
         }
       }
@@ -1608,9 +1661,27 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
       return results;
     },
 
+    /** @inheritdoc */
+    hitTest(pointOrBox?: CircleQuery): Feature[] {
+      return layer.visible && layer.opacity > 0 ? circle?.hitTest(pointOrBox) ?? [] : [];
+    },
+
+    /** @inheritdoc */
+    pickCircles(point: [number, number]): PickResult[] {
+      const results: PickResult[] = [];
+      if (!circle || !layer.visible || !(layer.opacity > 0)) return results;
+      circle.hitTest(point, (feature, lng, lat, depth) => {
+        results.push({
+          featureId: feature.id ?? null, layerId: cfg.id, sourceId: opts.source ?? cfg.id,
+          coordinates: [lng, lat], screenPosition: [point[0], point[1]], depth,
+          properties: { ...feature.properties },
+        });
+      });
+      return results;
+    },
+
     /**
-     * 按屏幕坐标查询渲染要素。
-     * MVP 返回空数组（完整实现需 GPU PickingEngine readback）。
+     * 使用对应渲染批次的屏幕圆形覆盖查询要素。
      *
      * @param point - 屏幕坐标 [x, y]
      * @returns 命中要素数组
@@ -1623,8 +1694,7 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
         return [];
       }
 
-      // MVP: 完整实现需要 GPU PickingEngine
-      return [];
+      return layer.hitTest(point);
     },
   };
 
