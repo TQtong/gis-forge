@@ -12,15 +12,17 @@
 
 import type { LightSpec } from '../../core/src/types/style-spec.ts';
 import type { CameraState, Viewport } from '../../core/src/types/viewport.ts';
+import type { BBox2D } from '../../core/src/math/bbox.ts';
 import type { TerrainElevationLayer } from '../../layer-cesium-terrain/src/TerrainElevationLayer.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import {
-  constrainCameraToTerrain, createCamera25D, createTerrainCameraPool, projectTerrainPoint, unprojectTerrainPoint,
+  constrainCameraToTerrain, createCamera25D, createTerrainCameraPool, fitTerrainBounds, terrainBounds,
+  projectTerrainPoint, unprojectTerrainPoint,
   type Camera25D, type TerrainCameraFrame,
 } from '../../camera-25d/src/index.ts';
 
 import { GeoForgeError, GeoForgeErrorCode, Map2D } from '../../preset-2d/src/map-2d.ts';
-import type { AnimationOptions, Map2DOptions } from '../../preset-2d/src/map-2d.ts';
+import type { AnimationOptions, Map2DOptions, PaddingOptions } from '../../preset-2d/src/map-2d.ts';
 import type { LayerSpec } from '../../scene/src/index.ts';
 import type { RasterTileLayer } from '../../layer-tile-raster/src/index.ts';
 
@@ -244,14 +246,15 @@ export class Map25D extends Map2D {
    * new Map25D({ container: '#map', pitch: 30, bearing: 90 });
    */
   public constructor(options: Map25DOptions) {
-    // 先完成 Map2D 初始化（挂载 canvas、解析中心与缩放）
-    super(options);
-    const maxPitchDeg = options.maxPitch ?? DEFAULT_MAX_PITCH_DEG;
-    if (!Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) {
+    // 在挂载 DOM 或启动设备请求前先校验专属参数。
+    const maxPitchDeg = options?.maxPitch ?? DEFAULT_MAX_PITCH_DEG;
+    if (!options || !Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) {
       throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'maxPitch 必须为正有限数', {
         maxPitch: maxPitchDeg,
       });
     }
+    // 基类构造期间透视相机还不存在，初始范围延后至俯仰和方位确定后求解。
+    super({ ...options, bounds: undefined });
     this._maxPitch = maxPitchDeg;
     this._light = mergeLight(DEFAULT_LIGHT, undefined);
 
@@ -264,8 +267,8 @@ export class Map25D extends Map2D {
       bearing: bDeg * DEG2RAD,
       pitch: pDeg * DEG2RAD,
       maxPitch: maxPitchDeg * DEG2RAD,
-      minZoom: options.minZoom,
-      maxZoom: options.maxZoom,
+      minZoom: this._minZoom,
+      maxZoom: this._maxZoom,
     });
 
     // 应用初始俯仰/方位到 Map2D（度 → 弧度）
@@ -274,12 +277,16 @@ export class Map25D extends Map2D {
         pitch: pDeg * DEG2RAD,
         bearing: bDeg * DEG2RAD,
       });
+      if (options.bounds !== undefined) this.fitBounds(options.bounds);
     } catch (err) {
-      // jumpTo 已校验；若仍失败，包装为统一错误
+      // 派生类 MapFull 尚未建好自己的 DOM，不可虚调用其 remove。
+      super.remove();
+      this._cameraPool.clear();
+      this._cam25d.destroy();
       throw new GeoForgeError(
         GeoForgeErrorCode.CONFIG_INVALID_VIEW,
         'Map25D 初始相机状态非法',
-        { pitch: options.pitch, bearing: options.bearing },
+        { pitch: options.pitch, bearing: options.bearing, bounds: options.bounds },
         err,
       );
     }
@@ -589,6 +596,50 @@ export class Map25D extends Map2D {
   }
 
   // ==================== 2.5D 公共 API ====================
+
+  /**
+   * 获取当前透视视锥覆盖的墨卡托地表范围，日期线附近使用连续经度。
+   * @returns 可见地表包围盒，度
+   * @example map.getBounds()
+   * @stability stable
+   */
+  public override getBounds(): BBox2D {
+    return this._withCurrentCamera((camera, viewport) =>
+      terrainBounds(camera, viewport, this._terrainSource() ? this._sampleTerrain : undefined));
+  }
+
+  /**
+   * 为 fitBounds 和 setBounds 计算保留俯仰及方位的目标视图。
+   * @param bounds 经纬度范围，度
+   * @param padding 四边留白，CSS 像素
+   * @param maxZoom 此次适配的缩放上限
+   * @returns 可直接应用或用作动画终点的中心和缩放
+   * @example this._fitView(bounds, { left: 120 })
+   * @stability internal
+   */
+  protected override _fitView(bounds: BBox2D, padding?: PaddingOptions, maxZoom = this._maxZoom):
+    { center: [number, number]; zoom: number } {
+    if (!Number.isFinite(maxZoom)) {
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '缩放上限必须为有限数', { maxZoom });
+    }
+
+    // 候选中心可重复试算，直到父类一次性应用结果才向用户发布移动事件。
+    const viewport = this._viewport25D();
+    const frame = this._cameraPool.acquire();
+    try {
+      const view = fitTerrainBounds(bounds, viewport,
+        [padding?.top ?? 0, padding?.right ?? 0, padding?.bottom ?? 0, padding?.left ?? 0],
+        this._minZoom, Math.max(this._minZoom, Math.min(maxZoom, this._maxZoom)),
+        (center, zoom) => this._cameraForView(frame, viewport, center, zoom),
+        this._terrainSource() ? this._sampleTerrain : undefined);
+      if (!view) {
+        throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '目标范围或可用视口无效', { bounds, padding });
+      }
+      return view;
+    } finally {
+      this._cameraPool.release(frame);
+    }
+  }
 
   /**
    * 同步暴露当前地形约束后的实际俯仰角。

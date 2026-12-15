@@ -1,9 +1,23 @@
 import { expect, vi } from 'vitest';
 import { Map25D, type Map25DOptions } from '../../src/packages/preset-25d/src/index.ts';
 import type { CameraState } from '../../src/packages/core/src/types/viewport.ts';
+import { createTerrainElevationLayer } from '../../src/packages/layer-cesium-terrain/src/TerrainElevationLayer.ts';
 
 /** 公开帧循环中实际使用的相机快照，避免 Node 用例需要提交 GPU 命令。 */
 class TestMap extends Map25D {
+  /**
+   * 注入同步地形采样，不挂接远程提供者，保留真实图层的高程夸张和生命周期。
+   * @param sample 已加载的测试高程，米
+   * @example map.useTerrain(() => 1200)
+   */
+  useTerrain(sample: (lng: number, lat: number) => number): void {
+    const layer = createTerrainElevationLayer({
+      id: 'mountain', source: 'elevation', url: 'https://fixture.invalid/', exaggeration: 1,
+    });
+    layer.sampleElevation = sample;
+    this._layerInstances.set(layer.id, layer);
+  }
+
   /**
    * 使用与父类帧循环相同的计算与存储顺序。
    * @returns 存入的相机快照
@@ -42,7 +56,7 @@ export async function createMap(options: Omit<Map25DOptions, 'container'>) {
   const gpu = { requestAdapter: vi.fn().mockResolvedValue(adapter), getPreferredCanvasFormat: () => 'bgra8unorm' };
   vi.stubGlobal('navigator', { gpu });
   vi.stubGlobal('HTMLElement', MapElement);
-  vi.stubGlobal('document', { createElement: (tag: string) => tag === 'canvas' ? canvas : new MapElement() });
+  vi.stubGlobal('document', { createElement: vi.fn((tag: string) => tag === 'canvas' ? canvas : new MapElement()) });
   vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 1 }));
   vi.stubGlobal('requestAnimationFrame', vi.fn().mockReturnValue(1));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
