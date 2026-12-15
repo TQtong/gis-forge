@@ -82,6 +82,8 @@ import type {
     EntitySpec,
     Globe3DOptions,
     GlobeGPURefs,
+    GlobeImageryTileEvent,
+    GlobeImageryTileErrorEvent,
     GlobeInteractionState,
     GlobeRendererStats,
     ImageryLayerRecord,
@@ -99,6 +101,10 @@ import {
 } from './globe-polar-cap.ts';
 import { createGlobeDemoState, destroyGlobeDemo, ensureGlobeDemoResources, prepareGlobeDemoFrame,
     renderGlobeDemo, renderGlobeDemoShadow, type GlobeDemoState } from './globe-demo.ts';
+
+/** 保留既有事件的 unknown 载荷，仅为新增的两个影像事件约束监听与发布参数。 */
+type GlobeEventPayload<T extends string> = T extends 'imageryTile:loaded' ? GlobeImageryTileEvent
+    : T extends 'imageryTile:error' ? GlobeImageryTileErrorEvent : unknown;
 
 const GLOBE_CSM_CASCADE_COUNT = 4;
 const GLOBE_CSM_RESOLUTION = 1024;
@@ -612,6 +618,7 @@ export class Globe3D {
             this._readyReject = reject;
         });
 
+        this._bindImageryEvents();
         this._deviceBus.on('device:lost', event => this._emit('device:lost', { message: event.reason }));
         this._deviceBus.on('device:restored', () => this._emit('device:restored', this._deviceRecovery.status));
         this._deviceRecovery = new DeviceRecovery({
@@ -1118,6 +1125,7 @@ export class Globe3D {
         });
 
         // 切换瓦片 URL 模板为最新添加的图层 + 启用影像加载
+        this._tileState.layerId = id;
         this._tileState.tileSource = createTileSource({
             urlTemplate: options.url, scheme: options.scheme === 'geographic' ? Geographic : WebMercator,
             tmsFlipY, maxZoom: normalizeImageryMaximumLevel(options.maximumLevel),
@@ -1154,10 +1162,16 @@ export class Globe3D {
         }
 
         this._imageryLayers.delete(id);
+        // 删除非活动层不改变图像来源。避免取消当前请求或把重试计数重置到另一代。
+        if (this._tileState.layerId !== id) {
+            this._emit('imageryLayer:removed', { id });
+            return;
+        }
 
         // 回退到最后一个图层；如果没有图层，关闭瓦片加载（不再用 OSM 默认）
         if (this._imageryLayers.size > 0) {
             const last = Array.from(this._imageryLayers.values()).pop()!;
+            this._tileState.layerId = last.id;
             this._tileState.tileSource = createTileSource({
                 urlTemplate: last.url, scheme: last.scheme === 'geographic' ? Geographic : WebMercator,
                 tmsFlipY: last.tmsFlipY, maxZoom: last.maximumLevel,
@@ -1166,6 +1180,7 @@ export class Globe3D {
             this._imageryScheme = last.scheme === 'geographic' ? Geographic : WebMercator;
             this._imageryOpacity = last.alpha;
         } else {
+            this._tileState.layerId = null;
             this._tileState.tileSource = null;
             this._tileState.imageryEnabled = false;
             this._imageryOpacity = 1;
@@ -1732,22 +1747,49 @@ export class Globe3D {
     // ════════════════════════════════════════════════════════════
 
     /**
+     * 将当前 GPU 代次的瓦片通知转为预设事件。只传坐标与元数据，禁止把纹理所有权交给监听器。
+     * @returns 内部监听器随实例总线销毁。
+     * @example this._bindImageryEvents()
+     */
+    private _bindImageryEvents(): void {
+        const state = this._tileState;
+        state.bus = this._deviceBus;
+        this._deviceBus.on('tile:loaded', event => {
+            if (this._destroyed || event.sourceId !== (state.layerId ?? '')) return;
+            this._emit('imageryTile:loaded', {
+                ...event.coord, layerId: state.layerId ?? null, generation: state.requestGeneration,
+            });
+        });
+        this._deviceBus.on('tile:error', event => {
+            if (this._destroyed || event.sourceId !== (state.layerId ?? '')) return;
+            const error = event.error instanceof CoreError ? event.error : new CoreError(
+                CoreErrorCode.TILE_LOAD_FAILED, 'Globe imagery tile could not be loaded.', event.coord, event.error,
+            );
+            this._emit('imageryTile:error', {
+                ...event.coord, layerId: state.layerId ?? null, generation: state.requestGeneration, error,
+            });
+        });
+    }
+
+    /**
      * 注册事件监听器。
      *
      * @param type - 事件类型（'click' | 'move' | 'remove' | 'load' 等）
      * @param callback - 回调函数
      *
-     * @example
-     * globe.on('click', (e) => console.log('clicked at', e));
+     * @returns 无返回值，使用同一回调调用 off 解除监听。
+     * @stability experimental
+     * @example globe.on('imageryTile:loaded', event => console.log(event.layerId, event.z));
      */
-    public on(type: string, callback: (e: unknown) => void): void {
+    public on<T extends string>(type: T, callback: (e: GlobeEventPayload<T>) => void): void {
         this._ensureAlive();
 
         if (!this._listeners.has(type)) {
             this._listeners.set(type, new Set());
         }
 
-        this._listeners.get(type)!.add(callback);
+        // 事件名是注册和发布时的同一索引，只有存入异构集合时才擦除具体载荷类型。
+        this._listeners.get(type)!.add(callback as (e: unknown) => void);
     }
 
     /**
@@ -1756,13 +1798,14 @@ export class Globe3D {
      * @param type - 事件类型
      * @param callback - 之前注册的回调函数引用
      *
-     * @example
-     * globe.off('click', handler);
+     * @returns 无返回值。重复解除监听不会抛错。
+     * @stability experimental
+     * @example globe.off('imageryTile:loaded', handler);
      */
-    public off(type: string, callback: (e: unknown) => void): void {
+    public off<T extends string>(type: T, callback: (e: GlobeEventPayload<T>) => void): void {
         const set = this._listeners.get(type);
         if (set) {
-            set.delete(callback);
+            set.delete(callback as (e: unknown) => void);
             // 空集合清除
             if (set.size === 0) { this._listeners.delete(type); }
         }
@@ -2307,7 +2350,7 @@ export class Globe3D {
      * @example
      * this._emit('load', undefined);
      */
-    private _emit(type: string, payload: unknown): void {
+    private _emit<T extends string>(type: T, payload: GlobeEventPayload<T>): void {
         const set = this._listeners.get(type);
         if (!set || set.size === 0) { return; }
 

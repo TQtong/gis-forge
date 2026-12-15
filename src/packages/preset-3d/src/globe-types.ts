@@ -8,8 +8,30 @@
  */
 
 import type { GlobeTileMesh } from '../../globe/src/index.ts';
+import type { GeoForgeError, TileCoord } from '../../core/src/index.ts';
+import type { InternalBus } from '../../core/src/infra/index.ts';
 import type { TileSource } from '../../core/src/geo/index.ts';
 import type { BufferHandle, BufferPool, TextureManager, TextureHandle, GPUUploader, GPUMemoryTracker, ShaderAssembler, PipelineCache, GlobeFrameRenderer, ShadowMapArray } from '../../gpu/src/index.ts';
+
+/**
+ * 影像成功上传并可用于绘制。继承的瓦片坐标按内部 XYZ 行号记录，TMS 只在请求 URL 翻转。
+ * @stability experimental
+ */
+export interface GlobeImageryTileEvent extends TileCoord {
+    /** 动态影像图层 ID。构造器直接配置的影像取 null。 */
+    readonly layerId: string | null;
+    /** 场景内单调递增的请求代次，切换数据源和清空缓存时更新。 */
+    readonly generation: number;
+}
+
+/**
+ * 当前源的一次加载尝试失败，主动取消和已失效的请求不发布事件。
+ * @stability experimental
+ */
+export interface GlobeImageryTileErrorEvent extends GlobeImageryTileEvent {
+    /** 包含瓦片键和重试次数的结构化错误。 */
+    readonly error: GeoForgeError;
+}
 
 /**
  * 构造 {@link import('./globe-3d.ts').Globe3D} 时的选项。
@@ -169,6 +191,8 @@ export interface ImageryLayerRecord {
  * 单个瓦片在 CPU/GPU 侧的缓存项：纹理、bind group、加载状态。
  */
 export interface CachedTile {
+    /** 排队或在途请求的取消控制器，资源交给缓存或请求失败后清空。 */
+    request?: AbortController;
     /** L1 纹理所有权句柄；加载中或失败时为 null。 */
     textureHandle: TextureHandle | null;
     /** 主表面 group(3) 采样器+纹理；与 `fallbackBindGroup` 布局一致 */
@@ -500,6 +524,10 @@ export function createEmptyGlobeGPURefs(): GlobeGPURefs {
  * 瓦片 URL、纹理 LRU、曲面网格缓存的可变聚合（纯数据结构，无方法）。
  */
 export interface TileManagerState {
+    /** 当前动态图层 ID。若使用构造参数提供的影像，取 null。 */
+    layerId?: string | null;
+    /** 当前场景的内部事件总线。独立加载器也可以不发布事件。 */
+    bus?: InternalBus;
     /** 键 `"z/x/y"` → {@link CachedTile} */
     tileCache: Map<string, CachedTile>;
     /** 与 `tileCache` 同步的 LRU 键序；头部最久未用 */

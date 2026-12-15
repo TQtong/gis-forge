@@ -67,11 +67,18 @@ function pumpTileFetchQueue(): void {
  *
  * @param run - 返回 Promise 的加载过程（fetch + GPU 上传）；用 `Promise.resolve` 包裹，避免未返回 Promise 时槽位泄漏。
  * @param isRoot - 是否覆盖一个完整可见分支，优先分配下一空闲槽位。
+ * @param signal - 取消排队和实际请求共用的信号。
  * @returns 任务由调度队列执行，无返回值。
- * @example scheduleTileFetch(run, true)
+ * @example scheduleTileFetch(run, true, signal)
  */
-function scheduleTileFetch(run: () => Promise<void>, isRoot: boolean): void {
+function scheduleTileFetch(run: () => Promise<void>, isRoot: boolean, signal: AbortSignal): void {
+    // 源切换或条目被淘汰时移除尚未启动的任务，避免队列长时间持有已销毁场景的资源。
+    const cancelQueued = (): void => {
+        const index = _tileFetchWaitQueue.indexOf(start);
+        if (index >= 0) _tileFetchWaitQueue.splice(index, 1);
+    };
     const start = (): void => {
+        signal.removeEventListener('abort', cancelQueued);
         _tileFetchInFlight++;
         void Promise.resolve(run()).finally(() => {
             _tileFetchInFlight--;
@@ -80,11 +87,11 @@ function scheduleTileFetch(run: () => Promise<void>, isRoot: boolean): void {
     };
     if (_tileFetchInFlight < MAX_CONCURRENT_TILE_FETCHES) {
         start();
-    } else if (isRoot) {
-        // 跨越两棵 Geographic 根树时，后一分支无需等待前一分支的所有细节。
-        _tileFetchWaitQueue.unshift(start);
     } else {
-        _tileFetchWaitQueue.push(start);
+        signal.addEventListener('abort', cancelQueued, { once: true });
+        // 跨越两棵 Geographic 根树时，后一分支无需等待前一分支的所有细节。
+        if (isRoot) _tileFetchWaitQueue.unshift(start);
+        else _tileFetchWaitQueue.push(start);
     }
 }
 
@@ -110,7 +117,7 @@ export function loadTileTexture(
 ): void {
     // ⚠ imageryEnabled === false 时直接 return：避免 CORS 失败、网络洪水、CPU 占用
     const resources = refs.resources;
-    if (!resources || !tileState.imageryEnabled || !tileState.tileSource?.urlTemplate) {
+    if (isDestroyed() || !resources || !tileState.imageryEnabled || !tileState.tileSource?.urlTemplate) {
         return;
     }
 
@@ -152,16 +159,19 @@ export function loadTileTexture(
     // 缓存及几何仍使用北向起算的内部坐标；仅在请求边界按数据源转换 TMS 行号。
     const url = tileUrl(tileState.tileSource, z, x, y);
     const requestGeneration = tileState.requestGeneration;
+    const sourceId = tileState.layerId ?? '';
     const entry = tileState.tileCache.get(key)!;
+    const request = new AbortController();
+    entry.request = request;
     // 同 key 在同一源代次内也可能淘汰后重建；旧请求不能写进新的条目。
-    const isCurrent = (): boolean => !isDestroyed() && refs.resources === resources
+    const isCurrent = (): boolean => !request.signal.aborted && !isDestroyed() && refs.resources === resources
         && requestGeneration === tileState.requestGeneration && tileState.tileCache.get(key) === entry;
 
     scheduleTileFetch(() => {
         if (!isCurrent()) {
             return Promise.resolve();
         }
-        return fetchTileImage(url)
+        return fetchTileImage(url, request.signal)
             .then((bitmap) => {
                 let handle: TextureHandle | null = null;
                 try {
@@ -199,6 +209,10 @@ export function loadTileTexture(
                     entry.textureReady = true;
                     refs.sceneVersion++; // Only successfully uploaded replacement imagery invalidates history.
                     handle = null;
+
+                    // 先将资源所有权交给缓存，再发布事件。监听器可同步切换源并释放刚上传的纹理。
+                    delete entry.request;
+                    tileState.bus?.emit('tile:loaded', { sourceId, coord: { z, x, y }, data: entry.textureHandle });
                 } finally {
                     if (handle) resources.textureManager.release(handle);
                     bitmap.close();
@@ -209,24 +223,31 @@ export function loadTileTexture(
                     return;
                 }
                 const err = new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED,
-                    'Globe imagery tile could not be loaded.', { key, url, retryCount: entry.retryCount },
+                    'Globe imagery tile could not be loaded.', { key, retryCount: entry.retryCount },
                     cause instanceof Error ? cause : undefined);
                 devWarn(`[Globe3D] Failed to load tile ${key} (retry ${entry.retryCount}/${MAX_TILE_RETRIES}):`, err);
                 entry.loading = false;
                 entry.loadError = true;
                 entry.retryAfter = performance.now() + _computeBackoff(entry.retryCount);
+                delete entry.request;
+                tileState.bus?.emit('tile:error', { sourceId, coord: { z, x, y }, error: err });
             });
-    }, z === tileState.tileSource.minZoom);
+    }, z === tileState.tileSource.minZoom, request.signal);
 }
 
 /**
  * CORS 拉取瓦片并解码为 `ImageBitmap`；非图片 Content-Type 与空 body 会抛错。
  *
  * @param url - 完整 HTTP(S) URL
- * @throws Error 网络非 2xx、MIME 非图片、或 body 为空
+ * @param signal - 源切换、缓存淘汰和场景销毁时取消下载。
+ * @returns 由调用方负责关闭的解码位图。
+ * @throws GeoForgeError 网络非 2xx、MIME 非图片、或 body 为空。
+ * @example const bitmap = await fetchTileImage(url, controller.signal);
+ * @stability internal
  */
-export async function fetchTileImage(url: string): Promise<ImageBitmap> {
+export async function fetchTileImage(url: string, signal?: AbortSignal): Promise<ImageBitmap> {
     const response = await fetch(url, {
+        signal,
         mode: 'cors',
         credentials: 'omit',
         headers: {
@@ -235,18 +256,21 @@ export async function fetchTileImage(url: string): Promise<ImageBitmap> {
     });
 
     if (!response.ok) {
-        throw new Error(`HTTP ${response.status} for ${url}`);
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED,
+            'Globe imagery server rejected the request.', { status: response.status });
     }
 
     const contentType = response.headers.get('Content-Type') ?? '';
     if (contentType && !contentType.startsWith('image/') && !contentType.startsWith('application/octet-stream')) {
-        throw new Error(`Non-image Content-Type "${contentType}" for ${url}`);
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED,
+            'Globe imagery response has an unsupported content type.', { contentType });
     }
 
     const blob = await response.blob();
 
     if (blob.size === 0) {
-        throw new Error(`Empty response body for ${url}`);
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED,
+            'Globe imagery response was empty.');
     }
 
     return createImageBitmap(blob, {
@@ -356,6 +380,7 @@ export function evictTileCache(tileState: TileManagerState): void {
         const cached = tileState.tileCache.get(oldKey);
 
         if (cached) {
+            cached.request?.abort();
             if (cached.textureHandle) {
                 tileState.pendingDestroyTextures.push(cached.textureHandle);
             }
@@ -405,6 +430,7 @@ export function clearTileCache(tileState: TileManagerState, resources: GlobeGPUR
     // 先 flush 上一帧 pending（避免泄漏），再销毁 cache 自身的纹理
     flushPendingDestroys(tileState, resources);
     for (const cached of tileState.tileCache.values()) {
+        cached.request?.abort();
         if (cached.textureHandle) {
             resources?.textureManager.release(cached.textureHandle);
         }

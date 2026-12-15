@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCamera3D } from '../../src/packages/camera-3d/src/index.ts';
 import { createTileSource, Geographic } from '../../src/packages/core/src/geo/index.ts';
+import { createInternalBus } from '../../src/packages/core/src/infra/internal-bus.ts';
+import { GeoForgeError } from '../../src/packages/core/src/index.ts';
+import { Globe3D } from '../../src/packages/preset-3d/src/index.ts';
 import { tileKeyAuto } from '../../src/packages/core/src/geo/tiling-scheme.ts';
 import type { GlobeTileID } from '../../src/packages/globe/src/index.ts';
 import type { TextureHandle } from '../../src/packages/gpu/src/index.ts';
 import { computeGlobeCamera } from '../../src/packages/preset-3d/src/globe-camera.ts';
 import { renderGlobeTiles } from '../../src/packages/preset-3d/src/globe-render.ts';
 import { clearMeshCache, clearTileCache } from '../../src/packages/preset-3d/src/globe-tiles.ts';
-import { createEmptyGlobeGPURefs, type TileManagerState } from '../../src/packages/preset-3d/src/globe-types.ts';
+import { createEmptyGlobeGPURefs, type GlobeGPURefs, type TileManagerState } from '../../src/packages/preset-3d/src/globe-types.ts';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -63,7 +66,7 @@ function createScene(maxZoom: number, minZoom = 0) {
   // The TMS URL distinguishes requests for the shared root and native imagery tile.
   const close = vi.fn();
   const requests: string[] = [];
-  const fetch = vi.fn(async (url: string) => {
+  const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
     requests.push(url);
     return new Response(new Blob(['test image'], { type: 'image/jpeg' }));
   });
@@ -84,7 +87,122 @@ function createScene(maxZoom: number, minZoom = 0) {
   return { draw, clear, state, tiles, refs, uniforms, textures, requests, fetch, close, release };
 }
 
+/**
+ * Connect the production layer stack and event bridge without mounting a DOM canvas or starting the GPU.
+ * @param state Tile cache owned by this test scene.
+ * @param refs Resources recorded at the GPU boundary.
+ * @returns Globe instance using the real add, remove, on and off methods.
+ * @example const globe = createGlobe(scene.state, scene.refs);
+ */
+function createGlobe(state: TileManagerState, refs: GlobeGPURefs): Globe3D {
+  const globe: Globe3D = Object.create(Globe3D.prototype, {
+    _tileState: { value: state }, _gpuRefs: { value: refs }, _deviceBus: { value: createInternalBus() },
+    _imageryLayers: { value: new Map() }, _listeners: { value: new Map() }, _destroyed: { value: false },
+  });
+  (globe as unknown as { _bindImageryEvents(): void })._bindImageryEvents();
+  return globe;
+}
+
 describe('cold globe imagery coverage', () => {
+  it('reports only the active source, suppresses stale callbacks and releases obsolete requests', async () => {
+    const scene = createScene(2);
+    const globe = createGlobe(scene.state, scene.refs);
+    const loaded = vi.fn(), failed = vi.fn();
+    globe.on('imageryTile:loaded', loaded);
+    globe.on('imageryTile:error', failed);
+    const local = { id: 'local', url: '/local/{z}/{x}/{y}.jpg', maximumLevel: 2, scheme: 'geographic' } as const;
+    const remote = { ...local, id: 'remote', url: '/remote/{z}/{x}/{y}.jpg?key=private' };
+    globe.addImageryLayer(local);
+    globe.addImageryLayer(remote);
+
+    // The first response arrives after the layer is removed. A fetch implementation may ignore cancellation.
+    const network = scene.fetch.getMockImplementation()!;
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    scene.fetch.mockImplementationOnce(async (url, init) => {
+      const response = await network(url, init);
+      await gate;
+      return response;
+    }).mockImplementationOnce(async () => new Response(null, { status: 503 }));
+    scene.draw();
+    const firstGeneration = scene.state.requestGeneration;
+    try {
+      await vi.waitFor(() => expect(scene.state.tileCache.get('2/6/1')?.loadError).toBe(true));
+      expect(failed).toHaveBeenCalledTimes(1);
+      const event = failed.mock.calls[0][0];
+      expect(event).toMatchObject({ layerId: 'remote', generation: firstGeneration, x: 6, y: 1, z: 2 });
+      expect(event.error).toBeInstanceOf(GeoForgeError);
+      expect(JSON.stringify(event.error)).not.toContain('private');
+
+      globe.removeImageryLayer('remote');
+      expect(scene.fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(scene.state.requestGeneration).toBeGreaterThan(firstGeneration);
+      scene.draw();
+      await vi.waitFor(() => expect(loaded).toHaveBeenCalledTimes(2));
+      expect(loaded).toHaveBeenCalledWith({
+        layerId: 'local', generation: scene.state.requestGeneration, x: 6, y: 1, z: 2,
+      });
+    } finally {
+      resume();
+    }
+    await vi.waitFor(() => expect(scene.close).toHaveBeenCalledTimes(3));
+    expect(loaded).toHaveBeenCalledTimes(2);
+    expect(failed).toHaveBeenCalledTimes(1);
+    globe.off('imageryTile:loaded', loaded);
+    globe.off('imageryTile:error', failed);
+    globe.removeImageryLayer('local');
+    expect(scene.release).toHaveBeenCalledTimes(2);
+    scene.clear();
+  });
+
+  it('does not cancel the active layer when removing a hidden one, and honours off()', async () => {
+    const scene = createScene(2);
+    const globe = createGlobe(scene.state, scene.refs);
+    const loaded = vi.fn();
+    globe.on('imageryTile:loaded', loaded);
+    const source = { url: '/{z}/{x}/{y}.jpg', maximumLevel: 2, scheme: 'geographic' } as const;
+    globe.addImageryLayer({ ...source, id: 'hidden' });
+    globe.addImageryLayer({ ...source, id: 'active' });
+    const generation = scene.state.requestGeneration;
+    scene.draw();
+    globe.removeImageryLayer('hidden');
+    expect(scene.state.requestGeneration).toBe(generation);
+    globe.off('imageryTile:loaded', loaded);
+    await vi.waitFor(() => expect(scene.close).toHaveBeenCalledTimes(2));
+    expect(loaded).not.toHaveBeenCalled();
+    expect(scene.state.tileCache.get('2/6/1')?.textureReady).toBe(true);
+    scene.clear();
+  });
+
+  it('drops queued work and ignores late results after the source is removed', async () => {
+    const scene = createScene(4);
+    const globe = createGlobe(scene.state, scene.refs);
+    const loaded = vi.fn(), failed = vi.fn();
+    globe.on('imageryTile:loaded', loaded);
+    globe.on('imageryTile:error', failed);
+    globe.addImageryLayer({ id: 'active', url: '/{z}/{x}/{y}.jpg', maximumLevel: 4, scheme: 'geographic' });
+    for (const x of [26, 27, 28, 29, 6]) {
+      scene.tiles.push({ ...scene.tiles[0], x, key: tileKeyAuto(Geographic.id, 4, x, 6) });
+    }
+    scene.draw();
+    expect(scene.state.tileCache.size).toBe(9);
+    globe.removeImageryLayer('active');
+    await vi.waitFor(() => expect(scene.close).toHaveBeenCalledTimes(4));
+    expect(scene.fetch).toHaveBeenCalledTimes(4);
+    expect(loaded).not.toHaveBeenCalled();
+    expect(failed).not.toHaveBeenCalled();
+    expect(scene.state.tileCache.size).toBe(0);
+    scene.clear();
+  });
+
+  it('cancels in-flight requests when the source changes', async () => {
+    const scene = createScene(2);
+    scene.draw();
+    scene.clear();
+    await vi.waitFor(() => expect(scene.close).toHaveBeenCalledTimes(2));
+    for (const [, init] of scene.fetch.mock.calls) expect(init?.signal?.aborted).toBe(true);
+  });
+
   it('requests only the shared root and native tile, then switches each mesh to the correct UVs', async () => {
     const scene = createScene(2);
     const network = scene.fetch.getMockImplementation()!;
