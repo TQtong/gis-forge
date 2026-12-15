@@ -17,12 +17,6 @@ import { MapViewport } from '@/components/layout/MapViewport';
 import { StatusBar } from '@/components/layout/StatusBar';
 import type { MapViewMode } from '@/components/toolbar/ViewModeSwitch';
 
-/**
- * 加载页最短展示时间（毫秒）。
- * 引擎 `ready()` 往往远小于 500ms 就完成，不设下限时界面会「闪一下」就消失。
- */
-const MIN_LOADING_SCREEN_MS = 2500;
-
 function createInitialEngineSteps(): Array<{ label: string; done: boolean }> {
     return [
         { label: '检测 WebGPU 环境', done: false },
@@ -42,7 +36,11 @@ interface BootContext {
     el: HTMLElement;
     setEngineProgress: React.Dispatch<React.SetStateAction<number>>;
     setEngineSteps: React.Dispatch<React.SetStateAction<Array<{ label: string; done: boolean }>>>;
-    setEngineStatus: React.Dispatch<React.SetStateAction<'loading' | 'ready'>>;
+    /** 接收仍在当前页面的引擎启动失败或设备丢失。 */
+    fail: (cause: unknown) => void;
+    /** 记录已创建的实例，以便处理随后同步添加图层时的异常。 */
+    own: (engine: EngineInstance) => void;
+    setEngineStatus: React.Dispatch<React.SetStateAction<'loading' | 'ready' | 'error'>>;
     setCursorLabel: React.Dispatch<React.SetStateAction<string>>;
     setZoomLabel: React.Dispatch<React.SetStateAction<string>>;
     setTileCountLabel: React.Dispatch<React.SetStateAction<string>>;
@@ -64,6 +62,50 @@ function markStepDone(
         }
         return next;
     });
+}
+
+/**
+ * 托管同一轮启动的事件和回收逻辑，已切走的地图不能改变新地图状态。
+ * @param ctx - 当前模式的 UI 状态
+ * @param engine - 已构造、尚未完成异步启动的引擎
+ * @param connect - 初始化完成后接入实时读数
+ * @param disconnect - 解绑相应事件
+ * @returns 实例及幂等清理函数
+ * @example observeStartup(ctx, map, wireEvents, releaseEvents)
+ */
+function observeStartup<T extends EngineInstance>(
+    ctx: BootContext, engine: T, connect: () => void, disconnect: () => void,
+): { engine: T; teardown: () => void } {
+    let cancelled = false;
+    const teardown = (): void => {
+        if (cancelled) return;
+        cancelled = true;
+        try { disconnect(); } finally { engine.remove(); }
+    };
+
+    // 只有依赖和事件全部就绪才结束遮罩，不用固定延时猜测 GPU 的启动时间。
+    void engine.ready().then(() => {
+        if (cancelled) return;
+        connect();
+        ctx.setEngineProgress(100);
+        ctx.setEngineSteps(prev => prev.map(step => ({ ...step, done: true })));
+        ctx.setEngineStatus('ready');
+    }).catch((cause: unknown) => {
+        if (cancelled) return;
+        ctx.fail(cause);
+        teardown();
+    });
+
+    // 平面预设在设备意外丢失时会停止渲染，用户可从错误面板重新初始化。
+    if (engine instanceof Map2D) {
+        engine.on('error', event => {
+            if (!cancelled && event.error?.code === 'GPU_DEVICE_LOST') {
+                ctx.fail(event.error);
+                teardown();
+            }
+        });
+    }
+    return { engine, teardown };
 }
 
 // ─── Globe3D（3D 球体）引导 ──────────────────────────────────
@@ -93,7 +135,7 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
         accessibleTitle: 'GIS-Forge 3D Globe',
     });
 
-    markStepDone(ctx.setEngineSteps, 1);
+    ctx.own(globe);
     ctx.setEngineProgress(35);
 
     let teardownEvents: (() => void) | undefined;
@@ -132,45 +174,7 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
         };
     };
 
-    const bootStartedAt = performance.now();
-
-    const progressTimer = setInterval(() => {
-        ctx.setEngineProgress((p) => (p >= 90 ? p : p + 2));
-    }, 150);
-
-    let minimumOverlayTimer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-
-    void globe.ready().then(() => {
-        if (cancelled) { return; }
-        const elapsed = performance.now() - bootStartedAt;
-        const remaining = Math.max(0, MIN_LOADING_SCREEN_MS - elapsed);
-        minimumOverlayTimer = setTimeout(() => {
-            if (cancelled) { return; }
-            minimumOverlayTimer = null;
-            clearInterval(progressTimer);
-            ctx.setEngineProgress(100);
-            ctx.setEngineSteps((prev) => prev.map((s) => ({ ...s, done: true })));
-            ctx.setEngineStatus('ready');
-            wireEvents();
-        }, remaining);
-    }).catch((err) => {
-        if (cancelled) { return; }
-        clearInterval(progressTimer);
-        ctx.setEngineProgress(100);
-        ctx.setEngineStatus('ready');
-        console.error('[App] Globe3D 初始化失败', err);
-    });
-
-    const teardown = (): void => {
-        cancelled = true;
-        clearInterval(progressTimer);
-        if (minimumOverlayTimer !== null) { clearTimeout(minimumOverlayTimer); }
-        teardownEvents?.();
-        try { globe.remove(); } catch { /* ignore */ }
-    };
-
-    return { engine: globe, teardown };
+    return observeStartup(ctx, globe, wireEvents, () => teardownEvents?.());
 }
 
 // ─── Map2D（正射 2D）引导 ──────────────────────────────────
@@ -183,7 +187,7 @@ function bootMap2D(ctx: BootContext): { engine: Map2D; teardown: () => void } {
         accessibleTitle: 'GIS-Forge 二维地图',
     });
 
-    markStepDone(ctx.setEngineSteps, 1);
+    ctx.own(map);
     ctx.setEngineProgress(35);
 
     map.addSource('osm-raster', {
@@ -261,39 +265,7 @@ function bootMap2D(ctx: BootContext): { engine: Map2D; teardown: () => void } {
         };
     };
 
-    const bootStartedAt = performance.now();
-
-    const progressTimer = setInterval(() => {
-        ctx.setEngineProgress((p) => (p >= 90 ? p : p + 2));
-    }, 150);
-
-    let minimumOverlayTimer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-
-    void map.ready().then(() => {
-        if (cancelled) { return; }
-        const elapsed = performance.now() - bootStartedAt;
-        const remaining = Math.max(0, MIN_LOADING_SCREEN_MS - elapsed);
-        minimumOverlayTimer = setTimeout(() => {
-            if (cancelled) { return; }
-            minimumOverlayTimer = null;
-            clearInterval(progressTimer);
-            ctx.setEngineProgress(100);
-            ctx.setEngineSteps((prev) => prev.map((s) => ({ ...s, done: true })));
-            ctx.setEngineStatus('ready');
-            wireEvents();
-        }, remaining);
-    });
-
-    const teardown = (): void => {
-        cancelled = true;
-        clearInterval(progressTimer);
-        if (minimumOverlayTimer !== null) { clearTimeout(minimumOverlayTimer); }
-        teardownEvents?.();
-        try { map.remove(); } catch { /* ignore */ }
-    };
-
-    return { engine: map, teardown };
+    return observeStartup(ctx, map, wireEvents, () => teardownEvents?.());
 }
 
 // ─── Map25D（透视 2.5D）引导 ────────────────────────────────
@@ -309,7 +281,7 @@ function bootMap25D(ctx: BootContext): { engine: Map25D; teardown: () => void } 
         accessibleTitle: 'GIS-Forge 2.5D 地图',
     });
 
-    markStepDone(ctx.setEngineSteps, 1);
+    ctx.own(map);
     ctx.setEngineProgress(35);
 
     map.addSource('osm-raster', {
@@ -410,39 +382,7 @@ function bootMap25D(ctx: BootContext): { engine: Map25D; teardown: () => void } 
         };
     };
 
-    const bootStartedAt = performance.now();
-
-    const progressTimer = setInterval(() => {
-        ctx.setEngineProgress((p) => (p >= 90 ? p : p + 2));
-    }, 150);
-
-    let minimumOverlayTimer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-
-    void map.ready().then(() => {
-        if (cancelled) { return; }
-        const elapsed = performance.now() - bootStartedAt;
-        const remaining = Math.max(0, MIN_LOADING_SCREEN_MS - elapsed);
-        minimumOverlayTimer = setTimeout(() => {
-            if (cancelled) { return; }
-            minimumOverlayTimer = null;
-            clearInterval(progressTimer);
-            ctx.setEngineProgress(100);
-            ctx.setEngineSteps((prev) => prev.map((s) => ({ ...s, done: true })));
-            ctx.setEngineStatus('ready');
-            wireEvents();
-        }, remaining);
-    });
-
-    const teardown = (): void => {
-        cancelled = true;
-        clearInterval(progressTimer);
-        if (minimumOverlayTimer !== null) { clearTimeout(minimumOverlayTimer); }
-        teardownEvents?.();
-        try { map.remove(); } catch { /* ignore */ }
-    };
-
-    return { engine: map, teardown };
+    return observeStartup(ctx, map, wireEvents, () => teardownEvents?.());
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -461,7 +401,8 @@ export function App(): React.ReactElement {
     const [viewMode, setViewMode] = React.useState<MapViewMode>('globe');
     const [activeGlobe, setActiveGlobe] = React.useState<Globe3D | null>(null);
 
-    const [engineStatus, setEngineStatus] = React.useState<'loading' | 'ready'>('loading');
+    const [engineStatus, setEngineStatus] = React.useState<'loading' | 'ready' | 'error'>('loading');
+    const [attempt, setAttempt] = React.useState(0);
     const [engineProgress, setEngineProgress] = React.useState(0);
     const [engineSteps, setEngineSteps] = React.useState(createInitialEngineSteps);
 
@@ -499,7 +440,15 @@ export function App(): React.ReactElement {
         markStepDone(setEngineSteps, 0);
         setEngineProgress(12);
 
+        let pending: EngineInstance | undefined;
+        const fail = (cause: unknown): void => {
+            console.error(`[App] ${viewMode} 地图启动或运行失败`, cause);
+            setActiveGlobe(null);
+            setEngineStatus('error');
+        };
         const ctx: BootContext = {
+            fail,
+            own: engine => { pending = engine; },
             el,
             setEngineProgress,
             setEngineSteps,
@@ -522,9 +471,9 @@ export function App(): React.ReactElement {
                 result = bootGlobe(ctx);
             }
         } catch (err) {
-            console.error(`[App] ${viewMode} 引擎初始化失败`, err);
-            setEngineProgress(100);
-            setEngineStatus('ready');
+            // 即使图层配置在返回 teardown 前抛错，刚创建的画布和设备也有明确归属。
+            fail(err);
+            pending?.remove();
             return;
         }
 
@@ -540,7 +489,7 @@ export function App(): React.ReactElement {
             if (result?.engine instanceof Globe3D) setActiveGlobe((current) => current === result?.engine ? null : current);
             teardown();
         };
-    }, [viewMode]);
+    }, [viewMode, attempt]);
 
     if (!canUseWebGPU) {
         return <WebGPUError />;
@@ -583,6 +532,23 @@ export function App(): React.ReactElement {
                     memLabel={memLabel}
                 />
             </div>
+            {engineStatus === 'error' && (
+                <div role="alert" className="fixed inset-0 z-50 grid place-items-center bg-black/60">
+                    <section className="max-w-md rounded-xl border border-[var(--border)] bg-[var(--bg-primary)] p-6 shadow-xl">
+                        <h2 className="font-semibold">地图渲染中断</h2>
+                        <p className="my-3 text-sm">请检查浏览器的硬件加速设置和 GPU 是否可用，然后重试。</p>
+                        <button type="button" className="rounded bg-[var(--accent)] px-4 py-2 font-medium text-[var(--bg-primary)]"
+                            onClick={() => {
+                                setEngineStatus('loading');
+                                setEngineProgress(0);
+                                setEngineSteps(createInitialEngineSteps());
+                                setAttempt(value => value + 1);
+                            }}>
+                            重新加载地图
+                        </button>
+                    </section>
+                </div>
+            )}
             {engineStatus === 'loading' && (
                 <InitLoading progress={engineProgress} steps={engineSteps} />
             )}

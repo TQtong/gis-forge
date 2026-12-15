@@ -4,6 +4,7 @@
 // 零 npm 依赖；类型从 L0（@gis-forge/core）引用。
 // ============================================================
 
+import { GeoForgeErrorCode as CoreErrors } from '../../core/src/infra/errors.ts';
 import { clampLatitude } from '../../core/src/geo/mercator.ts';
 import { wrapLongitude } from '../../core/src/math/trigonometry.ts';
 import { PlanarProjection } from '../../camera-2d/src/index.ts';
@@ -92,6 +93,10 @@ async function requestGpuAdapterWithFallback(gpu: GPU): Promise<GPUAdapter | nul
  * 用于 `instanceof GeoForgeError` 与 `code` 分支处理。
  */
 export const GeoForgeErrorCode = {
+    /** 设备、画布或首帧资源准备失败，与 L0 资源错误共用编码。 */
+    GPU_INIT_FAILED: CoreErrors.RESOURCE_CREATE_FAILED,
+    /** 已就绪设备意外丢失。 */
+    GPU_DEVICE_LOST: CoreErrors.DEVICE_LOST,
     /** 容器选择器未匹配到任何元素，或传入非法 HTMLElement。 */
     CONFIG_INVALID_CONTAINER: 'CONFIG_INVALID_CONTAINER',
     /** center / zoom / bounds 等参数超出可接受范围或 NaN。 */
@@ -239,6 +244,8 @@ export interface MapEvent {
     readonly type: MapEventType;
     /** 事件目标（当前为 Map2D）。 */
     readonly target: Map2D;
+    /** error 事件携带的结构化错误，ready 拒绝时传递同一实例。 */
+    readonly error?: GeoForgeError;
 }
 
 /**
@@ -591,7 +598,7 @@ function featureStateKey(source: string, id: string | number): string {
 // ===================== Map2D 类 =====================
 
 /**
- * Map2D：2D 地图 MVP 入口类（无 WebGPU 初始化）。
+ * Map2D：基于 WebGPU 的正交地图预设。
  *
  * @example
  * const map = new Map2D({ container: '#map', center: [116.39, 39.91], zoom: 10 });
@@ -771,53 +778,42 @@ export class Map2D {
             this._applyInitialBounds(options.bounds);
         }
         this._resizeCanvasInternal(maxPR);
-        this._ready = this._bootstrapAsync();
-        void this._ready.then(() => {
-            if (!this._destroyed) {
-                this._installInteractionHandlers();
-            }
+        // 将同步能力检查也放入微任务，保证构造后立即订阅 error 能收到故障。
+        this._ready = Promise.resolve().then(() => this._bootstrapAsync());
+        void this._ready.catch((error: GeoForgeError) => {
+            if (!this._destroyed) this._emitBase('error', { type: 'error', target: this, error });
         });
     }
 
     /**
-     * 异步初始化：请求 WebGPU 设备、配置渲染表面、启动帧循环。
-     * 如果浏览器不支持 WebGPU，则降级为无渲染模式（保留 API 但不绘制）。
-     *
-     * @returns 初始化完成的 Promise
+     * 设备、画布、图层、交互和首帧调度全部成功后才报告就绪。
+     * @returns 失败时以包含阶段信息的结构化错误拒绝
+     * @example await this._bootstrapAsync()
      */
     private async _bootstrapAsync(): Promise<void> {
-        if (this._destroyed) {
-            return;
-        }
-
-        // 检测 WebGPU 支持
-        const gpu = typeof navigator !== 'undefined' ? navigator.gpu : undefined;
-        if (gpu === undefined || gpu === null) {
-            this._initialized = true;
-            this._loaded = true;
-            this._emitBase('load', { type: 'load', target: this });
-            this._emitBase('idle', { type: 'idle', target: this });
-            return;
-        }
-
+        this._ensureAlive();
+        let stage = 'webgpu';
         try {
-            // 请求 GPU 适配器（多档回退，避免仅 high-performance 返回 null）
-            const adapter = await requestGpuAdapterWithFallback(gpu);
-            if (adapter === null || this._destroyed) {
-                this._initialized = true;
-                this._loaded = true;
-                this._emitBase('load', { type: 'load', target: this });
-                this._emitBase('idle', { type: 'idle', target: this });
-                return;
+            const gpu = typeof navigator !== 'undefined' ? navigator.gpu : undefined;
+            if (!gpu) {
+                throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, '当前环境不支持 WebGPU', { stage });
             }
 
-            // 请求 GPU 设备
-            this._device = await adapter.requestDevice();
-            if (this._destroyed) {
-                this._device.destroy();
-                this._device = null;
-                return;
+            // 仅适配器选项允许回退。实例销毁后禁止再申请设备或发出 load。
+            stage = 'adapter';
+            const adapter = await requestGpuAdapterWithFallback(gpu);
+            this._ensureAlive();
+            if (!adapter) {
+                throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, '未找到可用的 WebGPU 适配器', { stage });
             }
+
+            stage = 'device';
+            const device = await adapter.requestDevice();
+            if (this._destroyed) {
+                device.destroy();
+                this._ensureAlive();
+            }
+            this._device = device;
 
             // 监听设备丢失
             this._device.addEventListener('uncapturederror', (event) => {
@@ -830,25 +826,19 @@ export class Map2D {
                 if (info.reason === 'destroyed' || this._destroyed || this._removing) {
                     return;
                 }
-                devError('[Map2D] GPU device lost:', info.message);
-                this._depthManager?.destroy();
-                this._depthManager = null;
-                this._depthTexture = null;
-                this._device = null;
-                this._gpuContext = null;
+                if (this._device !== device) return;
+                this._releaseRendering();
+                const error = new GeoForgeError(GeoForgeErrorCode.GPU_DEVICE_LOST, 'WebGPU 设备已丢失',
+                    { reason: info.reason, message: info.message });
+                this._emitBase('error', { type: 'error', target: this, error });
             });
 
-            // 配置 Canvas 上下文
-            this._gpuContext = this._canvas.getContext('webgpu') as GPUCanvasContext | null;
-            if (this._gpuContext === null) {
-                devError('[Map2D] Failed to get WebGPU canvas context');
-                this._initialized = true;
-                this._loaded = true;
-                this._emitBase('load', { type: 'load', target: this });
-                this._emitBase('idle', { type: 'idle', target: this });
-                return;
+            stage = 'context';
+            this._gpuContext = this._canvas.getContext('webgpu');
+            if (!this._gpuContext) {
+                throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, '无法获取 WebGPU 画布上下文', { stage });
             }
-
+            stage = 'configure';
             this._preferredFormat = gpu.getPreferredCanvasFormat();
             this._gpuContext.configure({
                 device: this._device,
@@ -856,32 +846,50 @@ export class Map2D {
                 alphaMode: 'premultiplied',
             });
 
-            // The current color target is single-sampled; depth uses the same sample count.
-            this._depthManager = createDepthManager(this._device, { antialias: false, reversedZ: true });
-
-            // 为已添加的图层注入 GPU 上下文
+            stage = 'layers';
+            this._depthManager = createDepthManager(device, { antialias: false, reversedZ: true });
             this._initializeExistingLayers();
+            this._installInteractionHandlers();
 
-            // 标记初始化完成
-            this._initialized = true;
-            this._loaded = true;
-
-            // 启动渲染帧循环
+            // 请求动画帧本身也可能失败，因此成功标记必须晚于调度。
+            stage = 'frame';
             this._lastFrameTime = performance.now();
             this._startFrameLoop();
-
-            this._emitBase('load', { type: 'load', target: this });
-            this._emitBase('idle', { type: 'idle', target: this });
-
-        } catch (err) {
-            devError('[Map2D] WebGPU initialization failed:', err);
-            this._depthManager?.destroy();
-            this._depthManager = null;
-            this._depthTexture = null;
             this._initialized = true;
             this._loaded = true;
             this._emitBase('load', { type: 'load', target: this });
+            if (!this._destroyed) this._emitBase('idle', { type: 'idle', target: this });
+        } catch (cause) {
+            this._releaseRendering();
+            if (cause instanceof GeoForgeError) throw cause;
+            throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, 'WebGPU 初始化失败', { stage }, cause);
         }
+    }
+
+    /**
+     * 统一回收部分初始化、设备丢失和正常移除时的渲染资源。
+     * @example this._releaseRendering()
+     */
+    private _releaseRendering(): void {
+        this._initialized = false;
+        this._loaded = false;
+        this._stopFrameLoop();
+        this._teardownInteractionHandlers();
+
+        // 先让各图层归还其资源，再依次释放深度、表面和设备。
+        for (const layer of this._layerInstances.values()) {
+            try { layer.onRemove(); } catch (cause) { devError('[Map2D] layer release failed', cause); }
+        }
+        this._layerInstances.clear();
+        const depth = this._depthManager, context = this._gpuContext, device = this._device;
+        this._depthManager = null;
+        this._depthTexture = null;
+        this._gpuContext = null;
+        this._device = null;
+        // 解绑失败不能妨碍其余资源的释放，也不能掩盖初始化的首个故障。
+        try { depth?.destroy(); } catch (cause) { devError('[Map2D] depth release failed', cause); }
+        try { context?.unconfigure(); } catch (cause) { devError('[Map2D] canvas release failed', cause); }
+        try { device?.destroy(); } catch (cause) { devError('[Map2D] device release failed', cause); }
     }
 
     /**
@@ -2728,25 +2736,7 @@ export class Map2D {
         this._removing = true;
         try {
             this._cancelAnimations();
-            this._stopFrameLoop();
-
-            // 清理所有 Layer 实例
-            for (const inst of this._layerInstances.values()) {
-                try { inst.onRemove(); } catch (e) { devError('[Map2D] layer onRemove error', e); }
-            }
-            this._layerInstances.clear();
-
-            // 销毁 GPU 资源
-            this._depthManager?.destroy();
-            this._depthManager = null;
-            this._depthTexture = null;
-            this._gpuContext?.unconfigure();
-            this._device?.destroy();
-            this._device = null;
-            this._gpuContext = null;
-
-            this._teardownInteractionHandlers();
-
+            this._releaseRendering();
             this._emitBase('remove', { type: 'remove', target: this });
             for (const c of this._controls.keys()) {
                 const rec = this._controls.get(c);
