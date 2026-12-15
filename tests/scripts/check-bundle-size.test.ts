@@ -9,6 +9,10 @@ import { describe, expect, it } from 'vitest';
 const source = fileURLToPath(new URL('../../scripts/check-bundle-size.ts', import.meta.url));
 const temporaryRoot = realpathSync(tmpdir());
 const prefix = 'gis-forge-check-bundle-';
+/** A subprocess may use its full execution window on a busy CI host. */
+const CHILD_TIMEOUT_MS = 20_000;
+/** Allow temporary project setup, report validation and cleanup outside the child deadline. */
+const FIXTURE_TIMEOUT_MS = CHILD_TIMEOUT_MS + 5_000;
 
 /** Report rows selected by these CLI tests. */
 interface Summary {
@@ -57,7 +61,7 @@ function runCheck(files: Record<string, string | Buffer>, exit = 0) {
     // Resolve the existing tsx loader from this repository. The checker computes its own
     // project root from the copied script's location and cannot rebuild the real dist.
     const child = spawnSync(process.execPath, ['--import', 'tsx', script], {
-      cwd: dirname(dirname(source)), encoding: 'utf8', timeout: 20_000,
+      cwd: dirname(dirname(source)), encoding: 'utf8', timeout: CHILD_TIMEOUT_MS,
     });
     expect(child.error, child.stderr).toBeUndefined();
     const report = JSON.parse(readFileSync(join(dist, 'bundle-report.json'), 'utf8')) as {
@@ -101,7 +105,7 @@ function fixtureBytes(length: number): Buffer {
   return bytes;
 }
 
-describe('bundle size report', () => {
+describe('bundle size report', { timeout: FIXTURE_TIMEOUT_MS }, () => {
   it('includes every script, worker and stylesheet once regardless of the log', () => {
     const scripts = {
       'assets/index.js': 'export const app = 1;'.repeat(52_000),
