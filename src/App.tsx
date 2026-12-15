@@ -16,6 +16,7 @@ import { RightPanel } from '@/components/layout/RightPanel';
 import { MapViewport } from '@/components/layout/MapViewport';
 import { StatusBar } from '@/components/layout/StatusBar';
 import type { MapViewMode } from '@/components/toolbar/ViewModeSwitch';
+import { connectGlobeImagery, OSM_BASEMAP, type BasemapCredit } from './globe-imagery.ts';
 
 function createInitialEngineSteps(): Array<{ label: string; done: boolean }> {
     return [
@@ -46,6 +47,8 @@ interface BootContext {
     setTileCountLabel: React.Dispatch<React.SetStateAction<string>>;
     setFpsLabel: React.Dispatch<React.SetStateAction<string>>;
     setMemLabel: React.Dispatch<React.SetStateAction<string>>;
+    /** 当前地球影像署名及回退操作。 */
+    setGlobeCredit: (credit: BasemapCredit) => void;
 }
 
 /**
@@ -121,13 +124,6 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
         skybox: true,
         dateTime: new Date('2026-06-21T04:00:00Z'),
         clockMultiplier: 0,
-        imagery: {
-            url: '/NaturalEarthII/{z}/{x}/{y}.jpg',
-            type: 'xyz',
-            scheme: 'geographic',
-            tmsFlipY: true,
-            maximumLevel: 2,
-        },
         enableRotate: true,
         enableZoom: true,
         enableTilt: true,
@@ -164,14 +160,17 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
             }
         };
 
-        globe.on('move', onViewChange);
-        globe.on('render', onRender);
-        onViewChange();
-
+        // 等本轮 ready 兑现后再挂载图源。加载中切走的场景不会留下网络监听和图层请求。
+        const disconnectImagery = connectGlobeImagery(globe, ctx.setGlobeCredit, import.meta.env);
         teardownEvents = (): void => {
+            disconnectImagery();
             globe.off('move', onViewChange);
             globe.off('render', onRender);
         };
+
+        globe.on('move', onViewChange);
+        globe.on('render', onRender);
+        onViewChange();
     };
 
     return observeStartup(ctx, globe, wireEvents, () => teardownEvents?.());
@@ -192,10 +191,10 @@ function bootMap2D(ctx: BootContext): { engine: Map2D; teardown: () => void } {
 
     map.addSource('osm-raster', {
         type: 'raster',
-        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        tiles: [OSM_BASEMAP.url],
         tileSize: 256,
-        maxzoom: 19,
-        attribution: '© OpenStreetMap contributors',
+        maxzoom: OSM_BASEMAP.maximumLevel,
+        attribution: OSM_BASEMAP.attribution,
     });
 
     map.addLayer({
@@ -286,10 +285,10 @@ function bootMap25D(ctx: BootContext): { engine: Map25D; teardown: () => void } 
 
     map.addSource('osm-raster', {
         type: 'raster',
-        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+        tiles: [OSM_BASEMAP.url],
         tileSize: 256,
-        maxzoom: 19,
-        attribution: '© OpenStreetMap contributors',
+        maxzoom: OSM_BASEMAP.maximumLevel,
+        attribution: OSM_BASEMAP.attribution,
     });
 
     map.addLayer({
@@ -400,6 +399,8 @@ export function App(): React.ReactElement {
 
     const [viewMode, setViewMode] = React.useState<MapViewMode>('globe');
     const [activeGlobe, setActiveGlobe] = React.useState<Globe3D | null>(null);
+    const [globeCredit, setGlobeCredit] = React.useState<BasemapCredit | null>(null);
+    const credit: BasemapCredit | null = viewMode === 'globe' ? globeCredit : OSM_BASEMAP;
 
     const [engineStatus, setEngineStatus] = React.useState<'loading' | 'ready' | 'error'>('loading');
     const [attempt, setAttempt] = React.useState(0);
@@ -458,6 +459,7 @@ export function App(): React.ReactElement {
             setTileCountLabel,
             setFpsLabel,
             setMemLabel,
+            setGlobeCredit,
         };
 
         let result: { engine: EngineInstance; teardown: () => void } | null = null;
@@ -486,7 +488,11 @@ export function App(): React.ReactElement {
         const { teardown } = result;
 
         return () => {
-            if (result?.engine instanceof Globe3D) setActiveGlobe((current) => current === result?.engine ? null : current);
+            if (result?.engine instanceof Globe3D) {
+                setActiveGlobe((current) => current === result?.engine ? null : current);
+                // 释放可能持有该实例的重试闭包。
+                setGlobeCredit(null);
+            }
             teardown();
         };
     }, [viewMode, attempt]);
@@ -510,8 +516,26 @@ export function App(): React.ReactElement {
                         <LeftPanel />
                     </Panel>
                     <PanelResizeHandle className="w-px shrink-0 bg-[var(--border)] transition-colors hover:bg-[var(--accent)]" />
-                    <Panel defaultSize={62} minSize={30} className="min-w-0">
+                    <Panel defaultSize={62} minSize={30} className="relative min-w-0">
                         <MapViewport mapContainerRef={mapContainerRef} />
+                        {engineStatus === 'ready' && credit && (
+                            <div aria-live="polite"
+                                className="absolute right-4 bottom-4 left-4 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs text-white pointer-events-none">
+                                <span className="pointer-events-auto max-w-full rounded bg-black/75 px-2 py-1 break-words">
+                                    {credit.notice && <span>{credit.notice} · </span>}
+                                    {credit.href ? (
+                                        <a href={credit.href} target="_blank" rel="noopener noreferrer"
+                                            className="underline underline-offset-2">{credit.attribution}</a>
+                                    ) : credit.attribution}
+                                </span>
+                                {credit.retry && (
+                                    <button type="button" onClick={credit.retry}
+                                        className="pointer-events-auto rounded bg-black/75 px-2 py-1 underline underline-offset-2 hover:bg-black">
+                                        重试在线底图
+                                    </button>
+                                )}
+                            </div>
+                        )}
                     </Panel>
                     <PanelResizeHandle className="w-px shrink-0 bg-[var(--border)] transition-colors hover:bg-[var(--accent)]" />
                     <Panel
