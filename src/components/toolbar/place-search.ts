@@ -103,7 +103,8 @@ export function parseSearchInput(raw: string): SearchInput {
     // 在兼容归一化前先保留双撇的秒语义，避免 NFKC 把它变成两枚单撇。
     let normalized = text.replace(/[″“”]/g, '"').replace(/[′‘’]/g, "'").normalize('NFKC').toUpperCase();
     // 坐标也可能从控制台、表格和 WKT 字段中粘贴。未闭合的文本同样不交给远端。
-    const wrapped = /^(?:POINT\s*(?:ZM|Z|M)?\s*[\[(]|[\[(]\s*[-+.\d]|SRID\s*=)/u.test(normalized);
+    // 先识别外层记法，再交给单轴解析。方向词或尚未输入的数字不能改变数据去向。
+    const wrapped = /^(?:POINT\s*(?:ZM|Z|M)?\s*[\[(]|[\[(]|SRID\s*=)/u.test(normalized);
     if (wrapped) {
         const match = /^(?:SRID\s*=\s*4326\s*;\s*)?(?:POINT\s*)?(?:\(([^()]*)\)|\[([^\[\]]*)\])$/u.exec(normalized);
         if (!match) return { kind: 'invalid' };

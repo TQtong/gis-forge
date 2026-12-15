@@ -56,3 +56,9 @@ git diff --check -- src/components/toolbar/SearchBox.tsx
 
 - 搜索、定位、相机切换和地球实体点等 6 个测试文件共 119 项通过。全量 `npm test -- --maxWorkers=3` 共 100 个文件 1004 项通过。类型、分层、构建、体积统计和验收脚本语法检查通过。
 - 运行 `npm run dev` 后在 Chrome 访问 [/tests/browser/planar-location.html](../../tests/browser/planar-location.html)。保持页面可见，自动检查 2D 和 2.5D 的点像素、查询、光照和五秒移除，再点击各画面保留的橙色原点检查真实事件。3D 通过 [/tests/browser/globe-frame-graph.html?points=1](../../tests/browser/globe-frame-graph.html?points=1) 检查实体点像素。Chrome 扩展未连接（Browser is not available: chrome），真实 WebGPU 绘制和浏览器操作未验证。未连接真实地名服务，未测实际设备帧率。
+
+## 2026-12-15 带方向前缀的括号坐标复验
+
+独立复验基线 5278ba4，配置模拟的远端地名服务。将 (N39.9093 E116.3974) 和 [东经116.3974, 北纬39.9093] 输入搜索框。预期仅本地解析，实际两条原文都会进入 q 参数。初版只检查左括号后的数字与符号，遗漏了以方向开头的坐标。没有对外发送真实请求。
+
+修复将外层括号识别与单轴方向解析分开。左括号起始的输入即使尚未闭合也只在本地处理。匹配成功才允许飞行，格式错误时显示提示。未包裹的普通门牌地址仍可查询。运行 npm test -- tests/app/place-search.test.ts，修复前相关 5 项失败，修复后全部 54 项通过。npx tsc --noEmit、npm run check:deps、npm run build 通过，npm test -- --maxWorkers=3 通过 100 个文件 1008 项测试。未连接真实地名服务。
