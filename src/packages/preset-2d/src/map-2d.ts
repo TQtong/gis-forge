@@ -2318,31 +2318,20 @@ export class Map2D {
                 { id },
             );
         }
-        this._layerOrder.splice(cur, 1);
-        if (beforeId !== undefined) {
-            if (beforeId === id) {
-                throw new GeoForgeError(
-                    GeoForgeErrorCode.CONFIG_INVALID_ID,
-                    'moveLayer 的 beforeId 不能与自身相同',
-                    { id },
-                );
-            }
-            if (!this._layers.has(beforeId)) {
-                throw new GeoForgeError(
-                    GeoForgeErrorCode.CONFIG_NOT_FOUND,
-                    'beforeId 引用的图层不存在',
-                    { beforeId },
-                );
-            }
-            const idx = this._layerOrder.indexOf(beforeId);
-            if (idx < 0) {
-                this._layerOrder.push(id);
-            } else {
-                this._layerOrder.splice(idx, 0, id);
-            }
-        } else {
-            this._layerOrder.push(id);
+        // 在原顺序上完成全部检查，失败时保留源图层的原位置。
+        if (beforeId === id) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_ID,
+                'moveLayer 的 beforeId 不能与自身相同', { id });
         }
+        const target = beforeId === undefined ? this._layerOrder.length : this._layerOrder.indexOf(beforeId);
+        if (target < 0 || (beforeId !== undefined && !this._layers.has(beforeId))) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_NOT_FOUND,
+                'beforeId 引用的图层不存在', { beforeId });
+        }
+
+        // 从目标之前抽走一项后，目标下标也会向前移动一位。
+        this._layerOrder.splice(cur, 1);
+        this._layerOrder.splice(target > cur ? target - 1 : target, 0, id);
         return this;
     }
 
