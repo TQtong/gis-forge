@@ -1,3 +1,4 @@
+export { createGeoJSONSource, type GeoJSONSource } from './geojson-source.ts';
 // ============================================================
 // scene/index.ts — L4 场景层统一导出（Barrel Export）
 // 导出 11 个核心场景模块的接口类型和工厂函数。

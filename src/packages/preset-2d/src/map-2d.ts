@@ -12,7 +12,9 @@ import type { BBox2D } from '../../core/src/math/bbox.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
 import type { FilterExpression, StyleSpec } from '../../core/src/types/style-spec.ts';
 import type { PickResult, CameraState } from '../../core/src/types/viewport.ts';
-import type { Layer } from '../../scene/src/index.ts';
+import { createGeoJSONSource, type GeoJSONSource, type Layer } from '../../scene/src/index.ts';
+import { createErrorRecovery, createRequestScheduler, createWorkerPool } from '../../runtime/src/index.ts';
+import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
 import { createRasterTileLayer, type RasterTileLayer } from '../../layer-tile-raster/src/index.ts';
 import { createTerrainElevationLayer } from '../../layer-cesium-terrain/src/TerrainElevationLayer.ts';
 import { createCesiumTerrainLayer } from '../../layer-cesium-terrain/src/index.ts';
@@ -93,6 +95,10 @@ async function requestGpuAdapterWithFallback(gpu: GPU): Promise<GPUAdapter | nul
  * 用于 `instanceof GeoForgeError` 与 `code` 分支处理。
  */
 export const GeoForgeErrorCode = {
+    /** GeoJSON 网络请求失败。 */
+    SOURCE_LOAD_FAILED: CoreErrors.TILE_LOAD_FAILED,
+    /** 无法解析源数据。 */
+    SOURCE_PARSE_FAILED: CoreErrors.GEOJSON_PARSE_FAILED,
     /** 设备、画布或首帧资源准备失败，与 L0 资源错误共用编码。 */
     GPU_INIT_FAILED: CoreErrors.RESOURCE_CREATE_FAILED,
     /** 已就绪设备意外丢失。 */
@@ -246,6 +252,8 @@ export interface MapEvent {
     readonly target: Map2D;
     /** error 事件携带的结构化错误，ready 拒绝时传递同一实例。 */
     readonly error?: GeoForgeError;
+    /** 数据或错误所属的源 ID。 */
+    readonly sourceId?: string;
 }
 
 /**
@@ -591,7 +599,7 @@ function normalizePadding(p?: PaddingOptions): { top: number; bottom: number; le
  * @returns 内部 Map 键
  */
 function featureStateKey(source: string, id: string | number): string {
-    return `${source}\u0001${String(id)}`;
+    return `${source.length}:${source}:${typeof id}:${id}`;
 }
 
 // ===================== Map2D 类 =====================
@@ -664,6 +672,16 @@ export class Map2D {
 
     /** 数据源 id → 规格。 */
     private readonly _sources: Map<string, SourceSpec> = new Map();
+    /** 由当前地图共享并销毁，工作线程延迟到第一项计算时创建。 */
+    private readonly _workers = createWorkerPool();
+    /** 与 L3 默认配置一致，初始化仅分配槽位，首次计算才会创建原生线程。 */
+    private readonly _workerReady = this._workers.initialize({ workerCount: 2, maxQueueSize: 100, taskTimeout: 30000 });
+    /** 下载并发及取消均由 L3 处理。 */
+    private readonly _requests = createRequestScheduler({}, createErrorRecovery());
+    /** 已完成或仍在加载的单份源数据。 */
+    private readonly _geoSources = new Map<string, GeoJSONSource>();
+    /** 同名源重建也要分配新任务号。 */
+    private _sourceSerial = 0;
 
     /** 图层 id → 运行时条目。 */
     private readonly _layers: Map<string, LayerRuntimeEntry> = new Map();
@@ -826,7 +844,10 @@ export class Map2D {
                     return;
                 }
                 if (this._device !== device) return;
+                // 启动期间的丢失由 ready 拒绝并统一通知，避免 error 重复派发。
+                const announced = this._initialized;
                 this._releaseRendering();
+                if (!announced) return;
                 const error = new GeoForgeError(GeoForgeErrorCode.GPU_DEVICE_LOST, 'WebGPU 设备已丢失',
                     { reason: info.reason, message: info.message });
                 this._emitBase('error', { type: 'error', target: this, error });
@@ -845,6 +866,13 @@ export class Map2D {
                 alphaMode: 'premultiplied',
             });
 
+            stage = 'sources';
+            await this._workerReady;
+            await this._waitForSources();
+            this._ensureAlive();
+            if (this._device !== device) {
+                throw new GeoForgeError(GeoForgeErrorCode.GPU_DEVICE_LOST, '加载地图源时设备丢失', { stage });
+            }
             stage = 'layers';
             this._depthManager = createDepthManager(device, { antialias: false, reversedZ: true });
             this._initializeExistingLayers();
@@ -880,6 +908,10 @@ export class Map2D {
             try { layer.onRemove(); } catch (cause) { devError('[Map2D] layer release failed', cause); }
         }
         this._layerInstances.clear();
+        for (const source of this._geoSources.values()) source.dispose();
+        this._geoSources.clear();
+        this._requests.cancelAll();
+        this._workers.terminate();
         const depth = this._depthManager, context = this._gpuContext, device = this._device;
         this._depthManager = null;
         this._depthTexture = null;
@@ -1919,6 +1951,25 @@ export class Map2D {
                 { id },
             );
         }
+        if (source.type === 'geojson') {
+            const input = source.data ?? source.url;
+            if (!input || (typeof input !== 'object' && typeof input !== 'string') ||
+                (typeof input === 'string' && !input.trim())) {
+                throw new GeoForgeError(GeoForgeErrorCode.SOURCE_PARSE_FAILED, 'GeoJSON 源需要数据或 URL', { id });
+            }
+            const record = createGeoJSONSource('geo-' + ++this._sourceSerial, input, this._requests, this._workers);
+            this._geoSources.set(id, record);
+            void record.ready.then(() => {
+                if (this._geoSources.get(id) !== record) return;
+                this._emitBase('sourcedata', { type: 'sourcedata', target: this, sourceId: id });
+            }, cause => {
+                // 启动前的失败由 ready 统一传播，动态源不影响已正常绘制的其他图层。
+                if (this._initialized && this._geoSources.get(id) === record) {
+                    this._emitBase('error', { type: 'error', target: this, sourceId: id,
+                        error: this._sourceError(id, cause) });
+                }
+            });
+        }
         this._sources.set(id, source);
 
         // 如果有图层已引用此 source，注入 URL 模板
@@ -1950,7 +2001,18 @@ export class Map2D {
                 { id },
             );
         }
+        for (const entry of this._layers.values()) {
+            if (entry.base.source === id) {
+                throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_ID, '仍有图层引用该源', { id });
+            }
+        }
+        this._geoSources.get(id)?.dispose();
+        this._geoSources.delete(id);
         this._sources.delete(id);
+        const prefix = `${id.length}:${id}:`;
+        for (const key of this._featureStates.keys()) {
+            if (key.startsWith(prefix)) this._featureStates.delete(key);
+        }
         return this;
     }
 
@@ -2438,18 +2500,81 @@ export class Map2D {
     }
 
     /**
-     * 同步查询源要素（MVP 返回空数组）。
-     *
-     * @param _sourceId - 数据源 id
-     * @param _options - 过滤选项
-     * @returns Feature[]
+     * 将底层解析和请求错误转换为地图事件的结构化错误。
+     * @param id - 来源 ID
+     * @param cause - 底层失败原因
+     * @returns 保留原始原因的地图错误
+     * @example this._sourceError('poi', cause)
+     */
+    private _sourceError(id: string, cause: unknown): GeoForgeError {
+        const network = cause instanceof Error && 'code' in cause && cause.code === CoreErrors.TILE_LOAD_FAILED;
+        return new GeoForgeError(network ? GeoForgeErrorCode.SOURCE_LOAD_FAILED : GeoForgeErrorCode.SOURCE_PARSE_FAILED,
+            cause instanceof Error ? cause.message : '加载源失败', { sourceId: id }, cause);
+    }
+
+    /**
+     * 等待所有启动期间注册的源，包括等待网络期间后加的源。被移除的代次不再影响启动。
+     * @returns 当前全部数据就绪
+     * @example await this._waitForSources()
+     */
+    private async _waitForSources(): Promise<void> {
+        for (const [id, record] of this._geoSources) {
+            try { await record.ready; }
+            catch (cause) {
+                if (this._geoSources.get(id) === record) throw this._sourceError(id, cause);
+            }
+        }
+    }
+
+    /**
+     * 等待指定 GeoJSON 源解析完成。移除后尚未结束的等待将收到 AbortError。
+     * @param id - 已注册的 GeoJSON 源 ID
+     * @returns 源解析完成信号
+     * @example await map.whenSourceReady('places')
+     * @stability experimental
+     */
+    public async whenSourceReady(id: string): Promise<void> {
+        this._ensureAlive();
+        const record = this._geoSources.get(id);
+        if (!record) throw new GeoForgeError(GeoForgeErrorCode.CONFIG_NOT_FOUND, 'GeoJSON 源不存在', { id });
+        try { await record.ready; }
+        catch (cause) {
+            if (cause instanceof DOMException && cause.name === 'AbortError') throw cause;
+            throw this._sourceError(id, cause);
+        }
+    }
+
+    /**
+     * 同步读取最后一次解析完成的源数据，不受图层可见范围限制。
+     * @param sourceId - 数据源 ID
+     * @param options - 源图层和过滤表达式
+     * @returns 与引擎存储隔离的要素快照
+     * @example map.querySourceFeatures('places')
+     * @stability experimental
      */
     public querySourceFeatures(
-        _sourceId: string,
-        _options?: { sourceLayer?: string; filter?: FilterExpression },
+        sourceId: string,
+        options?: { sourceLayer?: string; filter?: FilterExpression },
     ): Feature[] {
         this._ensureAlive();
-        return [];
+        const data = this._geoSources.get(sourceId)?.data;
+        if (!data || options?.sourceLayer !== undefined) return [];
+        return data.features.filter(feature => matchesGeoJSONFilter(feature, options?.filter, this._zoom))
+            .map(feature => this._featureSnapshot(feature, sourceId));
+    }
+
+    /**
+     * 一并复制嵌套坐标、属性和状态，防止外部写入影响后续绘制。
+     * @param feature - 原始要素
+     * @param sourceId - 来源 ID
+     * @param layerId - 可选的渲染图层
+     * @returns 带来源的独立快照
+     * @example this._featureSnapshot(feature, 'poi')
+     */
+    private _featureSnapshot(feature: Feature, sourceId: string, layerId?: string): Feature {
+        const state = feature.id == null ? undefined : this._featureStates.get(featureStateKey(sourceId, feature.id));
+        return structuredClone({ ...feature, _sourceId: sourceId, ...(layerId ? { _layerId: layerId } : {}),
+            ...(state ? { _state: state } : {}) });
     }
 
     /**
