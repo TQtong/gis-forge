@@ -35,9 +35,18 @@ const MAX_TILE_RETRIES = 3;
 const RETRY_BASE_DELAY_MS = 500;
 const RETRY_MAX_DELAY_MS = 30_000;
 
+/** 在基准退避时间上增加最多 20% 抖动，错开同帧失败的祖先和原生请求。 */
+const RETRY_JITTER_RATIO = 0.2;
+
+/**
+ * 计算下一次请求前的退避时间。
+ * @param retryCount 已完成的重试次数，首次失败为 0。
+ * @returns 毫秒数，最多 30 秒。
+ * @example _computeBackoff(0)
+ */
 function _computeBackoff(retryCount: number): number {
     const delay = RETRY_BASE_DELAY_MS * Math.pow(2, retryCount);
-    return Math.min(delay, RETRY_MAX_DELAY_MS);
+    return Math.min(delay * (1 + Math.random() * RETRY_JITTER_RATIO), RETRY_MAX_DELAY_MS);
 }
 
 /**
@@ -57,8 +66,11 @@ function pumpTileFetchQueue(): void {
  * 在全局并发上限内执行异步任务；完成后释放槽位并泵队列。
  *
  * @param run - 返回 Promise 的加载过程（fetch + GPU 上传）；用 `Promise.resolve` 包裹，避免未返回 Promise 时槽位泄漏。
+ * @param isRoot - 是否覆盖一个完整可见分支，优先分配下一空闲槽位。
+ * @returns 任务由调度队列执行，无返回值。
+ * @example scheduleTileFetch(run, true)
  */
-function scheduleTileFetch(run: () => Promise<void>): void {
+function scheduleTileFetch(run: () => Promise<void>, isRoot: boolean): void {
     const start = (): void => {
         _tileFetchInFlight++;
         void Promise.resolve(run()).finally(() => {
@@ -68,6 +80,9 @@ function scheduleTileFetch(run: () => Promise<void>): void {
     };
     if (_tileFetchInFlight < MAX_CONCURRENT_TILE_FETCHES) {
         start();
+    } else if (isRoot) {
+        // 跨越两棵 Geographic 根树时，后一分支无需等待前一分支的所有细节。
+        _tileFetchWaitQueue.unshift(start);
     } else {
         _tileFetchWaitQueue.push(start);
     }
@@ -201,7 +216,7 @@ export function loadTileTexture(
                 entry.loadError = true;
                 entry.retryAfter = performance.now() + _computeBackoff(entry.retryCount);
             });
-    });
+    }, z === tileState.tileSource.minZoom);
 }
 
 /**

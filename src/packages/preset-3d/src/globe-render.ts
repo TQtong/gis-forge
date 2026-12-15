@@ -136,20 +136,34 @@ export function renderGlobeTiles(
         // 几何层级与原生层级独立。共享同一祖先的子网格只触发一次请求。
         if (source) {
             const nativeLevel = Math.min(tile.z, source.maxZoom);
+            let pendingKey: string | undefined;
+            let nativeX = 0, nativeY = 0;
             for (let level = nativeLevel; level >= source.minZoom; level--) {
                 const request = writeGlobeImageryRegion(_imageryCoord, _tileParamsData, tile, level);
                 if (!request) break;
                 const key = `${request.z}/${request.x}/${request.y}`;
                 const cached = tileState.tileCache.get(key);
 
-                // 只请求目标原生层级，尚未就绪时继续向上找缓存。失败重试由加载器统一限流。
-                if (level === nativeLevel && (!cached || cached.loadError)) {
-                    loadTileTexture(key, request.z, request.x, request.y, device, refs, tileState, isDestroyed);
+                // 先找最近的可用祖先。逐级写入复用的 UV 缓冲，所以只复制原生层坐标值。
+                if (!cached || cached.loadError) {
+                    if (level === nativeLevel) {
+                        pendingKey = key;
+                        nativeX = request.x;
+                        nativeY = request.y;
+                    } else if (level === source.minZoom) {
+                        // 空缓存每个可见分支只补一张最低有效级别影像，共用祖先的网格由加载器去重。
+                        loadTileTexture(key, request.z, request.x, request.y, device, refs, tileState, isDestroyed);
+                    }
                 }
                 if (!cached?.textureReady || !cached.textureHandle || !cached.bindGroup) continue;
                 tileBG = cached.bindGroup;
                 touchTileLRU(tileState, key);
                 break;
+            }
+
+            // 先让起始影像进入队列，随后加载目标层。已有可用祖先时只需请求目标层。
+            if (pendingKey) {
+                loadTileTexture(pendingKey, nativeLevel, nativeX, nativeY, device, refs, tileState, isDestroyed);
             }
         }
         if (!tileBG) continue;
