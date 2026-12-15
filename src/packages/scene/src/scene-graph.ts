@@ -105,6 +105,14 @@ export interface Layer {
   onAdd(context: any): void;
 
   /**
+   * 等待已挂载图层的异步资源准备完成。失败时拒绝，阻止地图提前宣告就绪。
+   * @returns 当前挂载代次的准备结果
+   * @example await layer.whenReady?.()
+   * @stability experimental
+   */
+  whenReady?(): Promise<void>;
+
+  /**
    * 图层从场景移除时调用，应释放 GPU 资源。
    */
   onRemove(): void;

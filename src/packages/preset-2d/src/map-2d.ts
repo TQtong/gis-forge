@@ -12,14 +12,14 @@ import type { BBox2D } from '../../core/src/math/bbox.ts';
 import type { Feature } from '../../core/src/types/feature.ts';
 import type { FilterExpression, StyleSpec } from '../../core/src/types/style-spec.ts';
 import type { PickResult, CameraState } from '../../core/src/types/viewport.ts';
-import { createGeoJSONSource, type GeoJSONSource, type Layer } from '../../scene/src/index.ts';
-import { createErrorRecovery, createRequestScheduler, createWorkerPool } from '../../runtime/src/index.ts';
-import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
+import { createGeoJSONSource, type GeoJSONSource, type LayerContext, type Layer } from '../../scene/src/index.ts';
+import { createRenderResourceScope, type RenderResourceScope, createErrorRecovery, createRequestScheduler, createWorkerPool } from '../../runtime/src/index.ts';
+import { createGeoJSONLayer, matchesGeoJSONFilter, type GeoJSONLayer } from '../../layer-geojson/src/index.ts';
 import { createRasterTileLayer, type RasterTileLayer } from '../../layer-tile-raster/src/index.ts';
 import { createTerrainElevationLayer } from '../../layer-cesium-terrain/src/TerrainElevationLayer.ts';
 import { createCesiumTerrainLayer } from '../../layer-cesium-terrain/src/index.ts';
 import { createTerrainDrapeLayer } from '../../layer-terrain-drape/src/index.ts';
-import { createDepthManager, type DepthManager, type TextureHandle } from '../../gpu/src/index.ts';
+import { createGPUMemoryTracker, createShaderAssembler, createUniformLayoutBuilder, createPipelineCache, createDepthManager, type DepthManager, type TextureHandle } from '../../gpu/src/index.ts';
 
 // ===================== 常量（避免魔法数字）=====================
 
@@ -264,7 +264,7 @@ export interface MapMouseEvent extends MapEvent {
     readonly lngLat: [number, number];
     /** 相对地图容器的 CSS 像素坐标。 */
     readonly point: [number, number];
-    /** 异步拾取结果（MVP 通常为空数组）。 */
+    /** 对当前图层的命中结果，保留多点要素实际命中的子点。 */
     readonly features?: PickResult[];
     /** 底层 DOM 指针事件（滚轮为 WheelEvent）。 */
     readonly originalEvent: MouseEvent | WheelEvent;
@@ -419,6 +419,8 @@ export interface IControl {
  * 图层运行时：在 LayerSpec 基础上保留可变 layout/paint/filter。
  */
 interface LayerRuntimeEntry {
+    /** 实际绑定的源 ID，内联 GeoJSON 也参与引用检查。 */
+    readonly sourceId?: string;
     /** 原始规格（用于追溯 beforeId 等）。 */
     readonly base: LayerSpec;
     /** 当前 layout（可被 setLayoutProperty 修改）。 */
@@ -440,11 +442,20 @@ class MapInternalEmitter {
     /** 事件名 → 处理器集合。 */
     private readonly _listeners: Map<string, Set<(ev: MapEvent | MapMouseEvent) => void>> = new Map();
 
-    /** once 包装器：原始 → 包装。 */
-    private readonly _onceWrappers: Map<
-        (ev: MapEvent | MapMouseEvent) => void,
-        (ev: MapEvent | MapMouseEvent) => void
-    > = new Map();
+    /** 同一函数可分别在不同图层上注册一次性监听。 */
+    private readonly _onceWrappers = new Map<string, Map<(ev: MapEvent | MapMouseEvent) => void,
+        (ev: MapEvent | MapMouseEvent) => void>>();
+
+    /**
+     * 仅有订阅时才遍历该层的屏幕图形。
+     * @param key - 事件及图层键
+     * @returns 是否至少有一个监听器
+     * @example emitter.has('click:places')
+     * @stability internal
+     */
+    public has(key: string): boolean {
+        return this._listeners.has(key);
+    }
 
     /**
      * 注册事件。
@@ -469,6 +480,7 @@ class MapInternalEmitter {
      */
     public off(key: string, handler?: (ev: MapEvent | MapMouseEvent) => void): void {
         if (handler === undefined) {
+            this._onceWrappers.delete(key);
             this._listeners.delete(key);
             return;
         }
@@ -477,10 +489,12 @@ class MapInternalEmitter {
             return;
         }
         set.delete(handler);
-        const w = this._onceWrappers.get(handler);
+        const once = this._onceWrappers.get(key);
+        const w = once?.get(handler);
         if (w !== undefined) {
             set.delete(w);
-            this._onceWrappers.delete(handler);
+            once?.delete(handler);
+            if (!once?.size) this._onceWrappers.delete(key);
         }
         if (set.size === 0) {
             this._listeners.delete(key);
@@ -494,12 +508,19 @@ class MapInternalEmitter {
      * @param handler - 回调
      */
     public once(key: string, handler: (ev: MapEvent | MapMouseEvent) => void): void {
+        let once = this._onceWrappers.get(key);
+        if (!once) {
+            once = new Map();
+            this._onceWrappers.set(key, once);
+        }
+        if (once.has(handler)) return;
         const wrapper: (ev: MapEvent | MapMouseEvent) => void = (ev) => {
             this.off(key, wrapper);
-            this._onceWrappers.delete(handler);
+            once.delete(handler);
+            if (!once.size) this._onceWrappers.delete(key);
             handler(ev);
         };
-        this._onceWrappers.set(handler, wrapper);
+        once.set(handler, wrapper);
         this.on(key, wrapper);
     }
 
@@ -514,7 +535,9 @@ class MapInternalEmitter {
         if (set === undefined) {
             return;
         }
-        for (const fn of set) {
+        // 保留本轮监听快照，避免 once 中再次注册自身导致同一次点击无限派发。
+        for (const fn of [...set]) {
+            if (!this._listeners.get(key)?.has(fn)) continue;
             try {
                 fn(event);
             } catch (err) {
@@ -678,6 +701,12 @@ export class Map2D {
     private readonly _workerReady = this._workers.initialize({ workerCount: 2, maxQueueSize: 100, taskTimeout: 30000 });
     /** 下载并发及取消均由 L3 处理。 */
     private readonly _requests = createRequestScheduler({}, createErrorRecovery());
+    /** 本地图共享的缓冲、上传、纹理、着色器和管线服务。 */
+    private _renderScope: RenderResourceScope | null = null;
+    /** 仅保存已成功注册的圆点图层，屏幕查询按场景顺序读取。 */
+    private readonly _circleLayers = new Map<string, GeoJSONLayer>();
+    /** 内联源的 ID，最后一个引用图层移除后才注销。 */
+    private readonly _inlineSources = new Set<string>();
     /** 已完成或仍在加载的单份源数据。 */
     private readonly _geoSources = new Map<string, GeoJSONSource>();
     /** 同名源重建也要分配新任务号。 */
@@ -875,7 +904,11 @@ export class Map2D {
             }
             stage = 'layers';
             this._depthManager = createDepthManager(device, { antialias: false, reversedZ: true });
-            this._initializeExistingLayers();
+            await this._initializeExistingLayers();
+            this._ensureAlive();
+            if (this._device !== device) {
+                throw new GeoForgeError(GeoForgeErrorCode.GPU_DEVICE_LOST, '准备图层时设备丢失', { stage });
+            }
             this._installInteractionHandlers();
 
             // 请求动画帧本身也可能失败，因此成功标记必须晚于调度。
@@ -908,6 +941,12 @@ export class Map2D {
             try { layer.onRemove(); } catch (cause) { devError('[Map2D] layer release failed', cause); }
         }
         this._layerInstances.clear();
+        this._circleLayers.clear();
+        this._inlineSources.clear();
+        const scope = this._renderScope;
+        this._renderScope = null;
+        try { scope?.services.pipelineCache.clear(); } catch (cause) { devError('[Map2D] pipeline release failed', cause); }
+        try { scope?.dispose(); } catch (cause) { devError('[Map2D] render service release failed', cause); }
         for (const source of this._geoSources.values()) source.dispose();
         this._geoSources.clear();
         this._requests.cancelAll();
@@ -924,13 +963,27 @@ export class Map2D {
     }
 
     /**
-     * 为已添加（在 WebGPU 初始化前创建的）图层注入 GPU 设备。
+     * 为设备初始化前创建的图层注入服务，并等待当前挂载代次。
+     * @returns 仍在场景中的图层全部就绪
+     * @example await this._initializeExistingLayers()
      */
-    private _initializeExistingLayers(): void {
+    private async _initializeExistingLayers(): Promise<void> {
         for (const [id, layerInstance] of this._layerInstances) {
             const ctx = this._buildLayerContext(id);
             layerInstance.onAdd(ctx);
         }
+        // 管线编译可并行，任一初始图层失败均不可向外宣布 load。
+        for (const [id, layer] of this._layerInstances) {
+            if (!layer.whenReady) continue;
+            try {
+                await layer.whenReady();
+            } catch (cause) {
+                // 移除或同名替换的旧实例不应令新场景初始化失败。
+                if (this._layerInstances.get(id) === layer) throw cause;
+            }
+        }
+        // 编译期间允许异步添加数据源，load 也必须覆盖这批源。
+        await this._waitForSources();
     }
 
     /**
@@ -939,13 +992,17 @@ export class Map2D {
      * @param layerId - 图层 ID
      * @returns LayerContext
      */
-    private _buildLayerContext(layerId: string): {
-        gpuDevice: GPUDevice | null;
-        canvasSize: readonly [number, number];
-        services: Record<string, unknown>;
-        map: Map2D;
-    } {
-        const rect = this._canvas.getBoundingClientRect();
+    private _buildLayerContext(layerId: string): LayerContext {
+        const device = this._device;
+        if (!device || !this._depthManager) {
+            throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, '图层缺少设备或深度服务', {layerId});
+        }
+        // 无图层的地图不分配 staging ring。每个设备代次的所有图层共用一个所有者。
+        if (!this._renderScope) {
+            const assembler = createShaderAssembler(createUniformLayoutBuilder());
+            this._renderScope = createRenderResourceScope(device, createGPUMemoryTracker(),
+                assembler, createPipelineCache(device, assembler));
+        }
         const sourceId = this._layers.get(layerId)?.base.source;
         const sourceSpec = typeof sourceId === 'string' ? this._sources.get(sourceId) : undefined;
         const tiles = sourceSpec?.tiles ?? [];
@@ -973,15 +1030,47 @@ export class Map2D {
         };
 
         const canvas = this._canvas;
+        const viewport = { width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 };
         return {
             gpuDevice: this._device,
             get canvasSize(): readonly [number, number] {
                 const current = canvas.getBoundingClientRect();
                 return [Math.max(1, current.width), Math.max(1, current.height)];
             },
-            services: { tiles, rasterTileCache },
+            renderServices: this._renderScope.services,
+            services: {
+                tiles, rasterTileCache, workerPool: this._workers,
+                format: this._preferredFormat, depthFormat: this._depthManager.config.depthFormat,
+                sampleTerrain: this._layerElevation(),
+                getViewport: () => {
+                    const rect = canvas.getBoundingClientRect();
+                    viewport.width = Math.max(1, rect.width);
+                    viewport.height = Math.max(1, rect.height);
+                    viewport.physicalWidth = canvas.width;
+                    viewport.physicalHeight = canvas.height;
+                    viewport.pixelRatio = canvas.width / viewport.width;
+                    return viewport;
+                },
+                requestRender: () => { if (this._initialized) this.triggerRepaint(); },
+                reportError: (cause: unknown) => {
+                    if (!this._initialized || this._device !== device) return;
+                    const error = new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED,
+                        cause instanceof Error ? cause.message : '图层绘制失败', {layerId}, cause);
+                    this._emitBase('error', {type:'error', target:this, error});
+                },
+            },
             map: this,
         };
+    }
+
+    /**
+     * 透视子类提供当前已绘制的地表高程，正交层无需采样。
+     * @returns 高程采样器或 undefined
+     * @example this._layerElevation()
+     * @stability internal
+     */
+    protected _layerElevation(): ((lng: number, lat: number) => number | null) | undefined {
+        return undefined;
     }
 
     /**
@@ -1023,7 +1112,7 @@ export class Map2D {
     }
 
     /**
-     * 构造并派发 {@link MapMouseEvent}（不经过图层复合键）。
+     * 派发普通指针事件，并只对实际命中的图层派发复合事件。
      *
      * @param type - 事件名
      * @param ev - 底层 DOM 事件
@@ -1043,6 +1132,16 @@ export class Map2D {
             preventDefault: () => ev.preventDefault(),
         };
         this._emitter.emit(type, mouseEv);
+        if (this._destroyed || !this._circleLayers.size) return;
+
+        // 只读最近一次成功绘制的命中数据。遍历快照，允许监听器移除或重排图层。
+        for (const id of this._layerOrder.slice().reverse()) {
+            const key = `${type}:${id}`;
+            const layer = this._circleLayers.get(id);
+            if (!layer?.visible || !this._layers.get(id)?.visible || !this._emitter.has(key)) continue;
+            const features = layer.pickCircles(point);
+            if (features.length) this._emitter.emit(key, { ...mouseEv, features });
+        }
     }
 
     /**
@@ -1365,6 +1464,10 @@ export class Map2D {
 
         // 创建命令编码器
         const encoder = this._device.createCommandEncoder();
+        // 帧更新期提交的 staging 写入必须先于使用这些缓冲的绘制。
+        const pool = this._renderScope?.services.bufferPool;
+        const staged = pool && pool.stats.stagingUsed > 0;
+        if (staged) pool.encodeStagingCopies(encoder);
 
         // 深度纹理：按 canvas 像素尺寸按需创建（供 2.5D 透视 reversed-Z 深度测试使用）
         const targetW = currentTexture.width;
@@ -1411,6 +1514,7 @@ export class Map2D {
 
         // 提交 GPU 命令
         this._device.queue.submit([encoder.finish()]);
+        if (staged) pool.advanceStagingRing();
 
         this._emitBase('postrender', { type: 'postrender', target: this });
         this._emitBase('render', { type: 'render', target: this });
@@ -1961,6 +2065,12 @@ export class Map2D {
             this._geoSources.set(id, record);
             void record.ready.then(() => {
                 if (this._geoSources.get(id) !== record) return;
+                // 每个源只解析一次，全部样式图层借用相同的点索引。
+                if (record.data) {
+                    for (const layer of this._circleLayers.values()) {
+                        if (layer.source === id) layer.setData(record.data);
+                    }
+                }
                 this._emitBase('sourcedata', { type: 'sourcedata', target: this, sourceId: id });
             }, cause => {
                 // 启动前的失败由 ready 统一传播，动态源不影响已正常绘制的其他图层。
@@ -2002,7 +2112,7 @@ export class Map2D {
             );
         }
         for (const entry of this._layers.values()) {
-            if (entry.base.source === id) {
+            if (entry.sourceId === id) {
                 throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_ID, '仍有图层引用该源', { id });
             }
         }
@@ -2066,10 +2176,11 @@ export class Map2D {
         const filterVal = layer.filter ?? null;
         const entry: LayerRuntimeEntry = {
             base: layer,
+            sourceId: typeof src === 'string' ? src : layer.type === 'circle' && src ? id : undefined,
             layout,
             paint,
             filter: filterVal,
-            visible: true,
+            visible: layout.visibility !== 'none',
         };
         if (layer.beforeId !== undefined) {
             if (layer.beforeId === id) {
@@ -2100,7 +2211,15 @@ export class Map2D {
         }
 
         // 创建实际 Layer 实例
-        this._createLayerInstance(layer);
+        try {
+            this._createLayerInstance(layer);
+        } catch (error) {
+            // 设备服务或图层配置失败时撤销本次注册，保留已存在的其他图层。
+            this.removeLayer(id);
+            if (error instanceof GeoForgeError) throw error;
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW,
+                '无法创建地图图层', { layerId: id }, error);
+        }
 
         this._emitBase('data', { type: 'data', target: this });
         return this;
@@ -2128,7 +2247,15 @@ export class Map2D {
             this._layerInstances.delete(id);
         }
 
+        this._circleLayers.delete(id);
+        const source = this._layers.get(id)?.sourceId;
         this._layers.delete(id);
+        // 内联源仍可被其他图层按 ID 引用，不能先释放后让其余图层悬空。
+        if (source !== undefined && this._inlineSources.has(source) &&
+            !Array.from(this._layers.values()).some(entry => entry.sourceId === source)) {
+            this.removeSource(source);
+            this._inlineSources.delete(source);
+        }
         const ix = this._layerOrder.indexOf(id);
         if (ix >= 0) {
             this._layerOrder.splice(ix, 1);
@@ -2181,6 +2308,31 @@ export class Map2D {
      * @param spec - 图层规格
      */
     protected _createLayerInstance(spec: LayerSpec): void {
+        if (spec.type === 'circle') {
+            const input = spec.source;
+            const source = typeof input === 'string' ? this._sources.get(input) : input;
+            if (!source || source.type !== 'geojson') {
+                throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW,
+                    '圆点图层需要 GeoJSON 源', { layerId: spec.id });
+            }
+            const id = typeof input === 'string' ? input : spec.id;
+            if (typeof input !== 'string') {
+                // 内联数据也交给同一条解析链，避免渲染线程同步遍历坐标。
+                this.addSource(id, source);
+                this._inlineSources.add(id);
+            }
+            const data = this._geoSources.get(id)?.data;
+            const layer = createGeoJSONLayer({
+                id: spec.id, source: id, renderType: 'circle', paint: spec.paint, layout: spec.layout,
+                filter: spec.filter, minzoom: spec.minzoom, maxzoom: spec.maxzoom,
+                data: data ?? { type: 'FeatureCollection', features: [] },
+            });
+            this._circleLayers.set(spec.id, layer);
+            this._layerInstances.set(spec.id, layer);
+            if (this._depthManager) layer.onAdd(this._buildLayerContext(spec.id));
+            return;
+        }
+
         if (spec.type === 'raster') {
             // 获取 source 的 tile URL 模板
             const sourceId = typeof spec.source === 'string' ? spec.source : undefined;
@@ -2204,7 +2356,7 @@ export class Map2D {
             this._layerInstances.set(spec.id, rasterLayer);
 
             // 如果 GPU 已初始化，立即 onAdd
-            if (this._device !== null) {
+            if (this._depthManager !== null) {
                 const ctx = this._buildLayerContext(spec.id);
                 rasterLayer.onAdd(ctx);
             }
@@ -2257,7 +2409,7 @@ export class Map2D {
                 layout: spec.layout,
             });
             this._layerInstances.set(spec.id, terrainLayer);
-            if (this._device !== null) {
+            if (this._depthManager !== null) {
                 const ctx = this._buildLayerContext(spec.id);
                 terrainLayer.onAdd(ctx);
             }
@@ -2287,7 +2439,7 @@ export class Map2D {
                 maxZoom: spec.maxzoom ?? sourceSpec?.maxzoom ?? 19,
             });
             this._layerInstances.set(spec.id, tdLayer);
-            if (this._device !== null) {
+            if (this._depthManager !== null) {
                 const ctx = this._buildLayerContext(spec.id);
                 tdLayer.onAdd(ctx);
             }
@@ -2354,6 +2506,7 @@ export class Map2D {
             );
         }
         e.layout[name] = value;
+        if (name === 'visibility') e.visible = value !== 'none';
         // 同步到 Layer 实例
         const layerInst = this._layerInstances.get(layerId);
         if (layerInst !== undefined) {
@@ -2408,7 +2561,9 @@ export class Map2D {
                 { layerId },
             );
         }
+        this._circleLayers.get(layerId)?.setFilter(filter);
         e.filter = filter;
+        this.triggerRepaint();
         return this;
     }
 
@@ -2448,8 +2603,7 @@ export class Map2D {
                 { layerId },
             );
         }
-        e.visible = visible;
-        this.triggerRepaint();
+        this.setLayoutProperty(layerId, 'visibility', visible ? 'visible' : 'none');
         return this;
     }
 
@@ -2473,19 +2627,30 @@ export class Map2D {
     }
 
     /**
-     * 异步查询渲染要素（MVP 返回空数组）。
-     *
-     * @param _pointOrBox - 点或框（未使用）
-     * @param _options - 过滤选项（未使用）
-     * @returns Promise<Feature[]>
+     * 按最近编码的图形查询点或矩形覆盖的要素，自上而下返回。省略查询范围表示全视口。
+     * @param pointOrBox - CSS 像素点或矩形对角点
+     * @param options - 图层白名单和表达式过滤条件
+     * @returns 独立的要素快照，同一图层内的多点只返回一次
+     * @example await map.queryRenderedFeatures([300, 200], { layers: ['places'] })
+     * @stability experimental
      */
     public async queryRenderedFeatures(
-        _pointOrBox?: [number, number] | [[number, number], [number, number]],
-        _options?: { layers?: string[]; filter?: FilterExpression },
+        pointOrBox?: [number, number] | [[number, number], [number, number]],
+        options?: { layers?: string[]; filter?: FilterExpression },
     ): Promise<Feature[]> {
         this._ensureAlive();
-        await Promise.resolve();
-        return [];
+        const results: Feature[] = [];
+        for (let i = this._layerOrder.length - 1; i >= 0; i--) {
+            const id = this._layerOrder[i];
+            const layer = this._circleLayers.get(id);
+            if (!layer?.visible || !this._layers.get(id)?.visible || (options?.layers && !options.layers.includes(id))) continue;
+            for (const feature of layer.hitTest(pointOrBox)) {
+                if (matchesGeoJSONFilter(feature, options?.filter, this._zoom)) {
+                    results.push(this._featureSnapshot(feature, layer.source, id));
+                }
+            }
+        }
+        return results;
     }
 
     /**
@@ -2652,32 +2817,38 @@ export class Map2D {
     }
 
     /**
-     * 注册一次性监听。
-     *
+     * 注册只触发一次的全图或指定图层事件，无命中不会消耗图层监听。
      * @param type - 事件类型
-     * @param callback - 回调
-     * @returns this
+     * @param target - 全图回调或图层 ID
+     * @param callback - 指定图层的回调
+     * @returns 当前地图
+     * @example map.once('click', 'places', onPick)
+     * @stability experimental
      */
-    public once(type: MapEventType, callback: (event: MapEvent | MapMouseEvent) => void): this {
+    public once(type: MapEventType, target: string | ((event: MapEvent | MapMouseEvent) => void),
+        callback?: (event: MapMouseEvent) => void): this {
         this._ensureAlive();
-        this._emitter.once(type, callback);
+        if (typeof target === 'function') this._emitter.once(type, target);
+        else if (callback) this._emitter.once(`${type}:${target}`, callback as (event: MapEvent | MapMouseEvent) => void);
+        else throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '图层事件缺少回调', { type, target });
         return this;
     }
 
     /**
-     * 移除监听。
-     *
+     * 移除全图或指定图层的监听，省略回调时只清空选定的事件键。
      * @param type - 事件类型
-     * @param callback - 回调；省略则清除该类型全部监听
-     * @returns this
+     * @param target - 全图回调或图层 ID
+     * @param callback - 指定图层的回调
+     * @returns 当前地图
+     * @example map.off('click', 'places', onPick)
+     * @stability experimental
      */
-    public off(type: MapEventType, callback?: (event: MapEvent | MapMouseEvent) => void): this {
+    public off(type: MapEventType, target?: string | ((event: MapEvent | MapMouseEvent) => void),
+        callback?: (event: MapMouseEvent) => void): this {
         this._ensureAlive();
-        if (callback === undefined) {
-            this._emitter.off(type);
-            return this;
-        }
-        this._emitter.off(type, callback);
+        if (typeof target === 'string') {
+            this._emitter.off(`${type}:${target}`, callback as ((event: MapEvent | MapMouseEvent) => void) | undefined);
+        } else this._emitter.off(type, target);
         return this;
     }
 

@@ -428,6 +428,16 @@ export class Map25D extends Map2D {
     return this._sourceElevation(lng, lat);
   };
 
+  /**
+   * 让业务标记与屏幕查询使用同一份地表过渡。
+   * @returns 按经纬度采样的已绘制高程，单位米
+   * @example this._layerElevation()
+   * @stability internal
+   */
+  protected override _layerElevation(): (lng: number, lat: number) => number | null {
+    return this._sampleTerrain;
+  }
+
   private _collisionTerrain = (lng: number, lat: number): number | null => {
     const source = this._terrainSource();
     const actual = source?.sampleElevation(lng, lat);
