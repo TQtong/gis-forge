@@ -3,6 +3,7 @@
  * 依赖 `ErrorRecovery` 做错误上报与全局重试策略对齐。
  */
 
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import type { ErrorCategory, ErrorEvent, ErrorRecovery } from './error-recovery.ts';
 
 /**
@@ -236,58 +237,64 @@ function toError(err: unknown): Error {
 }
 
 /**
- * 非阻塞等待，用于重试间隔与策略延迟。
- *
- * @param ms - 毫秒
- * @returns Promise
- *
- * @example
- * await sleepMs(100);
+ * 所有取消路径沿用 AbortError 契约，不把控制器传入的自定义 reason 当作可重试错误。
+ * @returns 适用于请求 Promise 的取消原因。
+ * @example reject(cancelledRequest());
  */
-function sleepMs(ms: number): Promise<void> {
-  const t = Number.isFinite(ms) && ms > 0 ? ms : 0;
-  return new Promise((resolve) => {
-    setTimeout(resolve, t);
-  });
+function cancelledRequest(): DOMException {
+  return new DOMException('Request cancelled', 'AbortError');
 }
 
 /**
- * 合并用户 `AbortSignal` 与超时中止，返回清理函数以移除监听。
- *
- * @param userController - 用户提供的控制器
- * @param timeoutMs - 超时毫秒
- * @returns 合并后的控制器与 dispose
- *
- * @example
- * const { controller, dispose } = createMergedAbort(new AbortController(), 5000);
+ * 在本次重试之前等待，源被移除时同步清除计时器。
+ * @param ms 由本地与全局策略共同确定的退避毫秒数。
+ * @param signal 贯穿入队、下载和退避阶段的外部信号。
+ * @returns 等待完成，或取消时以 AbortError 拒绝。
+ * @example await sleepMs(100, controller.signal);
  */
-function createMergedAbort(
-  userController: AbortController,
-  timeoutMs: number,
-): { controller: AbortController; dispose: () => void } {
-  const merged = new AbortController();
-  const onUserAbort = (): void => {
-    merged.abort();
-  };
-  userController.signal.addEventListener('abort', onUserAbort);
-  const tid = setTimeout(() => {
-    merged.abort();
-  }, timeoutMs);
+function sleepMs(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(cancelledRequest());
+  return new Promise((resolve, reject) => {
+    const cancel = (): void => {
+      clearTimeout(timer);
+      reject(cancelledRequest());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }, Number.isFinite(ms) && ms > 0 ? ms : 0);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+}
 
-  const dispose = (): void => {
-    clearTimeout(tid);
-    userController.signal.removeEventListener('abort', onUserAbort);
-  };
+/** 下载和解析完成的单次结果，仅由仍然有效的调度项登记成功统计。 */
+interface Download<T> {
+  /** 请求约定的响应体。 */
+  readonly body: T;
+  /** 头部提供或按解析内容估算的字节数。 */
+  readonly bytes: number;
+}
 
-  merged.signal.addEventListener(
-    'abort',
-    () => {
-      dispose();
-    },
-    { once: true },
-  );
+/**
+ * 下载并解析一次响应。信号已中止时不继续解析或估算字节。
+ * @param request 当前请求。
+ * @param signal 本次请求的超时和外部取消的合并信号。
+ * @returns 解析后的内容及其大小，不修改调度器或错误恢复状态。
+ * @example await download(request, controller.signal);
+ */
+async function download<T>(request: ScheduledRequest<T>, signal: AbortSignal): Promise<Download<T>> {
+  signal.throwIfAborted();
+  const response = await fetch(request.url, { signal, headers: request.headers });
+  signal.throwIfAborted();
+  if (!response.ok) {
+    throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED,
+      `HTTP ${response.status} ${response.statusText}`, { requestId: request.id, status: response.status });
+  }
 
-  return { controller: merged, dispose };
+  // 某些网络适配器在收到 abort 后仍会返回完整响应体。
+  const body = await parseBody(response, request.responseType);
+  signal.throwIfAborted();
+  return { body: body as T, bytes: estimateBytes(response, body, request.responseType) };
 }
 
 /**
@@ -411,6 +418,10 @@ function buildNetworkErrorEvent(message: string, resourceId: string, retryable: 
 interface QueueItem<T> {
   /** 调度请求。 */
   readonly request: ScheduledRequest<T>;
+  /** 仅在排队时可更新的优先级，不改变用户传入的请求对象。 */
+  priority: RequestPriority;
+  /** 仅排队阶段有效的外部中止回调，出队时解除监听。 */
+  readonly cancelQueued: () => void;
   /** 成功回调。 */
   readonly resolve: (v: T) => void;
   /** 失败回调。 */
@@ -517,8 +528,8 @@ export function createRequestScheduler(config: Partial<RequestConfig>, errorReco
    * compareItems(itemHigh, itemLow);
    */
   const compareItems = (a: QueueItem<unknown>, b: QueueItem<unknown>): number => {
-    const pa = PRIORITY_RANK[a.request.priority];
-    const pb = PRIORITY_RANK[b.request.priority];
+    const pa = PRIORITY_RANK[a.priority];
+    const pb = PRIORITY_RANK[b.priority];
     if (pa !== pb) {
       return pa - pb;
     }
@@ -551,51 +562,31 @@ export function createRequestScheduler(config: Partial<RequestConfig>, errorReco
   };
 
   /**
-   * 执行单次 HTTP 获取与解析（不含重试循环）。
-   *
-   * @typeParam T - 响应类型
-   * @param request - 调度请求
-   * @returns 解析体
-   *
-   * @example
-   * await fetchOnce({ id: '1', url: 'https://example.com', priority: 'normal', responseType: 'text', abortController: new AbortController() });
+   * 仅对获得槽位的单次下载和响应体解析计时。底层无视中止也必须及时释放调度槽位。
+   * @param request 当前请求，外部控制器在下一次重试时仍代表同一项。
+   * @returns 解析结果，主动取消或超时均按 AbortError 结束。
+   * @example await fetchOnce(request);
    */
-  const fetchOnce = async <T>(request: ScheduledRequest<T>): Promise<T> => {
-    const { controller, dispose } = createMergedAbort(request.abortController, cfg.timeout);
-    const start = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-    try {
-      const init: RequestInit = {
-        signal: controller.signal,
+  const fetchOnce = async <T>(request: ScheduledRequest<T>): Promise<Download<T>> => {
+    const signal = request.abortController.signal;
+    if (signal.aborted) throw cancelledRequest();
+
+    const transfer = new AbortController();
+    let cancel!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = () => {
+        transfer.abort();
+        reject(cancelledRequest());
       };
-      if (request.headers !== undefined) {
-        init.headers = request.headers;
-      }
-      let response: Response;
-      try {
-        response = await fetch(request.url, init);
-      } catch (err) {
-        throw toError(err);
-      }
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${response.statusText} for ${request.url}`);
-      }
-
-      // 在流式读取 body 完成后再释放超时句柄，避免下载大瓦片时过早清除 timer 导致资源泄漏语义混乱
-      const body = await parseBody(response, request.responseType);
-      const bytes = estimateBytes(response, body, request.responseType);
-      totalBytes += bytes;
-
-      const end = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-      const latency = Math.max(0, end - start);
-      latencySumMs += latency;
-      completed += 1;
-
-      return body as T;
-    } catch (err) {
-      throw toError(err);
+    });
+    signal.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, cfg.timeout);
+    try {
+      // 两个分支都由 race 接收拒绝，取消之后迟到的网络异常不再触发重试。
+      return await Promise.race([cancelled, download(request, transfer.signal)]);
     } finally {
-      dispose();
+      clearTimeout(timer);
+      signal.removeEventListener('abort', cancel);
     }
   };
 
@@ -617,50 +608,45 @@ export function createRequestScheduler(config: Partial<RequestConfig>, errorReco
     incHost(host);
 
     let attempt = 0;
-
+    const signal = request.abortController.signal;
     try {
       while (true) {
+        const start = globalThis.performance?.now?.() ?? Date.now();
+        let result: Download<T>;
         try {
-          const result = await fetchOnce<T>(request);
-          errorRecovery.markSuccess(request.id);
-          resolve(result);
-          break;
+          result = await fetchOnce(request);
         } catch (err) {
+          if (signal.aborted) throw cancelledRequest();
           const errObj = toError(err);
-          const aborted = isAbortError(errObj);
-          // 中止路径不上报，避免取消/超时污染 totalErrors 与 per-resource fail 计数
-          if (!aborted) {
-            errorRecovery.report(
-              buildNetworkErrorEvent(errObj.message, request.id, true, 'RequestScheduler'),
-            );
-          }
+          if (isAbortError(errObj)) throw errObj;
 
-          if (aborted) {
-            // 用户取消或调度器超时：不计入「业务失败」统计，仅结束 Promise
-            reject(errObj);
-            break;
-          }
-
-          if (attempt >= cfg.retryCount) {
+          // 错误订阅者也可能立即移除源，因此在退避和再次启动前都要检查信号。
+          errorRecovery.report(buildNetworkErrorEvent(errObj.message, request.id, true, 'RequestScheduler'));
+          if (signal.aborted) throw cancelledRequest();
+          const decision = attempt < cfg.retryCount ? errorRecovery.shouldRetry(request.id) : null;
+          if (!decision?.retry) {
             failed += 1;
-            reject(errObj);
-            break;
+            throw errObj;
           }
 
-          const decision = errorRecovery.shouldRetry(request.id);
-          if (!decision.retry) {
-            failed += 1;
-            reject(errObj);
-            break;
-          }
-
-          const policyDelay = decision.delayMs;
-          const localDelay = localBackoffMs(cfg.retryDelay, attempt);
-          const waitMs = Math.max(policyDelay, localDelay);
-          await sleepMs(waitMs);
+          const waitMs = Math.max(decision.delayMs, localBackoffMs(cfg.retryDelay, attempt));
+          await sleepMs(waitMs, signal);
           attempt += 1;
+          continue;
         }
+
+        // 只有当前项可以计入完成、下载字节和重试成功；取消后的迟到结果没有副作用。
+        if (signal.aborted) throw cancelledRequest();
+        totalBytes += result.bytes;
+        latencySumMs += Math.max(0, (globalThis.performance?.now?.() ?? Date.now()) - start);
+        completed += 1;
+        errorRecovery.markSuccess(request.id);
+        resolve(result.body);
+        break;
       }
+    } catch (err) {
+      // runItem 由 pump 启动；退避的拒绝也必须交给调用者的 Promise，不能逃逸到后台任务。
+      reject(toError(err));
     } finally {
       activeRequestById.delete(request.id);
       activeCount -= 1;
@@ -688,8 +674,22 @@ export function createRequestScheduler(config: Partial<RequestConfig>, errorReco
       if (item === undefined) {
         break;
       }
-      void runItem(item as QueueItem<unknown>);
+      item.request.abortController.signal.removeEventListener('abort', item.cancelQueued);
+      void runItem(item);
     }
+  };
+
+  /**
+   * 快照匹配的控制器，再同步通知各阶段的取消监听。避免在移除队列项时跳过下一项。
+   * @param match 以 URL 匹配要取消的请求。
+   * @returns 取消前匹配的排队与活跃项数。
+   * @example cancelMatching(url => url.includes('/tiles/'));
+   */
+  const cancelMatching = (match: (url: string) => boolean): number => {
+    const requests = [...queue.map(item => item.request), ...activeRequestById.values()];
+    const targets = requests.filter(request => match(request.url));
+    for (const request of targets) request.abortController.abort();
+    return targets.length;
   };
 
   const scheduler: RequestScheduler = {
@@ -703,132 +703,56 @@ export function createRequestScheduler(config: Partial<RequestConfig>, errorReco
           reject(new Error('RequestScheduler.schedule: request.url must be non-empty'));
           return;
         }
-        seqCounter += 1;
+        const signal = request.abortController.signal;
+        if (signal.aborted) {
+          reject(cancelledRequest());
+          return;
+        }
+
+        // 等待期间也可能由外部直接 abort，无需依赖 scheduler.cancel(id) 或下一次 pump。
         const item: QueueItem<T> = {
-          request,
-          resolve,
-          reject,
-          seq: seqCounter,
+          request, resolve, reject, seq: ++seqCounter, priority: request.priority,
+          cancelQueued: () => {
+            const index = queue.indexOf(item as QueueItem<unknown>);
+            if (index < 0) return;
+            queue.splice(index, 1);
+            reject(cancelledRequest());
+            maybeEmitQueueEmpty();
+          },
         };
+        signal.addEventListener('abort', item.cancelQueued, { once: true });
         queue.push(item as QueueItem<unknown>);
         pump();
       });
     },
 
     reprioritize(id: string, newPriority: RequestPriority): boolean {
-      const idx = queue.findIndex((q) => q.request.id === id);
-      if (idx < 0) {
-        return false;
-      }
-      const old = queue[idx];
-      if (old === undefined) {
-        return false;
-      }
-      const req = old.request;
-      const next: ScheduledRequest<unknown> = {
-        id: req.id,
-        url: req.url,
-        priority: newPriority,
-        responseType: req.responseType,
-        abortController: req.abortController,
-        headers: req.headers,
-      };
-      const replaced: QueueItem<unknown> = {
-        request: next,
-        resolve: old.resolve,
-        reject: old.reject,
-        seq: old.seq,
-      };
-      queue[idx] = replaced;
+      const item = queue.find(q => q.request.id === id);
+      if (!item) return false;
+      // 保留原队列项、序号和中止监听的对象身份，避免重排后外部取消找不到该项。
+      item.priority = newPriority;
       return true;
     },
 
     cancel(id: string): boolean {
-      const qi = queue.findIndex((q) => q.request.id === id);
-      if (qi >= 0) {
-        const item = queue.splice(qi, 1)[0];
-        if (item !== undefined) {
-          try {
-            item.request.abortController.abort();
-          } catch {
-            // abort 极少失败；忽略以避免调度器崩溃
-          }
-          item.reject(new DOMException('Request cancelled', 'AbortError'));
-        }
-        maybeEmitQueueEmpty();
-        return true;
-      }
-      const activeReq = activeRequestById.get(id);
-      if (activeReq !== undefined) {
-        try {
-          activeReq.abortController.abort();
-        } catch {
-          // 进行中 abort 失败时仍返回 true，因 fetch 侧通常会随后抛出 AbortError
-        }
-        return true;
-      }
-      return false;
+      const request = queue.find(q => q.request.id === id)?.request ?? activeRequestById.get(id);
+      if (!request) return false;
+      request.abortController.abort();
+      return true;
     },
 
     cancelByUrl(urlPattern: string | RegExp): number {
-      let count = 0;
-      const match = (url: string): boolean => {
-        if (typeof urlPattern === 'string') {
-          return url.includes(urlPattern);
-        }
-        return urlPattern.test(url);
-      };
-      for (let i = queue.length - 1; i >= 0; i -= 1) {
-        const item = queue[i];
-        if (item !== undefined && match(item.request.url)) {
-          queue.splice(i, 1);
-          try {
-            item.request.abortController.abort();
-          } catch {
-            // 同上：吞掉 abort 异常
-          }
-          item.reject(new DOMException('Request cancelled by URL pattern', 'AbortError'));
-          count += 1;
-        }
-      }
-      for (const [, req] of activeRequestById) {
-        if (match(req.url)) {
-          try {
-            req.abortController.abort();
-          } catch {
-            // 同上
-          }
-          count += 1;
-        }
-      }
-      maybeEmitQueueEmpty();
-      return count;
+      if (typeof urlPattern === 'string') return cancelMatching(url => url.includes(urlPattern));
+      // 带 g/y 的表达式逐一匹配 URL 时从零开始，保留调用者原有的 lastIndex。
+      const matcher = new RegExp(urlPattern);
+      return cancelMatching(url => {
+        matcher.lastIndex = 0;
+        return matcher.test(url);
+      });
     },
 
     cancelAll(): number {
-      let count = 0;
-      while (queue.length > 0) {
-        const item = queue.pop();
-        if (item !== undefined) {
-          try {
-            item.request.abortController.abort();
-          } catch {
-            // 同上
-          }
-          item.reject(new DOMException('Request cancelled (cancelAll)', 'AbortError'));
-          count += 1;
-        }
-      }
-      for (const [, req] of activeRequestById) {
-        try {
-          req.abortController.abort();
-        } catch {
-          // 同上
-        }
-        count += 1;
-      }
-      maybeEmitQueueEmpty();
-      return count;
+      return cancelMatching(() => true);
     },
 
     get stats() {
