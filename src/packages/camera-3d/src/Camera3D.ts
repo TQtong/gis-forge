@@ -39,7 +39,8 @@ const EPSILON4 = 1e-4;
 
 /** 动画默认时长 */
 const DEFAULT_ANIM_MS = 1500;
-const MIN_ANIM_MS = 16;
+/** 小于此量级的法向叉积已接近浮点误差，地表距离不足微米。 */
+const ARC_EPSILON = 32 * Number.EPSILON;
 
 /** 惯性阈值 */
 const INERTIA_EPS = 1e-5;
@@ -277,6 +278,21 @@ function lerp(a: number, b: number, t: number): number {
     return a + (b - a) * clamp(t, 0, 1);
 }
 
+/**
+ * 在大地坐标的东、北基中测量大圆切向方位。极点使用传入经度定义的东向。
+ * @param tangent 大圆的单位前进方向。
+ * @param lon 大地经度（弧度）。
+ * @param lat 大地纬度（弧度）。
+ * @returns 正北为零、顺时针为正的航向（弧度）。
+ * @example arcCourse(new Float64Array([0, 1, 0]), 0, 0)
+ */
+function arcCourse(tangent: Float64Array, lon: number, lat: number): number {
+    const east = tangent[1] * Math.cos(lon) - tangent[0] * Math.sin(lon);
+    const north = tangent[2] * Math.cos(lat)
+        - (tangent[0] * Math.cos(lon) + tangent[1] * Math.sin(lon)) * Math.sin(lat);
+    return Math.atan2(east, north);
+}
+
 // ─── 动画句柄 ───────────────────────────────────────────────
 
 function makeId(): string {
@@ -452,13 +468,47 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         maxPitch: HALF_PI,
     };
 
-    // 动画
+    /** 轨迹两端的大地坐标与相对局部切面的姿态。 */
+    type FlightPose = {
+        /** 经度（弧度）。 */
+        lon: number;
+        /** 纬度（弧度）。 */
+        lat: number;
+        /** 椭球高度（米）。 */
+        alt: number;
+        /** 局部方位（弧度）。 */
+        bearing: number;
+        /** 相对地平线的俯仰（弧度）。 */
+        pitch: number;
+        /** 绕视线的滚转（弧度）。 */
+        roll: number;
+    };
+
+    /** 每次飞行只计算一次大圆基底，每帧采样不再创建目标相机或临时数组。 */
     type FlyAnim = {
-        id: string;
+        /** 起飞时刻，performance.now 毫秒。 */
         startMs: number;
+        /** 时长（毫秒），0 表示立即到达。 */
         durationMs: number;
-        from: { pos: Float64Array; dir: Float64Array; up: Float64Array };
-        to: { pos: Float64Array; dir: Float64Array; up: Float64Array };
+        /** 已读取的当前位姿。 */
+        from: FlightPose;
+        /** 完整的目标位姿。 */
+        to: FlightPose;
+        /** 起点的单位大地法向。 */
+        normal: Float64Array;
+        /** 确定大圆正方向的起点单位切向。 */
+        tangent: Float64Array;
+        /** 两地间短弧的圆心角（弧度）。 */
+        angle: number;
+        /** 中点相对线性高度的增量（米）。 */
+        rise: number;
+        /** 起始视线相对大圆前进方向的方位差（弧度）。 */
+        offset: number;
+        /** 沿轨迹应额外旋转的最短角（弧度）。 */
+        turn: number;
+        /** 时间进度映射到大圆弧长比例。 */
+        easing: (t: number) => number;
+        /** 完成或取消后结算一次的句柄。 */
         handle: AnimHandle;
     };
     let _anim: FlyAnim | null = null;
@@ -669,7 +719,8 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
             _lastValidBearing = Math.atan2(de, dn);
         }
 
-        const pitch = Math.asin(clamp(v3Dot(_direction, _normalUp), -1, 1));
+        // 正俯视时 asin 在 ±1 附近放大误差，直接使用两个正交分量可保留端点姿态。
+        const pitch = Math.atan2(v3Dot(_direction, _normalUp), Math.hypot(de, dn));
         const cosine = Math.cos(_lastValidBearing), sine = Math.sin(_lastValidBearing);
         // Zero-roll right = east*cos(bearing) - north*sin(bearing). At nadir/zenith
         // bearing is retained, making roll unambiguous relative to the last pose.
@@ -777,35 +828,134 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
 
     // ─── 动画推进 ─────────────────────────────────────
 
-    function _tickAnim(now: number): boolean {
-        if (!_anim) return false;
-        const elapsed = now - _anim.startMs;
-        const t = clamp(elapsed / _anim.durationMs, 0, 1);
-        const s = smoothstep(t);
-
-        // SLERP position on unit sphere + interpolate altitude
-        const fromPos = _anim.from.pos;
-        const toPos = _anim.to.pos;
-
-        // 简化：线性插值 ECEF 然后投影到正确高度
+    /**
+     * 沿地表大圆采样，对高度独立施加抛物线与实时净空约束。
+     * @param flight 当前轨迹及端点姿态。
+     * @param s 缓动后的弧长比例，范围 [0, 1]。
+     * @returns 无返回值。
+     * @example _sampleFlight(flight, 0.5)
+     */
+    function _sampleFlight(flight: FlyAnim, s: number): void {
+        const { from, to, normal, tangent } = flight;
+        const theta = s * flight.angle;
+        const c = Math.cos(theta), sn = Math.sin(theta);
+        // 在同一正交基中旋转大地法向及切向，避免日期线跳变和对跖时除以 sin(π)。
         for (let i = 0; i < 3; i++) {
-            _position[i] = fromPos[i] + (toPos[i] - fromPos[i]) * s;
-            _direction[i] = _anim.from.dir[i] + (_anim.to.dir[i] - _anim.from.dir[i]) * s;
-            _up[i] = _anim.from.up[i] + (_anim.to.up[i] - _anim.from.up[i]) * s;
+            _normalUp[i] = c * normal[i] + sn * tangent[i];
+            _tmpA[i] = c * tangent[i] - sn * normal[i];
         }
-        v3Normalize(_direction, _direction);
-        v3Normalize(_up, _up);
-        v3Cross(_right, _direction, _up);
-        v3Normalize(_right, _right);
-        v3Cross(_up, _right, _direction);
-        v3Normalize(_up, _up);
+        const endpoint = s === 0 ? from : s === 1 ? to : undefined;
+        const lon = endpoint?.lon ?? Math.atan2(_normalUp[1], _normalUp[0]);
+        const lat = endpoint?.lat ?? Math.atan2(_normalUp[2], Math.hypot(_normalUp[0], _normalUp[1]));
+        const height = endpoint?.alt ?? (lerp(from.alt, to.alt, s) + 4 * s * (1 - s) * flight.rise);
+        const floor = _ellipsoidCollision ? Math.max(_minZoomDist, _minTerrainAlt) : -Infinity;
+        geodeticToECEF(_position, lon, lat, clamp(height, floor, _maxZoomDist));
 
-        if (t >= 1) {
-            finishHandle(_anim.handle);
-            _anim = null;
-            return false;
+        // 大圆切向沿途平行移动，穿越极点时与当地经线一同切换，避免世界朝向翻转。
+        const bearing = endpoint?.bearing ?? (arcCourse(_tmpA, lon, lat) + flight.offset + s * flight.turn);
+        const pitch = endpoint?.pitch ?? lerp(from.pitch, to.pitch, s);
+        const roll = endpoint?.roll ?? lerp(from.roll, to.roll, s);
+        _lastValidBearing = Math.atan2(Math.sin(bearing), Math.cos(bearing));
+
+        // 从当地东、北、天重建正交相机。正俯视时右向不能靠视线与法向叉乘获得。
+        surfaceNormal(_normalUp, lon, lat);
+        v3Set(_tmpA, -Math.sin(lon), Math.cos(lon), 0);
+        v3Cross(_tmpB, _normalUp, _tmpA);
+        const sinB = Math.sin(bearing), cosB = Math.cos(bearing);
+        const sinP = Math.sin(pitch), cosP = Math.cos(pitch);
+        const sinR = Math.sin(roll), cosR = Math.cos(roll);
+        for (let i = 0; i < 3; i++) {
+            const forward = sinB * _tmpA[i] + cosB * _tmpB[i];
+            const side = cosB * _tmpA[i] - sinB * _tmpB[i];
+            _direction[i] = cosP * forward + sinP * _normalUp[i];
+            _up[i] = cosR * (cosP * _normalUp[i] - sinP * forward) - sinR * side;
         }
-        return true;
+        v3Cross(_right, _direction, _up);
+    }
+
+    /**
+     * 推进当前动画，精确覆盖两端，取消或替换后不再写入旧轨迹。
+     * @param now 单调时钟（毫秒）。
+     * @returns 当前飞行是否仍在运行。
+     * @example _tickAnim(performance.now())
+     */
+    function _tickAnim(now: number): boolean {
+        const flight = _anim;
+        if (!flight) return false;
+        const t = flight.durationMs === 0 ? 1 : clamp((now - flight.startMs) / flight.durationMs, 0, 1);
+        let s: number;
+        try {
+            s = t === 0 || t === 1 ? t : flight.easing(t);
+        } catch (cause) {
+            flight.handle.cancel();
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Camera flight easing failed.',
+                { time: t }, cause instanceof Error ? cause : undefined);
+        }
+        // 外部缓动回调可能发起新飞行或主动取消当前飞行。
+        if (_anim !== flight) return _anim !== null;
+        if (!Number.isFinite(s)) {
+            flight.handle.cancel();
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Camera flight progress must be finite.', { time: t });
+        }
+        _sampleFlight(flight, clamp(s, 0, 1));
+        if (t < 1) return true;
+        _anim = null;
+        finishHandle(flight.handle);
+        return false;
+    }
+
+    /**
+     * 基于当前相机建立大圆航线与高度抛物线，在全部输入验证完成后替换旧动画。
+     * @param options 目标经纬度（度）、椭球高度（米）、方向（弧度）与时长（毫秒）。
+     * @param easing 从时间到弧长的缓动函数。
+     * @returns 可等待和取消的动画句柄。
+     * @example _startFlight({ lon: 121.47, lat: 31.23, alt: 2000 })
+     */
+    function _startFlight(options: Parameters<Camera3D['flyToPosition']>[0], easing = smoothstep): CameraAnimation {
+        const durationMs = options?.duration ?? DEFAULT_ANIM_MS;
+        const bearing = options?.heading ?? options?.bearing ?? 0;
+        const pitch = options?.pitch ?? -HALF_PI * 0.5;
+        if (!options || ![options.lon, options.lat, options.alt, bearing, pitch, durationMs].every(Number.isFinite)
+            || Math.abs(options.lat) > 90 || Math.abs(pitch) > HALF_PI || durationMs < 0 || typeof easing !== 'function') {
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Invalid camera flight destination or duration.',
+                { lon: options?.lon, lat: options?.lat, alt: options?.alt, bearing, pitch, durationMs });
+        }
+        const orientation = _readOrientation();
+        ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
+        const from: FlightPose = { lon: _geodetic[0], lat: _geodetic[1], alt: _geodetic[2], ...orientation };
+        const to: FlightPose = { lon: options.lon * DEG2RAD, lat: options.lat * DEG2RAD,
+            alt: clamp(options.alt, _minZoomDist, _maxZoomDist), bearing, pitch, roll: 0 };
+
+        // 用 atan2 计算短弧角，保留接近 0 和 π 时仍可辨识的方位信息。
+        const normal = surfaceNormal(new Float64Array(3), from.lon, from.lat);
+        const tangent = new Float64Array(3);
+        surfaceNormal(_normalUp, to.lon, to.lat);
+        v3Cross(_tmpA, normal, _normalUp);
+        const sine = v3Length(_tmpA), cosine = v3Dot(normal, _normalUp);
+        const angle = sine > ARC_EPSILON ? Math.atan2(sine, cosine) : cosine < 0 ? Math.PI : 0;
+        if (sine > ARC_EPSILON) {
+            v3Cross(tangent, _tmpA, normal);
+            v3Normalize(tangent, tangent);
+        } else {
+            // 同点不平移，精确对跖时大圆不唯一。二者都选起点当地正东作确定基准。
+            v3Set(tangent, -Math.sin(from.lon), Math.cos(from.lon), 0);
+        }
+        const offset = from.bearing - arcCourse(tangent, from.lon, from.lat);
+        for (let i = 0; i < 3; i++) _tmpA[i] = Math.cos(angle) * tangent[i] - Math.sin(angle) * normal[i];
+        const delta = to.bearing - arcCourse(_tmpA, to.lon, to.lat) - offset;
+        const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+
+        // 抬升量取大圆弓高 R(1−cos(θ/2))，用半角平方避免短距离相消。
+        // 两端到限高的余量限制整个抛物线，避免路径中段被截成平台。
+        const sagitta = 2 * WGS84_A * Math.sin(angle / 4) ** 2;
+        const headroom = Math.sqrt(Math.max(0, _maxZoomDist - from.alt)) + Math.sqrt(_maxZoomDist - to.alt);
+        const rise = Math.min(sagitta, headroom * headroom / 4);
+        _anim?.handle.cancel();
+        const handle = mkHandle(makeId(), () => { _anim = null; });
+        const startMs = performance.now();
+        _anim = { startMs, durationMs, from, to, normal, tangent, angle, rise, offset, turn, easing, handle };
+        if (durationMs === 0) _tickAnim(startMs);
+        return handle;
     }
 
     // ─── 公共 API（Camera3D + CameraController）──────
@@ -847,14 +997,14 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         },
 
         flyTo(options) {
-            return cam.flyToPosition({
+            return _startFlight({
                 lon: options.center?.[0] ?? cam.getPosition().lon,
                 lat: options.center?.[1] ?? cam.getPosition().lat,
                 alt: options.zoom != null ? altFromZoom(options.zoom) : cam.getPosition().alt,
-                heading: options.bearing,
+                bearing: options.bearing,
                 pitch: options.pitch,
                 duration: options.duration,
-            });
+            }, options.easing);
         },
 
         easeTo(options) {
@@ -1053,39 +1203,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         },
 
         flyToPosition(options) {
-            if (_anim) { _anim.handle.cancel(); _anim = null; }
-
-            const fromPos = new Float64Array(_position);
-            const fromDir = new Float64Array(_direction);
-            const fromUp = new Float64Array(_up);
-
-            // 构建目标状态
-            const targetCam = createCamera3D({
-                position: { lon: options.lon, lat: options.lat, alt: options.alt },
-                bearing: options.heading ?? options.bearing ?? 0,
-                pitch: options.pitch ?? -HALF_PI * 0.5,
-                fov: _fov,
-                minimumZoomDistance: _minZoomDist,
-                maximumZoomDistance: _maxZoomDist,
-            });
-            const toPos = new Float64Array(targetCam.getPositionECEF());
-            const toDir = new Float64Array(targetCam.getDirection());
-            const toUp = new Float64Array(targetCam.getUp());
-            targetCam.destroy();
-
-            const duration = Math.max(options.duration ?? DEFAULT_ANIM_MS, MIN_ANIM_MS);
-            const id = makeId();
-            const handle = mkHandle(id, () => { _anim = null; });
-
-            _anim = {
-                id,
-                startMs: performance.now(),
-                durationMs: duration,
-                from: { pos: fromPos, dir: fromDir, up: fromUp },
-                to: { pos: toPos, dir: toDir, up: toUp },
-                handle,
-            };
-            return handle;
+            return _startFlight(options);
         },
 
         // ─── ECEF 直接访问 ──────────────────────────
