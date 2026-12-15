@@ -29,6 +29,7 @@ export {
     meshToRTEInto,
     meshToRTE_HighLow,
     globeToScreen,
+    writeGlobeImageryRegion,
     screenToGlobe,
     isTileVisible_Horizon,
     isTileVisible_Frustum,

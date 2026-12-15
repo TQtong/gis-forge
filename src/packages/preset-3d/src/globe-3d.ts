@@ -71,7 +71,6 @@ import { createGlobeMouseHandlers, runMorph } from './globe-interaction.ts';
 import {
     renderGlobeTiles,
     renderSkyDome,
-    computeMinSafeAltitudeFromTiles,
     flushPendingDestroys,
 } from './globe-render.ts';
 import {
@@ -247,9 +246,6 @@ export class Globe3D {
 
     /** 当前影像源的瓦片矩阵；控制覆盖、网格经纬范围与缓存键。 */
     private _imageryScheme: TilingScheme = WebMercator;
-
-    /** 当前影像源最高原生层级，防止对不存在层级持续请求。 */
-    private _imageryMaximumLevel = 24;
 
     /** 当前单影像层不透明度。 */
     private _imageryOpacity = 1;
@@ -553,7 +549,6 @@ export class Globe3D {
             this._tileState.imageryEnabled = false;
         }
         this._imageryScheme = options.imagery?.scheme === 'geographic' ? Geographic : WebMercator;
-        this._imageryMaximumLevel = normalizeImageryMaximumLevel(options.imagery?.maximumLevel);
         this._imageryOpacity = normalizeImageryOpacity(options.imagery?.alpha);
 
         // ── 交互选项 ──
@@ -1127,7 +1122,6 @@ export class Globe3D {
         });
         this._tileState.imageryEnabled = true;
         this._imageryScheme = options.scheme === 'geographic' ? Geographic : WebMercator;
-        this._imageryMaximumLevel = normalizeImageryMaximumLevel(options.maximumLevel);
         this._imageryOpacity = normalizeImageryOpacity(options.alpha);
 
         // 清空缓存以加载新瓦片
@@ -1168,7 +1162,6 @@ export class Globe3D {
             });
             this._tileState.imageryEnabled = true;
             this._imageryScheme = last.scheme === 'geographic' ? Geographic : WebMercator;
-            this._imageryMaximumLevel = last.maximumLevel;
             this._imageryOpacity = last.alpha;
         } else {
             this._tileState.tileSource = null;
@@ -1938,9 +1931,7 @@ export class Globe3D {
                 },
                 geometry: pass => {
                     const camera = this._frameGlobeCam!;
-                    // The local effects scene owns its analytic terrain. Low-resolution global
-                    // fallback tiles have a large chord sag at level 2 and would occlude the
-                    // 1.5 km demo camera before the buildings reach the depth test.
+                    // 局部效果场景自带解析地表，避免同时绘制第二个重叠地表。
                     if (this._demoScene.enabled) {
                         this._frameTilesRendered = 0;
                     } else {
@@ -2172,27 +2163,12 @@ export class Globe3D {
         this._gpuRefs.depthW = targets.depth.width;
         this._gpuRefs.depthH = targets.depth.height;
 
-        // ── 计算可见瓦片 ──
-        const tileCamera = this._imageryMaximumLevel < globeCam.zoom
-            ? { ...globeCam, zoom: this._imageryMaximumLevel }
-            : globeCam;
-        let tiles = coveringTilesGlobe(tileCamera, this._imageryScheme);
+        // 几何细分只依赖相机和瓦片矩阵。纹理层级在绘制时解析，不能覆盖相机的碰撞约束。
+        let tiles = coveringTilesGlobe(globeCam, this._imageryScheme);
 
-        // ── B 阶段：基于本帧最粗 LOD 的弦割下沉量动态推送相机的最小安全高度 ──
-        const minSafeAlt = computeMinSafeAltitudeFromTiles(tiles);
-        this._camera3D.setMinAltitudeAboveTerrain(minSafeAlt);
-        // coveringTilesGlobe 依赖 screenToGlobe 射线-椭球面求交。
-        // 高空（altitude > 地球半径）时，viewport 边缘可能全部指向太空（pitch=-90 正俯视），
-        // 导致所有采样点未命中椭球面 → tiles=[]。此时手动生成 zoom-0 全部瓦片作为兜底。
-        //
-        // ⚠ 必须**封顶 fallbackZoom**：否则 numFallback = 1<<fallbackZoom 在 zoom>=10 时
-        // 立即变成百万级 push 循环，浏览器秒爆。fallbackZoom=2 → 16 个 root 瓦片足以画出地球。
+        // 视锥内无叶节点时仅使用有界的几何兜底，避免高 zoom 时枚举整张矩阵。
         if (tiles.length === 0) {
-            const fallbackZoom = Math.min(
-                2,
-                this._imageryMaximumLevel,
-                Math.max(0, Math.floor(globeCam.zoom)),
-            );
+            const fallbackZoom = Math.min(2, Math.max(0, Math.floor(globeCam.zoom)));
             const numFallbackX = this._imageryScheme.numX(fallbackZoom);
             const numFallbackY = this._imageryScheme.numY(fallbackZoom);
             tiles = [];

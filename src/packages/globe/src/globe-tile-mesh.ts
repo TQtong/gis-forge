@@ -24,6 +24,7 @@ import {
 } from '../../core/src/geo/ellipsoid.ts';
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
+import type { TileCoord } from '../../core/src/types/tile.ts';
 import {
     tileBoundsInto,
     tileCenterInto,
@@ -48,6 +49,9 @@ const PI = Math.PI;
 
 /** coveringTilesGlobe 返回的最大瓦片数量上限（防止极端 zoom/pitch 暴增） */
 const MAX_GLOBE_TILES = 300;
+
+/** 与 Globe3D 影像配置和 tileKeyAuto 兼容的最大网格层级。 */
+const MAX_GLOBE_ZOOM = 24;
 
 /**
  * 裙边深度因子：裙边高度 = ellipsoid.a × SKIRT_DEPTH_FACTOR。
@@ -206,6 +210,38 @@ export interface GlobeTileID {
     readonly distToCamera: number;
     /** 方案 ID，轻量引用而非完整 TilingScheme 对象 */
     readonly schemeId: number;
+}
+
+/**
+ * 将显示网格解析到指定影像层级，写入北向起算的祖先坐标和纹理子区域。
+ * @param out 可复用的原生请求坐标。
+ * @param uv 每次绘制的 Uniform 暂存，前四项为 u、v 偏移和缩放。
+ * @param tile 几何瓦片，Geographic 方案可有两个根列。
+ * @param level 指定的可用影像层级，不能高于几何层级。
+ * @returns 成功返回原生坐标，非法层级、坐标或输出空间不足返回 null。
+ * @example writeGlobeImageryRegion({x:0, y:0, z:0}, new Float32Array(4), tile, 2)
+ * @stability internal
+ */
+export function writeGlobeImageryRegion(
+    out: { -readonly [Key in keyof TileCoord]: TileCoord[Key] },
+    uv: Float32Array, tile: GlobeTileID, level: number,
+): TileCoord | null {
+    if (!Number.isInteger(level) || level < 0 || level > tile.z || !Number.isInteger(tile.z)
+        || tile.z > MAX_GLOBE_ZOOM || uv.length < 4 || !Number.isSafeInteger(tile.x)
+        || !Number.isSafeInteger(tile.y) || tile.x < 0 || tile.y < 0) return null;
+
+    // XYZ 与地理矩阵每细分一次行列数均翻倍。TMS 翻转只在网络 URL 边界进行。
+    const scale = 2 ** (level - tile.z);
+    out.z = level;
+    out.x = Math.floor(tile.x * scale);
+    out.y = Math.floor(tile.y * scale);
+
+    // 直接相对最终就绪祖先求 UV，避免逐级回退时重复缩放。
+    uv[0] = tile.x * scale - out.x;
+    uv[1] = tile.y * scale - out.y;
+    uv[2] = scale;
+    uv[3] = scale;
+    return out;
 }
 
 /**
@@ -388,26 +424,25 @@ export function getSegments(tileZ: number): number {
 }
 
 /**
- * 计算 z 级 / segments 段瓦片的最大弦割下沉量（chord sag），单位：米。
+ * 估算经纬格网按纬度等分时单段圆弧的弦高（chord sag），单位：米。
  *
  * 几何意义：当球面被三角形（弦）逼近时，弦的中点比真实球面**低 sag 米**。
- * 这是一个**几何下界**——任何 alt < sag 的相机一定会落到 mesh 多边形面之下，
- * 从而被 backface culling 干掉，产生「视锥进入地球内部」的错觉。
+ * 弦位于球面内侧。该值用于描述几何逼近误差，不能作为相机最低安全高度。
  *
  * 公式（一段段最大半角）：
  *   arc_per_segment = (180° / 2^z / segments) × π/180
  *   sag = R × (1 - cos(arc/2))
  *
- * 取最大维度（赤道方向 = 180°/2^z，比经度方向更大）作为最坏情形。
+ * 该参考弧长不包含三角形对角线，也不描述 WebMercator 的非等距纬度划分。
  *
  * @param tileZ - 瓦片 zoom level
  * @param segments - 该 zoom 的细分段数（来自 {@link getSegments}）
  * @param ellipsoidA - 椭球长半轴（默认 WGS84_A）
- * @returns 最大弦割下沉量（米）
+ * @returns 参考圆弧的弦高（米）
  *
  * @example
- * tileChordSag(0, 64);  // ≈ 7600 米（最粗 LOD）
- * tileChordSag(20, 4);  // ≈ 6e-9 米（街景级，可忽略）
+ * tileChordSag(0, 64);  // ≈ 1921 米
+ * tileChordSag(20, 4);  // ≈ 4.47e-7 米
  */
 export function tileChordSag(
     tileZ: number,
@@ -1860,7 +1895,7 @@ export function coveringTilesGlobe(
     camera: GlobeCamera,
     scheme: TilingScheme = WebMercator,
 ): GlobeTileID[] {
-    const targetZoom = Math.max(0, Math.min(24, Math.floor(camera.zoom)));
+    const targetZoom = Math.max(0, Math.min(MAX_GLOBE_ZOOM, Math.floor(camera.zoom)));
     const result: GlobeTileID[] = [];
     const ell = camera.ellipsoid ?? WGS84_ELLIPSOID;
 

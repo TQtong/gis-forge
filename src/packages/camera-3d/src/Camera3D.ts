@@ -357,7 +357,7 @@ export interface Camera3D extends CameraController {
     readonly maximumZoomDistance: number;
     /**
      * 当前有效的最小高度（米）= max(minimumZoomDistance, minTerrainAlt)。
-     * 由 globe-render 每帧基于最粗 LOD 弦割下沉量动态推送 minTerrainAlt。
+     * 仅由位置配置和显式地表净空约束决定，切换影像源或几何层级不改变此值。
      * globe-interaction.handleZoom 应使用这个值作为 minHeight，而不是裸 minimumZoomDistance。
      */
     readonly effectiveMinAltitude: number;
@@ -438,7 +438,8 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     const _maxZoomDist = opts.maximumZoomDistance ?? Number.POSITIVE_INFINITY;
 
     let _terrainCollision = false;
-    let _minTerrainAlt = 10;
+    // 未收到地表净空约束时以显式 minimumZoomDistance 为准，避免隐含 10 米下限。
+    let _minTerrainAlt = 0;
 
     // 椭球碰撞检测开关（对标 Cesium SSCC.enableCollisionDetection）
     let _ellipsoidCollision = opts.enableCollisionDetection ?? true;
@@ -678,19 +679,8 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         return { bearing: _lastValidBearing, pitch, roll };
     }
 
-    // ─── 高度约束 ─────────────────────────────────────
-    //
-    // 设计：position 原语只做"硬上界"和退化兜底，**不做几何拒入**。
-    // 真正的"防穿透"由 globe-interaction.handleZoom Phase 1 的
-    //   if (distanceMeasure - distance < minHeight) distance = distanceMeasure - minHeight - 1.0
-    // 完成——这是 Cesium ScreenSpaceCameraController.handleZoom 的原始逻辑
-    // （ScreenSpaceCameraController.js:611）。前提是 distanceMeasure 必须是
-    // **相机的几何高度 (alt)**，而不是切向锚点距离。
-    //
-    // _clampAltitude 在这里只兜底两件事：
-    //   1. alt > maxZoomDist 时拉回 maxZoomDist（数值上不会发生穿透）
-    //   2. _ellipsoidCollision = true 且 alt < minZoomDist 时，沿法线推回安全壳
-    //      （处理 setPosition / flyTo 等绕开 handleZoom 的入口）
+    // 世界空间位置写入后沿地表法线校正。滚轮先按可用高度约束步长，
+    // 直接移动、倾斜恢复和偏心锚点造成的高度变化仍由这里兜底。
 
     function _getAlt(): number {
         ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
@@ -700,9 +690,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     function _clampAltitude(): void {
         ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
         const alt = _geodetic[2];
-        // 下界 = max(minimumZoomDistance, minTerrainAlt)
-        //   minTerrainAlt 由 globe-render 每帧根据当前最粗 LOD 的弦割下沉量推送，
-        //   防止相机进入 mesh 多边形面之下产生 backface culling 黑洞。
+        // 插值网格的弦位于椭球内侧，几何误差不能作为正向地表高度。
         const lo = _ellipsoidCollision
             ? Math.max(_minZoomDist, _minTerrainAlt)
             : -Infinity;
@@ -1127,8 +1115,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
 
         zoomIn(amount: number) {
             // 对标 Cesium Camera.zoomIn —— 沿视线方向直接前进。
-            // 防穿透由调用方（globe-interaction.handleZoom Phase 1）保证：
-            //   if (distanceMeasure - distance < minHeight) distance = distanceMeasure - minHeight - 1
+            // 直接调用和光标缩放统一使用世界空间高度钳制。
             v3ScaleAndAdd(_position, _position, _direction, amount);
             _clampAltitude();
         },

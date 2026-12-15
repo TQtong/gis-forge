@@ -828,6 +828,12 @@ function zoom3D(
     anchorStorage: Float64Array,
 ): void {
     const vp = getViewport();
+    const distanceMeasure = camera3D.getPosition().alt;
+    // 到达下限时整个手势不再写入位置和姿态，避免旧锚点恢复使视点跳动。
+    if (!Number.isFinite(deltaY) || deltaY === 0 || !Number.isFinite(sx) || !Number.isFinite(sy)
+        || !Number.isFinite(vp.width) || !Number.isFinite(vp.height) || vp.width <= 0 || vp.height <= 0
+        || !Number.isFinite(distanceMeasure) || !Number.isFinite(minimumZoomDistance)
+        || (deltaY > 0 && distanceMeasure <= minimumZoomDistance + EPSILON3)) return;
     const camPos = camera3D.getPositionECEF();
     const originalOrientation = camera3D.getOrientation();
 
@@ -865,7 +871,6 @@ function zoom3D(
         centerHit = _zoomCenterHit;
         _preIntersectionDistance = v3Distance(camPos, centerHit);
     }
-    const distanceMeasure = camera3D.getPosition().alt;
 
     // ─── 2. unitPositionDotDirection（对标 Cesium zoom3D:2396-2407）───
     v3Normalize(_zoomUnitPos, camPos);
@@ -1258,30 +1263,16 @@ function handleZoom(
 ): void {
     // ━━━━ Phase 1: 计算缩放量 distance（对标 Cesium handleZoom:567-616）━━━━
 
-    // percentage：视角因子——相机越接近垂直俯视（dot ≈ -1 → |dot| ≈ 1），缩放越快
-    let percentage = 1.0;
-    percentage = clamp(Math.abs(unitPosDotDir), 0.25, 1.0);
-
-    // 滚动方向：scrollDelta > 0 = 靠近球面，< 0 = 远离
+    // 保留倾斜视角的速率因子。该因子只调节速度，不能降低物理碰撞下限。
     const approachingSurface = scrollDelta > 0;
-    const minHeight = approachingSurface ? minimumZoomDistance * percentage : 0;
+    const percentage = clamp(Math.abs(unitPosDotDir), 0.25, 1.0);
+    const rateReference = approachingSurface ? minimumZoomDistance * percentage : 0;
+    const zoomRate = clamp(ZOOM_FACTOR * (distanceMeasure - rateReference), MIN_ZOOM_RATE, MAX_ZOOM_RATE);
 
-    // 缩放速率（对标 Cesium handleZoom:586-592）
-    const minDistance = distanceMeasure - minHeight;
-    let zoomRate = ZOOM_FACTOR * minDistance;
-    zoomRate = clamp(zoomRate, MIN_ZOOM_RATE, MAX_ZOOM_RATE);
-
-    // NDC 归一化滚动比率（对标 Cesium handleZoom:594-596）
-    const vp = getViewport();
-    let rangeWindowRatio = scrollDelta / vp.height;
-    rangeWindowRatio = Math.min(rangeWindowRatio, MAXIMUM_MOVEMENT_RATIO);
-    let distance = zoomRate * rangeWindowRatio;
-
-    // 高度限制防护（对标 Cesium handleZoom:598-616）
-    if (distance > 0 && Math.abs(distanceMeasure - minHeight) < 1.0) { return; }
-    if (distanceMeasure - distance < minHeight) {
-        distance = distanceMeasure - minHeight - 1.0;
-    }
+    // 仅允许向前步长消耗剩余净空。旧的额外 1 米退让在临界处会生成负步长。
+    const rangeWindowRatio = Math.min(scrollDelta / getViewport().height, MAXIMUM_MOVEMENT_RATIO);
+    const step = zoomRate * rangeWindowRatio;
+    const distance = approachingSurface ? Math.min(step, Math.max(0, distanceMeasure - minimumZoomDistance)) : step;
 
     // ━━━━ Phase 2: 首次滚轮 pick 锚点（对标 Cesium handleZoom:627-677）━━━━
 
@@ -1664,8 +1655,7 @@ export function createGlobeMouseHandlers(
                    state.tiltLastScreenX, state.tiltLastScreenY,
                    sx, sy,
                    pickGlobe, getViewport,
-                   // 优先使用相机的「effective min altitude」（动态：minZoomDist + 当前 LOD 弦割下沉量）
-                   // 这样 tilt 也不会把相机推到 mesh 之下。
+                   // 倾斜与滚轮共用相机的有效净空约束。
                    camera3D.effectiveMinAltitude);
             state.tiltLastScreenX = sx;
             state.tiltLastScreenY = sy;
@@ -1692,10 +1682,7 @@ export function createGlobeMouseHandlers(
         // 取反 deltaY：浏览器 deltaY>0 表示向后滚（远离用户），应缩小；
         // deltaY<0 表示向前滚（靠近用户），应放大。zoom3D 中正值=靠近球面，
         // 因此传入 -deltaY 使方向符合用户直觉。
-        // ⚠ 用 effectiveMinAltitude 而不是裸 opts.minimumZoomDistance：
-        // 该值 = max(minZoomDist, minTerrainAlt)，由 globe-render 每帧根据
-        // 当前最粗 LOD 的弦割下沉量推送给相机。这是防止"视锥进入 mesh 内部
-        // → 双地平线黑屏"的关键。
+        // 使用相机的有效下限，影像切换和纹理回退不改变滚轮约束。
         zoom3D(camera3D, state, -e.deltaY, sx, sy,
                pickGlobe, getViewport, camera3D.effectiveMinAltitude, anchorConstraint, anchorStorage);
     }

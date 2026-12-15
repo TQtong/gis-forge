@@ -76,6 +76,25 @@ async function main() {
         report.browser = await cdp.send('Browser.getVersion');
         assert.equal(report.adapter.fallback, false, 'real hardware adapter required');
 
+        // Geographic L2 imagery must cover finer low-altitude geometry without changing camera clearance.
+        await reset({lon:116.3974,lat:39.9093,alt:100,pitch:-90});
+        await clearAnchor(640,360);
+        await waitFor("globe._tileState.tileCache.get('2/6/1')?.textureReady");
+        await wheel(640,360,-120);
+        report.imageryFloor = await evaluate(`(async()=>({
+            altitude:globe.getCameraPosition().alt, floor:globe.camera.effectiveMinAltitude,
+            meshes:globe._frameGlobeTiles.map(tile => tile.z),
+            images:Array.from(globe._tileState.tileCache.keys()),
+            depth:await globe._readDepthAtPixel(640,360)
+        }))()`);
+        assert(Math.abs(report.imageryFloor.altitude - 100) < 0.001, 'forward zoom must not move away');
+        assert.equal(report.imageryFloor.floor,100);
+        assert(report.imageryFloor.meshes.some(z => z > 2), 'low-altitude geometry must refine beyond L2');
+        assert(report.imageryFloor.images.every(key => Number(key.split('/')[0]) <= 2), 'only native imagery levels');
+        assert(report.imageryFloor.depth > 0, 'the centre keeps valid surface depth');
+        await wheel(640,360,120);
+        assert(await evaluate('globe.getCameraPosition().alt > 100'), 'opposite motion must remain available');
+
         for (const [name,lon,lat,alt,pitch,x,y,count] of scenes) {
             await reset({lon,lat,alt,pitch});
             await clearAnchor(x,y);
