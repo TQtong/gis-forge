@@ -19,6 +19,9 @@ export type { SkyboxRenderer, SkyboxRendererOptions, SkyboxRenderContext } from 
 export { computeSunPosition, computeSunDirectionECEF } from './sun.ts';
 export type { SunPosition } from './sun.ts';
 
+// --- WGS84 地球定位点 ---
+export { GlobeEntityPoints, type GlobePointStyle } from './globe-entity-points.ts';
+
 // --- 3D Globe 瓦片网格 + 覆盖算法 ---
 export {
     getSegments,

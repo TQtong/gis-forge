@@ -7,7 +7,7 @@
  * @stability experimental
  */
 
-import type { GlobeTileMesh } from '../../globe/src/index.ts';
+import type { GlobePointStyle, GlobeTileMesh } from '../../globe/src/index.ts';
 import type { GeoForgeError, TileCoord } from '../../core/src/index.ts';
 import type { InternalBus } from '../../core/src/infra/index.ts';
 import type { TileSource } from '../../core/src/geo/index.ts';
@@ -151,19 +151,21 @@ export interface Globe3DOptions {
 }
 
 /**
- * 场景中一个可渲染实体（模型 / 广告牌 / 标签）的描述。
- * 当前稳定 Globe3D 路径不支持实体渲染，`addEntity` 会显式抛错。
+ * WGS84 点实体。省略 point 使用蓝色白边默认样式，复杂实体仍会显式拒绝。
+ * @stability experimental
  */
 export interface EntitySpec {
-    /** 业务唯一 id；省略时由引擎生成 */
+    /** 非空业务唯一 ID，省略时由引擎生成。 */
     readonly id?: string;
-    /** [经度°, 纬度°, 海拔米] */
+    /** [经度°，纬度°，椭球高米]。负高程按地表脚点判断遮挡，投影保留真实高度。 */
     readonly position: [number, number, number];
-    /** 外部 glTF 模型 */
+    /** 显示阶段的屏幕圆点，受视锥和椭球遮挡，不测试地形或模型深度。 */
+    readonly point?: GlobePointStyle;
+    /** 外部 glTF 模型，当前不支持。 */
     readonly model?: { readonly url: string; readonly scale?: number };
-    /** 始终朝向相机的纹理牌 */
+    /** 纹理标牌，当前不支持。 */
     readonly billboard?: { readonly image: string; readonly scale?: number };
-    /** 屏幕空间文字 */
+    /** 屏幕空间文字，当前不支持。 */
     readonly label?: { readonly text: string; readonly font?: string };
 }
 

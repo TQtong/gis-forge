@@ -43,6 +43,8 @@ export interface GlobeFrameDrawCallbacks {
   /** Encode external shadow attachments before the G-buffer consumes scene geometry. */ shadow?(encoder: GPUCommandEncoder): void;
   /** Encode tiles and polar geometry into the active MRT pass. */ geometry(pass: GPURenderPassEncoder): void;
   /** Encode the optional sky before opaque/coverage lighting. */ sky(pass: GPURenderPassEncoder): void;
+  /** Encode unjittered screen markers after display conversion on the same color attachment. */
+  overlay?(pass: GPURenderPassEncoder): void;
   /** Optional legacy environment callback; production physical atmosphere owns its separate pass. */ atmosphere?(pass: GPURenderPassEncoder): void;
 }
 /** One completely prepared resolution; retired only after its last submitted use. */
@@ -380,7 +382,9 @@ export class GlobeFrameRenderer {
       execute: context => {
         displayAttachment.view = context.getTextureView(SWAPCHAIN_TEXTURE_NAME);
         const pass = context.encoder.beginRenderPass(displayPass);
-        pass.setPipeline(pipelines.display); pass.setBindGroup(0, this.cameraGroup); pass.setBindGroup(3, displayGroup); pass.draw(3); pass.end();
+        pass.setPipeline(pipelines.display); pass.setBindGroup(0, this.cameraGroup); pass.setBindGroup(3, displayGroup); pass.draw(3);
+        this.draws.overlay?.(pass);
+        pass.end();
         this.frameState.assertPrepared();
       } });
     return graph.compile();

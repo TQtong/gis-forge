@@ -31,7 +31,7 @@ export {
 export type {
     /** 构造 {@link Globe3D} 时的选项（容器、影像、交互、初始相机） */
     Globe3DOptions,
-    /** 模型 / 标牌 / 标签实体描述；当前 addEntity 会显式返回未实现错误 */
+    /** WGS84 点实体描述。模型、标牌和标签仍显式拒绝。 */
     EntitySpec,
     /** 上一帧瓦片数、缓存量、draw call、帧时间 */
     GlobeRendererStats,
@@ -42,5 +42,6 @@ export type { CloudDensityProfileOptions, CloudLayerOptions, GlobeAtmosphereLUTD
   GlobeEffectsPassStats, GlobeEffectsStats } from '../../core/src/index.ts';
 export type { DeviceRecoveryStatus } from '../../core/src/index.ts';
 export type { GlobeImageryTileEvent, GlobeImageryTileErrorEvent } from './globe-types.ts';
+export type { GlobePointStyle } from '../../globe/src/index.ts';
 export type { PerformanceBudget, PerformanceDowngrade, GlobeEffectsPassState, GlobeEffectsAssetStats } from '../../core/src/index.ts';
 export type { GlobePerformanceControls } from '../../runtime/src/index.ts';

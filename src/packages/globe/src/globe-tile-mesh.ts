@@ -1388,8 +1388,9 @@ function mulMat4Vec4(
  * @param ellipsoid 与坐标转换一致的旋转椭球。
  * @returns 线段穿入椭球内部时返回 true，切线和表面端点不被遮挡。
  * @example isGlobePointOccluded(camera.cameraECEF, position, WGS84_ELLIPSOID)
+ * @stability internal
  */
-function isGlobePointOccluded(eye: GlobeCamera['cameraECEF'], target: Vec3d, ellipsoid: Ellipsoid): boolean {
+export function isGlobePointOccluded(eye: GlobeCamera['cameraECEF'], target: Vec3d, ellipsoid: Ellipsoid): boolean {
     // 三个轴分别缩放后，单位球内的任一点都在原椭球内。不能直接使用赤道半径代替极半径。
     const px = target[0] / ellipsoid.a;
     const py = target[1] / ellipsoid.a;

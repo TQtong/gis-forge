@@ -28,6 +28,7 @@ import { GeoForgeError as CoreError, GeoForgeErrorCode as CoreErrorCode } from '
 import { createCamera3D, type Camera3D } from '../../camera-3d/src/index.ts';
 import {
     createGlobeTileCover,
+    GlobeEntityPoints,
     type GlobeTileID,
     globeToScreen,
     screenToGlobe,
@@ -213,6 +214,8 @@ export class Globe3D {
 
     /** 设备、管线、缓冲、深度等句柄的单对象聚合 */
     private readonly _gpuRefs: GlobeGPURefs = createEmptyGlobeGPURefs();
+    /** CPU 位置快照独立于设备代，可在 ready 前注册并在恢复后重新上传。 */
+    private readonly _entityPoints = new GlobeEntityPoints();
     /** Registry exists before ready so callers can register asynchronous EP5 factories immediately. */
     private readonly _extensions = createExtensionRegistry();
     /** Error budgets are scoped to this Globe, not shared between modes or instances. */
@@ -836,6 +839,7 @@ export class Globe3D {
 
         // 销毁 GPU 资源
         this._deviceRecovery.destroy();
+        this._entityPoints.destroy();
         this._deviceBus.removeAllListeners();
         this._postProcessTargets = [];
         this._stopExtensionErrors();
@@ -1252,30 +1256,51 @@ export class Globe3D {
     }
 
     /**
-     * 添加 3D 实体（模型/标牌/标签）。
-     *
-     * @param entity - 实体描述
-     * @returns 实体 id
-     *
-     * @example
-     * const id = globe.addEntity({ position: [116.39, 39.91, 100], label: { text: 'Beijing' } });
+     * 添加 WGS84 点实体。渲染循环在下一可用帧显示，不改变场景的时间抗锯齿历史。
+     * @param entity 经纬度、椭球高和可选的屏幕圆点样式。
+     * @returns 唯一 ID，可用于 removeEntity。
+     * @example const id = globe.addEntity({ position: [116.39, 39.91, 0], point: { pixelSize: 16 } });
+     * @stability experimental
      */
     public addEntity(entity: EntitySpec): string {
         this._ensureAlive();
-        return throwUnsupportedGlobeFeature('Globe3D.addEntity', 'globe-entities');
+        if (!entity || typeof entity !== 'object' || Array.isArray(entity)) {
+            throw new CoreError(CoreErrorCode.INVALID_LAYER_SPEC, 'Expected an entity descriptor.');
+        }
+        // 混合传入点和未实现图形时拒绝整个实体，避免无声丢失模型、标牌或标签。
+        const unsupported = Object.keys(entity).find(key => key !== 'id' && key !== 'position' && key !== 'point')
+            ?? (['model', 'billboard', 'label'] as const).find(key => entity[key] !== undefined);
+        if (unsupported !== undefined) {
+            throw new GeoForgeError(GeoForgeErrorCode.FEATURE_NOT_IMPLEMENTED,
+                `Globe3D.addEntity does not support "${unsupported}". Only point entities are supported.`,
+                { api: 'Globe3D.addEntity', feature: 'globe-entities', field: unsupported });
+        }
+
+        // 业务 ID 可能恰好与下一枚自动 ID 相同。只为未指定 ID 的请求探测可用值。
+        let id = entity.id;
+        if (id === undefined) {
+            do { id = uniqueId('entity'); } while (this._entityPoints.has(id));
+        } else if (typeof id !== 'string' || !id.trim() || this._entityPoints.has(id)) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_ID, 'Expected a unique, non-empty entity ID.', { id });
+        }
+        this._entityPoints.add(id, entity.position, entity.point);
+        return id;
     }
 
     /**
-     * 移除 3D 实体。
-     *
-     * @param id - 实体 id
-     *
-     * @example
-     * globe.removeEntity('entity_1');
+     * 移除点实体并释放 ID。未知 ID 抛出与影像图层一致的 CONFIG_NOT_FOUND。
+     * @param id 添加实体时返回的 ID。
+     * @example globe.removeEntity('entity_1');
+     * @stability experimental
      */
     public removeEntity(id: string): void {
         this._ensureAlive();
-        throwUnsupportedGlobeFeature('Globe3D.removeEntity', 'globe-entities');
+        if (typeof id !== 'string' || !id.trim()) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_ID, 'Expected a non-empty entity ID.', { id });
+        }
+        if (!this._entityPoints.remove(id)) {
+            throw new GeoForgeError(GeoForgeErrorCode.CONFIG_NOT_FOUND, `Entity "${id}" not found`, { id });
+        }
     }
 
     // ════════════════════════════════════════════════════════════
@@ -1987,6 +2012,9 @@ export class Globe3D {
                     if (this._polarCapsEnabled) renderPolarCaps(pass, camera, this._gpuRefs, this._polarCapState);
                     renderGlobeDemo(pass, camera, this._gpuRefs, this._demoScene);
                 },
+                overlay: pass => {
+                    if (this._frameGlobeCam) this._entityPoints.encode(pass, this._frameGlobeCam);
+                },
                 sky: pass => {
                     const effects = this._effectsState.current;
                     if (effects.enabled && effects.sky.enabled) {
@@ -2007,7 +2035,15 @@ export class Globe3D {
         this._gpuRefs.skyTextureSampler = device.createSampler({ label: 'Globe3D:moon-sampler',
             minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'clamp-to-edge' });
         this._gpuRefs.atmoPipeline = pipelines.atmosphere;
-        this._gpuRefs.shadowPipeline = await createGlobeShadowPipeline(device, this._gpuRefs);
+        // 主帧图预热后并发编译附加管线，首帧之前完成。中止的设备代不得发布旧管线。
+        const [shadowPipeline] = await Promise.all([
+            createGlobeShadowPipeline(device, this._gpuRefs),
+            this._entityPoints.prepare(device, {
+                ...this._gpuRefs.resources!, shaderAssembler: this._gpuRefs.shaderAssembler!, pipelineCache,
+            }, this._gpuRefs.surfaceFormat, signal),
+        ]);
+        signal.throwIfAborted();
+        this._gpuRefs.shadowPipeline = shadowPipeline;
         this._gpuRefs.shadowBindGroup = device.createBindGroup({
             layout: this._gpuRefs.shadowPipeline.getBindGroupLayout(0),
             entries: [{ binding: 0, resource: { buffer: this._gpuRefs.shadowUniformHandle!.buffer } }],
@@ -2382,6 +2418,7 @@ export class Globe3D {
         release(() => this._moonTexture?.destroy()); this._moonTexture = null;
         release(() => this._starCatalog?.destroy()); this._starCatalog = null;
         release(() => this._physicalAtmosphere?.destroy()); this._physicalAtmosphere=null;
+        release(() => this._entityPoints.releaseGPU());
         release(() => destroyGlobeDemo(this._gpuRefs, this._demoScene));
         release(() => destroyPolarCapResources(this._polarCapState, this._gpuRefs.resources));
         release(() => clearTileCache(this._tileState, this._gpuRefs.resources));

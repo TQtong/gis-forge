@@ -12,16 +12,19 @@ async function main(){
     const start=Date.now();while(!await evaluate('window.asyncGlobeReady')){
       assert(Date.now()-start<30000,'Async Globe page did not initialize');assert.deepEqual(cdp.errors,[]);await new Promise(resolve=>setTimeout(resolve,100));}
     const result=await evaluate('window.probeAsyncGlobe()');assert.equal(result.scenarios.length,8);assert.equal(result.scenarios[0].adapter.fallback,false);
-    assert.equal(result.scenarios[0].completed.cacheSize,5);assert.equal(result.scenarios[0].completed.queue,0);assert.equal(result.scenarios[0].completed.terrainUnallocated,true);
+    const completed=result.scenarios[0].completed;
+    // Test all five main stages, the CSM caster and the point pipeline by descriptor. Effects may add their own entries.
+    assert.deepEqual(completed.requiredCached,[true,true,true,true,true,true,true]);
+    assert.deepEqual(completed.pointVertexStrides,[64]);assert(completed.cacheSize>=completed.requiredCached.length);
+    assert.equal(completed.queue,0);assert.equal(completed.terrainUnallocated,true);
+    for(const failure of result.scenarios.slice(1,6)){
+      assert.deepEqual(failure.error,{code:'GPU_SHADER_COMPILE',causeName:'GPUPipelineError',attempts:4});
+    }
     for(const scenario of result.scenarios){assert.deepEqual(scenario.before.vertexStrides,[{kind:'surface',strides:[32]},{kind:'sky',strides:[]},{kind:'atmosphere',strides:[32]},{kind:'lighting',strides:[]},{kind:'display',strides:[]}]);
       assert.equal(scenario.after.bytes,0);assert.equal(scenario.after.destroyCalls,1);assert.equal(scenario.after.refsCleared,true);assert.equal(scenario.after.syncCalls,0);}
     assert.equal(result.canvases,0);assert.deepEqual(result.gpuErrors,[]);
-    // CDP Error.description contains message/stack, not custom .code; the ready() result checks .code above.
-    assert.equal(cdp.errors.length,10,'Expected only the two existing bootstrap logs for each injected failure');
-    assert(cdp.errors.every(error=>Array.isArray(error)
-      &&['[Globe3D] _bootstrapAsync error:','[Globe3D] bootstrap failed:'].includes(error[0])
-      &&String(error[1]).startsWith('GeoForgeError: createRenderPipelineAsync failed:')&&String(error[1]).includes('missing_entry')),
-      'Unexpected browser error: '+JSON.stringify(cdp.errors));
+    // DeviceRecovery reports each injected native error via the observed Globe error event.
+    assert.deepEqual(cdp.errors,[],'Unexpected errors outside the controlled compilation failures');
     const directory=path.resolve(__dirname,'../../artifacts/s1-globe-async-pipelines.local');await fs.mkdir(directory,{recursive:true});
     const version=await(await fetch(endpoint+'/json/version')).json();await fs.writeFile(path.join(directory,'results.json'),JSON.stringify({browser:version.Browser,...result,expectedConsoleErrors:cdp.errors},null,2));
     console.log('PASS: real Globe ready ordering, all five native pipeline failures, removal before/after completion and zero resource resurrection');

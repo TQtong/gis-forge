@@ -1,7 +1,11 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Production Globe frame graph</title><link rel="icon" href="data:,"></head>
 <body><script type="module">
-import {GlobeFrameRenderer} from '/src/packages/gpu/src/index.ts';
+import {GlobeFrameRenderer,createGlobeFramePipelineDescriptor,createGlobeShadowPipelineDescriptor} from '/src/packages/gpu/src/index.ts';
+import {GlobeEntityPoints} from '/src/packages/globe/src/index.ts';
+import {createGlobePointPipelineDescriptor} from '/src/packages/globe/src/globe-entity-pipeline.ts';
+import {createCamera3D} from '/src/packages/camera-3d/src/index.ts';
+import {computeGlobeCamera} from '/src/packages/preset-3d/src/globe-camera.ts';
 import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
 import {createEmptyGlobeGPURefs} from '/src/packages/preset-3d/src/globe-types.ts';
 import {createGlobeGPUResources,destroyGlobeGPUResources} from '/src/packages/preset-3d/src/globe-gpu.ts';
@@ -28,7 +32,9 @@ const texture=resources.uploader.uploadTextureFromBuffer(new Uint8Array([128,64,
   {format:'rgba8unorm-srgb',bytesPerRow:4,label:'frame-probe-srgb'});
 const tileGroup=device.createBindGroup({layout:refs.tileBindGroupLayout,entries:[{binding:0,resource:refs.sampler},{binding:1,resource:texture.view}]});
 resources.uploader.writeUniform(refs.tileParamsHandle,new Float32Array([0,0,1,1,.5,0,0,0]));
+const points=new GlobeEntityPoints();let pointCamera=null;
 const renderer=new GlobeFrameRenderer(device,resources,refs.pipelineCache,canvas,'rgba8unorm',refs.cameraBindGroup,{
+  overlay:pass=>{if(pointCamera)points.encode(pass,pointCamera);},
   geometry:pass=>{
     if(failEncoding)throw new Error('injected-encoding');
     pass.setPipeline(refs.globePipeline);pass.setBindGroup(0,refs.cameraBindGroup);pass.setBindGroup(2,refs.tileParamsBindGroup);
@@ -62,9 +68,45 @@ function draw(){
 async function snapshot(result){const display=await result.display;await result.done;
   const values={};for(const [key,handle] of Object.entries(renderer.targets))values[key]=await pixels(handle);
   return{values,display,counts:result.delta};}
+/** Check actual swapchain bytes using the real display graph, with no network or geographic tiles. */
+async function probeEntityPixels(){
+  const previous=viewport;
+  viewport={width:4,height:4,physicalWidth:8,physicalHeight:8,pixelRatio:2};
+  const eye=createCamera3D({position:{lon:0,lat:0,alt:20_000_000},pitch:-Math.PI/2,bearing:0,roll:0});
+  try{
+    pointCamera=computeGlobeCamera(eye,eye.update(0,viewport),viewport);
+    await points.prepare(device,{...resources,shaderAssembler:refs.shaderAssembler,pipelineCache:refs.pipelineCache},
+      'rgba8unorm',new AbortController().signal);
+    const sample=(rgba,x,y)=>rgba.slice(4*(y*8+x),4*(y*8+x+1));
+    const baseline=await snapshot(draw());
+    points.add('far',[180,0,0],{pixelSize:16,color:'#f00'});
+    const far=await snapshot(draw());
+    check(far.display.join()===baseline.display.join(),'Back-side marker reached the display');
+
+    points.add('location',[0,0,0],{pixelSize:2,color:'#1479ff',outlineWidth:1,outlineColor:'#fff'});
+    const shown=await snapshot(draw());
+    const center=sample(shown.display,3,3),stroke=sample(shown.display,6,5);
+    check(center.join()==='20,121,255,255','Wrong point center '+center);
+    check(stroke.join()==='255,255,255,255','Wrong 2x DPR outline '+stroke);
+    check(sample(shown.display,0,0).join()===sample(baseline.display,0,0).join(),'Point spilled beyond outline');
+    check(shown.values.depth.join()===baseline.values.depth.join(),'Entity changed scene depth');
+    check(shown.counts.submits===1&&shown.counts.encoders===1,'Point used a separate submission');
+
+    points.remove('location');
+    const removed=await snapshot(draw());
+    check(removed.display.join()===baseline.display.join(),'Removed point retained display pixels');
+    await device.queue.onSubmittedWorkDone();
+    check(gpuErrors.length===0,'Unexpected GPU errors: '+gpuErrors.join('\n'));
+    return{center,stroke,counts:shown.counts,backSideHidden:true,removed:true};
+  }finally{
+    pointCamera=null;eye.destroy();points.destroy();viewport=previous;
+    renderer.invalidateHistory('camera-cut');
+  }
+}
 window.probeGlobeFrame=async()=>{
   const cases=[];let globe=null,container=null;
   try{
+    const entityPixels=await probeEntityPixels();
     const first=await snapshot(draw());
     check(JSON.stringify(first.counts)===JSON.stringify({creates:0,submits:1,encoders:1}),'Per-frame graph allocation/submit count');
     for(let p=0;p<64;p++){
@@ -155,15 +197,28 @@ window.probeGlobeFrame=async()=>{
     container.style.width='320px';globe._renderFrame(0);await actual.device.queue.onSubmittedWorkDone();
     const resumed=await actualResources.uploader.readbackTexture(actual.frameRenderer.targets.normal,160,128,1,1);
     check(resumed.byteLength===8&&half(new Uint16Array(resumed)[3])===0,'Hidden surface resume retained history');
-    check(actualResources.memoryTracker.totalBytes>0&&actual.pipelineCache.stats.cacheSize===5,'Production pipelines/targets absent');
+    const expected=['gbuffer','sky','atmosphere','lighting','display'].map(kind=>createGlobeFramePipelineDescriptor(kind,actual.surfaceFormat));
+    expected.push(createGlobeShadowPipelineDescriptor('rgba16float'),createGlobePointPipelineDescriptor(actual.surfaceFormat));
+    check(actualResources.memoryTracker.totalBytes>0&&expected.every(descriptor=>actual.pipelineCache.has(descriptor)),
+      'Missing a required production frame, shadow or point pipeline');
     const productionBytes=actualResources.memoryTracker.totalBytes;
     globe.remove();globe=null;check(actualResources.memoryTracker.totalBytes===0,'Production resources leaked');
     check(actualErrors.length===0,'Production GPU errors: '+actualErrors.join('\n'));
     cases.push({name:'real-globe-production-picking-resize-dispose',hit,velocity,cameraCutValid:0,hiddenFrameDelta:0,resumeValid:0,
       productionBytes,afterBytes:actualResources.memoryTracker.totalBytes});
     await device.queue.onSubmittedWorkDone();check(gpuErrors.length===0,'GPU errors: '+gpuErrors.join('\n'));
-    return{adapter:info,cases,gpuErrors,afterBytes:resources.memoryTracker.totalBytes};
+    return{adapter:info,cases,entityPixels,gpuErrors,afterBytes:resources.memoryTracker.totalBytes};
   }finally{globe?.remove();container?.remove();renderer.destroy();destroyGlobeGPUResources(refs);ctx.unconfigure();device.destroy();canvas.remove();}
 };
-window.globeFrameReady=true;
+// Open this existing tab with ?points=1 for a standalone native GPU check without evaluating scripts.
+if(new URLSearchParams(location.search).get('points')==='1'){
+  const output=document.createElement('pre');document.body.append(output);
+  try{
+    const result=await probeEntityPixels();
+    renderer.destroy();destroyGlobeGPUResources(refs);
+    check(resources.memoryTracker.totalBytes===0,'Point test leaked GPU resources');
+    output.textContent='PASS '+JSON.stringify({adapter:info,...result,afterBytes:resources.memoryTracker.totalBytes});
+  }catch(error){output.textContent='FAIL '+error.message;throw error;}
+  finally{renderer.destroy();destroyGlobeGPUResources(refs);ctx.unconfigure();device.destroy();canvas.remove();}
+}else window.globeFrameReady=true;
 </script></body></html>

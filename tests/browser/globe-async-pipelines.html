@@ -2,6 +2,8 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><title>Globe async pipeline ownership</title><link rel="icon" href="data:,"></head>
 <body><script type="module">
 import {Globe3D} from '/src/packages/preset-3d/src/index.ts';
+import {createGlobeFramePipelineDescriptor,createGlobeShadowPipelineDescriptor} from '/src/packages/gpu/src/index.ts';
+import {createGlobePointPipelineDescriptor} from '/src/packages/globe/src/globe-entity-pipeline.ts';
 const check=(value,message)=>{if(!value)throw new Error(message);};
 const records=new WeakMap(),gpuErrors=[];
 const requestDevice=GPUAdapter.prototype.requestDevice,createAsync=GPUDevice.prototype.createRenderPipelineAsync;
@@ -12,7 +14,8 @@ GPUAdapter.prototype.requestDevice=async function(...args){
   const scenario=activeCase,device=await requestDevice.apply(this,args);
   const record={device,jobs:[],syncCalls:0,destroyCalls:0,adapter:{vendor:this.info.vendor,architecture:this.info.architecture,
     fallback:this.info.isFallbackAdapter??this.isFallbackAdapter??false}};
-  records.set(device,record);scenario.record=record;
+  records.set(device,record);record.scenario=scenario;record.extras=[];
+  scenario.generations.push(record);scenario.record??=record;
   device.addEventListener('uncapturederror',event=>gpuErrors.push(event.error.message));return device;
 };
 GPUDevice.prototype.createRenderPipeline=function(descriptor){const record=records.get(this);if(record)record.syncCalls++;return createSync.call(this,descriptor);};
@@ -21,12 +24,22 @@ GPUDevice.prototype.createRenderPipelineAsync=function(descriptor){
   const record=records.get(this);if(!record)return createAsync.call(this,descriptor);
   const kind=descriptor.label.includes('globe-albedo')?'surface':descriptor.label.includes('globe-sky-gradient')?'sky':
     descriptor.label.includes('globe-atmosphere-shell')?'atmosphere':descriptor.label.includes('globe-lighting')?'lighting':descriptor.label.includes('globe-display')?'display':null;
-  check(kind,'Unexpected production pipeline: '+descriptor.label);
-  const fail=activeCase.fail===kind;
+  const scenario=record.scenario;
+  const extra=descriptor.label.includes('globe-entity-sdf')?'point':descriptor.label.includes('globe-shadow')?'shadow':null;
+  const refs=scenario.globe._gpuRefs;
+  record.resources??=refs.resources;record.cache??=refs.pipelineCache;
+  const fail=scenario.fail===kind&&kind!==null;
   const nativeDescriptor=fail?{...descriptor,fragment:{...descriptor.fragment,entryPoint:'missing_entry'}}:descriptor;
+  // DeviceRecovery retries must observe a fresh native failure, not wait for first-generation gates.
+  if(record!==scenario.record){
+    return createAsync.call(this,nativeDescriptor).catch(error=>{if(fail)record.nativeError=error;throw error;});
+  }
+  // Subsequent optional effects retain their own asynchronous ownership.
+  if(record.extras.length===2&&record.extras.every(job=>job.released))return createAsync.call(this,descriptor);
+  check(kind||extra,'Unexpected early pipeline: '+descriptor.label);
   let resolve,reject;const promise=new Promise((ok,no)=>{resolve=ok;reject=no;});
   const job={kind,released:false,value:null,error:null,vertexStrides:Array.from(descriptor.vertex.buffers??[]).map(buffer=>buffer.arrayStride)};
-  record.jobs.push(job);
+  if(extra){job.kind=extra;record.extras.push(job);}else record.jobs.push(job);
   job.nativeReady=createAsync.call(this,nativeDescriptor).then(value=>{job.value=value;},error=>{job.error=error;});
   job.release=()=>{check(!job.released,'Result delivered twice');job.released=true;job.error?reject(job.error):resolve(job.value);};
   return promise;
@@ -37,10 +50,12 @@ async function waitFor(predicate){const start=performance.now();while(!predicate
   check(performance.now()-start<15000,'Globe initialization state timed out');await new Promise(resolve=>setTimeout(resolve,20));}}
 async function settle(){for(let i=0;i<12;i++)await Promise.resolve();}
 function make(name,fail=null){
-  const scenario={name,fail,status:'pending',loadCount:0,record:null};activeCase=scenario;
+  const scenario={name,fail,status:'pending',loadCount:0,record:null,generations:[],errors:[]};activeCase=scenario;
   const container=document.createElement('div');container.style.cssText='width:128px;height:128px';document.body.append(container);
   const globe=new Globe3D({container,polarCaps:{enabled:false},imagery:{url:'/NaturalEarthII/{z}/{x}/{y}.jpg',scheme:'geographic',tmsFlipY:true,maximumLevel:0}});
   globe.on('load',()=>{scenario.loadCount++;});
+  globe.on('error',error=>scenario.errors.push(error));
+  globe.addEntity({id:'boot',position:[0,0,0]});
   scenario.globe=globe;scenario.container=container;
   scenario.ready=globe.ready().then(()=>{scenario.status='ready';return null;},error=>{scenario.status='error';return error;});
   return scenario;
@@ -58,7 +73,8 @@ async function prepared(scenario){
 }
 function cleanState(scenario){const refs=scenario.globe._gpuRefs;
   return{bytes:scenario.resources.memoryTracker.totalBytes,cacheSize:scenario.cache.stats.cacheSize,queue:scenario.cache.compilationQueue,
-    refsCleared:!refs.resources&&!refs.pipelineCache&&!refs.shaderAssembler&&!refs.globePipeline&&!refs.skyPipeline&&!refs.atmoPipeline&&!refs.device,
+    refsCleared:!refs.resources&&!refs.pipelineCache&&!refs.shaderAssembler&&!refs.globePipeline&&!refs.skyPipeline&&!refs.atmoPipeline&&!refs.shadowPipeline&&!refs.device
+      &&!scenario.globe._entityPoints.gpu&&!scenario.globe._entityPoints.has('boot'),
     loadCount:scenario.loadCount,destroyCalls:scenario.record.destroyCalls,syncCalls:scenario.record.syncCalls};}
 async function dispose(scenario){
   await scenario.record.device.queue.onSubmittedWorkDone();scenario.globe.remove();scenario.globe.remove();
@@ -73,9 +89,24 @@ window.probeAsyncGlobe=async()=>{
     const partial={status:normal.status,cacheSize:normal.cache.stats.cacheSize,queue:normal.cache.compilationQueue,
       unpublished:['globePipeline','skyPipeline','atmoPipeline'].every(name=>normal.globe._gpuRefs[name]===null)};
     check(partial.status==='pending'&&partial.unpublished&&partial.cacheSize===4&&partial.queue===1,'Partial completion was published');
-    normal.record.jobs.find(job=>job.kind==='surface').release();check(await normal.ready===null,'Normal compilation failed');
+    normal.record.jobs.find(job=>job.kind==='surface').release();
+    await waitFor(()=>normal.record.extras.length===2);
+    await Promise.all(normal.record.extras.map(job=>job.nativeReady));
+    const shadow=normal.record.extras.find(job=>job.kind==='shadow'),point=normal.record.extras.find(job=>job.kind==='point');
+    check(shadow?.value&&point?.value&&point.vertexStrides.join()==='64','Invalid native shadow or point pipeline');
+    check(normal.cache.stats.cacheSize===5&&normal.cache.compilationQueue===2,'Expected five cached and two pending pipelines');
+    shadow.release();await settle();
+    check(normal.status==='pending'&&normal.loadCount===0&&normal.globe._frameCount===0&&normal.cache.stats.cacheSize===6
+      &&normal.cache.compilationQueue===1&&!normal.globe._entityPoints.gpu,'Point warmup did not gate readiness');
+    point.release();check(await normal.ready===null,'Normal compilation failed');
     await waitFor(()=>normal.globe._frameCount>=4);check(normal.loadCount===1,'load was not emitted exactly once');
+    const format=normal.globe._gpuRefs.surfaceFormat;
+    const required=['gbuffer','sky','atmosphere','lighting','display'].map(kind=>createGlobeFramePipelineDescriptor(kind,format));
+    required.push(createGlobeShadowPipelineDescriptor('rgba16float'),createGlobePointPipelineDescriptor(format));
+    check(normal.globe._entityPoints.gpu?.pipeline===point.value&&normal.globe._gpuRefs.shadowPipeline===shadow.value,
+      'Ready published a different native point or shadow pipeline');
     const completed={partial,frames:normal.globe._frameCount,cacheSize:normal.cache.stats.cacheSize,queue:normal.cache.compilationQueue,
+      requiredCached:required.map(descriptor=>normal.cache.has(descriptor)),pointVertexStrides:point.vertexStrides,
       terrainUnallocated:normal.globe._gpuRefs.terrainPipeline===null&&normal.globe._gpuRefs.terrainParamsHandle===null&&normal.globe._gpuRefs.drapingParamsHandle===null};
     await dispose(normal);scenarios.push({name:normal.name,before,completed,after:cleanState(normal),adapter:normal.record.adapter});
 
@@ -87,12 +118,21 @@ window.probeAsyncGlobe=async()=>{
         check(failure.cache.stats.cacheSize===4&&failure.status==='pending','Partial success before failure was not exercised');
       }
       job.release();const error=await failure.ready;
-      check(error?.code==='GPU_SHADER_COMPILE'&&error.cause===job.error,'ready did not expose the original native error');
-      await failure.record.device.lost;
+      const generations=failure.generations;
+      check(generations.length===4&&failure.errors.length===4,'Expected the initial failure and three bounded device retries');
+      for(const [index,generation] of generations.entries()){
+        const native=index===0?job.error:generation.nativeError;
+        check(native?.name==='GPUPipelineError'&&failure.errors[index]?.code==='GPU_SHADER_COMPILE'
+          &&failure.errors[index].cause===native,'Device generation lost its native compile error');
+        await generation.device.lost;
+        check(generation.destroyCalls===1&&generation.syncCalls===0&&generation.resources.memoryTracker.totalBytes===0
+          &&generation.cache.stats.cacheSize===0&&generation.cache.compilationQueue===0,'Retried device retained resources');
+      }
+      check(error===failure.errors.at(-1),'ready did not expose the final native compilation failure');
       for(const other of failure.record.jobs)if(!other.released)other.release();await settle();
       check(failure.globe._frameCount===0&&failure.loadCount===0,'Failed boot started rendering or emitted load');
       failure.globe.remove();failure.globe.remove();failure.container.remove();
-      scenarios.push({name:failure.name,before,error:{code:error.code,causeName:error.cause.name},after:cleanState(failure)});
+      scenarios.push({name:failure.name,before,error:{code:error.code,causeName:error.cause.name,attempts:generations.length},after:cleanState(failure)});
     }
 
     for(const completedFirst of [false,true]){
@@ -102,7 +142,7 @@ window.probeAsyncGlobe=async()=>{
       check(error?.code==='MAP_DESTROYED','remove did not reject ready with the public cancellation error');
       for(const job of cancelled.record.jobs)if(!job.released)job.release();await settle();
       cancelled.globe.remove();cancelled.container.remove();
-      check(cancelled.globe._frameCount===0&&cancelled.loadCount===0&&!cancelled.globe._bootstrapping,'Cancelled boot revived');
+      check(cancelled.globe._frameCount===0&&cancelled.loadCount===0&&cancelled.globe.deviceStatus.state==='destroyed','Cancelled boot revived');
       scenarios.push({name:cancelled.name,before,error:{code:error.code},after:cleanState(cancelled)});
     }
     for(const scenario of scenarios){check(scenario.after.bytes===0&&scenario.after.cacheSize===0&&scenario.after.queue===0&&scenario.after.refsCleared,'Boot retained resources');
