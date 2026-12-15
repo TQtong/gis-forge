@@ -19,6 +19,8 @@ import type { TerrainMeshBudget } from './terrain-mesh-budget.ts';
 import type { TerrainLight } from './terrain-light.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
+import { tileQuadkey } from '../../core/src/geo/index.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 // ---------------------------------------------------------------------------
 // __DEV__ 全局标记声明（生产构建定义为 false 以便 tree-shake 剥离调试代码）
@@ -66,6 +68,12 @@ const DEFAULT_MIN_ZOOM = 0;
 
 /** 默认最大缩放级别 */
 const DEFAULT_MAX_ZOOM = 22;
+/** WebMercator 四叉树键按每层一位编码。空键没有影像，服务最高支持 21 位。 */
+const QUADKEY_MIN_LEVEL = 1;
+/** 与 L0 tileQuadkey 的最大可编码层级一致。 */
+const QUADKEY_MAX_LEVEL = 21;
+/** 预先确定主机后，由栅格层替换的四叉树地址占位符。 */
+const QUADKEY_PLACEHOLDER = '{quadkey}';
 
 /** 亮度的有效下限 */
 const BRIGHTNESS_MIN = -1;
@@ -524,7 +532,7 @@ export interface RasterTileLayerOptions {
   readonly id: string;
   /** 绑定的栅格数据源 ID */
   readonly source: string;
-  /** 瓦片 URL 模板列表（支持 {z}/{x}/{y} 占位符），从 source 解析或直接指定 */
+  /** 瓦片 URL 模板列表，支持北向 XYZ 的 {z}/{x}/{y} 或 {quadkey}。 */
   readonly tiles?: string[];
   /** 瓦片像素尺寸，可选，默认 256 */
   readonly tileSize?: number;
@@ -1018,15 +1026,60 @@ function tileKey(z: number, x: number, y: number): string {
 }
 
 /**
- * 构建瓦片请求 URL，替换 {z}/{x}/{y} 占位符。
+ * 为北向 XYZ 或四叉树源确定原生层级及覆盖计算下界。
+ * @param templates 可能轮换的所有主机模板。
+ * @param configured 已规范化的图层配置。
+ * @returns 各模板都可请求的层级，以及构造显示网格的最低层级。
+ * @example templateZoomRange(['q{quadkey}'], { projection: 'mercator', minzoom: 0, minNativeZoom: 0, maxNativeZoom: 21 })
+ */
+function templateZoomRange(templates: readonly string[], configured: TileSourceZoomRange & {
+  /** 独立于原生数据层级的最低可见 zoom。 */
+  readonly minzoom: number;
+  /** 四叉树影像限定使用北向 Web Mercator 瓦片矩阵。 */
+  readonly projection: string;
+}): TileSourceZoomRange & {
+  /** 构造显示网格的最小层级。 */
+  readonly coverMinZoom: number;
+} {
+  let quadkey: boolean | undefined;
+  for (const template of templates) {
+    if (typeof template !== 'string' || !template.trim()) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Raster tile templates must be non-empty strings.');
+    }
+    // 模板会随机轮换，必须共用一种寻址规则。和 L0 一致，只移除一次占位符再检查残留。
+    const hasQuadkey = template.includes(QUADKEY_PLACEHOLDER);
+    const remainder = hasQuadkey ? template.replace(QUADKEY_PLACEHOLDER, '')
+      : template.replace('{z}', '').replace('{x}', '').replace('{y}', '');
+    if (/[{}]/.test(remainder) || (hasQuadkey && configured.projection !== 'mercator') ||
+        (quadkey !== undefined && quadkey !== hasQuadkey)) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Expected fixed XYZ or Web Mercator quadkey templates.');
+    }
+    quadkey = hasQuadkey;
+  }
+  const minNativeZoom = quadkey ? Math.max(QUADKEY_MIN_LEVEL, Math.ceil(configured.minNativeZoom)) : configured.minNativeZoom;
+  const maxNativeZoom = quadkey ? Math.min(QUADKEY_MAX_LEVEL, Math.floor(configured.maxNativeZoom)) : configured.maxNativeZoom;
+  if (quadkey && minNativeZoom > maxNativeZoom) {
+    throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Quadkey source has no supported native level.',
+      { minNativeZoom, maxNativeZoom });
+  }
+  // zoom 0 仍然可见，但要用四个一级网格覆盖世界，不能选一个子块拉伸到整幅图。
+  return { minNativeZoom, maxNativeZoom, coverMinZoom: quadkey ? minNativeZoom : configured.minzoom };
+}
+
+/**
+ * 构建瓦片请求 URL，使用已取模的原生瓦片坐标生成四叉树键或 XYZ。
  *
  * @param template - URL 模板
  * @param z - 缩放级别
  * @param x - 列号
  * @param y - 行号
  * @returns 完整 URL
+ * @example buildTileUrl('q{quadkey}', 1, 1, 0)
  */
 function buildTileUrl(template: string, z: number, x: number, y: number): string {
+  if (template.includes(QUADKEY_PLACEHOLDER)) {
+    return template.replace(QUADKEY_PLACEHOLDER, tileQuadkey(z, x, y));
+  }
   return template
     .replace('{z}', String(z))
     .replace('{x}', String(x))
@@ -2460,17 +2513,9 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
 
   // ── Overzoom 状态 ──
   /** 数据源 zoom 范围（已规范化） */
-  const sourceZoomRange: TileSourceZoomRange = {
-    minNativeZoom: cfg.minNativeZoom,
-    maxNativeZoom: cfg.maxNativeZoom,
-  };
+  let sourceZoomRange = templateZoomRange(urlTemplates, cfg);
   /** Overzoom 配置（已规范化） */
   const overzoomConfig: OverzoomConfig = cfg.overzoom;
-  /** 最大允许的显示 zoom = maxNativeZoom + maxOverzoom，上限 MAX_DISPLAY_ZOOM_CAP */
-  const maxDisplayZoom = Math.min(
-    sourceZoomRange.maxNativeZoom + overzoomConfig.maxOverzoom,
-    MAX_DISPLAY_ZOOM_CAP,
-  );
   /** zoom fade 配置 */
   const fadeInZoomCfg = cfg.fadeInZoom;
   const fadeOutZoomCfg = cfg.fadeOutZoom;
@@ -2481,6 +2526,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
 
   // 请求管理
   const inflightRequests = new Map<string, AbortController>();
+  /** 模板切换时使旧请求和延迟重试失效，即使新源出现同一 z/x/y 也不串用结果。 */
+  let sourceGeneration = 0;
   let concurrentCount = 0;
   const pendingQueue: Array<{ key: string; z: number; x: number; y: number; priority: number }> = [];
   const pendingKeys = new Set<string>();
@@ -2793,9 +2840,12 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
   }
 
   async function loadTile(key: string, z: number, x: number, y: number): Promise<void> {
-    if (device === null || urlTemplates.length === 0) {
+    if (device === null || urlTemplates.length === 0 ||
+        !Number.isInteger(z) || z < sourceZoomRange.minNativeZoom || z > sourceZoomRange.maxNativeZoom ||
+        !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) {
       return;
     }
+    const generation = sourceGeneration;
     const loadingEntry = cache.get(key);
     if (loadingEntry) { loadingEntry.state = 'loading'; }
 
@@ -2803,7 +2853,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     const templateIdx = urlTemplates.length > 1
       ? Math.floor(Math.random() * urlTemplates.length)
       : 0;
-    const url = buildTileUrl(urlTemplates[templateIdx], z, x, y);
+    const template = urlTemplates[templateIdx];
 
     // 创建取消控制器
     const controller = new AbortController();
@@ -2814,13 +2864,23 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
 
     try {
       // 网络请求
+      const url = buildTileUrl(template, z, x, y);
       const response = await fetch(url, { signal: controller.signal });
+      if (generation !== sourceGeneration) return;
       if (!response.ok) {
         throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
       }
 
-      // 解码为 ImageBitmap（浏览器原生异步解码）
+      // 部分四叉树源对缺失影像返回 HTTP 200 空体。按缺块探查祖先，避免空图反复解码失败。
       const blob = await response.blob();
+      if (generation !== sourceGeneration) return;
+      if (response.status === 204 || (blob.size === 0 && template.includes(QUADKEY_PLACEHOLDER))) {
+        const entry = cache.get(key);
+        if (entry) entry.state = 'error-permanent';
+        prober.markMissing(z, x, y);
+        return;
+      }
+      // 解码为 ImageBitmap（浏览器原生异步解码）
       const bitmap = await createImageBitmap(blob, {
         premultiplyAlpha: 'none',
         colorSpaceConversion: 'none',
@@ -2829,6 +2889,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       // 检查取消（可能在解码过程中被 abort）
       if (controller.signal.aborted) {
         bitmap.close();
+        if (generation !== sourceGeneration) return;
         const cancelled = cache.get(key);
         if (cancelled?.state === 'loading') { cancelled.state = 'error-transient'; cancelled.retryAt = 0; }
         return;
@@ -2873,6 +2934,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
 
     } catch (err: unknown) {
       texture?.destroy();
+      if (generation !== sourceGeneration) return;
       // 错误分类与处理
       const errType = classifyError(err);
       if (errType === 'ignore') {
@@ -2894,19 +2956,24 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
           const delay = Math.min(30000, RETRY_BASE_DELAY_MS * 2 ** Math.min(entry.errorCount - 1, 5));
           entry.retryAt = performance.now() + delay;
           setTimeout(() => {
-            if (mounted && lastNeededKeys.has(key) && !controller.signal.aborted) {
+            if (generation === sourceGeneration && mounted && lastNeededKeys.has(key) && !controller.signal.aborted) {
               scheduleTileLoad(key, z, x, y, 0);
             }
           }, delay);
         }
       }
     } finally {
-      inflightRequests.delete(key);
-      concurrentCount--;
-      idlePendingCount = Math.max(0, idlePendingCount - 1);
-      checkIdle();
-      // 触发队列中的下一个请求
-      flushPendingQueue();
+      // 换源时旧代已整体释放并发槽，迟到请求不能删除新源同键的控制器。
+      if (generation === sourceGeneration) {
+        inflightRequests.delete(key);
+        concurrentCount--;
+        idlePendingCount = Math.max(0, idlePendingCount - 1);
+        checkIdle();
+        flushPendingQueue();
+        // 按需渲染时，缺块也要调度下一帧，才能从 21 级逐层探查到有数据的祖先。
+        const requestRender = layerContext?.services?.requestRender;
+        if (!controller.signal.aborted && typeof requestRender === 'function') requestRender();
+      }
     }
   }
 
@@ -2976,14 +3043,43 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
   }
 
   /**
-   * 取消所有请求（destroy 时调用）。
+   * 换源或销毁时取消全部请求，旧请求不再占用新源的并发槽。
+   * @returns 无返回值。
+   * @example cancelAllRequests()
    */
   function cancelAllRequests(): void {
+    sourceGeneration++;
     for (const controller of inflightRequests.values()) {
       controller.abort();
     }
+    inflightRequests.clear();
+    concurrentCount = 0;
+    idlePendingCount = 0;
     pendingQueue.length = 0;
     pendingKeys.clear();
+  }
+
+  /**
+   * 让构造选项、LayerContext 和运行期注入共用同一套寻址和缓存规则。
+   * @param templates 调用方传入的 URL 模板列表。
+   * @returns 无返回值。
+   * @example updateTemplates(['q{quadkey}'])
+   */
+  function updateTemplates(templates: readonly string[]): void {
+    if (templates.length === urlTemplates.length && templates.every((value, i) => value === urlTemplates[i])) return;
+    const range = templateZoomRange(templates, cfg);
+    // 键仅含 z/x/y。源变更时清除旧纹理、缺失记录和已计算的覆盖，防止串图。
+    cancelAllRequests();
+    cache.destroy();
+    prober.destroy();
+    retainedVisibleTiles = [];
+    currentVisibleTiles = [];
+    lastNeededKeys.clear();
+    schedLastBBox = null;
+    schedCachedResolved = [];
+    urlTemplates = [...templates];
+    sourceZoomRange = range;
+    checkIdle();
   }
 
   /**
@@ -3086,6 +3182,11 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     // ══════ 生命周期 ══════
 
     onAdd(context: LayerContext): void {
+      // 先校验上层注入的模板，避免无效源在抛错前已分配 GPU 资源。
+      const srcTiles = context.services?.['tiles'];
+      if (Array.isArray(srcTiles) && srcTiles.length > 0) {
+        updateTemplates(srcTiles);
+      }
       mounted = true;
       idleDestroyed = false;
       layerContext = context;
@@ -3101,14 +3202,6 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       if (context.canvasSize !== undefined) {
         canvasWidth = context.canvasSize[0];
         canvasHeight = context.canvasSize[1];
-      }
-
-      // 尝试从 services 获取 URL 模板
-      if (context.services !== undefined) {
-        const srcTiles = context.services['tiles'];
-        if (Array.isArray(srcTiles) && srcTiles.length > 0) {
-          urlTemplates = srcTiles as string[];
-        }
       }
 
       // ── 方案一：预加载全球覆盖瓦片（z=0 ~ PRELOAD_ANCESTOR_MAX_ZOOM）──
@@ -3189,6 +3282,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
 
       // 缩放可见性判断——扩展到 maxDisplayZoom（而非 cfg.maxzoom）以支持 overzoom
+      const maxDisplayZoom = Math.min(sourceZoomRange.maxNativeZoom + overzoomConfig.maxOverzoom, MAX_DISPLAY_ZOOM_CAP);
       if (camera.zoom < cfg.minzoom || camera.zoom > maxDisplayZoom + 1) {
         currentVisibleTiles = [];
         checkIdle();
@@ -3202,7 +3296,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       // 方案五：IoU 节流——视口几乎不变时复用上帧 coveringTilesWithOverzoom
       // ════════════════════════════════════════════════════
       const idealTileZ = Math.min(
-        Math.max(Math.floor(camera.zoom), cfg.minzoom),
+        Math.max(Math.floor(camera.zoom), sourceZoomRange.coverMinZoom),
         maxDisplayZoom,
       );
       const viewBBox = computeViewBBox(camera, canvasWidth, canvasHeight);
@@ -3223,7 +3317,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       if (shouldRecalc) {
         // ── Overzoom §一 + §五统一：按 maxDisplayZoom 计算覆盖瓦片，然后 resolveTile ──
         schedCachedResolved = coveringTilesWithOverzoom(
-          camera, canvasWidth, canvasHeight, cfg.minzoom, maxDisplayZoom,
+          camera, canvasWidth, canvasHeight, sourceZoomRange.coverMinZoom, maxDisplayZoom,
           sourceZoomRange, overzoomConfig, schedCachedResolved,
         );
         schedLastTileZ = idealTileZ;
@@ -3246,6 +3340,20 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       for (const r of resolved) {
         loadRequestList.push({ key: r.requestKey, z: r.requestZ, x: r.requestX, y: r.requestY });
       }
+
+      // 先将最近可用或未知祖先加入本帧的请求清单，保证排队、重试和取消都遵守同一份可见性。
+      // 如果等 cancelStaleRequests 之后单独探查，队列可能丢弃该请求，下一帧也会取消在途祖先。
+      if (urlTemplates.length > 0) {
+        for (const r of resolved) {
+          if (cache.get(r.requestKey)?.state !== 'error-permanent') continue;
+          const ancestor = prober.findAncestor(r.requestZ, r.requestX, r.requestY,
+            Math.min(PROBER_MAX_LEVELS_UP, r.requestZ - sourceZoomRange.minNativeZoom));
+          if (ancestor) {
+            loadRequestList.push({ key: ancestor.requestKey, z: ancestor.requestZ, x: ancestor.requestX, y: ancestor.requestY });
+          }
+        }
+      }
+      const primaryRequestCount = loadRequestList.length;
 
       // 非 overzoom 瓦片：如果 request 瓦片未就绪，添加 z+1 子瓦片辅助加载（zoom-out 拼合）
       for (const r of resolved) {
@@ -3321,7 +3429,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
         seenLoad.add(lr.key);
 
         // 在 resolved 列表中的瓦片优先级更高（按顺序递减）
-        const priority = i < resolved.length ? MAX_COVERING_TILES - i : 0;
+        const priority = i < primaryRequestCount ? Math.max(1, MAX_COVERING_TILES - i) : 0;
 
         const entry = cache.get(lr.key);
         if (entry === undefined) {
@@ -3336,31 +3444,6 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
         ) {
           if (urlTemplates.length > 0) {
             scheduleTileLoad(lr.key, lr.z, lr.x, lr.y, priority);
-          }
-        }
-      }
-
-      // ════════════════════════════════════════════════════
-      // Overzoom §二：AncestorProber 辅助加载——
-      // 对于 prober 已知缺失的 request 瓦片，尝试向上查找有数据的祖先并触发加载
-      // ════════════════════════════════════════════════════
-      if (urlTemplates.length > 0) {
-        for (const r of resolved) {
-          const ce = cache.get(r.requestKey);
-          // 只对 error-permanent（已知 404/缺失）的瓦片触发祖先探查
-          if (ce !== undefined && ce.state === 'error-permanent') {
-            const ancestor = prober.findAncestor(r.requestZ, r.requestX, r.requestY,
-              Math.min(PROBER_MAX_LEVELS_UP, r.requestZ - sourceZoomRange.minNativeZoom));
-            if (ancestor !== null && !cache.has(ancestor.requestKey)) {
-              cache.getOrCreate(ancestor.requestKey, {
-                z: ancestor.requestZ, x: ancestor.requestX, y: ancestor.requestY,
-              });
-              scheduleTileLoad(
-                ancestor.requestKey,
-                ancestor.requestZ, ancestor.requestX, ancestor.requestY,
-                MAX_COVERING_TILES,
-              );
-            }
           }
         }
       }
@@ -3621,9 +3704,9 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     setData(data: unknown): void {
       // 支持外部注入 URL 模板（由 Map2D 在 addSource 后传入）
       if (data !== null && data !== undefined && typeof data === 'object') {
-      const record = data as Record<string, unknown>;
+        const record = data as Record<string, unknown>;
         if (Array.isArray(record['tiles'])) {
-          urlTemplates = record['tiles'] as string[];
+          updateTemplates(record['tiles']);
         }
       }
     },

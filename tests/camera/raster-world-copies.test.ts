@@ -63,12 +63,14 @@ describe('continuous raster display coordinates', () => {
 });
 
 /**
- * 记录图层发出的网络请求和 GPU 顶点写入。只让根纹理可用，强制进入祖先路径。
+ * 记录图层发出的网络请求和 GPU 顶点写入。只让各源最低层纹理可用，强制进入祖先路径。
  * @param maxNativeZoom 影像数据源最大层级。
+ * @param template 本地请求标识模板，支持 XYZ 与四叉树键。
+ * @param inject 从 LayerContext 而非图层构造选项传入模板。
  * @returns 图层、请求、上传和销毁记录。
  * @example rasterFixture(0)
  */
-function rasterFixture(maxNativeZoom: number) {
+function rasterFixture(maxNativeZoom: number, template?: string, inject = false) {
   const urls: string[] = [];
   const writes: Float32Array[] = [];
   const destroy = vi.fn();
@@ -78,7 +80,9 @@ function rasterFixture(maxNativeZoom: number) {
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
   vi.stubGlobal('fetch', async (url: string) => {
     urls.push(url);
-    return new Response(null, { status: url === '0/0/0' ? 200 : 404 });
+    return url === '0/0/0' || /^q[0-3]$/.test(url)
+      ? new Response('image', { headers: { 'Content-Type': 'image/jpeg' } })
+      : new Response(null, { status: 404 });
   });
   vi.stubGlobal('createImageBitmap', async () => ({ width: 1, height: 1, close: vi.fn() }));
   const device = {
@@ -92,10 +96,160 @@ function rasterFixture(maxNativeZoom: number) {
   const pass = {
     setPipeline: vi.fn(), setBindGroup: vi.fn(), setVertexBuffer: vi.fn(), setIndexBuffer: vi.fn(), drawIndexed: vi.fn(),
   };
-  const layer = createRasterTileLayer({ id: 'base', source: 'xyz', tiles: ['{z}/{x}/{y}'], maxNativeZoom });
-  layer.onAdd({ gpuDevice: device, canvasSize: [1024, 512] } as unknown as LayerContext);
+  const tiles = [template ?? '{z}/{x}/{y}'];
+  const layer = createRasterTileLayer({ id: 'base', source: 'xyz', tiles: inject ? [] : tiles,
+    ...(template ? { maxzoom: maxNativeZoom } : { maxNativeZoom }) });
+  layer.onAdd({ gpuDevice: device, canvasSize: [1024, 512], services: inject ? { tiles } : undefined } as unknown as LayerContext);
   return { layer, urls, writes, destroy, pass: pass as unknown as GPURenderPassEncoder };
 }
+
+describe('WebMercator quadkey imagery', () => {
+  it.each([
+    ['q{quadkey}/{x}'], ['{s}q{quadkey}'], ['q{quadkey}{quadkey}'], ['q{quadkey}', '{z}/{x}/{y}'], ['{s}'],
+  ])('rejects mixed and duplicate template placeholders in %s', (...tiles) => {
+    expect(() => createRasterTileLayer({ id: 'q', source: 'bing', tiles }))
+      .toThrow(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));
+  });
+
+  it('rejects a quadkey source with no usable native zoom before scheduling a request', () => {
+    expect(() => createRasterTileLayer({ id: 'q', source: 'bing', tiles: ['q{quadkey}'], maxzoom: 0 }))
+      .toThrow(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));
+  });
+
+  it('closes a stale decoded bitmap while the new source is still loading the same key', async () => {
+    const { layer, destroy } = rasterFixture(21, 'q{quadkey}');
+    await layer.waitForIdle();
+    const close = vi.fn();
+    const release: Array<() => void> = [];
+    const decode = vi.fn(() => new Promise<void>(resolve => { release.push(resolve); })
+      .then(() => ({ width: 1, height: 1, close })));
+    vi.stubGlobal('createImageBitmap', decode);
+    vi.stubGlobal('fetch', async () => new Response('image'));
+    layer.requireTile(19, 0, 0);
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledTimes(1));
+    // 输入校验失败不得清除当前代。换成另一份合法模板后，同键可以立即重新入队。
+    expect(() => layer.setData!({ tiles: ['q{quadkey}/{x}'] })).toThrow();
+    expect(destroy).not.toHaveBeenCalled();
+    layer.setData!({ tiles: ['new{quadkey}'] });
+    layer.requireTile(19, 0, 0);
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledTimes(2));
+    release[0]();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(layer.loadingTiles).toBe(1);
+    expect(layer.getTextureForTile(19, 0, 0)).toBeNull();
+    release[1]();
+    await layer.waitForIdle();
+    expect(layer.getTextureForTile(19, 0, 0)).not.toBeNull();
+    layer.onRemove();
+    expect(destroy).toHaveBeenCalledTimes(5);
+  });
+
+  it('reprobes after a source change and uses level 19 when 21 and 20 return empty HTTP 200', async () => {
+    const { layer, urls, pass, writes } = rasterFixture(21, 'q{quadkey}');
+    const camera: CameraState = { ...planar(116.3974, 21), center: [116.3974, 39.9093] };
+    // 原源把同一批第 20 层标成 404，换源必须清空这些缺失记录。
+    for (let i = 0; i < 2; i++) {
+      layer.onUpdate(0, camera);
+      await layer.waitForIdle();
+    }
+    expect(urls.some(url => url.length === 21)).toBe(true);
+    urls.length = 0;
+    const decode = vi.fn(async (_blob: Blob) => ({ width: 1, height: 1, close: vi.fn() }));
+    vi.stubGlobal('createImageBitmap', decode);
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url);
+      const z = url.length - 1;
+      return z > 19 ? new Response(null, { status: 200, headers: { 'Content-Type': 'text/plain' } })
+        : new Response('image', { headers: { 'Content-Type': 'image/jpeg' } });
+    });
+    layer.setData!({ tiles: ['b{quadkey}'] });
+    for (let i = 0; i < 4; i++) {
+      layer.onUpdate(0, camera);
+      // 在前一轮请求完成前再次更新，祖先不能被视为视口外请求取消。
+      layer.onUpdate(0, camera);
+      await layer.waitForIdle();
+    }
+    layer.encode(pass, camera);
+    expect(urls.every(url => /^b[0-3]{1,21}$/.test(url))).toBe(true);
+    for (const z of [21, 20, 19]) expect(urls.some(url => url.length === z + 1)).toBe(true);
+    expect(new Set(urls).size).toBe(urls.length);
+    expect(decode.mock.calls.every(([blob]) => blob.size > 0)).toBe(true);
+    // 每块 21 级瓦片只用 19 级祖先的四分之一边长，逐图检查实际上传的 U 范围。
+    expect(pass.drawIndexed).toHaveBeenCalled();
+    const vertices = writes[writes.length - 1];
+    for (let i = 0; i < layer.visibleTiles; i++) {
+      expect(vertices[24 * i + 9] - vertices[24 * i + 3]).toBeCloseTo(0.25);
+    }
+    layer.onRemove();
+  });
+
+  it('isolates a new template from late responses and restores the XYZ root on fallback', async () => {
+    const { layer, urls, destroy } = rasterFixture(21);
+    const camera = planar(0, 0);
+    // 切换发生在初始 XYZ 的异步 fetch 返回之前，旧代甚至不应解码纹理。
+    urls.length = 0;
+    layer.setData!({ tiles: ['q{quadkey}'] });
+    layer.onUpdate(0, camera);
+    await layer.waitForIdle();
+    expect(urls.every(url => /^q[0-3]{1,21}$/.test(url))).toBe(true);
+    expect(layer.getTextureForTile(1, 1, 1)).not.toBeNull();
+    expect(layer.getTextureForTile(0, 0, 0)).toBeNull();
+    layer.setData!({ tiles: ['{z}/{x}/{y}'] });
+    expect(destroy).toHaveBeenCalledTimes(4);
+    layer.onUpdate(0, camera);
+    await layer.waitForIdle();
+    expect(layer.getTextureForTile(0, 0, 0)).not.toBeNull();
+    expect(layer.getTextureForTile(1, 1, 1)).toBeNull();
+    layer.onRemove();
+    expect(destroy).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([false, true])('draws a complete level-one world at camera zoom zero, perspective=%s', async perspective => {
+    const { layer, urls, pass, destroy } = rasterFixture(21, 'q{quadkey}', perspective);
+    if (perspective) layer.setTerrainSource(() => null);
+    const camera = perspective
+      ? createCamera25D({ center: [179, 0], zoom: 0, pitch: Math.PI / 6 }).update(0, viewport)
+      : planar(179, 0);
+    layer.onUpdate(0, camera);
+    await layer.waitForIdle();
+    layer.onUpdate(0, camera);
+    layer.encode(pass, camera);
+    // 整个世界由西北、东北、西南、东南四张图组成，不能把其中一张放大成整图。
+    expect(urls.slice(0, 4)).toEqual(['q0', 'q1', 'q2', 'q3']);
+    expect(urls.every(url => /^q[0-3]{1,21}$/.test(url))).toBe(true);
+    expect(layer.getTextureForTile(0, 0, 0)).toBeNull();
+    expect(layer.visibleTiles).toBeGreaterThanOrEqual(4);
+    expect(pass.drawIndexed).toHaveBeenCalledTimes(layer.visibleTiles);
+    layer.onRemove();
+    expect(destroy).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([false, true])('bounds wrapped, overzoom, child and ancestor requests to levels 1–21, perspective=%s', async perspective => {
+    const { layer, urls, pass } = rasterFixture(22, 'q{quadkey}');
+    if (perspective) layer.setTerrainSource(() => null);
+    const camera = perspective
+      ? createCamera25D({ center: [-180, 0], zoom: 22, pitch: Math.PI / 6 }).update(0, viewport)
+      : planar(-180, 22);
+    layer.onUpdate(0, camera);
+    await layer.waitForIdle();
+    layer.requireTile(0, 0, 0);
+    layer.requireTile(22, 0, 0);
+    // 西侧世界的最后一列，和最南行在 21 层都是每位 1。
+    layer.requireTile(21, -1, 2 ** 21 - 1);
+    await layer.waitForIdle();
+    // 细节瓦片固定返回 404，下一帧的祖先探查与显示回退仍应保持合法键。
+    layer.onUpdate(0, camera);
+    await layer.waitForIdle();
+    layer.onUpdate(0, camera);
+    layer.encode(pass, camera);
+    expect(urls).toContain('q' + '3'.repeat(21));
+    expect(urls.some(url => url.length === 21)).toBe(true);
+    expect(urls.every(url => /^q[0-3]{1,21}$/.test(url))).toBe(true);
+    expect(layer.visibleTiles).toBeGreaterThan(0);
+    expect(pass.drawIndexed).toHaveBeenCalled();
+    layer.onRemove();
+  });
+});
 
 describe('raster geometry and texture ownership', () => {
   it('rotates across more participants than available slots and never grants twice per pass', () => {
