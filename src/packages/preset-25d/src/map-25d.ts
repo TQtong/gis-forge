@@ -17,7 +17,7 @@ import type { TerrainElevationLayer } from '../../layer-cesium-terrain/src/Terra
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import {
   constrainCameraToTerrain, createCamera25D, createTerrainCameraPool, fitTerrainBounds, terrainBounds,
-  projectTerrainPoint, unprojectTerrainPoint,
+  isStableTerrainAnchor, projectTerrainPoint, unprojectTerrainPoint,
   type Camera25D, type TerrainCameraFrame,
 } from '../../camera-25d/src/index.ts';
 
@@ -457,23 +457,37 @@ export class Map25D extends Map2D {
    * @stability stable
    */
   public override unproject(point: [number, number]): [number, number] {
-    return this._unprojectGround(point) ?? this.getCenter();
+    return this._terrainHit(point, false) ?? this.getCenter();
   }
 
   /**
-   * 对交互保留真实射线求交结果，禁止将中心作为无交点时的拖动锚点。
+   * 为拖动、滚轮、双击提供局部位移增益受限的地面锚点。
    * @param point - 画布 CSS 像素
-   * @returns 经纬度（度），射线未击中地面时返回 null
+   * @returns 经纬度（度），未命中或临近地平线导致交点不稳定时返回 null
    * @example this._unprojectGround([600, 295])
    * @stability internal
    */
   protected override _unprojectGround(point: [number, number]): [number, number] | null {
+    return this._terrainHit(point, true);
+  }
+
+  /**
+   * 在同一相机快照上求交，仅手势校验交点的稳定性。
+   * @param point - 画布 CSS 像素
+   * @param gesture - 是否用于调整相机中心
+   * @returns 命中坐标（度）或无可用交点
+   * @example this._terrainHit([600, 296], false)
+   */
+  private _terrainHit(point: [number, number], gesture: boolean): [number, number] | null {
     // 滚轮和拖动可发生在同一渲染帧中，必须按最新中心和缩放重建相机。
     if (!point || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
       throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '反投影屏幕坐标非法', { point });
     }
-    return this._withCurrentCamera((camera, viewport) =>
-      unprojectTerrainPoint(camera, viewport.width, viewport.height, point, this._sampleTerrain));
+    return this._withCurrentCamera((camera, viewport) => {
+      const hit = unprojectTerrainPoint(camera, viewport.width, viewport.height, point, this._sampleTerrain);
+      if (!gesture || !hit) return hit;
+      return isStableTerrainAnchor(camera, viewport, point, hit, this._sampleTerrain) ? hit : null;
+    });
   }
 
   // ==================== 地形接管底图渲染 ====================
