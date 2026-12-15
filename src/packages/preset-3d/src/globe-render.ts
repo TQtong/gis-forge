@@ -118,6 +118,7 @@ export function renderGlobeTiles(
     opacity: number,
     isDestroyed: () => boolean,
 ): { tilesRendered: number; drawCalls: number } {
+    tileState.hasVisibleImagery = false;
     if (!refs.globePipeline || !refs.cameraBindGroup || !refs.tileParamsBindGroupLayout) {
         return { tilesRendered: 0, drawCalls: 0 };
     }
@@ -219,6 +220,8 @@ export function renderGlobeTiles(
         pass.setIndexBuffer(meshData.indexHandle.buffer, 'uint32');
         pass.drawIndexed(meshData.mesh.indexCount);
 
+        // 只计算实际发出的绘制。缓存中存在离屏纹理或绘制纯色网格都不能代表当前视口有图。
+        if (tileBG !== refs.fallbackBindGroup) tileState.hasVisibleImagery = true;
         tilesRendered++;
         drawCalls++;
     }

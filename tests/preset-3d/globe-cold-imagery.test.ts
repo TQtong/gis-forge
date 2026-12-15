@@ -125,15 +125,18 @@ describe('Bing globe imagery', () => {
         expect(roots.map(tile => tile.z)).toEqual([1, 1, 1, 1]);
         scene.tiles.splice(0, scene.tiles.length, ...roots);
         expect(scene.draw()).toEqual({ tilesRendered: 4, drawCalls: 4 });
+        expect(globe.hasVisibleImagery).toBe(false);
         await vi.waitFor(() => expect(scene.close).toHaveBeenCalledTimes(pass * 4));
         expect(scene.requests.slice((pass - 1) * 4).sort()).toEqual(expected);
         expect(scene.state.tileCache.has('0/0/0')).toBe(false);
         scene.draw();
+        expect(globe.hasVisibleImagery).toBe(true);
         expect(scene.textures.every(texture => texture !== scene.refs.fallbackBindGroup)).toBe(true);
         expect(scene.uniforms.size).toBe(4);
         for (const uv of scene.uniforms.values()) expect(uv).toEqual([0, 0, 1, 1]);
 
         const local = globe.addImageryLayer({ url: '/{z}/{x}/{y}.jpg', scheme: 'geographic', maximumLevel: 2, tmsFlipY: true });
+        expect(globe.hasVisibleImagery).toBe(false);
         expect(scene.state.tileSource).toMatchObject({ scheme: Geographic, minZoom: 0, maxZoom: 2 });
         expect(scene.state.tileCache.size).toBe(0);
         globe.removeImageryLayer(local);

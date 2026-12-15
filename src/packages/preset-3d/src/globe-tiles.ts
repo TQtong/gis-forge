@@ -518,6 +518,7 @@ export function flushPendingDestroys(tileState: TileManagerState, resources: Glo
 export function clearTileCache(tileState: TileManagerState, resources: GlobeGPURefs['resources']): void {
     tileState.requestGeneration++;
     tileState.missingQuadkeys?.clear();
+    tileState.hasVisibleImagery = false;
     // 先 flush 上一帧 pending（避免泄漏），再销毁 cache 自身的纹理
     flushPendingDestroys(tileState, resources);
     for (const cached of tileState.tileCache.values()) {

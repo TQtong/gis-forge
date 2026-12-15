@@ -67,10 +67,11 @@ describe('continuous raster display coordinates', () => {
  * @param maxNativeZoom 影像数据源最大层级。
  * @param template 本地请求标识模板，支持 XYZ 与四叉树键。
  * @param inject 从 LayerContext 而非图层构造选项传入模板。
+ * @param serves 可选的覆盖判定，预加载和视口内请求使用相同条件。
  * @returns 图层、请求、上传和销毁记录。
  * @example rasterFixture(0)
  */
-function rasterFixture(maxNativeZoom: number, template?: string, inject = false) {
+function rasterFixture(maxNativeZoom: number, template?: string, inject = false, serves?: (url: string) => boolean) {
   const urls: string[] = [];
   const writes: Float32Array[] = [];
   const destroy = vi.fn();
@@ -80,7 +81,8 @@ function rasterFixture(maxNativeZoom: number, template?: string, inject = false)
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
   vi.stubGlobal('fetch', async (url: string) => {
     urls.push(url);
-    return url === '0/0/0' || /^q[0-3]$/.test(url)
+    if (serves && !serves(url)) return new Response(null, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    return serves || url === '0/0/0' || /^q[0-3]$/.test(url)
       ? new Response('image', { headers: { 'Content-Type': 'image/jpeg' } })
       : new Response(null, { status: 404 });
   });
@@ -104,6 +106,27 @@ function rasterFixture(maxNativeZoom: number, template?: string, inject = false)
 }
 
 describe('WebMercator quadkey imagery', () => {
+  it('excludes retained offscreen textures from current coverage after moving into an empty region', async () => {
+    const { layer } = rasterFixture(21, 'q{quadkey}', false, url => url.startsWith('q0'));
+    const west: CameraState = { ...planar(-95, 10), center: [-95, 40] };
+    const east: CameraState = { ...planar(100, 10), center: [100, -40] };
+    try {
+      layer.onUpdate(0, west);
+      await layer.waitForIdle();
+      layer.onUpdate(0, west);
+      expect(layer.hasVisibleImagery).toBe(true);
+      layer.onUpdate(0, east);
+      await layer.waitForIdle();
+      layer.onUpdate(0, east);
+      expect(layer.visibleTiles).toBeGreaterThan(0);
+      expect(layer.hasVisibleImagery).toBe(false);
+      layer.onUpdate(0, west);
+      expect(layer.hasVisibleImagery).toBe(true);
+    } finally {
+      layer.onRemove();
+    }
+    expect(layer.hasVisibleImagery).toBe(false);
+  });
   it.each([
     ['q{quadkey}/{x}'], ['{s}q{quadkey}'], ['q{quadkey}{quadkey}'], ['q{quadkey}', '{z}/{x}/{y}'], ['{s}'],
   ])('rejects mixed and duplicate template placeholders in %s', (...tiles) => {

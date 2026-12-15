@@ -597,6 +597,8 @@ export interface RasterTileLayer extends Layer {
   readonly type: 'raster';
   /** 当前帧可见瓦片数 */
   readonly visibleTiles: number;
+  /** 当前视口是否有可绘制影像，不含只为过渡保留的旧视口瓦片。 */
+  readonly hasVisibleImagery: boolean;
   /** 加载中瓦片数 */
   readonly loadingTiles: number;
   /** 缓存总瓦片数 */
@@ -2550,6 +2552,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
   // ── 方案一 RetainedTiles：旧帧保持 ──
   /** 上一次 "覆盖完整" 的可见瓦片快照——新帧覆盖不足时退用此集合渲染 */
   let retainedVisibleTiles: VisibleTile[] = [];
+  // 当前视图可用的祖先图也算有效覆盖，上一帧留存的离屏图不算。
+  let hasVisibleImagery = false;
 
   // ── 方案八 IdleDetector：计数 + 回调 ──
   /** 仍在加载中的瓦片请求计数 */
@@ -3074,6 +3078,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     prober.destroy();
     retainedVisibleTiles = [];
     currentVisibleTiles = [];
+    hasVisibleImagery = false;
     lastNeededKeys.clear();
     schedLastBBox = null;
     schedCachedResolved = [];
@@ -3162,6 +3167,10 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     get visibleTiles(): number {
       return currentVisibleTiles.length;
     },
+    /** @returns 当前覆盖集合是否已有图像。 @example layer.hasVisibleImagery @stability experimental */
+    get hasVisibleImagery(): boolean {
+      return hasVisibleImagery;
+    },
 
     get loadingTiles(): number {
       return inflightRequests.size;
@@ -3241,6 +3250,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       destroyGPUResources();
       currentVisibleTiles = [];
       retainedVisibleTiles = [];
+      hasVisibleImagery = false;
       lastNeededKeys.clear();
       featureStateMap.clear();
       schedLastTileZ = -1;
@@ -3260,6 +3270,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     },
 
     onUpdate(deltaTime: number, camera: CameraState): void {
+      hasVisibleImagery = false;
       if (device === null || !mounted || !layer.visible) {
         currentVisibleTiles = [];
         checkIdle();
@@ -3458,6 +3469,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       const newVisible = resolveVisibleTilesFromResolved(
         resolved, cache, sourceZoomRange.maxNativeZoom, terrainSource === null,
       );
+      hasVisibleImagery = newVisible.length > 0;
 
       // 统计新帧覆盖情况（按 displayKey 维度）
       const coveredPositions = new Set<string>();

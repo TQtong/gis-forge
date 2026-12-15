@@ -534,6 +534,8 @@ export interface TileManagerState {
     tileCache: Map<string, CachedTile>;
     /** 当前图源确认无覆盖的四叉树瓦片 XYZ 键，独立于纹理 LRU，图源代次变化时清空。 */
     missingQuadkeys?: Set<string>;
+    /** 当帧至少有一片地表实际绑定影像，填充色兜底不计入。 */
+    hasVisibleImagery?: boolean;
     /** 与 `tileCache` 同步的 LRU 键序；头部最久未用 */
     tileLRU: string[];
     /** 键 `"z/x/y"` → {@link CachedMesh}（索引缓冲常驻 GPU） */

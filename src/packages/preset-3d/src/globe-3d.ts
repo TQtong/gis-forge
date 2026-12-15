@@ -709,6 +709,14 @@ export class Globe3D {
     /** Actual base-device readiness and retry reason. @returns Independent immutable snapshot. @stability experimental @example globe.deviceStatus.state; */
     get deviceStatus(): DeviceRecoveryStatus { return this._deviceRecovery.status; }
 
+    /**
+     * 检查地球最近一次地表绘制的纹理来源，父图视为有效影像。
+     * @returns 是否至少有一个地表网格实际使用了图源纹理。
+     * @example globe.on('render', () => showCoverage(globe.hasVisibleImagery))
+     * @stability experimental
+     */
+    get hasVisibleImagery(): boolean { return this._tileState.hasVisibleImagery === true; }
+
     /** Retry exhausted device initialization/recovery without recreating CPU state. @returns Current build completion. @stability experimental @example await globe.retryDevice(); */
     retryDevice(): Promise<void> { this._ensureAlive(); return this._deviceRecovery.start(); }
 
