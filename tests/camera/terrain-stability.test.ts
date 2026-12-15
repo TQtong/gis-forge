@@ -83,17 +83,34 @@ function surfaceFixture() {
 }
 
 describe('terrain elevation transitions', () => {
+  it('holds the last drawn height while rendering pauses and resumes from the submitted interpolation', () => {
+    const f = surfaceFixture();
+    f.encode();
+    f.time(100); f.update(100); f.encode();
+    f.time(225);
+    expect(f.height()).toBe(0);
+    f.encode();
+    expect(f.height()).toBeCloseTo(50);
+    f.time(500);
+    expect(f.height()).toBeCloseTo(50);
+    f.update(200); f.encode();
+    expect(f.height()).toBeCloseTo(50);
+    f.time(750); f.encode();
+    expect(f.height()).toBeCloseTo(200);
+    f.surface.destroy();
+  });
+
   it('continues a replacement transition from the height currently displayed', () => {
     const f = surfaceFixture();
     f.encode();
     f.time(100); f.update(100); f.encode();
-    f.time(200);
+    f.time(200); f.encode();
     expect(f.height()).toBeCloseTo(40);
     f.update(200); f.encode();
     expect(f.height()).toBeCloseTo(40);
-    f.time(325);
+    f.time(325); f.encode();
     expect(f.height()).toBeCloseTo(120);
-    f.time(450);
+    f.time(450); f.encode();
     expect(f.height()).toBeCloseTo(200);
     f.surface.destroy();
   });
@@ -106,7 +123,7 @@ describe('terrain elevation transitions', () => {
     f.writeBuffer.mockClear(); f.encode();
     expect(f.height()).toBeCloseTo(40);
     expect(f.writeBuffer).toHaveBeenCalledTimes(1); // Tile uniform only; no geometry upload.
-    f.time(350);
+    f.time(350); f.encode();
     expect(f.height()).toBeCloseTo(100);
     f.surface.destroy();
   });

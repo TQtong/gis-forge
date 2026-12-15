@@ -92,6 +92,8 @@ describe('terrain mesh budget', () => {
     expect(total).toBe(845000);
     expect(f.surface.needsRedraw).toBe(true);
     f.advance(125);
+    expect(f.height(499)).toBe(0);
+    expect(f.frame(visible).samples).toBe(0);
     expect(f.height(499)).toBeCloseTo(5);
     f.advance(125);
     expect(f.frame(visible).samples).toBe(0);
@@ -112,8 +114,9 @@ describe('terrain mesh budget', () => {
       expect(f.frame(visible).samples).toBe(6 * samplesPerGrid);
       f.advance(260);
     }
+    f.frame(visible);
     expect(f.height(312)).toBe(10);
-    f.frame(visible); f.frame(visible);
+    f.frame(visible);
     expect(f.frame(visible).samples).toBe(0);
     expect(f.surface.needsRedraw).toBe(false);
     f.surface.destroy();

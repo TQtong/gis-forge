@@ -101,6 +101,8 @@ interface Mesh {
   revision: number;
   /** 动画开始时间，performance.now 毫秒。 */
   updatedAt: number;
+  /** 最近一次绘制所用的 f32 插值系数，范围 [0, 1]。 */
+  drawnProgress: number;
 }
 
 /**
@@ -246,7 +248,7 @@ export class RasterTerrainSurface {
     const count = 2 ** coord.z;
     const sourceX = wrapTileColumn(coord.x, count);
     const data = this.vertexData;
-    const transition = mesh ? Math.max(0, Math.min(1, (now - mesh.updatedAt) / TRANSITION_MS)) : 1;
+    const transition = mesh?.drawnProgress ?? 1;
     let changed = !mesh;
     let min = Infinity, max = -Infinity;
     for (let y = 0; y <= N; y++) {
@@ -289,7 +291,7 @@ export class RasterTerrainSurface {
     // 每个缓存项只保留两组样本，后续更新原地复用。
     mesh ??= {
       vertex, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
-      revision: source.revision, updatedAt: now,
+      revision: source.revision, updatedAt: now, drawnProgress: 0,
     };
     for (let i = 0; i < SAMPLE_COUNT; i++) {
       mesh.previousHeights[i] = data[i * VERTEX_FLOATS + 2];
@@ -396,6 +398,8 @@ export class RasterTerrainSurface {
       pass.setBindGroup(3, this.tileGroup, this.dynamicOffset, 0, 1);
       pass.setVertexBuffer(0, (mesh?.vertex ?? this.flat).buffer);
       pass.drawIndexed(this.indexCount);
+      // 查询和过渡接续必须复用最近一次编码的进度。暂停期间时钟仍在走，画面不变。
+      if (mesh) { mesh.drawnProgress = uniform[9]; }
       offset += this.tileStride;
     }
     // 只释放非可见几何，Uniform 与平地网格在整个图层生命周期内复用。
@@ -461,7 +465,7 @@ export class RasterTerrainSurface {
     if (!best) { return null; }
     const x = Math.min(N - 1, Math.floor(u * N)), y = Math.min(N - 1, Math.floor(v * N));
     const dx = u * N - x, dy = v * N - y, a = y * (N + 1) + x;
-    const t = Math.min(1, (performance.now() - best.updatedAt) / 250);
+    const t = best.drawnProgress;
     const h = (i: number) => best!.previousHeights[i] * (1 - t) + best!.heights[i] * t;
     return dx + dy <= 1
       ? h(a) * (1 - dx - dy) + h(a + 1) * dx + h(a + N + 1) * dy
