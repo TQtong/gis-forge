@@ -1674,7 +1674,8 @@ export function createGeoJSONLayer(opts: GeoJSONLayerOptions): GeoJSONLayer {
         results.push({
           featureId: feature.id ?? null, layerId: cfg.id, sourceId: opts.source ?? cfg.id,
           coordinates: [lng, lat], screenPosition: [point[0], point[1]], depth,
-          properties: { ...feature.properties },
+          // 一个源可被不同图层共享，事件处理器必须只能修改自己的嵌套属性快照。
+          properties: structuredClone(feature.properties),
         });
       });
       return results;

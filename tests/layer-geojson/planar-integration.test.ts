@@ -656,4 +656,35 @@ describe.each([['Map2D', false], ['Map25D', true]] as const)('%s GeoJSON 圆点�
             expect(map.getFeatureState(key)).toEqual({});
         } finally { map.remove(); }
     });
+
+    it('点击回调修改嵌套对象和数组不应污染源、同源图层或后续查询', async () => {
+        const { map, canvas, render } = createScene(tilted, undefined, 'empty');
+        const original = { district: { name: 'West' }, tags: ['park', 'river'] };
+        const received = vi.fn<(event: MapMouseEvent) => void>();
+        const changed = vi.fn<(properties: typeof original) => void>();
+        try {
+            map.addSource('places', { type: 'geojson', data: {
+                type: 'Feature', id: 0, properties: original, geometry: { type: 'Point', coordinates: center },
+            } });
+            map.addLayer({ id: 'base', type: 'circle', source: 'places' });
+            map.addLayer({ id: 'top', type: 'circle', source: 'places' });
+            await map.ready();
+            render();
+
+            // 顶层回调先执行，读取同一要素的底层回调应得到独立的 JSON 快照。
+            map.on('click', 'top', event => {
+                const attributes = event.features?.[0].properties as typeof original;
+                attributes.district.name = 'East';
+                attributes.tags.push('added');
+                changed(attributes);
+            });
+            map.on('click', 'base', received);
+            pointer(canvas, 'click', ...middle);
+            expect(changed).toHaveBeenCalledExactlyOnceWith({ district: { name: 'East' }, tags: ['park', 'river', 'added'] });
+            expect(received).toHaveBeenCalledOnce();
+            expect.soft(received.mock.calls[0][0].features?.[0].properties).toEqual(original);
+            expect.soft(map.querySourceFeatures('places')[0].properties).toEqual(original);
+            expect((await map.queryRenderedFeatures(middle)).map(f => f.properties)).toEqual([original, original]);
+        } finally { map.remove(); }
+    });
 });
