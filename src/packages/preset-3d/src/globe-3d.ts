@@ -37,7 +37,7 @@ import type {
     GlobeCamera,
 } from '../../globe/src/index.ts';
 import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
-import { createTileSource, Geographic, WebMercator, createGlobeCelestialState,
+import { createTileSource, type TileSource, Geographic, WebMercator, createGlobeCelestialState,
     updateGlobeCelestialState, type GlobeCelestialState } from '../../core/src/geo/index.ts';
 
 import { GlobeFrameRenderer, computeCSMCascades, type CSMCascades, type ShadowCaster } from '../../gpu/src/index.ts';
@@ -130,6 +130,31 @@ function normalizeImageryTmsFlipY(value: boolean | undefined): boolean {
         throw new CoreError(CoreErrorCode.INVALID_LAYER_SPEC, 'imagery.tmsFlipY must be a boolean.', {value});
     }
     return value ?? false;
+}
+
+/**
+ * 对构造、添加和栈回退使用同一套影像矩阵规则。四叉树键由 L0 严格校验首级和原生上限。
+ * @param options 影像层描述。
+ * @returns 冻结的请求源。
+ * @example createGlobeImagerySource({ url: '/{z}/{x}/{y}.jpg' })
+ */
+function createGlobeImagerySource(options: NonNullable<Globe3DOptions['imagery']>): TileSource {
+    const url = options.url;
+    if (typeof url !== 'string' || !url.trim()) {
+        throw new CoreError(CoreErrorCode.INVALID_LAYER_SPEC, 'Expected a non-empty imagery URL.');
+    }
+    const quadkey = url.includes('{quadkey}');
+    if (quadkey && ((options.scheme !== undefined && options.scheme !== 'webmercator') || options.subdomains?.length)) {
+        throw new CoreError(CoreErrorCode.INVALID_LAYER_SPEC, 'Quadkey imagery requires Web Mercator and a fixed tile host.');
+    }
+
+    // 普通图源保留旧的 0～24 级归一化。四叉树键不能将越界值静默截断到合法层级。
+    return createTileSource({
+        urlTemplate: url,
+        scheme: options.scheme === 'geographic' ? Geographic : WebMercator,
+        tmsFlipY: normalizeImageryTmsFlipY(options.tmsFlipY),
+        maxZoom: quadkey ? options.maximumLevel : normalizeImageryMaximumLevel(options.maximumLevel),
+    });
 }
 
 /** Fail explicitly for facade capabilities that do not yet have a render path. */
@@ -485,6 +510,8 @@ export class Globe3D {
      */
     constructor(options: Globe3DOptions) {
         assertSupportedGlobeOptions(options);
+        // 无效图源必须在挂载画布或注册事件之前失败。
+        const initialImagery = options.imagery?.url ? createGlobeImagerySource(options.imagery) : null;
         // Validate legacy environment inputs before mounting a canvas; undefined keeps the documented defaults.
         this._effectsState = new GlobeEffectsState({
             atmosphere: { enabled: options.atmosphere },
@@ -547,18 +574,8 @@ export class Globe3D {
         // ── 影像 URL ──
         // 仅当用户显式提供 imagery.url 时才启用瓦片加载；否则保持纯色地球（fallback 白纹理 + lighting）。
         // 这避免了"用户什么都没设置就给 OSM 发请求 → CORS 失败 → 重试洪水 → CPU 100%"的问题。
-        if (options.imagery?.url) {
-            this._tileState.tileSource = createTileSource({
-                urlTemplate: options.imagery.url,
-                scheme: options.imagery.scheme === 'geographic' ? Geographic : WebMercator,
-                tmsFlipY: normalizeImageryTmsFlipY(options.imagery.tmsFlipY),
-                maxZoom: normalizeImageryMaximumLevel(options.imagery.maximumLevel),
-            });
-            this._tileState.imageryEnabled = true;
-        } else {
-            this._tileState.tileSource = null;
-            this._tileState.imageryEnabled = false;
-        }
+        this._tileState.tileSource = initialImagery;
+        this._tileState.imageryEnabled = initialImagery !== null;
         this._imageryScheme = options.imagery?.scheme === 'geographic' ? Geographic : WebMercator;
         this._imageryOpacity = normalizeImageryOpacity(options.imagery?.alpha);
 
@@ -1088,6 +1105,7 @@ export class Globe3D {
      * const id = globe.addImageryLayer({ url: 'https://tiles.example.com/{z}/{x}/{y}.png' });
      */
     public addImageryLayer(options: {
+        /** XYZ 模板，或 Web Mercator 专用的单一 {quadkey} 模板（1～21 级，不翻转行号）。 */
         url: string;
         type?: string;
         alpha?: number;
@@ -1099,7 +1117,6 @@ export class Globe3D {
     }): string {
         this._ensureAlive();
 
-        const tmsFlipY = normalizeImageryTmsFlipY(options.tmsFlipY);
         if (options.type !== undefined && options.type !== 'xyz') {
             return throwUnsupportedGlobeFeature(
                 'Globe3D.addImageryLayer option "type"',
@@ -1118,22 +1135,21 @@ export class Globe3D {
             );
         }
 
+        // 先完整创建数据源，配置错误时不修改原有活动图层、缓存和请求代次。
+        const source = createGlobeImagerySource(options);
         this._imageryLayers.set(id, {
             id,
             url: options.url,
             type: options.type ?? 'xyz',
             scheme: options.scheme ?? 'webmercator',
-            maximumLevel: normalizeImageryMaximumLevel(options.maximumLevel),
-            tmsFlipY,
+            maximumLevel: source.maxZoom,
+            tmsFlipY: source.tmsFlipY,
             alpha: normalizeImageryOpacity(options.alpha),
         });
 
         // 切换瓦片 URL 模板为最新添加的图层 + 启用影像加载
         this._tileState.layerId = id;
-        this._tileState.tileSource = createTileSource({
-            urlTemplate: options.url, scheme: options.scheme === 'geographic' ? Geographic : WebMercator,
-            tmsFlipY, maxZoom: normalizeImageryMaximumLevel(options.maximumLevel),
-        });
+        this._tileState.tileSource = source;
         this._tileState.imageryEnabled = true;
         this._imageryScheme = options.scheme === 'geographic' ? Geographic : WebMercator;
         this._imageryOpacity = normalizeImageryOpacity(options.alpha);
@@ -1176,10 +1192,7 @@ export class Globe3D {
         if (this._imageryLayers.size > 0) {
             const last = Array.from(this._imageryLayers.values()).pop()!;
             this._tileState.layerId = last.id;
-            this._tileState.tileSource = createTileSource({
-                urlTemplate: last.url, scheme: last.scheme === 'geographic' ? Geographic : WebMercator,
-                tmsFlipY: last.tmsFlipY, maxZoom: last.maximumLevel,
-            });
+            this._tileState.tileSource = createGlobeImagerySource(last);
             this._tileState.imageryEnabled = true;
             this._imageryScheme = last.scheme === 'geographic' ? Geographic : WebMercator;
             this._imageryOpacity = last.alpha;
@@ -2244,8 +2257,9 @@ export class Globe3D {
         this._gpuRefs.depthW = targets.depth.width;
         this._gpuRefs.depthH = targets.depth.height;
 
-        // 几何细分只依赖相机和瓦片矩阵。纹理层级在绘制时解析，不能覆盖相机的碰撞约束。
-        const tiles = this._coverGlobeTiles(globeCam, this._imageryScheme);
+        // 四叉树键没有可请求的空根。仅改变网格的起始层，后续 SSE 细分和相机净空仍与原生上限独立。
+        const rootLevel = this._tileState.tileSource?.minZoom === 1 ? 1 : 0;
+        const tiles = this._coverGlobeTiles(globeCam, this._imageryScheme, rootLevel);
 
         // ── 更新相机 uniforms ──
         updateGlobeCelestialState(this._celestial, this._clock.timeMs, globeCam.cameraECEF);

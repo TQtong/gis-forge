@@ -25,7 +25,7 @@ import {
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import type { TilingScheme } from '../../core/src/geo/tiling-scheme.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
-import { createObjectPool, type ObjectPool } from '../../core/src/infra/index.ts';
+import { createObjectPool, GeoForgeError, GeoForgeErrorCode, type ObjectPool } from '../../core/src/infra/index.ts';
 import {
     tileBoundsInto,
     tileCenterInto,
@@ -1868,11 +1868,12 @@ type FrameTile = { -readonly [K in keyof GlobeTileID]: GlobeTileID[K] };
 
 /**
  * 创建独立于其他场景的同步瓦片选择器，返回值仅在下一次调用之前有效。
- * @returns 每帧接收相机和矩阵的选择函数，异步请求应复制坐标值。
+ * @returns 每帧接收相机、矩阵及可选起始层级的选择函数。默认从 0 级开始，1 级可直接覆盖四个子象限。
+ * 异步请求应复制坐标值。
  * @example const cover = createGlobeTileCover(); const tiles = cover(camera, Geographic);
  * @stability internal
  */
-export function createGlobeTileCover(): (camera: GlobeCamera, scheme: TilingScheme) => GlobeTileID[] {
+export function createGlobeTileCover(): (camera: GlobeCamera, scheme: TilingScheme, rootLevel?: 0 | 1) => GlobeTileID[] {
     const tiles: FrameTile[] = [];
     const pool = createObjectPool<FrameTile>(
         () => ({ z: 0, x: 0, y: 0, key: 0, distToCamera: 0, schemeId: 0 }),
@@ -1880,10 +1881,14 @@ export function createGlobeTileCover(): (camera: GlobeCamera, scheme: TilingSche
     );
 
     // RenderGraph 同步编码结束后所有读取均已完成。请求与网格缓存仅持有独立的数值和键。
-    return (camera, scheme) => {
+    return (camera, scheme, rootLevel = 0) => {
+        // 起始层必须有界，不能因上层传入无效级别而枚举超出预算的初始网格。
+        if (rootLevel !== 0 && rootLevel !== 1) {
+            throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Globe root level must be 0 or 1.', { rootLevel });
+        }
         for (let i = 0; i < tiles.length; i++) pool.release(tiles[i]);
         tiles.length = 0;
-        return collectGlobeTiles(camera, scheme, tiles, pool);
+        return collectGlobeTiles(camera, scheme, tiles, pool, rootLevel);
     };
 }
 
@@ -1893,11 +1898,12 @@ export function createGlobeTileCover(): (camera: GlobeCamera, scheme: TilingSche
  * @param scheme 当前瓦片矩阵。
  * @param result 由调用方清空的结果数组。
  * @param pool 传入时复用帧内节点，省略时独立持有结果。
+ * @param rootLevel 第一个允许成为叶节点的层级，默认 0。
  * @returns 从近到远的可见叶节点。
  * @example collectGlobeTiles(camera, Geographic, [])
  */
 function collectGlobeTiles(
-    camera: GlobeCamera, scheme: TilingScheme, result: FrameTile[], pool?: ObjectPool<FrameTile>,
+    camera: GlobeCamera, scheme: TilingScheme, result: FrameTile[], pool?: ObjectPool<FrameTile>, rootLevel: 0 | 1 = 0,
 ): GlobeTileID[] {
     const ell = camera.ellipsoid ?? WGS84_ELLIPSOID;
     if (!Number.isFinite(camera.viewportHeight) || camera.viewportHeight <= 0
@@ -1912,11 +1918,12 @@ function collectGlobeTiles(
     const focalScale = camera.viewportHeight / (2 * Math.tan(camera.fov * 0.5) * TILE_TEXELS);
     const minimumDistance = Math.max(camera.nearPlane, camera.altitude);
     let count = 0;
-    for (let y = 0; y < scheme.numY(0); y++) {
-        for (let x = 0; x < scheme.numX(0); x++) {
-            const error = coverageError(scheme, 0, x, y, ell, eyeSquared, minimumDistance, focalScale);
+    // 从实际覆盖的首级开始，低分辨率和远景也不会选出没有可用影像祖先的叶节点。
+    for (let y = 0; y < scheme.numY(rootLevel); y++) {
+        for (let x = 0; x < scheme.numX(rootLevel); x++) {
+            const error = coverageError(scheme, rootLevel, x, y, ell, eyeSquared, minimumDistance, focalScale);
             if (error < 0) continue;
-            _leafX[count] = x; _leafY[count] = y; _leafZ[count] = 0;
+            _leafX[count] = x; _leafY[count] = y; _leafZ[count] = rootLevel;
             _leafError[count++] = error;
         }
     }

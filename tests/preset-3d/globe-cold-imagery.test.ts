@@ -6,7 +6,7 @@ import { createInternalBus } from '../../src/packages/core/src/infra/internal-bu
 import { GeoForgeError } from '../../src/packages/core/src/index.ts';
 import { Globe3D } from '../../src/packages/preset-3d/src/index.ts';
 import { tileKeyAuto } from '../../src/packages/core/src/geo/tiling-scheme.ts';
-import type { GlobeTileID } from '../../src/packages/globe/src/index.ts';
+import { createGlobeTileCover, type GlobeTileID } from '../../src/packages/globe/src/index.ts';
 import type { TextureHandle } from '../../src/packages/gpu/src/index.ts';
 import { computeGlobeCamera } from '../../src/packages/preset-3d/src/globe-camera.ts';
 import { renderGlobeTiles } from '../../src/packages/preset-3d/src/globe-render.ts';
@@ -103,6 +103,177 @@ function createGlobe(state: TileManagerState, refs: GlobeGPURefs): Globe3D {
   (globe as unknown as { _bindImageryEvents(): void })._bindImageryEvents();
   return globe;
 }
+
+describe('Bing globe imagery', () => {
+  const url = 'https://tiles.example.test/a{quadkey}.jpeg?g=10';
+
+  it('covers a distant globe with four first-level tiles and restores the same matrix after a layer switch', async () => {
+    const scene = createScene(2), globe = createGlobe(scene.state, scene.refs);
+    const viewport = { width: 64, height: 32, physicalWidth: 64, physicalHeight: 32, pixelRatio: 1 };
+    const camera = createCamera3D({ position: { lon: 0, lat: 0, alt: 100_000_000 }, pitch: -Math.PI / 2, bearing: 0 });
+    const frame = computeGlobeCamera(camera, camera.update(0, viewport), viewport);
+    camera.destroy();
+    const cover = createGlobeTileCover();
+    expect(cover(frame, WebMercator).map(tile => tile.z)).toEqual([0]);
+    const bing = globe.addImageryLayer({ id: 'bing', url, maximumLevel: 19 });
+    const expected = ['0', '1', '2', '3'].map(key => url.replace('{quadkey}', key));
+    try {
+      for (let pass = 1; pass <= 2; pass++) {
+        expect(scene.state.tileSource).toMatchObject({ scheme: WebMercator, minZoom: 1, maxZoom: 19 });
+        const source = scene.state.tileSource!;
+        const roots = cover(frame, source.scheme, source.minZoom === 1 ? 1 : 0);
+        expect(roots.map(tile => tile.z)).toEqual([1, 1, 1, 1]);
+        scene.tiles.splice(0, scene.tiles.length, ...roots);
+        expect(scene.draw()).toEqual({ tilesRendered: 4, drawCalls: 4 });
+        await vi.waitFor(() => expect(scene.close).toHaveBeenCalledTimes(pass * 4));
+        expect(scene.requests.slice((pass - 1) * 4).sort()).toEqual(expected);
+        expect(scene.state.tileCache.has('0/0/0')).toBe(false);
+        scene.draw();
+        expect(scene.textures.every(texture => texture !== scene.refs.fallbackBindGroup)).toBe(true);
+        expect(scene.uniforms.size).toBe(4);
+        for (const uv of scene.uniforms.values()) expect(uv).toEqual([0, 0, 1, 1]);
+
+        const local = globe.addImageryLayer({ url: '/{z}/{x}/{y}.jpg', scheme: 'geographic', maximumLevel: 2, tmsFlipY: true });
+        expect(scene.state.tileSource).toMatchObject({ scheme: Geographic, minZoom: 0, maxZoom: 2 });
+        expect(scene.state.tileCache.size).toBe(0);
+        globe.removeImageryLayer(local);
+        expect(scene.state.layerId).toBe(bing);
+      }
+      expect(scene.requests).toHaveLength(8);
+    } finally {
+      scene.clear();
+    }
+  });
+
+  it('keeps the real XYZ cache key and reuses a first-level quadkey when overzooming', async () => {
+    const scene = createScene(2), globe = createGlobe(scene.state, scene.refs);
+    globe.addImageryLayer({ url, maximumLevel: 1 });
+    scene.tiles.splice(0, scene.tiles.length, ...[2, 3].map(x => ({
+      z: 3, x, y: 5, distToCamera: 0, schemeId: WebMercator.id, key: tileKeyAuto(WebMercator.id, 3, x, 5),
+    })));
+    try {
+      scene.draw();
+      await vi.waitFor(() => expect(scene.close).toHaveBeenCalledTimes(1));
+      scene.draw();
+      expect(scene.requests).toEqual(['https://tiles.example.test/a2.jpeg?g=10']);
+      expect([...scene.state.tileCache.keys()]).toEqual(['1/0/1']);
+      expect([...scene.uniforms.values()]).toEqual([[0.5, 0.25, 0.25, 0.25], [0.75, 0.25, 0.25, 0.25]]);
+    } finally {
+      scene.clear();
+    }
+  });
+
+  it('walks an empty z21 and z20 to z19 without failure events, repeat requests or stale entries on switch', async () => {
+    const scene = createScene(2), globe = createGlobe(scene.state, scene.refs);
+    const failures = vi.fn(), loaded = vi.fn();
+    globe.on('imageryTile:error', failures);
+    globe.on('imageryTile:loaded', loaded);
+    const local = globe.addImageryLayer({ url: '/{z}/{x}/{y}.jpg', scheme: 'geographic' });
+    const bing = globe.addImageryLayer({ url });
+    const z = 21, x = 1_726_995, y = 794_193;
+    scene.tiles.splice(0, scene.tiles.length, ...[x, x - 1].map(column => ({
+      z, x: column, y, distToCamera: 0, schemeId: WebMercator.id, key: tileKeyAuto(WebMercator.id, z, column, y),
+    })));
+    const levels: number[] = [];
+    scene.fetch.mockImplementation(async address => {
+      const digits = new URL(address).pathname.match(/^\/a([0-3]+)\.jpeg$/)![1];
+      levels.push(digits.length);
+      return digits.length > 19 ? new Response('', { status: 200, headers: { 'Content-Type': 'text/plain' } })
+        : new Response(new Blob(['valid'], { type: 'image/jpeg' }));
+    });
+
+    try {
+      for (let pass = 0; pass < 3; pass++) {
+        scene.draw();
+        await vi.waitFor(() => expect([...scene.state.tileCache.values()].every(entry => !entry.loading)).toBe(true));
+      }
+      for (let frame = 0; frame < 12; frame++) scene.draw();
+      expect(failures).not.toHaveBeenCalled();
+      expect(levels).toEqual([1, 21, 21, 20, 19]);
+      expect(loaded.mock.calls.map(([event]) => event.z)).toEqual([1, 19]);
+      expect([...scene.state.tileCache.keys()]).toEqual(['1/1/0', '19/431748/198548']);
+      expect(scene.state.tileLRU).toEqual([...scene.state.tileCache.keys()]);
+      const nearest = scene.state.tileCache.get('19/431748/198548')!.bindGroup;
+      expect(scene.textures).toEqual([nearest, nearest]);
+      expect([...scene.uniforms.values()]).toEqual([[0.75, 0.25, 0.25, 0.25], [0.5, 0.25, 0.25, 0.25]]);
+      expect(scene.close).toHaveBeenCalledTimes(2);
+
+      // 两个图源可能共享 XYZ 坐标。同样的模板重新加入后也必须允许重查先前空缺。
+      globe.removeImageryLayer(bing);
+      expect(scene.state.layerId).toBe(local);
+      globe.addImageryLayer({ url });
+      scene.draw();
+      expect(levels.slice(5)).toEqual([1, 21, 21]);
+    } finally {
+      scene.clear();
+    }
+  });
+
+  it('stops after a completely empty coverage chain without retrying or emitting failures', async () => {
+    const scene = createScene(2), globe = createGlobe(scene.state, scene.refs);
+    const failures = vi.fn();
+    globe.on('imageryTile:error', failures);
+    globe.addImageryLayer({ url });
+    scene.tiles.splice(0, scene.tiles.length, {
+      z: 3, x: 3, y: 5, distToCamera: 0, schemeId: WebMercator.id, key: tileKeyAuto(WebMercator.id, 3, 3, 5),
+    });
+    scene.fetch.mockImplementation(async () => new Response('', { status: 200, headers: { 'Content-Type': 'text/plain' } }));
+    try {
+      scene.draw();
+      await vi.waitFor(() => expect(scene.state.missingQuadkeys?.size).toBe(2));
+      scene.draw();
+      await vi.waitFor(() => expect(scene.state.missingQuadkeys?.size).toBe(3));
+      for (let i = 0; i < 10; i++) scene.draw();
+      expect(scene.fetch.mock.calls.map(([address]) => new URL(address).pathname)).toEqual(['/a2.jpeg', '/a213.jpeg', '/a21.jpeg']);
+      expect(scene.textures).toEqual([scene.refs.fallbackBindGroup]);
+      expect(scene.state.tileCache.size).toBe(0);
+      expect(failures).not.toHaveBeenCalled();
+    } finally {
+      scene.clear();
+    }
+  });
+
+  it.each([
+    ['non-image content', true, 200, 'denied'],
+    ['service error', true, 500, ''],
+    ['no-content status', true, 204, null],
+    ['empty ordinary XYZ tile', false, 200, ''],
+  ] as const)('keeps the failure path for %s', async (_name, quadkey, status, body) => {
+    const scene = createScene(2), globe = createGlobe(scene.state, scene.refs);
+    const failures = vi.fn();
+    globe.on('imageryTile:error', failures);
+    globe.addImageryLayer({ url: quadkey ? url : '/{z}/{x}/{y}.jpg', maximumLevel: 1 });
+    scene.tiles.splice(0, scene.tiles.length, {
+      z: 1, x: 0, y: 0, distToCamera: 0, schemeId: WebMercator.id, key: tileKeyAuto(WebMercator.id, 1, 0, 0),
+    });
+    scene.fetch.mockImplementation(async () => new Response(body, { status, headers: { 'Content-Type': 'text/plain' } }));
+    try {
+      scene.draw();
+      await vi.waitFor(() => expect(failures).toHaveBeenCalledTimes(quadkey ? 1 : 2));
+      expect(scene.state.tileCache.get('1/0/0')?.loadError).toBe(true);
+      expect(scene.close).not.toHaveBeenCalled();
+    } finally {
+      scene.clear();
+    }
+  });
+
+  it('rejects incompatible layers before changing the active source, cache generation or registration', () => {
+    const scene = createScene(2), globe = createGlobe(scene.state, scene.refs);
+    const previous = scene.state.tileSource;
+    for (const options of [{ scheme: 'geographic' as const }, { tmsFlipY: true }, { maximumLevel: 0 },
+      { maximumLevel: 22 }, { maximumLevel: 1.5 }, { maximumLevel: NaN }, { url: url + '{y}' }]) {
+      const imagery = { id: 'bing', url, ...options };
+      expect(() => globe.addImageryLayer(imagery)).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));
+      expect(() => new Globe3D({ container: '#not-mounted', imagery })).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));
+      expect(scene.state.tileSource).toBe(previous);
+      expect(scene.state.requestGeneration).toBe(0);
+    }
+    expect(globe.addImageryLayer({ id: 'bing', url })).toBe('bing');
+    expect(scene.state.tileSource).toMatchObject({ minZoom: 1, maxZoom: 21 });
+    expect(scene.requests).toEqual([]);
+    scene.clear();
+  });
+});
 
 describe('globe imagery deadlines', () => {
   afterEach(() => { vi.useRealTimers(); });

@@ -136,17 +136,23 @@ export function renderGlobeTiles(
         // 几何层级与原生层级独立。共享同一祖先的子网格只触发一次请求。
         if (source) {
             const nativeLevel = Math.min(tile.z, source.maxZoom);
+            let targetLevel = nativeLevel;
             let pendingKey: string | undefined;
             let nativeX = 0, nativeY = 0;
             for (let level = nativeLevel; level >= source.minZoom; level--) {
                 const request = writeGlobeImageryRegion(_imageryCoord, _tileParamsData, tile, level);
                 if (!request) break;
                 const key = `${request.z}/${request.x}/${request.y}`;
+                // 仅确认空缺才能逐层降低目标。正在加载或退避时继续使用已有祖先，不并发请求中间各级。
+                if (tileState.missingQuadkeys?.has(key)) {
+                    if (level === targetLevel) targetLevel--;
+                    continue;
+                }
                 const cached = tileState.tileCache.get(key);
 
                 // 先找最近的可用祖先。逐级写入复用的 UV 缓冲，所以只复制原生层坐标值。
                 if (!cached || cached.loadError) {
-                    if (level === nativeLevel) {
+                    if (level === targetLevel) {
                         pendingKey = key;
                         nativeX = request.x;
                         nativeY = request.y;
@@ -163,7 +169,7 @@ export function renderGlobeTiles(
 
             // 先让起始影像进入队列，随后加载目标层。已有可用祖先时只需请求目标层。
             if (pendingKey) {
-                loadTileTexture(pendingKey, nativeLevel, nativeX, nativeY, device, refs, tileState, isDestroyed);
+                loadTileTexture(pendingKey, targetLevel, nativeX, nativeY, device, refs, tileState, isDestroyed);
             }
         }
         if (!tileBG) continue;

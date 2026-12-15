@@ -102,13 +102,14 @@ function scheduleTileFetch(run: () => Promise<void>, isRoot: boolean, signal: Ab
  * 给已获得并发槽的任务计时。即使底层读取或解码无法响应中止，也要结束本次调度。
  * @param url 已解析的瓦片地址。
  * @param lifetime 缓存淘汰、切源与销毁时由上层中止。
- * @returns 有效时限内取得的位图，超时或取消时拒绝，迟到的位图由本函数关闭。
- * @example const bitmap = await fetchScheduledTile(url, request.signal);
+ * @param quadkey 是否允许四叉树影像服务返回无覆盖标记。
+ * @returns 位图或无覆盖时的 null，超时或取消时拒绝，迟到的位图由本函数关闭。
+ * @example const bitmap = await fetchScheduledTile(url, request.signal, true);
  */
-function fetchScheduledTile(url: string, lifetime: AbortSignal): Promise<ImageBitmap> {
+function fetchScheduledTile(url: string, lifetime: AbortSignal, quadkey: boolean): Promise<ImageBitmap | null> {
     // 下载信号独立于条目的业务生命周期，超时后当前条目仍须记录失败并进入退避。
     const transfer = new AbortController();
-    return new Promise<ImageBitmap>((resolve, reject) => {
+    return new Promise<ImageBitmap | null>((resolve, reject) => {
         const cleanup = (): void => {
             clearTimeout(timer);
             lifetime.removeEventListener('abort', cancel);
@@ -125,9 +126,9 @@ function fetchScheduledTile(url: string, lifetime: AbortSignal): Promise<ImageBi
         lifetime.addEventListener('abort', cancel, { once: true });
 
         // fetch、读取响应体和 createImageBitmap 共用一段时限。迟到结果不能进入已被复用的缓存。
-        void fetchTileImage(url, transfer.signal).then(bitmap => {
+        void fetchTileImage(url, transfer.signal, quadkey).then(bitmap => {
             if (transfer.signal.aborted) {
-                bitmap.close();
+                bitmap?.close();
                 return;
             }
             cleanup();
@@ -138,6 +139,27 @@ function fetchScheduledTile(url: string, lifetime: AbortSignal): Promise<ImageBi
             reject(cause);
         });
     });
+}
+
+/**
+ * 将确定无覆盖的四叉树瓦片移出纹理 LRU，避免长时间停在空区时逐帧重试。
+ * @param state 当前源代次的缓存。
+ * @param key 无内容的北向 XYZ 键。
+ * @param levelCount 源的原生层级数量，用于限制缺图记录总数。
+ * @example rememberMissingTile(state, '21/1726995/794193', 21)
+ */
+function rememberMissingTile(state: TileManagerState, key: string, levelCount: number): void {
+    state.tileCache.delete(key);
+    const index = state.tileLRU.indexOf(key);
+    if (index >= 0) state.tileLRU.splice(index, 1);
+
+    // 最多为每个纹理槽保留一条完整祖先链。先淘汰最早的记录，切换源时整体失效。
+    const missing = state.missingQuadkeys ??= new Set<string>();
+    if (missing.size >= MAX_TILE_CACHE_SIZE * levelCount) {
+        const oldest = missing.values().next();
+        if (!oldest.done) missing.delete(oldest.value);
+    }
+    missing.add(key);
 }
 
 /**
@@ -166,6 +188,9 @@ export function loadTileTexture(
         return;
     }
 
+    // 仅允许原生层级进入等待队列，避免过期覆盖集的空根污染新源缓存。
+    const source = tileState.tileSource;
+    if (z < source.minZoom || z > source.maxZoom || tileState.missingQuadkeys?.has(key)) return;
     const existing = tileState.tileCache.get(key);
 
     // 已就绪 / 加载中 → 不动
@@ -182,6 +207,12 @@ export function loadTileTexture(
         if (now < existing.retryAfter) {
             return; // 还在 backoff 窗口里
         }
+    }
+
+    // 缓存及几何保留北向 XYZ。先验证实际 URL 坐标，异常时不留下无法完成的 loading 条目。
+    const url = tileUrl(source, z, x, y);
+    const quadkey = source.urlTemplate.includes('{quadkey}');
+    if (existing?.loadError) {
         // 进入下一次重试
         existing.loading = true;
         existing.loadError = false;
@@ -201,8 +232,6 @@ export function loadTileTexture(
         evictTileCache(tileState);
     }
 
-    // 缓存及几何仍使用北向起算的内部坐标；仅在请求边界按数据源转换 TMS 行号。
-    const url = tileUrl(tileState.tileSource, z, x, y);
     const requestGeneration = tileState.requestGeneration;
     const sourceId = tileState.layerId ?? '';
     const entry = tileState.tileCache.get(key)!;
@@ -216,8 +245,16 @@ export function loadTileTexture(
         if (!isCurrent()) {
             return Promise.resolve();
         }
-        return fetchScheduledTile(url, request.signal)
+        return fetchScheduledTile(url, request.signal, quadkey)
             .then((bitmap) => {
+                // 无覆盖和网络失败含义不同。保留已有父图，不重试空图，也不发布任何加载结果事件。
+                if (bitmap === null) {
+                    if (isCurrent()) {
+                        delete entry.request;
+                        rememberMissingTile(tileState, key, source.maxZoom - source.minZoom + 1);
+                    }
+                    return;
+                }
                 let handle: TextureHandle | null = null;
                 try {
                     if (!isCurrent()) return;
@@ -283,16 +320,19 @@ export function loadTileTexture(
 }
 
 /**
- * CORS 拉取瓦片并解码为 `ImageBitmap`；非图片 Content-Type 与空 body 会抛错。
+ * CORS 拉取瓦片并解码。四叉树服务的 HTTP 200 零字节正文表示当前位置无影像。
  *
  * @param url - 完整 HTTP(S) URL
  * @param signal - 源切换、缓存淘汰和场景销毁时取消下载。
- * @returns 由调用方负责关闭的解码位图。
- * @throws GeoForgeError 网络非 2xx、MIME 非图片、或 body 为空。
+ * @param quadkey 仅对该类型允许明确的空响应，默认 false。
+ * @returns 由调用方负责关闭的解码位图，或四叉树服务无覆盖时的 null。
+ * @throws GeoForgeError 网络非 2xx、MIME 非图片、或非预期的空响应。
  * @example const bitmap = await fetchTileImage(url, controller.signal);
  * @stability internal
  */
-export async function fetchTileImage(url: string, signal?: AbortSignal): Promise<ImageBitmap> {
+export function fetchTileImage(url: string, signal?: AbortSignal): Promise<ImageBitmap>;
+export function fetchTileImage(url: string, signal: AbortSignal, quadkey: boolean): Promise<ImageBitmap | null>;
+export async function fetchTileImage(url: string, signal?: AbortSignal, quadkey = false): Promise<ImageBitmap | null> {
     const response = await fetch(url, {
         signal,
         mode: 'cors',
@@ -307,13 +347,16 @@ export async function fetchTileImage(url: string, signal?: AbortSignal): Promise
             'Globe imagery server rejected the request.', { status: response.status });
     }
 
+    // n=z 的空图可能带 text/plain。只相信实际读取到的字节数，非空文本仍按原有 MIME 规则报错。
+    const coverageBody = quadkey && response.status === 200 ? await response.blob() : undefined;
+    if (coverageBody?.size === 0) return null;
     const contentType = response.headers.get('Content-Type') ?? '';
     if (contentType && !contentType.startsWith('image/') && !contentType.startsWith('application/octet-stream')) {
         throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED,
             'Globe imagery response has an unsupported content type.', { contentType });
     }
 
-    const blob = await response.blob();
+    const blob = coverageBody ?? await response.blob();
 
     if (blob.size === 0) {
         throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED,
@@ -474,6 +517,7 @@ export function flushPendingDestroys(tileState: TileManagerState, resources: Glo
  */
 export function clearTileCache(tileState: TileManagerState, resources: GlobeGPURefs['resources']): void {
     tileState.requestGeneration++;
+    tileState.missingQuadkeys?.clear();
     // 先 flush 上一帧 pending（避免泄漏），再销毁 cache 自身的纹理
     flushPendingDestroys(tileState, resources);
     for (const cached of tileState.tileCache.values()) {

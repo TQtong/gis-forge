@@ -70,7 +70,7 @@ export interface Globe3DOptions {
      * 影像底图（XYZ/WMTS 类瓦片）。
      */
     readonly imagery?: {
-        /** `{z}/{x}/{y}` 模板 URL；`{-y}` 显式使用从南向北的 TMS 行号 */
+        /** XYZ 模板支持 {-y} 指定 TMS 行号；Web Mercator 可单独使用 {quadkey}，从一级开始。 */
         readonly url?: string;
         /** 方案标识；当前仅支持省略或 `xyz`，其它值会显式抛错 */
         readonly type?: string;
@@ -80,7 +80,7 @@ export interface Globe3DOptions {
         readonly subdomains?: string[];
         /** TMS 风格 Y 轴翻转；默认 false。true 时请求行号为 numY(z)-1-y，不翻转图像像素。 */
         readonly tmsFlipY?: boolean;
-        /** 最大 zoom，防止请求不存在级别 */
+        /** 最大原生层级。{quadkey} 仅接受 1～21 的整数，默认 21；普通模板默认 24。 */
         readonly maximumLevel?: number;
         /** 影像不透明度 [0,1] */
         readonly alpha?: number;
@@ -532,6 +532,8 @@ export interface TileManagerState {
     bus?: InternalBus;
     /** 键 `"z/x/y"` → {@link CachedTile} */
     tileCache: Map<string, CachedTile>;
+    /** 当前图源确认无覆盖的四叉树瓦片 XYZ 键，独立于纹理 LRU，图源代次变化时清空。 */
+    missingQuadkeys?: Set<string>;
     /** 与 `tileCache` 同步的 LRU 键序；头部最久未用 */
     tileLRU: string[];
     /** 键 `"z/x/y"` → {@link CachedMesh}（索引缓冲常驻 GPU） */
