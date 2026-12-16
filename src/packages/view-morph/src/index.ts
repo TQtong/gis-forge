@@ -5,6 +5,7 @@
 // ============================================================
 
 export { createViewMorph } from './ViewMorph.ts';
+export { UnifiedView } from './unified-view.ts';
 
 export type {
   ViewMorph,
