@@ -409,6 +409,10 @@ export class RasterTerrainSurface {
       this.pinned.add(key);
       if (!source) { continue; }
       const mesh = this.meshes.get(key);
+      // 局部更新只让相交网格消耗预算。未命中变化的网格保留 GPU 句柄和当前动画进度。
+      if (mesh && mesh.revision !== source.revision && source.affectsTileSince?.(c, mesh.revision) === false) {
+        mesh.revision = source.revision;
+      }
       if (!mesh || mesh.revision !== source.revision) {
         this.pending.set(key, c);
       } else { this.pending.delete(key); }

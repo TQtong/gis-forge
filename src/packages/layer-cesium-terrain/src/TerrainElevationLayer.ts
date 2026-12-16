@@ -5,6 +5,7 @@ import { MAX_CONCURRENT_REQUESTS, type CesiumTerrainLayerOptions } from './types
 import { CesiumTerrainProvider } from './cesium-terrain-provider.ts';
 import { computeGeographicCoveringTiles, type GeographicScheduleOptions } from './geographic-tile-scheduler.ts';
 import { QuantizedMeshSampler } from './quantized-mesh-sampler.ts';
+import { TerrainCoverageChanges, TERRAIN_CACHE_LIMIT } from './terrain-coverage-changes.ts';
 import { DEFAULT_TERRAIN_ELEVATION_RANGE } from '../../core/src/geo/terrain-elevation-range.ts';
 import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
@@ -216,7 +217,8 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
   // 帧快照会复用矩阵对象。保存实际矩阵值，避免原地变化时命中旧覆盖。
   const previousView = new Float64Array(16), previousVP = new Float64Array(16);
   let coverageKey = '';
-  let mounted = false, generation = 0, revision = 0, bytes = 0;
+  const changes = new TerrainCoverageChanges();
+  let mounted = false, generation = 0, bytes = 0;
   let elevationRange: readonly [number, number] = DEFAULT_TERRAIN_ELEVATION_RANGE;
   let context: LayerContext | null = null;
   let initPending = false, initRetryAt = 0;
@@ -297,7 +299,8 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
     visible: opts.layout?.visibility !== 'none', opacity: opts.opacity ?? 1, zIndex: 0,
     isTransparent: false, renderOrder: 0, provider,
     get isLoaded() { return provider.ready && requests.size === 0 && pending.size === 0; },
-    get revision() { return revision; },
+    get revision() { return changes.revision; },
+    affectsTileSince(tile, revision) { return changes.affects(tile, revision); },
     get elevationRange() { return elevationRange; },
     get exaggeration() { return exaggeration; },
     get hillshade() { return hillshade; },
@@ -308,7 +311,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
       clearTimeout(wakeup); wakeup = undefined; due = Infinity;
       cache.clear(); failures.clear(); wanted.clear(); pending.clear();
       required.clear(); missing = 0;
-      previousTiles = []; coverageKey = ''; bytes = 0; revision++;
+      previousTiles = []; coverageKey = ''; bytes = 0; changes.invalidateAll();
     },
     onUpdate(_dt, camera) {
       if (!mounted) { return; }
@@ -359,14 +362,18 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
           if (mount !== generation || !wanted.has(key)) { return; }
           const sampler = new QuantizedMeshSampler(raw);
           elevationRange = [Math.min(elevationRange[0], raw.header.minimumHeight), Math.max(elevationRange[1], raw.header.maximumHeight)];
-          cache.set(key, sampler); bytes += sampler.byteSize; revision++;
+          cache.set(key, sampler); bytes += sampler.byteSize;
+          changes.record(tile.z, tile.x, tile.y, DEM_BLEND_SPAN);
           failures.delete(key); pending.delete(key);
           if (required.has(key)) { missing--; }
           retirePreviews();
           for (const [oldKey, old] of cache) {
-            if (bytes <= 128 * 1024 * 1024 && cache.size <= 512) { break; }
+            if (bytes <= 128 * 1024 * 1024 && cache.size <= TERRAIN_CACHE_LIMIT) { break; }
             if (wanted.has(oldKey)) { continue; }
             cache.delete(oldKey); bytes -= old.byteSize;
+            // 退回祖先也会改变采样结果，离屏网格再次进入视口时必须能发现这次淘汰。
+            const [z, x, y] = oldKey.split('/').map(Number);
+            changes.record(z, x, y, DEM_BLEND_SPAN);
           }
         }).catch(() => {
           if (mount === generation && wanted.has(key)) {
@@ -409,16 +416,24 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
     setPaintProperty(name, value) {
       paint.set(name, value);
       if (typeof value === 'number' && Number.isFinite(value)) {
-        if (name === 'terrain-exaggeration' && value > 0) { exaggeration = value; revision++; }
+        if (name === 'terrain-exaggeration' && value > 0 && value !== exaggeration) {
+          exaggeration = value; changes.invalidateAll();
+        }
         if (name === 'terrain-ambient') { hillshade = Math.max(0, Math.min(1, value)); }
-        if (name === 'terrain-opacity') { layer.opacity = Math.max(0, Math.min(1, value)); revision++; }
+        if (name === 'terrain-opacity') {
+          const opacity = Math.max(0, Math.min(1, value));
+          if ((layer.opacity > 0) !== (opacity > 0)) { changes.invalidateAll(); }
+          layer.opacity = opacity;
+        }
       }
       if (name === 'terrain-light-direction' && Array.isArray(value) && value.length === 3 && value.every(Number.isFinite)) { lightDirection = value as [number, number, number]; }
     },
     getPaintProperty(name) { return paint.get(name); },
     setLayoutProperty(name, value) {
       layout.set(name, value);
-      if (name === 'visibility') { layer.visible = value === 'visible'; revision++; }
+      if (name === 'visibility' && layer.visible !== (value === 'visible')) {
+        layer.visible = value === 'visible'; changes.invalidateAll();
+      }
       if (name === 'terrain-max-screen-space-error' && typeof value === 'number' && value > 0 && Number.isFinite(value)) { sse = value; }
     },
     getLayoutProperty(name) { return layout.get(name); },

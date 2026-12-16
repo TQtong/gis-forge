@@ -1,8 +1,20 @@
+import type { TileCoord } from '../../core/src/types/tile.ts';
+
 /** A terrain source supplies elevations to the single raster surface; it never draws a second map. */
 export interface TerrainSurfaceSource {
   /** Conservative source elevation bounds in metres, before exaggeration. */
   readonly elevationRange: readonly [number, number];
+  /** 每次数据覆盖或全局高程参数改变后递增。 */
   readonly revision: number;
+  /**
+   * 判断上次生成网格后是否有变化影响该墨卡托瓦片。无法证明未变化时必须返回 true。
+   * @param tile 墨卡托 XYZ 显示坐标，列可跨世界。
+   * @param revision 该网格确认过的最近数据版本。
+   * @returns 是否需要重新采样。未实现此方法的源沿用全局版本失效策略。
+   * @example source.affectsTileSince?.({ x: 0, y: 1, z: 2 }, 5)
+   * @stability internal
+   */
+  affectsTileSince?(tile: TileCoord, revision: number): boolean;
   readonly exaggeration: number;
   readonly hillshade: number;
   readonly lightDirection: readonly [number, number, number];
