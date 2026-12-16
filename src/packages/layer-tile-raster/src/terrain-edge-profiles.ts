@@ -10,7 +10,9 @@ const EDGES = 4;
 const LENGTH = SIDE * EDGES;
 /** 两组边界数组之后是基准高程 vec4 和四边各自的跨级步长 vec4。 */
 const STEPS = LENGTH * 2 + EDGES;
-export const PROFILE_FLOATS = STEPS + EDGES;
+/** 合并网格的四份独立动画进度，按西北、东北、西南、东南排列。 */
+const CHILD_PROGRESS = STEPS + EDGES;
+export const PROFILE_FLOATS = CHILD_PROGRESS + EDGES;
 /** 网格单位下的重心容差，吸收投影往返误差。 */
 const EDGE_EPSILON = 1e-9;
 /** 高差修正最多延伸到四分之一边长，网格中央保持原始细节。 */
@@ -26,6 +28,46 @@ export interface TerrainSamples {
   previousHeights: Float32Array;
   /** 与 WGSL 参数一致的 f32 进度。 */
   drawnProgress: number;
+}
+
+/**
+ * 用每块自己的动画进度读取未约束的米制高程。
+ * @param mesh 当前子块。
+ * @param x 本地列号，含两端点。
+ * @param y 本地行号，含两端点。
+ * @returns 与 GPU 顶点插值一致的显示高度，米。
+ * @example childVertex(mesh, 0, 0)
+ */
+function childVertex(mesh: TerrainSamples, x: number, y: number): number {
+  const i = y * SIDE + x, t = mesh.drawnProgress;
+  return t === 1 ? mesh.heights[i] : Math.fround(mesh.previousHeights[i] * (1 - t) + mesh.heights[i] * t);
+}
+
+/**
+ * 父格顶点恰好落在子格的偶数顶点上。内部共边统一归东侧或南侧，与着色器一致。
+ * @param children 已覆盖完整父位置的四个子网格。
+ * @param index 父网格行主序顶点编号。
+ * @returns 当前动画帧夸张后的高程，米。
+ * @example childHeight(grids, 0)
+ * @stability internal
+ */
+export function childHeight(children: readonly TerrainSamples[], index: number): number {
+  const x = (index % SIDE) * 2, y = Math.floor(index / SIDE) * 2;
+  const east = Number(x >= N), south = Number(y >= N);
+  const q = east + south * 2, mesh = children[q];
+  const u = x - east * N, v = y - south * N;
+  let height = childVertex(mesh, u, v);
+  // 四块启动过渡的帧可能不同。合并后中线不再是外边界，仍需保留原来的双侧平均及衰减带。
+  const wx = influence(Math.abs(x - N)), wy = influence(Math.abs(y - N));
+  const ex = (1 - east) * N, ey = (1 - south) * N;
+  if (wx > 0) height += wx * 0.5 * (childVertex(children[q ^ 1], N - ex, v) - childVertex(mesh, ex, v));
+  if (wy > 0) height += wy * 0.5 * (childVertex(children[q ^ 2], u, N - ey) - childVertex(mesh, u, ey));
+  if (wx > 0 && wy > 0) {
+    // 交点恢复四角平均，扣除横纵两边重复计入的改变量。
+    height += wx * wy * 0.25 * (childVertex(mesh, ex, ey) + childVertex(children[q ^ 3], N - ex, N - ey)
+      - childVertex(children[q ^ 1], N - ex, ey) - childVertex(children[q ^ 2], ex, N - ey));
+  }
+  return Math.fround(height);
 }
 
 /**
@@ -109,6 +151,8 @@ export class TerrainPatch {
   readonly profile = new Float32Array(PROFILE_FLOATS);
   /** 当前地表网格，排队期间用共享平地。 */
   mesh: TerrainSamples | undefined;
+  /** 父块尚未就绪时借用的完整四子块。与单网格互斥。 */
+  children: readonly TerrainSamples[] | undefined;
   /** 求解使用的动画进度。 */
   progress = 1;
   /** 暂缺整块高程时的显示基准，米。 */
@@ -132,6 +176,7 @@ export class TerrainPatch {
    * @stability internal
    */
   raw(i: number): number {
+    if (this.children) return childHeight(this.children, i);
     const m = this.mesh;
     if (m && this.parentStep > 0) {
       const x = this.parentX + (i % SIDE) * this.parentStep;
@@ -288,16 +333,28 @@ export class TerrainEdges {
    * @param mesh 已经计算好本帧进度的地表。
    * @param version 顶点上传序号。
    * @param base 无网格时的暂用高程，米。
+   * @param children 从缓存借用的完整四子块，按北到南逐行排列。
    * @returns 记录数据变化并延后统一求解。
    * @example edges.add(key, coord, mesh, 1, 0)
    * @stability internal
    */
-  add(key: string, c: TileCoord, mesh: TerrainSamples | undefined, version: number, base: number): void {
+  add(key: string, c: TileCoord, mesh: TerrainSamples | undefined, version: number, base: number,
+    children?: readonly TerrainSamples[]): void {
     const p = this.pool[this.count++];
     if (this.visible.get(key) !== p) { this.rebuild = true; }
     // 两个世界副本共享高程，偏移使用非负余数，保证日期线以西的子格也落在祖先内部。
     const factor = 2 ** (c.z - (mesh?.level ?? c.z));
     const progress = mesh?.drawnProgress ?? 1;
+    // 多块的进度可以不同。共边约束只在绑定或任一进度变化时重算。
+    if (p.children !== children) this.dirty = true;
+    p.children = children;
+    if (children) {
+      for (let q = 0; q < children.length; q++) {
+        const t = children[q].drawnProgress;
+        if (p.profile[CHILD_PROGRESS + q] !== t) this.dirty = true;
+        p.profile[CHILD_PROGRESS + q] = t;
+      }
+    }
     p.parentStep = factor > 1 ? 1 / factor : 0;
     p.parentX = factor > 1 ? wrapTileColumn(c.x, factor) * N / factor : 0;
     p.parentY = factor > 1 ? (c.y % factor) * N / factor : 0;
@@ -363,7 +420,10 @@ export class TerrainEdges {
    */
   solve(): void {
     if (this.rebuild || this.count !== this.active.length) {
-      for (let i = this.count; i < this.active.length; i++) { this.pool[i].mesh = undefined; }
+      for (let i = this.count; i < this.active.length; i++) {
+        this.pool[i].mesh = undefined;
+        this.pool[i].children = undefined;
+      }
       this.connect();
       this.dirty = true;
     }
@@ -405,7 +465,7 @@ export class TerrainEdges {
    */
   private resolve(p: TerrainPatch): void {
     const data = p.profile;
-    p.adjusted = p.stitched || p.base !== 0 || p.parentStep > 0;
+    p.adjusted = p.stitched || p.base !== 0 || p.parentStep > 0 || !!p.children;
     for (let edge = 0; edge < EDGES; edge++) {
       const other = p.neighbours[edge];
       const start = edge < 2 ? edge * 2 : edge - 2;
@@ -427,7 +487,8 @@ export class TerrainEdges {
     data[2 * LENGTH] = p.base;
     data[2 * LENGTH + 1] = p.parentX;
     data[2 * LENGTH + 2] = p.parentY;
-    data[2 * LENGTH + 3] = p.parentStep;
+    // 正数按父网格插值，零使用自有顶点，负数从四张细网格读取偶数顶点。
+    data[2 * LENGTH + 3] = p.children ? -1 : p.parentStep;
   }
 
   /**
@@ -437,7 +498,9 @@ export class TerrainEdges {
    * @stability internal
    */
   clear(): void {
-    for (const p of this.pool) { p.mesh = undefined; p.neighbours.length = 0; p.corners.length = 0; }
+    for (const p of this.pool) {
+      p.mesh = undefined; p.children = undefined; p.neighbours.length = 0; p.corners.length = 0;
+    }
     this.visible.clear(); this.canonical.clear(); this.points.clear(); this.active.length = 0;
     this.count = 0; this.rebuild = false; this.dirty = false;
   }

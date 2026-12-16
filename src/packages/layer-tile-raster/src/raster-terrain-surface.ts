@@ -8,12 +8,12 @@ import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { createLayerBufferResources, createLayerShaderServices, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/index.ts';
 import { MESH_BUDGET } from './terrain-mesh-budget.ts';
-import { BLEND_CELLS, GRID_SIZE as N, parentHeight, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
+import { BLEND_CELLS, childHeight, GRID_SIZE as N, parentHeight, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
 
 /** 与影像覆盖预算一致，统一地表不绘制子格拼合。 */
 export const MAX_SURFACE_TILES = 200;
-/** LRU 预留上一视口的部分几何，容量大于最大可见数。 */
-const MAX_CACHED_MESHES = 256;
+/** 与栅格默认缓存一样容纳两个满视口及其过渡块。按 65² 个顶点计算最多约 33 MiB 有效顶点数据。 */
+const MAX_CACHED_MESHES = 512;
 /** 同级和跨级均使用唯一的地表三角网。 */
 const SURFACE_INDICES = N * N * 6;
 /** 不含裙边的高程样本数。 */
@@ -30,6 +30,14 @@ const F32_EPSILON = 2 ** -23;
 const EQUATOR_METRES = 2 * Math.PI * 6378137;
 /** 默认地表光照方向。 */
 const DEFAULT_LIGHT = [-0.5, -0.7, 1] as const;
+
+/** 一个父位置只画一次。四份高程缓冲的所有权仍在网格缓存。 */
+interface ChildGrids {
+  /** 西北、东北、西南、东南四个子网格。 */
+  readonly grids: readonly Mesh[];
+  /** 绑定组内的缓冲由本帧借用集合保护。 */
+  readonly group: GPUBindGroup;
+}
 
 export interface SurfaceTile {
   /** 实际绘制的影像组合，省略时由调用者直接提供兼容的组 2。 */
@@ -166,6 +174,9 @@ export class RasterTerrainSurface {
   private readonly meshes = new Map<string, Mesh>();
   /** 当前帧临时借用的祖先，按子块规范化键查找，不复制几何。 */
   private readonly inherited = new Map<string, Mesh>();
+  /** 前后帧复用四个子网格的只读绑定，离屏后不再持有。 */
+  private combined = new Map<string, ChildGrids>();
+  private lastCombined = new Map<string, ChildGrids>();
   /** 没有祖先影像的稀疏位置，CPU 查询与片元丢弃共用相同的子图有效位。 */
   private readonly sparseImages = new Map<string, number>();
   /** 借用期间阻止 LRU 归还仍在当前帧绘制和拾取的网格。 */
@@ -264,21 +275,101 @@ export class RasterTerrainSurface {
   /**
    * 共用动态参数和光照，子块直接从已上传的祖先顶点读取两组高度。
    * @param grid L1 管理的网格，普通绘制使用共享平地满足静态绑定布局。
+   * @param children 合并时使用四个已上传的子缓冲，首个复用祖先槽位。
    * @returns 可由所有借用此网格的子块共享的绑定组。
    * @example this.bindGrid(mesh.vertex)
    */
-  private bindGrid(grid: SurfaceBuffer): GPUBindGroup {
+  private bindGrid(grid: SurfaceBuffer, children?: readonly Mesh[]): GPUBindGroup {
     const size = this.uniformData.byteLength + PROFILE_FLOATS * Float32Array.BYTES_PER_ELEMENT;
     try {
       return this.device.createBindGroup({ layout: this.tileLayout, entries: [
         { binding: 0, resource: { buffer: this.tileUniform.buffer, size } },
         { binding: 1, resource: { buffer: this.tileUniform.buffer, offset: this.tileStride * MAX_SURFACE_TILES, size: this.sun.byteLength } },
         { binding: 2, resource: { buffer: grid.buffer, size: this.vertexData.byteLength } },
+        { binding: 3, resource: { buffer: (children?.[1].vertex ?? grid).buffer, size: this.vertexData.byteLength } },
+        { binding: 4, resource: { buffer: (children?.[2].vertex ?? grid).buffer, size: this.vertexData.byteLength } },
+        { binding: 5, resource: { buffer: (children?.[3].vertex ?? grid).buffer, size: this.vertexData.byteLength } },
       ] });
     } catch (cause) {
       throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to bind cached terrain grid.',
         { reason: String(cause) }, cause instanceof Error ? cause : undefined);
     }
+  }
+
+  /**
+   * 查找完整的下一级几何，校验对象身份以排除同名键已被释放并重新下载的情况。
+   * @param c 允许跨日期线的显示坐标。
+   * @param old 上一帧的组合，命中时复用数组。
+   * @returns 可覆盖完整父格的缓存，缺任一子网格时继续查找完整祖先。
+   * @example this.cachedChildren(c)
+   */
+  private cachedChildren(c: TileCoord, old?: ChildGrids): readonly Mesh[] | undefined {
+    if (this.meshes.size < 4) return undefined;
+    const z = c.z + 1, x = wrapTileColumn(c.x * 2, 2 ** z), y = c.y * 2;
+    const nw = this.meshes.get(`${z}/${x}/${y}`);
+    if (!nw || nw.empty) return undefined;
+    const ne = this.meshes.get(`${z}/${x + 1}/${y}`);
+    const sw = this.meshes.get(`${z}/${x}/${y + 1}`);
+    const se = this.meshes.get(`${z}/${x + 1}/${y + 1}`);
+    if (!ne || !sw || !se || ne.empty || sw.empty || se.empty) return undefined;
+
+    const grids = old?.grids;
+    return grids && grids[0] === nw && grids[1] === ne && grids[2] === sw && grids[3] === se ? grids : [nw, ne, sw, se];
+  }
+
+  /**
+   * 合并时直接引用四张细网格，不另行采样或上传，不占新建额度，不增加绘制次数。
+   * @param key 规范化的父位置键。
+   * @param c 允许跨日期线的显示坐标。
+   * @param source 本帧的高程源。
+   * @param now 帧时间，毫秒。
+   * @returns 本帧可用的组合，没有完整覆盖则返回 undefined。
+   * @example this.borrowChildren(key, c, source, now)
+   */
+  private borrowChildren(key: string, c: TileCoord, source: TerrainSurfaceSource, now: number): ChildGrids | undefined {
+    const existing = this.combined.get(key);
+    if (existing) return existing;
+    const old = this.lastCombined.get(key);
+    const grids = this.cachedChildren(c, old);
+    if (!grids) return undefined;
+    const entry = old?.grids === grids ? old : { grids, group: this.bindGrid(grids[0].vertex, grids) };
+    for (const child of entry.grids) {
+      if (this.advanceParent(child, source, now)) this.animating = true;
+      this.borrowed.add(child);
+    }
+    this.combined.set(key, entry);
+    return entry;
+  }
+
+  /**
+   * 只有相同版本且原始观测完整时才允许降采样。保留未夸张的原始观测，
+   * 避免将缺测补值当作真实 DEM。失败时调用者会完整重写两张暂存表。
+   * @param children 覆盖当前位置的四个细网格。
+   * @param source 本帧高程源。
+   * @param now 帧时间，毫秒。
+   * @returns 命中时返回原过渡的剩余毫秒数，未命中返回 undefined。
+   * @example this.copyChildSamples(children, source, now)
+   */
+  private copyChildSamples(children: readonly Mesh[], source: TerrainSurfaceSource, now: number): number | undefined {
+    let remaining = 0;
+    for (const child of children) {
+      this.advanceParent(child, source, now);
+      if (child.revision !== source.revision || child.exaggeration !== source.exaggeration) return undefined;
+      remaining = Math.max(remaining, child.duration * (1 - child.drawnProgress));
+    }
+    // 瓦片在墨卡托空间中精确二分，父格每一点都与细格偶数顶点重合，无投影近似。
+    for (let y = 0; y <= N; y++) {
+      const south = Number(y * 2 >= N), row = (y * 2 - south * N) * (N + 1);
+      for (let x = 0; x <= N; x++) {
+        const east = Number(x * 2 >= N), index = row + x * 2 - east * N;
+        const child = children[south * 2 + east];
+        if (!Number.isFinite(child.observed[index])) return undefined;
+        const target = y * (N + 1) + x;
+        this.observations[target] = child.observed[index];
+        this.samples[target] = child.heights[index];
+      }
+    }
+    return remaining;
   }
 
   /**
@@ -333,18 +424,20 @@ export class RasterTerrainSurface {
    * @param fromFlat 正在显示的临时基准高度，米。没有旧网格时为 undefined。
    * @param now 本帧单调时间，毫秒。
    * @param ancestor 跨级放大时，细节从已缓存的父级三角网接续。
+   * @param children 合并排队时上一帧真正显示的四个子网格。
    * @returns 新建或复用的网格。
    * @example this.updateMesh(coord, source, mesh, undefined, performance.now())
    */
   private updateMesh(coord: TileCoord, source: TerrainSurfaceSource, mesh: Mesh | undefined,
-    fromFlat: number | undefined, now: number, ancestor?: Mesh): Mesh {
+    fromFlat: number | undefined, now: number, ancestor?: Mesh, children?: readonly Mesh[]): Mesh {
     const count = 2 ** coord.z;
     const sourceX = wrapTileColumn(coord.x, count);
     const data = this.vertexData;
     const transition = mesh?.drawnProgress ?? 1;
     const scale = mesh && mesh.exaggeration > 0 ? source.exaggeration / mesh.exaggeration : 1;
-    let valid = 0;
-    for (let y = 0; y <= N; y++) {
+    const remaining = children ? this.copyChildSamples(children, source, now) : undefined;
+    let valid = remaining === undefined ? 0 : SAMPLE_COUNT;
+    for (let y = 0; remaining === undefined && y <= N; y++) {
       // 同一行纬度相同，避免 64 次重复的反墨卡托换算。
       const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (coord.y + y / N) / count))) * 180 / Math.PI;
       for (let x = 0; x <= N; x++) {
@@ -395,7 +488,9 @@ export class RasterTerrainSurface {
       changed ||= elevation !== mesh?.heights[i];
       // 过渡中收到新版本，从屏幕上的插值高度接续。待采样区也沿用最后显示的基准面。
       let previous: number;
-      if (ancestor) {
+      if (children) {
+        previous = childHeight(children, i);
+      } else if (ancestor) {
         const x = (x0 + i % (N + 1)) / factor, y = (y0 + Math.floor(i / (N + 1))) / factor;
         const target = parentHeight(ancestor.heights, x, y), t = ancestor.drawnProgress;
         previous = t === 1 ? target : Math.fround(parentHeight(ancestor.previousHeights, x, y) * (1 - t) + target * t);
@@ -442,9 +537,32 @@ export class RasterTerrainSurface {
     }
     mesh.revision = source.revision;
     mesh.duration = sameTarget && ancestor ? ancestor.duration * (1 - ancestor.drawnProgress) : TRANSITION_MS;
+    if (remaining !== undefined && remaining > 0) mesh.duration = remaining;
     mesh.updatedAt = morph ? now : now - TRANSITION_MS;
     mesh.drawnProgress = morph ? 0 : 1;
     return mesh;
+  }
+
+  /**
+   * 转回旧层级时，只在上一帧有完整、更新的显示面时淘汰过期离屏网格。
+   * 同级仍在显示的网格和借用中的缓冲必须保留，待其自身的过渡逻辑处理。
+   * @param key 当前请求位置的规范键。
+   * @param c 显示坐标。
+   * @param mesh 版本落后的缓存。
+   * @returns 是否可以让父面或四子面安全接管这个位置。
+   * @example this.superseded(key, c, mesh)
+   */
+  private superseded(key: string, c: TileCoord, mesh: Mesh): boolean {
+    if (this.edges.canonical.has(key) || this.borrowed.has(mesh)) return false;
+    const parent = this.ancestorOf(c, true);
+    if (parent) return parent.revision > mesh.revision;
+    // 只看缓存中的版本会误判离屏或只加载一半的子网格，须逐块核对实际显示面。
+    const grids = this.cachedChildren(c);
+    if (!grids) return false;
+    for (const child of grids) {
+      if (child.revision <= mesh.revision || this.edges.canonical.get(meshKey(child.footprint))?.mesh !== child) return false;
+    }
+    return true;
   }
 
   /**
@@ -474,6 +592,11 @@ export class RasterTerrainSurface {
         mesh.revision = source.revision;
       }
       if (!mesh || mesh.revision !== source.revision) {
+        // 在分配预算前处理，保证本帧能接管和仍需排队两条路径都使用更新的面。
+        if (mesh && this.superseded(key, c, mesh)) {
+          this.meshes.delete(key);
+          this.services.bufferPool.release(mesh.vertex);
+        }
         this.pending.set(key, c);
       } else { this.pending.delete(key); }
     }
@@ -540,7 +663,9 @@ export class RasterTerrainSurface {
       const start = cached?.empty || (previous && !previous.mesh) ? base : undefined;
       // 只在屏幕上已有粗网格时从它接续。首帧直接绘制已就绪的最高精度。
       const ancestor = !cached || cached.empty ? this.inherited.get(key) ?? this.ancestorOf(coord, true) : undefined;
-      const mesh = this.updateMesh(coord, source, cached, start, now, ancestor);
+      // 直接获得额度和上一帧排队的父格均能复用子格。可见祖先的过渡优先于离屏子格。
+      const children = this.combined.get(key)?.grids ?? (!cached && !ancestor ? this.cachedChildren(coord) : undefined);
+      const mesh = this.updateMesh(coord, source, cached, start, now, ancestor, children);
       this.meshes.set(key, mesh);
       this.pending.delete(key);
       budget--;
@@ -585,6 +710,10 @@ export class RasterTerrainSurface {
     this.inherited.clear();
     this.borrowed.clear();
     this.sparseImages.clear();
+    const spare = this.lastCombined;
+    this.lastCombined = this.combined;
+    this.combined = spare;
+    spare.clear();
     // 保留子块自己的影像与 UV，只借用祖先的高度。冷启动没有任何可用网格时才使用目标面。
     for (const tile of tiles) {
       if (!tile.entry.bindGroup) { continue; }
@@ -599,6 +728,11 @@ export class RasterTerrainSurface {
         this.animating ||= mesh.drawnProgress < 1;
         this.edges.add(key, c, mesh, mesh.version, 0);
       } else {
+        const children = source && this.borrowChildren(canonical, c, source, now);
+        if (children) {
+          this.edges.add(key, c, undefined, 0, 0, children.grids);
+          continue;
+        }
         const parent = source ? this.ancestorOf(c) : undefined;
         if (parent && source) {
           // 借用仍在过渡的祖先也需要后续帧。已失效的父目标由排队子块接替。
@@ -609,6 +743,7 @@ export class RasterTerrainSurface {
         } else { this.edges.add(key, c, undefined, 0, base); }
       }
     }
+    this.lastCombined.clear();
     this.edges.solve();
     this.preparedPass = pass;
     return true;
@@ -692,7 +827,8 @@ export class RasterTerrainSurface {
       this.dynamicOffset[0] = offset;
       pass.setBindGroup(2, tile.terrainImage?.group ?? tile.entry.bindGroup);
       const parent = this.inherited.get(key);
-      const group = parent ? parent.parentGroup ??= this.bindGrid(parent.vertex) : this.tileGroup;
+      const group = parent ? parent.parentGroup ??= this.bindGrid(parent.vertex)
+        : this.combined.get(key)?.group ?? this.tileGroup;
       pass.setBindGroup(3, group, this.dynamicOffset, 0, 1);
       pass.setVertexBuffer(0, (mesh && !mesh.empty ? mesh.vertex : this.flat).buffer);
       pass.drawIndexed(SURFACE_INDICES);
@@ -717,6 +853,7 @@ export class RasterTerrainSurface {
     this.meshes.clear(); this.edges.clear(); this.pinned.clear(); this.pending.clear();
     this.preparedPass = null;
     this.inherited.clear(); this.borrowed.clear(); this.sparseImages.clear();
+    this.combined.clear(); this.lastCombined.clear();
     this.animating = false;
   }
 

@@ -400,6 +400,34 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
       log(`${ok ? '✓' : '✗'} 放大·${name} 排队 ${frame.pending}/${children}，空洞 ${stats.gaps}，无效深度 ${stats.invalidDepth}，`
         + `长重复列 ${stats.stretched}，异行像素 ${stats.changed}，最大相对深度差 ${maxRelativeDepth.toExponential(3)}`);
     }
+    // 反向合并需要全新的源，避免复用上面已经存在的父缓冲。南北坡可检出上下两个子格接反。
+    let mergeSamples = 0;
+    const mergeSource = {
+      ...slope, sampleElevation: (lng: number, lat: number) => {
+        mergeSamples++;
+        return HEIGHT + (lng - camera.center[0]) * metresPerDegree + (lat - camera.center[1]) * metresPerDegree;
+      },
+    };
+    const mergeStart = performance.now();
+    for (let i = 0; i < fine.length; i += BATCH) await draw(fine, mergeSource, BATCH, mergeStart);
+    const mergeTime = mergeStart + SETTLE_MS;
+    const original = await draw(fine, mergeSource, 0, mergeTime);
+    mergeSamples = 0;
+    const merged = await draw(coarse, mergeSource, 0, mergeTime);
+    const borrowedSamples = mergeSamples;
+    await draw(coarse, mergeSource, BATCH, mergeTime);
+    const exact = await draw(coarse, mergeSource, 0, mergeTime + SETTLE_MS);
+    const mergeStats = measure(merged.rgba, merged.depths, exact.rgba);
+    let worstMerge = 0;
+    for (let i = 0; i < PIXELS; i++) {
+      worstMerge = Math.max(worstMerge, Math.abs(merged.depths[i] / exact.depths[i] - 1));
+    }
+    const joined = original.pending === 0 && merged.pending === children / 4 && exact.pending === 0 &&
+      borrowedSamples === 0 && mergeStats.gaps === 0 && mergeStats.invalidDepth === 0 &&
+      mergeStats.changed <= PIXELS / 1000 && worstMerge < 1e-4;
+    log(`${joined ? '✓' : '✗'} 旋转合并 ${children} → ${merged.pending}，零额度新增采样 ${borrowedSamples}，`
+      + `空洞 ${mergeStats.gaps}，无效深度 ${mergeStats.invalidDepth}，异行像素 ${mergeStats.changed}，最大相对深度差 ${worstMerge.toExponential(3)}`);
+    passed &&= joined;
     // 把整个坡面从低 50 米变为高 50 米。正中间的几何应与上一组独立构造的原坡完全一致。
     // 使用固定时刻隔离 GPU 回读耗时，防止慢设备在排队与接入之间自动结束过渡。
     const delta = 50, duration = 250, start = performance.now() + SETTLE_MS;

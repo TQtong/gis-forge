@@ -20,8 +20,9 @@ struct Tile {
   light: vec4<f32>, // xyz direction, w bit 0 edge adjustment, remaining bits imagery mask
   boundary: array<vec4<f32>, ${GRID_SIZE + 1}>,
   delta: array<vec4<f32>, ${GRID_SIZE + 1}>,
-  seam: vec4<f32>, // base elevation (m), ancestor grid origin xy, grid step (0 = native)
+  seam: vec4<f32>, // base elevation (m), ancestor origin xy, step (0 native, negative for children)
   strides: vec4<f32>, // north, south, west, east in fine grid cells
+  childProgress: vec4<f32>, // NW, NE, SW, SE
 }
 @group(3) @binding(0) var<uniform> tile: Tile;
 `;
@@ -57,6 +58,42 @@ fn projectPosition(worldPos: vec3<f32>) -> vec4<f32> {
 const GRID = `
 const N = ${GRID_SIZE}u;
 @group(3) @binding(2) var<storage, read> parentGrid: array<vec4<f32>>;
+@group(3) @binding(3) var<storage, read> gridNE: array<vec4<f32>>;
+@group(3) @binding(4) var<storage, read> gridSW: array<vec4<f32>>;
+@group(3) @binding(5) var<storage, read> gridSE: array<vec4<f32>>;
+
+// 细分和合并互斥，西北格复用祖先的只读槽。边界按地表的 2:1 嵌套格点取样。
+fn childVertex(quadrant: u32, x: u32, y: u32) -> f32 {
+  let i = y * (N + 1u) + x;
+  var heights: vec2<f32>;
+  switch quadrant {
+    case 1u: { heights = gridNE[i].zw; }
+    case 2u: { heights = gridSW[i].zw; }
+    case 3u: { heights = gridSE[i].zw; }
+    default: { heights = parentGrid[i].zw; }
+  }
+  return mix(heights.x, heights.y, tile.childProgress[quadrant]);
+}
+
+// 与 CPU 共用原细网格的中线过渡宽度。四子独立更新时不能让网格内长出断面。
+fn childHeight(ij: vec2<u32>) -> f32 {
+  let point = ij * 2u;
+  let cell = select(vec2<u32>(0u), vec2<u32>(1u), point >= vec2<u32>(N));
+  let p = point - cell * N;
+  let q = cell.x + 2u * cell.y;
+  var h = childVertex(q, p.x, p.y);
+  let d = abs(vec2<f32>(point) - vec2<f32>(f32(N)));
+  let t = max(vec2<f32>(0.0), vec2<f32>(1.0) - d / ${BLEND_CELLS}.0);
+  let w = t * t * (vec2<f32>(3.0) - 2.0 * t);
+  let e = vec2<u32>(N) - cell * N;
+  if (w.x > 0.0) { h += w.x * 0.5 * (childVertex(q ^ 1u, N - e.x, p.y) - childVertex(q, e.x, p.y)); }
+  if (w.y > 0.0) { h += w.y * 0.5 * (childVertex(q ^ 2u, p.x, N - e.y) - childVertex(q, p.x, e.y)); }
+  if (w.x > 0.0 && w.y > 0.0) {
+    h += w.x * w.y * 0.25 * (childVertex(q, e.x, e.y) + childVertex(q ^ 3u, N - e.x, N - e.y)
+      - childVertex(q ^ 1u, N - e.x, e.y) - childVertex(q ^ 2u, e.x, N - e.y));
+  }
+  return h;
+}
 
 // 祖先数据仍在顶点缓冲里。按地表的三角形对角线插值，避免双线性采样改变折面。
 fn parentHeight(ij: vec2<u32>) -> f32 {
@@ -107,6 +144,7 @@ fn terrainHeight(input: VertexInput, ij: vec2<u32>) -> f32 {
   // 仅在靠近边缘的过渡带采样修正项，中心保留原 DEM 分辨率。
   var h = raw + tile.seam.x;
   if (tile.seam.w > 0.0) { h = parentHeight(ij); }
+  if (tile.seam.w < 0.0) { h = childHeight(ij); }
   let dist = min(ij, vec2<u32>(N) - ij);
   if (min(dist.x, dist.y) >= ${BLEND_CELLS}u) { return h; }
   let t = max(vec2<f32>(0.0), vec2<f32>(1.0) - vec2<f32>(dist) / ${BLEND_CELLS}.0);
@@ -198,6 +236,9 @@ export function terrainBindings(): GPUBindGroupLayoutEntry[] {
     { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } },
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+    { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+    { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+    { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
   ];
 }
 
