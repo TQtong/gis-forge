@@ -327,3 +327,4 @@ export { GLOBE_SKY_UNIFORM_BYTES, writeGlobeSolarUniforms } from './globe-solar-
 export { writeGlobeLunarUniforms } from './globe-lunar-disc.ts';
 export { GlobeStarRenderer, createGlobeStarDescriptor, writeGlobeStarUniforms, GLOBE_STAR_UNIFORM_BYTES } from './globe-stars.ts';
 export { createGlobeLunarMipDescriptor, encodeGlobeLunarMipmaps, GLOBE_LUNAR_MIP_LEVELS } from './globe-lunar-mipmaps.ts';
+export { UnifiedFrame, type FrameProjection } from './unified-frame.ts';

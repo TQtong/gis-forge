@@ -1,0 +1,43 @@
+<!doctype html><meta charset="utf-8"><title>Unified surface integration</title>
+<canvas width="12" height="12"></canvas><output>running</output>
+<script type="module">
+import { UnifiedFrame, createGPUMemoryTracker, createDepthManager } from '/src/packages/gpu/src/index.ts';
+import { createRenderResourceScope,createLayerShaderServices } from '/src/packages/runtime/src/index.ts';
+const canvas = document.querySelector('canvas'), log = document.querySelector('output');
+const adapter = await navigator.gpu.requestAdapter(), device = await adapter.requestDevice();
+const format = navigator.gpu.getPreferredCanvasFormat(), context = canvas.getContext('webgpu');
+context.configure({device, format});
+const tracker = createGPUMemoryTracker(), shaders = createLayerShaderServices(device);
+const scope = createRenderResourceScope(device,tracker,shaders.shaderAssembler,shaders.pipelineCache);
+const depth = createDepthManager(device,{antialias:false,reversedZ:true});
+const errors = [];
+device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+const frame = new UnifiedFrame(device,canvas,format,scope.services,depth,{near:0.1,far:1e6,orthographic:false}, pass => {
+  pass.setPipeline(pipeline);
+  pass.draw(3,2);
+});
+// The nearer triangle writes its RGB ID before the background, which must fail the depth test.
+const module = device.createShaderModule({code:`
+struct Out { @location(0) color: vec4f, @location(1) id: vec4f }
+@vertex fn v(@builtin(vertex_index) i:u32,@builtin(instance_index) j:u32)->@builtin(position) vec4f {
+  return vec4f(array(vec2f(-1,-1),vec2f(1,-1),vec2f(0,1))[i],select(0.8,0.2,j==1),1);
+}
+@fragment fn f(@builtin(position) p:vec4f)->Out {
+  return Out(vec4f(0.4,0.5,0.6,1),select(vec4f(0),vec4f(1,2,3,255)/255,p.z>0.5));
+}`});
+const pipeline = await device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'v'},
+ fragment:{module,entryPoint:'f',targets:[{format:'rgba8unorm'},{format:'rgba8unorm'}]},
+ depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'greater-equal'}});
+try {
+  for (const dpr of [1,2,1]) {
+    canvas.width=canvas.height=12*dpr;
+    await frame.render({center:[0,0],zoom:1,bearing:0,pitch:0},{width:12,height:12,physicalWidth:canvas.width,physicalHeight:canvas.height,pixelRatio:dpr},dpr);
+    if (!(await frame.pick([6,6,6,6])).has(0x030201) || (await frame.pick([0,0,0,0])).size ||
+        (await frame.pick([-2,1,-1,8])).size || (await frame.pick()).size!==1) throw Error('depth or picking mismatch');
+  }
+} finally {
+  frame.destroy(); frame.destroy(); depth.destroy(); scope.dispose(); context.unconfigure(); device.destroy();
+}
+if (tracker.totalBytes || errors.length) throw Error(JSON.stringify({bytes:tracker.totalBytes,errors}));
+log.textContent = 'PASS '+adapter.info.vendor+' / '+adapter.info.architecture;
+</script>
