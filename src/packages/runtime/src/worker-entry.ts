@@ -24,6 +24,8 @@ import {
 
 import { parseGeoJSON } from './geojson-parser.ts';
 import { decodeTiledGeometry } from './tiled-geometry.ts';
+import { buildDualGrid, type DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
+import { buildUnifiedMesh, type UnifiedMeshOptions } from '../../core/src/algorithm/unified-geometry.ts';
 import type { BBox2D, RTreeItem } from '../../core/src/index.ts';
 
 // ---------------------------------------------------------------------------
@@ -629,6 +631,22 @@ export function handleWorkerMessage(raw: unknown): WorkerOutboundMessage {
     if (inbound.type === 'geojson-parse') {
       const result = parseGeoJSON(inbound.payload);
       return { id: inbound.id, ok: true, result, transferables: [result.circlePoints.buffer] };
+    }
+    // Keep expensive double-precision tessellation in the existing pool. The render
+    // thread receives exclusive ownership of the packed vertex buffer.
+    const task = inbound.payload;
+    if (inbound.type === 'custom' && task && typeof task === 'object' && 'operation' in task &&
+        (task.operation === 'dual-grid' || task.operation === 'unified-mesh')) {
+      if (!('options' in task) || !task.options || typeof task.options !== 'object') {
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED, 'Missing world mesh options.');
+      }
+      const collection = 'features' in task && Array.isArray(task.features) ? task.features : undefined;
+      if (task.operation === 'unified-mesh' && !collection) throw new GeoForgeError(
+        GeoForgeErrorCode.TILE_DECODE_FAILED, 'Missing world mesh features.');
+      const result = task.operation === 'dual-grid'
+        ? buildDualGrid(task.options as DualGridOptions)
+        : buildUnifiedMesh(collection!, task.options as UnifiedMeshOptions);
+      return { id: inbound.id, ok: true, result, transferables: [result.buffer] };
     }
     const result = dispatchTask(inbound.type, inbound.payload);
     return {
