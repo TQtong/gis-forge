@@ -23,6 +23,7 @@ import {
 } from '../../core/src/index.ts';
 
 import { parseGeoJSON } from './geojson-parser.ts';
+import { decodeTiledGeometry } from './tiled-geometry.ts';
 import type { BBox2D, RTreeItem } from '../../core/src/index.ts';
 
 // ---------------------------------------------------------------------------
@@ -575,12 +576,13 @@ function dispatchTask(type: string, payload: unknown): unknown {
     }
 
     case 'mvt-decode':
+    case 'tiles3d-bvh':
+      return decodeTiledGeometry(type, payload);
     case 'raster-decode':
     case 'label-collision':
     case 'text-shaping':
     case 'terrain-mesh':
     case 'terrain-decode':
-    case 'tiles3d-bvh':
     case 'antimeridian-cut':
     case 'boolean-op':
       throw new GeoForgeError(
