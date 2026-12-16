@@ -1,101 +1,285 @@
 import type { Layer } from '../../scene/src/scene-graph.ts';
+import type { LayerContext } from '../../scene/src/layer-manager.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
-import type { CesiumTerrainLayerOptions } from './types.ts';
+import { MAX_CONCURRENT_REQUESTS, type CesiumTerrainLayerOptions } from './types.ts';
 import { CesiumTerrainProvider } from './cesium-terrain-provider.ts';
-import { computeGeographicCoveringTiles } from './geographic-tile-scheduler.ts';
+import { computeGeographicCoveringTiles, type GeographicScheduleOptions } from './geographic-tile-scheduler.ts';
 import { QuantizedMeshSampler } from './quantized-mesh-sampler.ts';
 import { DEFAULT_TERRAIN_ELEVATION_RANGE } from '../../core/src/geo/terrain-elevation-range.ts';
-import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
+import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
+import type { CameraState } from '../../core/src/types/viewport.ts';
 
-export type TerrainElevationLayer = Layer & TerrainSurfaceSource & { readonly provider: CesiumTerrainProvider };
+export type TerrainElevationLayer = Layer & TerrainSurfaceSource & {
+  /** 量化网格提供者，地理瓦片使用 TMS 行号。 */
+  readonly provider: CesiumTerrainProvider;
+};
 
-/** 2.5D elevation service. Imagery and geometry are drawn once by RasterTerrainSurface. */
+/** 细节到达前保留原有两级祖先，单块最多覆盖 4 × 4 个同级叶块。 */
+const PREVIEW_LEVELS = 2;
+/** 网络失败从一秒开始指数退避，最多等三十秒。 */
+const RETRY_BASE_MS = 1000, RETRY_CAP_MS = 30000;
+/** 为同批瓦片错开至多 20% 的退避时间，避免六个请求同时重试。 */
+const RETRY_JITTER = 0.2;
+/** 元数据失败后的首次重试间隔，毫秒。 */
+const METADATA_RETRY_MS = 3000;
+
+/**
+ * 求连续显示瓦片在指定级别的主世界数据坐标。地理根层有两列。
+ * @param tile 当前瓦片，允许负显示列
+ * @param z 祖先级别，默认保留原级别
+ * @returns 规范化 TMS 数据坐标
+ * @example sourceTile({ z: 4, x: -1, y: 6 }, 3)
+ */
+function sourceTile(tile: TileCoord, z = tile.z): TileCoord {
+  const scale = 2 ** (tile.z - z);
+  return { z, x: wrapTileColumn(Math.floor(tile.x / scale), 2 ** (z + 1)), y: Math.floor(tile.y / scale) };
+}
+
+/**
+ * 统一请求、LRU 及取消所用的源瓦片键。
+ * @param tile 已规范化的地理坐标
+ * @returns 与提供者相同的 z/x/y 键
+ * @example tileKey({ z: 4, x: 26, y: 11 })
+ */
+function tileKey(tile: TileCoord): string {
+  return `${tile.z}/${tile.x}/${tile.y}`;
+}
+
+/**
+ * 让首批请求覆盖整个视锥，再按原始 SSE 调度近景预览及细节。
+ * @param camera 当前视锥与地形裁剪参数
+ * @param provider 已初始化的高程源
+ * @param options 主细分的视口、层级和滞回条件
+ * @param cache 仍可采样的量化三角网
+ * @returns 保留显示列的叶块及按数据键去重的优先请求
+ * @example const { tiles, jobs } = scheduleElevations(camera, provider, options, cache);
+ */
+function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider,
+  options: GeographicScheduleOptions, cache: ReadonlyMap<string, QuantizedMeshSampler>) {
+  const sparseParents = new Map<string, TileCoord>();
+  const sparse = provider.metadata!.available.length > 0;
+  const tiles = computeGeographicCoveringTiles(camera, {
+    isTileAvailable(z, x, y) {
+      const available = provider.isTileAvailable(z, x, y);
+      // 子块不可用时，其他子块仍能取代父块。保留这条缺失分支的最近可用父级。
+      if (!available && sparse && z > options.minZoom) {
+        const parent = sourceTile({ z, x, y }, z - 1);
+        sparseParents.set(tileKey(parent), parent);
+      }
+      return available;
+    },
+  }, options);
+
+  const previews = new Map<string, TileCoord>();
+  const details = new Map<string, TileCoord>();
+  let needsCoverage = false;
+  for (const tile of tiles) {
+    const leaf = sourceTile(tile);
+    details.set(tileKey(leaf), leaf);
+    // 平移或变焦时优先固定缓存中最细的祖先，避免等待新网格时被 LRU 淘汰。
+    let cachedZoom = -1;
+    for (let z = leaf.z; cache.size && z >= options.minZoom; z--) {
+      const ancestor = sourceTile(leaf, z);
+      const key = tileKey(ancestor);
+      if (cache.has(key)) {
+        previews.set(key, ancestor);
+        cachedZoom = z;
+        break;
+      }
+    }
+    needsCoverage ||= cachedZoom < 0;
+    const z = Math.max(options.minZoom, leaf.z - PREVIEW_LEVELS);
+    if (cachedZoom >= z) { continue; }
+    const preview = sourceTile(leaf, z);
+    if (provider.isTileAvailable(z, preview.x, preview.y)) { previews.set(tileKey(preview), preview); }
+  }
+
+  const jobs = new Map<string, TileCoord>();
+  if (needsCoverage) {
+    // 首批用同一个透视视锥和并发上限粗分，避免最近的六个细节祖先占满带宽。
+    // 粗分先不裁掉缺失子块，避免未覆盖区域在调度阶段消失。
+    const coarse = computePerspectiveTileCover(camera, {
+      scheme: 'geographic', wrapX: true, minZoom: options.minZoom, maxZoom: options.maxZoom,
+      viewportHeight: options.viewportHeight, maxTiles: MAX_CONCURRENT_REQUESTS,
+      minElevation: options.minElevation, maxElevation: options.maxElevation,
+    });
+    for (const tile of coarse) {
+      for (let z = tile.z; z >= options.minZoom; z--) {
+        const candidate = sourceTile(tile, z);
+        if (!provider.isTileAvailable(z, candidate.x, candidate.y)) { continue; }
+        jobs.set(tileKey(candidate), candidate);
+        break;
+      }
+    }
+  }
+  // Map 重复写入保留原有顺序，日期线副本、稀疏分支和预览共用同一个请求。
+  for (const group of [sparseParents, previews, details]) {
+    for (const [key, tile] of group) { jobs.set(key, tile); }
+  }
+  return { tiles, jobs };
+}
+
+/**
+ * 创建仅提供三角网高程的 2.5D 图层，实际绘制由统一影像地表负责。
+ * @param opts 数据源、层级及地形显示参数
+ * @returns 可按经纬度同步采样的图层
+ * @example createTerrainElevationLayer({ id: 'dem', source: 'dem', url: '/terrain/' })
+ * @stability internal
+ */
 export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): TerrainElevationLayer {
   const provider = new CesiumTerrainProvider(opts.url);
   const cache = new Map<string, QuantizedMeshSampler>();
   const requests = new Set<string>();
   const failures = new Map<string, { count: number; retryAt: number }>();
   let wanted = new Set<string>();
+  let pending = new Map<string, TileCoord>();
   let previousTiles: readonly TileCoord[] = [];
-  let mounted = false, revision = 0, bytes = 0;
+  // 帧快照会复用矩阵对象。保存实际矩阵值，避免原地变化时命中旧覆盖。
+  const previousView = new Float64Array(16), previousVP = new Float64Array(16);
+  let coverageKey = '';
+  let mounted = false, generation = 0, revision = 0, bytes = 0;
   let elevationRange: readonly [number, number] = DEFAULT_TERRAIN_ELEVATION_RANGE;
-  let context: Parameters<Layer['onAdd']>[0] | null = null;
+  let context: LayerContext | null = null;
   let initPending = false, initRetryAt = 0;
+  let repaintPending = false;
+  let wakeup: ReturnType<typeof setTimeout> | undefined;
+  let due = Infinity;
   const paint = new Map(Object.entries(opts.paint ?? {}));
   const layout = new Map(Object.entries(opts.layout ?? {}));
   let exaggeration = opts.exaggeration ?? 1.5;
   let hillshade = opts.ambient ?? 0.15;
   let lightDirection = opts.lightDirection ?? [-0.5, -0.7, 1] as const;
   let sse = opts.maxScreenSpaceError ?? 4;
+
+  /**
+   * 同一批异步结果合并为一次刷新，卸载后不再访问原宿主。
+   * @returns 无返回值
+   * @example requestRender();
+   */
+  const requestRender = (): void => {
+    if (!mounted || repaintPending) { return; }
+    repaintPending = true;
+    queueMicrotask(() => {
+      repaintPending = false;
+      const render = context?.services?.requestRender;
+      if (mounted && typeof render === 'function') { render(); }
+    });
+  };
+
+  /**
+   * 按需渲染模式下保证退避结束时有一帧推进队列，所有请求共用最早的唤醒点。
+   * @param time 计划重试的单调时刻，毫秒。
+   * @returns 无返回值。定时器只请求更新，不直接发起网络请求。
+   * @example wakeAt(performance.now() + RETRY_BASE_MS)
+   */
+  const wakeAt = (time: number): void => {
+    if (!mounted || time >= due) { return; }
+    clearTimeout(wakeup);
+    due = time;
+    wakeup = setTimeout(() => {
+      due = Infinity;
+      wakeup = undefined;
+      requestRender();
+    }, Math.ceil(Math.max(0, time - performance.now())));
+  };
+
+  /**
+   * 请求元数据，失败后沿用三秒退避，由后续帧重试。
+   * @returns 无返回值
+   * @example initialize();
+   */
   const initialize = () => {
-    if (provider.ready || initPending || performance.now() < initRetryAt) { return; }
+    if (provider.ready || initPending) { return; }
+    if (performance.now() < initRetryAt) { wakeAt(initRetryAt); return; }
     initPending = true;
-    void provider.initialize().catch(() => { initRetryAt = performance.now() + 3000; }).finally(() => { initPending = false; });
+    void provider.initialize().then(requestRender).catch(() => {
+      initRetryAt = performance.now() + METADATA_RETRY_MS;
+      wakeAt(initRetryAt);
+    }).finally(() => { initPending = false; });
   };
   const layer: TerrainElevationLayer = {
     id: opts.id, type: 'cesium-terrain', source: opts.source, projection: 'mercator',
     visible: opts.layout?.visibility !== 'none', opacity: opts.opacity ?? 1, zIndex: 0,
     isTransparent: false, renderOrder: 0, provider,
-    get isLoaded() { return provider.ready && requests.size === 0; },
+    get isLoaded() { return provider.ready && requests.size === 0 && pending.size === 0; },
     get revision() { return revision; },
     get elevationRange() { return elevationRange; },
     get exaggeration() { return exaggeration; },
     get hillshade() { return hillshade; },
     get lightDirection() { return lightDirection; },
     onAdd(ctx) { context = ctx; mounted = true; initialize(); },
-    onRemove() { mounted = false; provider.abortAll(); cache.clear(); failures.clear(); wanted.clear(); previousTiles = []; bytes = 0; revision++; },
+    onRemove() {
+      mounted = false; generation++; context = null; provider.abortAll();
+      clearTimeout(wakeup); wakeup = undefined; due = Infinity;
+      cache.clear(); failures.clear(); wanted.clear(); pending.clear();
+      previousTiles = []; coverageKey = ''; bytes = 0; revision++;
+    },
     onUpdate(_dt, camera) {
       if (!mounted) { return; }
       initialize();
       if (!provider.ready) { return; }
       const minZoom = Math.max(opts.minZoom ?? 0, provider.metadata!.minZoom);
-      const tiles = computeGeographicCoveringTiles(camera, provider, {
-        viewportWidth: context?.canvasSize?.[0] ?? 1024,
-        viewportHeight: context?.canvasSize?.[1] ?? 768,
-        minZoom, maxZoom: Math.min(opts.maxZoom ?? 14, provider.metadata!.maxZoom), maxScreenSpaceError: sse,
-        minElevation: camera.terrainElevationRange?.[0] ?? elevationRange[0] * exaggeration,
-        maxElevation: camera.terrainElevationRange?.[1] ?? elevationRange[1] * exaggeration,
-        previousTiles, wrapX: true,
-      });
-      previousTiles = tiles;
-      // Ancestors are requested first so a cold zoom/pan gets broad coverage quickly.
-      const jobs = new Map<string, { z: number; x: number; y: number }>();
-      for (const tile of tiles) {
-        const z = Math.max(minZoom, tile.z - 2), divisor = 2 ** (tile.z - z);
-        // 地理瓦片的根层是两列。保留原显示列用于 LOD 滞回，数据请求统一回到主世界。
-        const x = wrapTileColumn(Math.floor(tile.x / divisor), 2 ** (z + 1));
-        const parent = { z, x, y: Math.floor(tile.y / divisor) };
-        if (provider.isTileAvailable(parent.z, parent.x, parent.y)) { jobs.set(`${z}/${parent.x}/${parent.y}`, parent); }
+      const maxZoom = Math.min(opts.maxZoom ?? 14, provider.metadata!.maxZoom);
+      const size = context?.canvasSize;
+      const width = size?.[0] ?? 1024, height = size?.[1] ?? 768;
+      const minElevation = camera.terrainElevationRange?.[0] ?? elevationRange[0] * exaggeration;
+      const maxElevation = camera.terrainElevationRange?.[1] ?? elevationRange[1] * exaggeration;
+
+      // 静止时复用覆盖与队列，仅在相机、裁剪条件或 SSE 变化时重新细分。
+      const viewKey = `${camera.center}/${camera.zoom}/${camera.fov}/${camera.targetElevation ?? 0}/${width}/${height}/${minElevation}/${maxElevation}/${minZoom}/${maxZoom}/${sse}`;
+      let changed = coverageKey !== viewKey;
+      for (let i = 0; !changed && i < previousView.length; i++) {
+        changed = previousView[i] !== camera.viewMatrix[i] || previousVP[i] !== camera.vpMatrix[i];
       }
-      for (const tile of tiles) {
-        const x = wrapTileColumn(tile.x, 2 ** (tile.z + 1));
-        jobs.set(`${tile.z}/${x}/${tile.y}`, { z: tile.z, x, y: tile.y });
+      if (changed) {
+        const { tiles, jobs } = scheduleElevations(camera, provider, {
+          viewportWidth: width, viewportHeight: height, minZoom, maxZoom, maxScreenSpaceError: sse,
+          minElevation, maxElevation, previousTiles, wrapX: true,
+        }, cache);
+        previousTiles = tiles; coverageKey = viewKey;
+        previousView.set(camera.viewMatrix); previousVP.set(camera.vpMatrix);
+        // 引用保护包含已缓存祖先，实际待请求队列仅保留尚未到达的块。
+        wanted = new Set(jobs.keys());
+        provider.retainRequests(wanted);
+        pending = jobs;
+        for (const key of wanted) {
+          const cached = cache.get(key);
+          if (cached) { cache.delete(key); cache.set(key, cached); pending.delete(key); }
+        }
       }
-      wanted = new Set(jobs.keys());
-      provider.retainRequests(wanted);
-      for (const [key, tile] of jobs) {
-        const cached = cache.get(key);
-        if (cached) { cache.delete(key); cache.set(key, cached); continue; }
-        if (requests.has(key) || requests.size >= 6 || (failures.get(key)?.retryAt ?? 0) > performance.now()) { continue; }
+      for (const [key, tile] of pending) {
+        if (requests.size >= MAX_CONCURRENT_REQUESTS) { break; }
+        if (requests.has(key)) { continue; }
+        const failure = failures.get(key);
+        if (failure && failure.retryAt > performance.now()) { wakeAt(failure.retryAt); continue; }
+        // 同一实例卸载后可能立即重挂，旧请求的成功或取消都不能污染新一代同名任务。
+        const mount = generation;
         requests.add(key);
         void provider.loadTile(tile.z, tile.x, tile.y).then(raw => {
-          if (!mounted || !wanted.has(key)) { return; }
+          if (mount !== generation || !wanted.has(key)) { return; }
           const sampler = new QuantizedMeshSampler(raw);
           elevationRange = [Math.min(elevationRange[0], raw.header.minimumHeight), Math.max(elevationRange[1], raw.header.maximumHeight)];
           cache.set(key, sampler); bytes += sampler.byteSize; revision++;
-          failures.delete(key);
+          failures.delete(key); pending.delete(key);
           for (const [oldKey, old] of cache) {
             if (bytes <= 128 * 1024 * 1024 && cache.size <= 512) { break; }
             if (wanted.has(oldKey)) { continue; }
             cache.delete(oldKey); bytes -= old.byteSize;
           }
         }).catch(() => {
-          if (mounted && wanted.has(key)) {
+          if (mount === generation && wanted.has(key)) {
             const count = (failures.get(key)?.count ?? 0) + 1;
-            failures.set(key, { count, retryAt: performance.now() + Math.min(30000, 1000 * 2 ** Math.min(count - 1, 5)) });
+            const backoff = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (count - 1));
+            const retryAt = performance.now() + backoff * (1 - Math.random() * RETRY_JITTER);
+            failures.set(key, { count, retryAt });
+            wakeAt(retryAt);
           }
-        }).finally(() => { requests.delete(key); });
+        }).finally(() => {
+          requests.delete(key);
+          // 已取消的旧请求也会释放并发名额，新视口的队列需要继续前进。
+          if (wanted.has(key) || pending.size > 0) { requestRender(); }
+        });
       }
     },
     encode() { /* Elevations only: the raster surface owns every ground draw call. */ },
