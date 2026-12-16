@@ -252,7 +252,15 @@ export class UnifiedLayer implements Layer {
     const draw = this.batch?.draw;
     if (draw && style.shadows && style.perspective > 0 && this.type === 'fill-extrusion')
       draw.encode(pass, style, 0, this.opacity, true);
-    draw?.encode(pass, style, this.pickOffset, this.opacity, false);
+    draw?.encode(
+      pass,
+      style,
+      this.pickOffset,
+      this.opacity,
+      false,
+      false,
+      this.paint['cartographic-offset'] === true,
+    );
   }
   /** @inheritdoc */
   onRemove(): void {

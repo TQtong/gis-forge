@@ -63,6 +63,12 @@ fn processVertex(i:VertexInput)->VertexOutput {
     local.z-=height;
   }
   var clip=projectPosition(local);
+  // At overview scales distinct coplanar triangles interpolate depth a few ULPs
+  // apart. Keep the thematic map stack in front of zero-height imagery while
+  // leaving screen coordinates, physical models and terrain untouched.
+  if (frame.screen.w>0.0 && clip.w>0.0) {
+    clip.z=min(clip.w,clip.z*(1.0+frame.screen.w*(0.4+max(0.0,i.elevation))));
+  }
   let marker=i.extra.z==3.0;
   if (marker!=(frame.screen.z>0.0)) {
     clip=vec4f(0,0,-1,1);
@@ -70,6 +76,12 @@ fn processVertex(i:VertexInput)->VertexOutput {
   if (marker || i.extra.z==1.0) {
     clip.x+=i.extra.x*i.extra.w*frame.screen.x*clip.w;
     clip.y+=i.extra.y*i.extra.w*frame.screen.y*clip.w;
+    // A screen-facing symbol intersects the near slope of tilted ground.
+    // Bias only the overview annotation by its projected radius in reversed Z.
+    if ((marker || frame.screen.w>0.0) && clip.w>0.0) {
+      let bias=frame.screen.y*i.extra.w*frame.east.w;
+      clip.z=min(clip.w,clip.z*(1.0+bias));
+    }
   }
   var output:VertexOutput;
   output.clipPosition=clip;
@@ -342,6 +354,7 @@ export class UnifiedDraw {
    * @param opacity Layer alpha.
    * @param shadow Project the mesh onto its receiving plane.
    * @param marker Draw only the selected feature markers.
+   * @param cartography Separate flat thematic overlays at regional scales.
    * @example batch.encode(pass,style,token,1,false)
    * @stability internal
    */
@@ -352,6 +365,7 @@ export class UnifiedDraw {
     opacity: number,
     shadow: boolean,
     marker = false,
+    cartography = false,
   ): void {
     const item = this.passes[shadow ? 1 : 0];
     if (!item || this.disposed || opacity <= 0) return;
@@ -376,6 +390,10 @@ export class UnifiedDraw {
     a[40] = 2 / style.width;
     a[41] = 2 / style.height;
     a[42] = Number(marker);
+    // Fade out the relative depth offset by 24 m/px before street-level
+    // objects appear. At 104 m/px, 0.04 m style steps stay ~27 ULPs apart.
+    const overview = Math.min(1,Math.max(0,(view.resolution-24)/80));
+    a[43] = cartography ? overview * 0.00008 * (1-style.curvature) : 0;
     a[44] = token;
     a[45] = opacity;
     a[46] = Number(style.atmosphere);

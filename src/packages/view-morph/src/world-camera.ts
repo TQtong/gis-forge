@@ -21,6 +21,20 @@ function delta(angle: number): number {
 /** Bind an ENU camera to a reusable authoritative scene snapshot, including its inverse. */
 export class WorldCamera {
   readonly view = new UnifiedView();
+
+  /**
+   * Use one smooth bend for both animated flights and gesture zooming.
+   * @param zoom Current 512-pixel map zoom.
+   * @returns Unit curvature between local streets and the globe.
+   * @example WorldCamera.curvatureAt(4.25)
+   * @stability internal
+   */
+  static curvatureAt(zoom: number): number {
+    const planar = 6,
+      global = 2.5;
+    const t = Math.max(0, Math.min(1, (planar - zoom) / (planar - global)));
+    return t * t * (3 - 2 * t);
+  }
   private readonly state = {
     center: [0, 0] as [number, number],
     zoom: 0,
@@ -92,6 +106,17 @@ export class WorldCamera {
     } else if (a.from[6] === 1 && a.to[5] === 0) {
       this.values[6] = Math.max(0, 1 - 2 * u);
       this.values[5] = Math.min(1, 2 - 2 * u);
+    }
+    // Local map polygons can span hundreds of kilometres. Keep them coplanar
+    // until the overview, even when a timed flight takes a different zoom path.
+    // Respect explicit local globes and partially interrupted animation endpoints.
+    if (
+      a.from[6] !== a.to[6] &&
+      a.from[6] === WorldCamera.curvatureAt(a.from[2]) &&
+      a.to[6] === WorldCamera.curvatureAt(a.to[2]) &&
+      (a.from[5] === a.to[5] || WorldCamera.curvatureAt((a.from[2] + a.to[2]) / 2) === 0)
+    ) {
+      this.values[6] = WorldCamera.curvatureAt(this.values[2]);
     }
     if (t === 1) this.animation = undefined;
     return t === 1;

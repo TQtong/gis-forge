@@ -22,9 +22,7 @@ import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
 
 const RAD = Math.PI / 180;
 const MAX_TOKEN = 0xffffff;
-/** The scale interval where the visible horizon starts to reveal curvature. */
-const PLANAR_ZOOM = 6;
-const GLOBAL_ZOOM = 2.5;
+
 const KINDS = ['raster', 'fill', 'line', 'circle', 'fill-extrusion', 'mesh'] as const;
 
 /** Full map configuration. A single geographic scene survives all view changes. */
@@ -146,12 +144,11 @@ export class MapFull extends Map25D {
   private bendOnZoom(): void {
     if (this.mode === '2d' || this.world.running) return;
     const zoom = this.getZoom();
-    if (zoom >= PLANAR_ZOOM && this.manualPitch === undefined) return;
-    const t = Math.max(0, Math.min(1, (PLANAR_ZOOM - zoom) / (PLANAR_ZOOM - GLOBAL_ZOOM)));
-    const curvature = t * t * (3 - 2 * t);
+    const curvature = WorldCamera.curvatureAt(zoom);
+    if (curvature === 0 && this.manualPitch === undefined) return;
     this.manualPitch ??= this._pitch;
     this._pitch = this.manualPitch * (1 - curvature);
-    if (t === 0 && !this.isMoving()) this.manualPitch = undefined;
+    if (curvature === 0 && !this.isMoving()) this.manualPitch = undefined;
     this.world.values[5] = 1;
     this.world.values[6] = curvature;
     const next = curvature >= 0.5 ? '3d' : '25d';
