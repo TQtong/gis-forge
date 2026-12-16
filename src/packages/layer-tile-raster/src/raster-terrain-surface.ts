@@ -53,12 +53,41 @@ interface Mesh {
   heights: Float32Array;
   /** 动画开始时的可见高程，单位米。 */
   previousHeights: Float32Array;
+  /** 仅真实命中的样本可以跨版本复用，临时插值不能遮挡下一批数据。 */
+  sampled: Uint8Array;
+  /** 缓存目标高程所用的垂直夸张倍数。 */
+  exaggeration: number;
   /** 最后采样的数据版本。 */
   revision: number;
   /** 动画开始时间，performance.now 毫秒。 */
   updatedAt: number;
   /** 最近一次绘制所用的 f32 插值系数，范围 [0, 1]。 */
   drawnProgress: number;
+}
+
+/**
+ * 按行或列连接已有显示样本。两端缺失时延长最近的有效端点。
+ * @param data 复用的米制样本，NaN 标记暂缺。
+ * @param start 首样本下标。
+ * @param step 行内为 1，列内为网格行宽。
+ * @returns 整行或整列无样本时保留 NaN，交由另一方向处理。
+ * @example bridgeLine(samples, 0, 1)
+ */
+function bridgeLine(data: Float32Array, start: number, step: number): void {
+  let last = -1;
+  for (let i = 0; i <= N; i++) {
+    const right = data[start + i * step];
+    if (!Number.isFinite(right)) { continue; }
+    if (last + 1 < i) {
+      // 缺值区间只写一次。已知点（包括零和负高程）永不参与覆盖写。
+      const left = last < 0 ? right : data[start + last * step];
+      const slope = (right - left) / (i - last);
+      for (let k = last + 1; k < i; k++) { data[start + k * step] = left + (k - last) * slope; }
+    }
+    last = i;
+  }
+  if (last < 0) { return; }
+  for (let k = last + 1; k <= N; k++) { data[start + k * step] = data[start + last * step]; }
 }
 
 /**
@@ -88,6 +117,9 @@ export class RasterTerrainSurface {
   private readonly services: Pick<LayerBufferResources, 'bufferPool' | 'uploader'>;
   private readonly flat: SurfaceBuffer;
   private readonly vertexData = new Float32Array(VERTEX_COUNT * VERTEX_FLOATS);
+  /** 显示网格的临时高程与命中标记。上传成功后才发布缓存。 */
+  private readonly samples = new Float32Array(SAMPLE_COUNT);
+  private readonly hits = new Uint8Array(SAMPLE_COUNT);
   /** 上传平地裙边时只写入尾段，保持所有内点都在海平面。 */
   private readonly skirtData = this.vertexData.subarray(SAMPLE_COUNT * VERTEX_FLOATS);
   /** 当前高程源已采样到的最大海平面以下深度，单位米。 */
@@ -227,27 +259,42 @@ export class RasterTerrainSurface {
     const sourceX = wrapTileColumn(coord.x, count);
     const data = this.vertexData;
     const transition = mesh?.drawnProgress ?? 1;
-    let changed = !mesh;
-    let min = Infinity, max = -Infinity;
+    const scale = mesh && mesh.exaggeration > 0 ? source.exaggeration / mesh.exaggeration : 1;
+    let valid = 0;
     for (let y = 0; y <= N; y++) {
       // 同一行纬度相同，避免 64 次重复的反墨卡托换算。
       const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (coord.y + y / N) / count))) * 180 / Math.PI;
       for (let x = 0; x <= N; x++) {
         const i = y * (N + 1) + x;
         const lng = sourceX === count - 1 && x === N ? -180 : (sourceX + x / N) / count * 360 - 180;
-        const sample = Math.fround((source.sampleElevation(lng, lat) ?? 0) * source.exaggeration);
-        const elevation = Number.isFinite(sample) ? sample : 0;
-        changed ||= elevation !== mesh?.heights[i];
-        // 过渡中收到新版本，从屏幕上的插值高度接续。冷启动已经绘制平地时从零高度开始。
-        const previous = mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : fromFlat ? 0 : elevation;
-        // 从平地过渡到负高程时，起始高度仍要连接到相邻已完成网格的最低点。
-        min = Math.min(min, elevation, previous); max = Math.max(max, elevation, previous);
-        const offset = i * VERTEX_FLOATS;
-        data[offset + 2] = previous;
-        data[offset + 3] = elevation;
+        const value = source.sampleElevation(lng, lat);
+        const sample = value == null ? NaN : Math.fround(value * source.exaggeration);
+        // 地理 DEM 与墨卡托网格并不共边。缺失时仅复用同源、同点的已知高程。
+        this.samples[i] = Number.isFinite(sample) ? sample : mesh?.sampled[i] ? mesh.heights[i] * scale : NaN;
+        this.hits[i] = Number.isFinite(this.samples[i]) ? 1 : 0;
+        valid += this.hits[i];
       }
     }
+    if (valid === 0) { this.samples.fill(0); }
+    else if (valid < SAMPLE_COUNT) {
+      // 只补显示网格，不向原始量化三角网写回。整行缺失时纵向连接有数据的行。
+      for (let i = 0; i <= N; i++) { bridgeLine(this.samples, i * (N + 1), 1); }
+      for (let i = 0; i <= N; i++) { bridgeLine(this.samples, i, N + 1); }
+    }
+    let changed = !mesh;
+    let min = Infinity, max = -Infinity;
+    for (let i = 0; i < SAMPLE_COUNT; i++) {
+      const elevation = this.samples[i];
+      changed ||= elevation !== mesh?.heights[i];
+      // 过渡中收到新版本，从屏幕上的插值高度接续。冷启动已经绘制平地时从零高度开始。
+      const previous = mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : fromFlat ? 0 : elevation;
+      min = Math.min(min, elevation, previous); max = Math.max(max, elevation, previous);
+      data[i * VERTEX_FLOATS + 2] = previous;
+      data[i * VERTEX_FLOATS + 3] = elevation;
+    }
     if (mesh && !changed) {
+      mesh.sampled.set(this.hits);
+      mesh.exaggeration = source.exaggeration;
       mesh.revision = source.revision;
       return mesh;
     }
@@ -270,8 +317,11 @@ export class RasterTerrainSurface {
     // 每个缓存项只保留两组样本，后续更新原地复用。
     mesh ??= {
       vertex, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
+      sampled: new Uint8Array(SAMPLE_COUNT), exaggeration: source.exaggeration,
       revision: source.revision, updatedAt: now, drawnProgress: 0,
     };
+    mesh.sampled.set(this.hits);
+    mesh.exaggeration = source.exaggeration;
     for (let i = 0; i < SAMPLE_COUNT; i++) {
       mesh.previousHeights[i] = data[i * VERTEX_FLOATS + 2];
       mesh.heights[i] = data[i * VERTEX_FLOATS + 3];
