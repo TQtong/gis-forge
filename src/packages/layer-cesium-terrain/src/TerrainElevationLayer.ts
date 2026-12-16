@@ -117,7 +117,10 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
   for (const group of [sparseParents, previews, details]) {
     for (const [key, tile] of group) { jobs.set(key, tile); }
   }
-  return { tiles, jobs };
+  // 稀疏分支在最终覆盖中仍须保留父块，普通粗预览只用于等待期间。
+  const required = new Set(details.keys());
+  for (const key of sparseParents.keys()) { required.add(key); }
+  return { tiles, jobs, required };
 }
 
 /**
@@ -134,6 +137,8 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
   const failures = new Map<string, { count: number; retryAt: number }>();
   let wanted = new Set<string>();
   let pending = new Map<string, TileCoord>();
+  let required = new Set<string>();
+  let missing = 0;
   let previousTiles: readonly TileCoord[] = [];
   // 帧快照会复用矩阵对象。保存实际矩阵值，避免原地变化时命中旧覆盖。
   const previousView = new Float64Array(16), previousVP = new Float64Array(16);
@@ -185,6 +190,22 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
   };
 
   /**
+   * 最后一块必需数据到达后取消剩余粗预览，避免无效重试阻塞静止地图的就绪事件。
+   * @returns 已缓存的预览仍可采样，直到由正常 LRU 淘汰。
+   * @example retirePreviews()
+   */
+  const retirePreviews = (): void => {
+    if (missing !== 0 || pending.size === 0) { return; }
+    for (const key of pending.keys()) {
+      wanted.delete(key);
+      failures.delete(key);
+    }
+    pending.clear();
+    provider.retainRequests(wanted);
+    clearTimeout(wakeup); wakeup = undefined; due = Infinity;
+  };
+
+  /**
    * 请求元数据，失败后沿用三秒退避，由后续帧重试。
    * @returns 无返回值
    * @example initialize();
@@ -213,6 +234,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
       mounted = false; generation++; context = null; provider.abortAll();
       clearTimeout(wakeup); wakeup = undefined; due = Infinity;
       cache.clear(); failures.clear(); wanted.clear(); pending.clear();
+      required.clear(); missing = 0;
       previousTiles = []; coverageKey = ''; bytes = 0; revision++;
     },
     onUpdate(_dt, camera) {
@@ -233,7 +255,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
         changed = previousView[i] !== camera.viewMatrix[i] || previousVP[i] !== camera.vpMatrix[i];
       }
       if (changed) {
-        const { tiles, jobs } = scheduleElevations(camera, provider, {
+        const { tiles, jobs, required: finalCoverage } = scheduleElevations(camera, provider, {
           viewportWidth: width, viewportHeight: height, minZoom, maxZoom, maxScreenSpaceError: sse,
           minElevation, maxElevation, previousTiles, wrapX: true,
         }, cache);
@@ -243,10 +265,14 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
         wanted = new Set(jobs.keys());
         provider.retainRequests(wanted);
         pending = jobs;
+        required = finalCoverage;
+        missing = 0;
         for (const key of wanted) {
           const cached = cache.get(key);
           if (cached) { cache.delete(key); cache.set(key, cached); pending.delete(key); }
+          else if (required.has(key)) { missing++; }
         }
+        retirePreviews();
       }
       for (const [key, tile] of pending) {
         if (requests.size >= MAX_CONCURRENT_REQUESTS) { break; }
@@ -262,6 +288,8 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
           elevationRange = [Math.min(elevationRange[0], raw.header.minimumHeight), Math.max(elevationRange[1], raw.header.maximumHeight)];
           cache.set(key, sampler); bytes += sampler.byteSize; revision++;
           failures.delete(key); pending.delete(key);
+          if (required.has(key)) { missing--; }
+          retirePreviews();
           for (const [oldKey, old] of cache) {
             if (bytes <= 128 * 1024 * 1024 && cache.size <= 512) { break; }
             if (wanted.has(oldKey)) { continue; }

@@ -192,6 +192,28 @@ describe('terrain ancestor coverage', () => {
     }
   });
 
+  it('retires a failed preview once the static view has all required leaf tiles', async () => {
+    const { layer, load } = await coldTerrain();
+    const camera = coldView();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+    load.mockImplementation(async (z, x, y) => {
+      if (z === 4 && x === 26 && y === 11) { throw new TypeError('missing preview'); }
+      return plateau(1200);
+    });
+    for (let i = 0; i < 40; i++) {
+      layer.onUpdate(0, camera);
+      await settleBatch();
+    }
+    expect(load).toHaveBeenCalledWith(4, 26, 11);
+    expect(layer.sampleElevation(...camera.center)).toBe(1200);
+    expect(layer.isLoaded).toBe(true);
+    load.mockClear();
+    clock.mockReturnValue(5000);
+    layer.onUpdate(0, camera);
+    expect(load).not.toHaveBeenCalled();
+    layer.onRemove();
+  });
+
   it('discards superseded batches and stops requesting renders after removal', async () => {
     const { layer, load, requestRender } = await coldTerrain();
     const retain = vi.spyOn(layer.provider, 'retainRequests');
