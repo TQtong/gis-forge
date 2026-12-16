@@ -240,7 +240,10 @@ export type MapEventType =
     | 'error'
     | 'render'
     | 'prerender'
-    | 'postrender';
+    | 'postrender'
+    | 'morph-start'
+    | 'morph-end'
+    | 'modechange';
 
 /**
  * 基础地图事件：携带事件类型与目标地图实例。
@@ -313,6 +316,12 @@ export interface SourceSpec {
     readonly url?: string;
     /** 瓦片 URL 模板列表。 */
     readonly tiles?: string[];
+    /** Projection of raster tiles, default Web Mercator. */
+    readonly scheme?: 'geographic' | 'webmercator';
+    /** Reverse XYZ rows when requesting a TMS directory. */
+    readonly tmsFlipY?: boolean;
+    /** Screen-space error threshold in CSS pixels for a 3D Tiles source. */
+    readonly maximumScreenSpaceError?: number;
     /** 内联 GeoJSON 或任意负载。 */
     readonly data?: unknown;
     /** 栅格瓦片尺寸（像素），默认 512/256 依规范。 */
@@ -646,7 +655,7 @@ export class Map2D {
     private _wakeStartup?: () => void;
 
     /** 实例是否已销毁。 */
-    private _destroyed = false;
+    protected _destroyed = false;
 
     /** 防止 remove() 重入（监听器内再次 remove）。 */
     private _removing = false;
@@ -674,10 +683,10 @@ export class Map2D {
     private _zoom: number;
 
     /** 方位角（弧度）。 */
-    private _bearing: number;
+    protected _bearing: number;
 
     /** 俯仰角（弧度）。 */
-    private _pitch: number;
+    protected _pitch: number;
 
     /** 最小缩放。 */
     protected readonly _minZoom: number;
@@ -700,7 +709,7 @@ export class Map2D {
     /** 数据源 id → 规格。 */
     private readonly _sources: Map<string, SourceSpec> = new Map();
     /** 由当前地图共享并销毁，工作线程延迟到第一项计算时创建。 */
-    private readonly _workers = createWorkerPool();
+    protected readonly _workers = createWorkerPool();
     /** 与 L3 默认配置一致，初始化仅分配槽位，首次计算才会创建原生线程。 */
     private readonly _workerReady = this._workers.initialize({ workerCount: 2, maxQueueSize: 100, taskTimeout: 30000 });
     /** 下载并发及取消均由 L3 处理。 */
@@ -710,9 +719,9 @@ export class Map2D {
     /** 仅保存已成功注册的圆点图层，屏幕查询按场景顺序读取。 */
     private readonly _circleLayers = new Map<string, GeoJSONLayer>();
     /** 内联源的 ID，最后一个引用图层移除后才注销。 */
-    private readonly _inlineSources = new Set<string>();
+    protected readonly _inlineSources = new Set<string>();
     /** 已完成或仍在加载的单份源数据。 */
-    private readonly _geoSources = new Map<string, GeoJSONSource>();
+    protected readonly _geoSources = new Map<string, GeoJSONSource>();
     /** 同名源重建也要分配新任务号。 */
     private _sourceSerial = 0;
 
@@ -720,13 +729,13 @@ export class Map2D {
     private readonly _layers: Map<string, LayerRuntimeEntry> = new Map();
 
     /** 图层顺序（从底到顶）。 */
-    private readonly _layerOrder: string[] = [];
+    protected readonly _layerOrder: string[] = [];
 
     /** 要素状态表。 */
     private readonly _featureStates: Map<string, Record<string, unknown>> = new Map();
 
     /** 内部事件发射器。 */
-    private readonly _emitter: MapInternalEmitter = new MapInternalEmitter();
+    protected readonly _emitter: MapInternalEmitter = new MapInternalEmitter();
 
     /** 当前相机动画 rAF id；无动画时为 null。 */
     private _animFrameId: number | null = null;
@@ -752,7 +761,7 @@ export class Map2D {
     private _preferredFormat: GPUTextureFormat = 'bgra8unorm';
 
     /** 2D/2.5D 共用的有限反向深度策略及附件所有权。 */
-    private _depthManager: DepthManager | null = null;
+    protected _depthManager: DepthManager | null = null;
 
     /** 当前物理视口深度附件，由 DepthManager 经 L1 创建/释放。 */
     private _depthTexture: TextureHandle | null = null;
@@ -945,6 +954,7 @@ export class Map2D {
         this._loaded = false;
         this._stopFrameLoop();
         this._teardownInteractionHandlers();
+        this._releaseFrameOwner?.();
 
         // 先让各图层归还其资源，再依次释放深度、表面和设备。
         for (const layer of this._layerInstances.values()) {
@@ -1027,7 +1037,7 @@ export class Map2D {
      * @param layerId - 图层 ID
      * @returns LayerContext
      */
-    private _buildLayerContext(layerId: string): LayerContext {
+    protected _buildLayerContext(layerId: string): LayerContext {
         const device = this._device;
         if (!device || !this._depthManager) {
             throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, '图层缺少设备或深度服务', {layerId});
@@ -1167,6 +1177,7 @@ export class Map2D {
             preventDefault: () => ev.preventDefault(),
         };
         this._emitter.emit(type, mouseEv);
+        if (!this._destroyed) this._pickLayerEvent?.(mouseEv);
         if (this._destroyed || !this._circleLayers.size) return;
 
         // 只读最近一次成功绘制的命中数据。遍历快照，允许监听器移除或重排图层。
@@ -1204,6 +1215,8 @@ export class Map2D {
         // 先保存真实交点。缩放前后任一射线落在天空时，只改变缩放级别。
         const before = this._unprojectGround(point);
         this._zoom = zoom;
+        // The second ray must use the projection that will actually be rendered.
+        this._onProjectionZoom?.();
         const after = this._unprojectGround(point);
         this._center = this._projection.align(this._center, zoom, before, after);
         this._emitZoomEvents();
@@ -1458,6 +1471,14 @@ export class Map2D {
     /**
      * 单帧渲染：计算相机→更新图层→创建渲染通道→编码绘制命令→提交 GPU。
      */
+    protected _encodeScene?: (dt: number, now: number) => void;
+    /** Retire a derived scene graph before the underlying resource scope. */
+    protected _releaseFrameOwner?: () => void;
+    /** Forward layer events to a derived asynchronous feature picker. */
+    protected _pickLayerEvent?: (event: MapMouseEvent) => void;
+    /** Recompute a continuous world projection before resolving a wheel anchor. */
+    protected _onProjectionZoom?: () => void;
+
     private _renderFrame(): void {
         if (this._device === null || this._gpuContext === null || this._depthManager === null || this._destroyed) {
             return;
@@ -1482,6 +1503,10 @@ export class Map2D {
         // prerender 可同步跳转或移除地图。回调完成后再取视角，保证调度与绘制覆盖同一中心。
         this._emitBase('prerender', { type: 'prerender', target: this });
         if (this._destroyed) { return; }
+        if (this._encodeScene) {
+            this._encodeScene(deltaTime, now);
+            return;
+        }
         this._cameraState = this._computeCameraState(true);
 
         // 更新所有图层
@@ -1624,10 +1649,12 @@ export class Map2D {
         );
         const bufW = Math.max(1, Math.floor(cssW * dpr));
         const bufH = Math.max(1, Math.floor(cssH * dpr));
-        this._canvas.width = bufW;
-        this._canvas.height = bufH;
-        this._canvas.style.width = `${cssW}px`;
-        this._canvas.style.height = `${cssH}px`;
+        // Writing canvas.width also resets an unchanged presentation surface.
+        // Preserve the last submitted image during request-render idle periods.
+        if (this._canvas.width !== bufW) this._canvas.width = bufW;
+        if (this._canvas.height !== bufH) this._canvas.height = bufH;
+        if (this._canvas.style.width !== `${cssW}px`) this._canvas.style.width = `${cssW}px`;
+        if (this._canvas.style.height !== `${cssH}px`) this._canvas.style.height = `${cssH}px`;
     }
 
     /**
@@ -1636,7 +1663,7 @@ export class Map2D {
      * @param type - 事件类型
      * @param ev - 事件对象
      */
-    private _emitBase(type: MapEventType, ev: MapEvent): void {
+    protected _emitBase(type: MapEventType, ev: MapEvent): void {
         this._emitter.emit(type, ev);
         const layerKeys = this._layerEventKeys(type);
         for (const lk of layerKeys) {
@@ -1766,6 +1793,7 @@ export class Map2D {
         }
         if (duration === 0) {
             this._zoom = z;
+            this._onProjectionZoom?.();
             this._emitZoomEvents();
             return this;
         }
@@ -1962,6 +1990,7 @@ export class Map2D {
         if (duration === 0) {
             this._center = center;
             this._zoom = zoom;
+            this._onProjectionZoom?.();
             this._emitBase('move', { type: 'move', target: this });
             return this;
         }
@@ -2056,6 +2085,7 @@ export class Map2D {
             this._zoom = startZoom + (target.zoom - startZoom) * k;
             this._bearing = startBearing + (target.bearing - startBearing) * k;
             this._pitch = startPitch + (target.pitch - startPitch) * k;
+            if (zooming && t < 1) this._onProjectionZoom?.();
             this._emitBase('move', { type: 'move', target: this });
             if (zooming) {
                 this._emitBase('zoom', { type: 'zoom', target: this });
@@ -2070,6 +2100,7 @@ export class Map2D {
                 this._zoom = clampZoom(target.zoom, this._minZoom, this._maxZoom);
                 this._bearing = target.bearing;
                 this._pitch = target.pitch;
+                if (zooming) this._onProjectionZoom?.();
                 this._emitBase('moveend', { type: 'moveend', target: this });
                 if (zooming) {
                     this._emitBase('zoomend', { type: 'zoomend', target: this });
@@ -2227,7 +2258,7 @@ export class Map2D {
         const filterVal = layer.filter ?? null;
         const entry: LayerRuntimeEntry = {
             base: layer,
-            sourceId: typeof src === 'string' ? src : layer.type === 'circle' && src ? id : undefined,
+            sourceId: typeof src === 'string' ? src : src ? id : undefined,
             layout,
             paint,
             filter: filterVal,
@@ -2764,7 +2795,7 @@ export class Map2D {
      * @returns 带来源的独立快照
      * @example this._featureSnapshot(feature, 'poi')
      */
-    private _featureSnapshot(feature: Feature, sourceId: string, layerId?: string): Feature {
+    protected _featureSnapshot(feature: Feature, sourceId: string, layerId?: string): Feature {
         const state = feature.id == null ? undefined : this._featureStates.get(featureStateKey(sourceId, feature.id));
         return structuredClone({ ...feature, _sourceId: sourceId, ...(layerId ? { _layerId: layerId } : {}),
             ...(state ? { _state: state } : {}) });
@@ -3162,7 +3193,7 @@ export class Map2D {
     /**
      * 确保实例仍可用；否则抛错。
      */
-    private _ensureAlive(): void {
+    protected _ensureAlive(): void {
         if (this._destroyed) {
             throw new GeoForgeError(
                 GeoForgeErrorCode.MAP_DESTROYED,

@@ -32,6 +32,7 @@ try {
   for (const dpr of [1,2,1]) {
     canvas.width=canvas.height=12*dpr;
     await frame.render({center:[0,0],zoom:1,bearing:0,pitch:0},{width:12,height:12,physicalWidth:canvas.width,physicalHeight:canvas.height,pixelRatio:dpr},dpr);
+    if (Math.abs((await frame.depthAt(6,6))-0.8)>0.00001 || await frame.depthAt(-1,1)!==null) throw Error('depth read mismatch');
     if (!(await frame.pick([6,6,6,6])).has(0x030201) || (await frame.pick([0,0,0,0])).size ||
         (await frame.pick([-2,1,-1,8])).size || (await frame.pick()).size!==1) throw Error('depth or picking mismatch');
   }

@@ -24,6 +24,8 @@ export interface UnifiedMeshOptions {
   readonly base?: number;
   /** 首个要素的拾取编号，RGB8 存储 1～16777215。 */
   readonly firstId: number;
+  /** When enabled, emit a screen marker for the same ID at overview scales. */
+  readonly selectionMarker?: boolean;
 }
 
 /** 每顶点 80 字节，与渲染管线的 arrayStride 一致。 */
@@ -421,6 +423,24 @@ export function buildUnifiedMesh(features: readonly Feature[], options: UnifiedM
     }
     try {
       appendGeometry(out, feature.geometry);
+      if (options.selectionMarker && out.kind === 'fill-extrusion') {
+        const g = feature.geometry;
+        const ring = g.type === 'Polygon' ? g.coordinates[0] : g.type === 'MultiPolygon' ? g.coordinates[0]?.[0] : undefined;
+        if (ring?.length) {
+          // Centre the geographic footprint across the date line. Hide this symbol at building scales.
+          let west = 0, east = 0, south = 90, north = -90;
+          for (const p of ring) {
+            const x = longitudeDelta(p[0] - ring[0][0]);
+            east = Math.max(east, x); west = Math.min(west, x);
+            south = Math.min(south, p[1]); north = Math.max(north, p[1]);
+          }
+          const centre: Position = [ring[0][0] + (west + east) / 2, (south + north) / 2];
+          for (let k = 0; k < CORNERS.length; k += 2) {
+            vertex(out, centre, out.height, out.color, CORNERS[k], CORNERS[k+1], 12);
+            out.data[out.size - 2] = 3;
+          }
+        }
+      }
     } catch (cause) {
       if (cause instanceof GeoForgeError) throw cause;
       throw new GeoForgeError(GeoForgeErrorCode.GEOJSON_PARSE_FAILED, 'Cannot build geometry.', { id: out.id },

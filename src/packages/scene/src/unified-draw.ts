@@ -1,0 +1,402 @@
+import type { RenderResourceServices } from '../../runtime/src/index.ts';
+import type { UnifiedView } from '../../view-morph/src/index.ts';
+import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+
+const FLOATS = 52; // mat4 + nine aligned vec4s
+const KEY = 'unified-geodetic-v1';
+const VERTEX = `
+struct VertexInput {
+  @location(0) merc: vec4f,
+  @location(1) hi: vec3f,
+  @location(2) lo: vec3f,
+  @location(3) elevation: f32,
+  @location(4) color: vec4f,
+  @location(5) token: f32,
+  @location(6) extra: vec4f,
+}
+struct VertexOutput {
+  @builtin(position) clipPosition: vec4f,
+  @location(0) color: vec4f,
+  @location(1) extra: vec4f,
+  @location(2) @interpolate(flat) token: u32,
+  @location(3) light: vec2f,
+}
+{{PROJECTION_MODULE}}
+{{GEOMETRY_MODULE}}
+@vertex fn vs_main(i:VertexInput)->VertexOutput { return processVertex(i); }
+`;
+const PROJECTION = `
+struct Frame {
+  vp: mat4x4f,
+  merc: vec4f,
+  hiScale: vec4f,
+  loCurve: vec4f,
+  east: vec4f,
+  north: vec4f,
+  up: vec4f,
+  screen: vec4f,
+  style: vec4f,
+  sun: vec4f,
+}
+@group(0) @binding(0) var<uniform> frame:Frame;
+@group(1) @binding(0) var<storage,read> selectedBits:array<u32>;
+fn projectPosition(worldPos:vec3f)->vec4f { return frame.vp * vec4f(worldPos, 1); }
+`;
+const GEOMETRY = `
+fn processVertex(i:VertexInput)->VertexOutput {
+  // Keep the tile as a whole when crossing the back meridian. Per-vertex wrapping
+  // would stretch the final column over an entire world during the bend.
+  var xy=(i.merc.xy-frame.merc.xy)+(i.merc.zw-frame.merc.zw);
+  let anchor=select(xy.x,i.extra.w-frame.merc.x,i.extra.z==2.0);
+  xy.x-=round(anchor/40075016.68557849)*40075016.68557849;
+  let delta=(i.hi-frame.hiScale.xyz)+(i.lo-frame.loCurve.xyz);
+  let normal=normalize(i.hi);
+  let height=i.elevation*frame.east.w;
+  let flat=vec3f(xy*frame.hiScale.w,height);
+  let globe=vec3f(dot(delta,frame.east.xyz),dot(delta,frame.north.xyz),dot(delta,frame.up.xyz));
+  var local=mix(flat,globe,frame.loCurve.w);
+  // The shadow is projected onto the local tangent plane. It never writes picking IDs.
+  if (frame.style.w>0.0) {
+    local.x-=height*dot(frame.sun.xyz,frame.east.xyz)*0.85;
+    local.y-=height*dot(frame.sun.xyz,frame.north.xyz)*0.85;
+    local.z-=height;
+  }
+  var clip=projectPosition(local);
+  let marker=i.extra.z==3.0;
+  if (marker!=(frame.screen.z>0.0)) {
+    clip=vec4f(0,0,-1,1);
+  }
+  if (marker || i.extra.z==1.0) {
+    clip.x+=i.extra.x*i.extra.w*frame.screen.x*clip.w;
+    clip.y+=i.extra.y*i.extra.w*frame.screen.y*clip.w;
+  }
+  var output:VertexOutput;
+  output.clipPosition=clip;
+  let token=u32(i.token);
+  output.token=select(0u,token+u32(frame.style.x),token>0u);
+  output.extra=i.extra;
+  let selected=(selectedBits[token>>5u] & (1u<<(token&31u)))!=0u;
+  let chosen=mix(vec3f(0.97,0.31,0.06),vec3f(1.0,0.8,0.25),i.color.r);
+  output.color=vec4f(select(i.color.rgb,chosen,selected),i.color.a*frame.style.y);
+  if (frame.style.w>0.0) { output.color=vec4f(0.05,0.12,0.18,0.19*frame.east.w); }
+  let facing=clamp(dot(normal,frame.up.xyz),0.0,1.0);
+  output.light=vec2f(mix(1.0,0.58+0.55*max(0.0,dot(normal,frame.sun.xyz)),frame.loCurve.w),
+    pow(1.0-facing,3.0)*frame.loCurve.w*frame.style.z);
+  return output;
+}
+`;
+const FRAGMENT = `
+struct FragmentInput {
+  @location(0) color: vec4f,
+  @location(1) extra: vec4f,
+  @location(2) @interpolate(flat) token: u32,
+  @location(3) light: vec2f,
+}
+struct Pixel { @location(0) color: vec4f, @location(1) identity: vec4f }
+{{STYLE_MODULE}}
+@fragment fn fs_main(i:FragmentInput)->Pixel {
+  let color=computeColor(i);
+  if (color.a<=0.002) {discard;}
+  let id=i.token;
+  return Pixel(vec4f(color.rgb*color.a,color.a),vec4f(f32(id&255u),f32((id>>8u)&255u),f32((id>>16u)&255u),255)/255.0);
+}
+`;
+const STYLE = `
+@group(3) @binding(0) var imagery: texture_2d<f32>;
+@group(3) @binding(1) var linearSampler: sampler;
+fn computeColor(i:FragmentInput)->vec4f {
+  let uv=i.extra.xy;
+  let footprint=fwidth(uv);
+  // Perspective interpolation can shift a constant floating-point tag by one ULP.
+  if (i.extra.z>2.5) {
+    let d=length(uv);
+    let disc=1.0-smoothstep(0.62,0.7,d);
+    let ring=1.0-smoothstep(0.92,1.0,d);
+    let rgb=mix(vec3f(1),vec3f(1.0,0.39,0.06),1.0-smoothstep(0.4,0.5,d));
+    return vec4f(rgb,0.26*ring+0.74*disc);
+  }
+  if (i.extra.z>1.5) {
+    let photo=textureSampleLevel(imagery,linearSampler,uv,0.0);
+    return vec4f(mix(photo.rgb*i.light.x,vec3f(0.52,0.82,1.0),i.light.y),photo.a*i.color.a);
+  }
+  if (i.extra.z>0.5) {
+    let d=length(uv);
+    let aa=max(0.01,footprint.x*0.55);
+    let color=mix(i.color.rgb,vec3f(1),smoothstep(0.68-aa,0.68+aa,d));
+    return vec4f(color,i.color.a*(1.0-smoothstep(1.0-aa,1.0,d)));
+  }
+  // Window mullions use wall distances in metres. Fade the grid before it aliases.
+  if (uv.y>0.0) {
+    let k=fract(uv/vec2f(3.1,3.65));
+    let glass=smoothstep(0.06,0.16,k.x)*smoothstep(0.12,0.25,k.y)*(1.0-smoothstep(0.77,0.89,k.y));
+    let weight=1.0-smoothstep(0.35,2.2,max(footprint.x,footprint.y));
+    return vec4f(mix(i.color.rgb,i.color.rgb*vec3f(0.49,0.65,0.79),glass*weight),i.color.a);
+  }
+  return i.color;
+}
+`;
+
+/** Per-frame scene settings shared by raster and all vector batches. */
+export interface UnifiedStyle {
+  /** Continuous projection amount. */ perspective: number;
+  /** Continuous curvature amount. */ curvature: number;
+  /** Local atmosphere rim. */ atmosphere: boolean;
+  /** Tangent-plane building shadows. */ shadows: boolean;
+  /** Geocentric light direction. */ sun: Float32Array;
+  /** CSS width. */ width: number;
+  /** CSS height. */ height: number;
+  /** Unified metric projection. */ view: UnifiedView;
+}
+
+type Pool = RenderResourceServices['bufferPool'];
+type BufferLease = ReturnType<Pool['acquire']>;
+type TextureLease = ReturnType<RenderResourceServices['textureManager']['create']>;
+
+/**
+ * Register modular shaders and asynchronously prewarm normal and cast-shadow variants.
+ * @param services Shared device scope.
+ * @param shadow True for a color-only shadow.
+ * @returns Cached pipeline.
+ * @example await unifiedPipeline(services,false)
+ * @stability internal
+ */
+export function unifiedPipeline(services: RenderResourceServices, shadow: boolean): Promise<GPURenderPipeline> {
+  const assembler = services.shaderAssembler;
+  if (!assembler.getModule('style', KEY)) {
+    assembler.registerRenderTemplate({ id: KEY, vertexCode: VERTEX, fragmentCode: FRAGMENT });
+    assembler.registerModule({ type: 'projection', id: KEY, wgslCode: PROJECTION });
+    assembler.registerModule({ type: 'geometry', id: KEY, wgslCode: GEOMETRY });
+    assembler.registerModule({ type: 'style', id: KEY, wgslCode: STYLE });
+  }
+  const attributes: GPUVertexAttribute[] = [
+    { shaderLocation: 0, offset: 0, format: 'float32x4' },
+    { shaderLocation: 1, offset: 16, format: 'float32x3' },
+    { shaderLocation: 2, offset: 28, format: 'float32x3' },
+    { shaderLocation: 3, offset: 40, format: 'float32' },
+    { shaderLocation: 4, offset: 44, format: 'float32x4' },
+    { shaderLocation: 5, offset: 60, format: 'float32' },
+    { shaderLocation: 6, offset: 64, format: 'float32x4' },
+  ];
+  const over: GPUBlendComponent = { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
+  return services.pipelineCache.getOrCreateAsync({
+    shaderVariant: { template: KEY, projection: KEY, geometry: KEY, style: KEY, features: [] },
+    topology: 'triangle-list',
+    cullMode: 'none',
+    depthCompare: shadow ? 'always' : 'greater-equal',
+    depthWriteEnabled: !shadow,
+    depthFormat: 'depth32float',
+    colorFormat: 'rgba8unorm',
+    sampleCount: 1,
+    colorTargets: [
+      { format: 'rgba8unorm', blend: { color: over, alpha: over } },
+      { format: 'rgba8unorm', writeMask: shadow ? 0 : GPUColorWrite.ALL },
+    ],
+    vertexBuffers: [{ arrayStride: UNIFIED_VERTEX_FLOATS * 4, attributes }],
+    bindGroupLayouts: [
+      {
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'uniform', minBindingSize: FLOATS * 4 },
+          },
+        ],
+      },
+      {
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage', minBindingSize: 4 },
+          },
+        ],
+      },
+      { entries: [] },
+      {
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        ],
+      },
+    ],
+  });
+}
+
+/** Cached, projection-independent GPU data. The owner may swap the entire batch atomically. */
+export class UnifiedDraw {
+  private readonly vertices: BufferLease;
+  private readonly count: number;
+  private readonly texture: TextureLease;
+  private readonly selection: BufferLease;
+  private readonly bits: Uint32Array;
+  private readonly markerStarts = new Map<number, number>();
+  private readonly visibleMarkers: number[] = [];
+  private readonly services: RenderResourceServices;
+  private readonly data = new Float32Array(FLOATS);
+  private readonly passes: { pipeline: GPURenderPipeline; uniform: BufferLease; groups: GPUBindGroup[] }[] = [];
+  private disposed = false;
+
+  /**
+   * Upload a Worker result once, retaining bindings across all view changes.
+   * @param device Shared device.
+   * @param services Layer resource scope.
+   * @param mesh Interleaved triangle data.
+   * @param pipelines Normal pass followed by optional shadow pass.
+   * @param bitmap Optional decoded raster tile.
+   * @param features Local ID capacity, excluding background token zero.
+   * @example new UnifiedDraw(device,services,mesh,[pipeline])
+   * @stability internal
+   */
+  constructor(
+    device: GPUDevice,
+    services: RenderResourceServices,
+    mesh: Float32Array,
+    pipelines: GPURenderPipeline[],
+    bitmap?: ImageBitmap,
+    features = 0,
+  ) {
+    if (!mesh.length || mesh.length % (3 * UNIFIED_VERTEX_FLOATS) || !pipelines.length)
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Expected a non-empty triangle batch.');
+    this.services = services;
+    this.count = mesh.length / UNIFIED_VERTEX_FLOATS;
+    this.bits = new Uint32Array(1 + (features >>> 5));
+    // Each marker consists of exactly two triangles. Index once while the worker output is resident.
+    if (features && pipelines.length > 1) {
+      for (let v = 0; v < this.count; v += 3) {
+        const base = v * UNIFIED_VERTEX_FLOATS;
+        if (mesh[base + 18] === 3) {
+          this.markerStarts.set(mesh[base + 15], v);
+          v += 3;
+        }
+      }
+    }
+    this.vertices = services.uploader.uploadFromTransferable(
+      mesh.buffer as ArrayBuffer,
+      GPUBufferUsage.VERTEX,
+      'world-mesh',
+    );
+    try {
+      const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
+      this.selection = services.bufferPool.acquire(
+        this.bits.byteLength,
+        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        'world-selection',
+      );
+      services.uploader.writeUniform(this.selection, this.bits);
+      this.texture = bitmap
+        ? services.uploader.uploadTexture(bitmap)
+        : services.uploader.uploadTextureFromBuffer(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      for (const pipeline of pipelines) {
+        const uniform = services.bufferPool.acquire(
+          FLOATS * 4,
+          GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          'world-frame',
+        );
+        const groups: GPUBindGroup[] = [];
+        this.passes.push({ pipeline, uniform, groups });
+        const bindings: GPUBindGroupEntry[][] = [
+          [{ binding: 0, resource: { buffer: uniform.buffer, size: FLOATS * 4 } }],
+          [{ binding: 0, resource: { buffer: this.selection.buffer, size: this.bits.byteLength } }],
+          [],
+          [
+            { binding: 0, resource: this.texture.view },
+            { binding: 1, resource: sampler },
+          ],
+        ];
+        for (let index = 0; index < bindings.length; index++) {
+          groups.push(
+            device.createBindGroup({ layout: pipeline.getBindGroupLayout(index), entries: bindings[index] }),
+          );
+        }
+      }
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
+  }
+
+  /**
+   * Change a compact selection mask independently of the mesh. Tokens start at one.
+   * @param tokens Selected local feature tokens, including repeated source IDs.
+   * @example batch.select([1,3])
+   * @stability internal
+   */
+  select(tokens: readonly number[]): void {
+    if (this.disposed) return;
+    this.bits.fill(0);
+    this.visibleMarkers.length = 0;
+    for (const token of tokens) {
+      this.bits[token >>> 5] |= 1 << (token & 31);
+      const first = this.markerStarts.get(token);
+      if (first !== undefined) this.visibleMarkers.push(first);
+    }
+    this.services.uploader.writeUniform(this.selection, this.bits);
+  }
+
+  /**
+   * Compute relative origin in two floats and draw from the same GPU allocation.
+   * @param pass Geometry pass.
+   * @param style Current camera and illumination.
+   * @param token Base offset for the IDs submitted this frame.
+   * @param opacity Layer alpha.
+   * @param shadow Project the mesh onto its receiving plane.
+   * @param marker Draw only the selected feature markers.
+   * @example batch.encode(pass,style,token,1,false)
+   * @stability internal
+   */
+  encode(
+    pass: GPURenderPassEncoder,
+    style: UnifiedStyle,
+    token: number,
+    opacity: number,
+    shadow: boolean,
+    marker = false,
+  ): void {
+    const item = this.passes[shadow ? 1 : 0];
+    if (!item || this.disposed || opacity <= 0) return;
+    const a = this.data,
+      view = style.view,
+      org = view.origin;
+    a.set(view.vp);
+    a[16] = org[0];
+    a[17] = org[1];
+    a[18] = org[0] - a[16];
+    a[19] = org[1] - a[17];
+    for (let i = 0; i < 3; i++) {
+      a[20 + i] = org[i + 2];
+      a[24 + i] = org[i + 2] - a[20 + i];
+    }
+    a[23] = view.scale;
+    a[27] = style.curvature;
+    a.set(view.east, 28);
+    a[31] = style.perspective;
+    a.set(view.north, 32);
+    a.set(view.up, 36);
+    a[40] = 2 / style.width;
+    a[41] = 2 / style.height;
+    a[42] = Number(marker);
+    a[44] = token;
+    a[45] = opacity;
+    a[46] = Number(style.atmosphere);
+    a[47] = Number(shadow);
+    a.set(style.sun, 48);
+    this.services.uploader.writeUniform(item.uniform, a);
+    pass.setPipeline(item.pipeline);
+    for (let i = 0; i < item.groups.length; i++) pass.setBindGroup(i, item.groups[i]);
+    pass.setVertexBuffer(0, this.vertices.buffer);
+    if (marker) {
+      for (const start of this.visibleMarkers) pass.draw(6, 1, start);
+    } else pass.draw(this.count);
+  }
+
+  /** Return every lease, including a partially initialized pass. @example draw.destroy() @stability internal */
+  destroy(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const item of this.passes) this.services.bufferPool.release(item.uniform);
+    if (this.selection) this.services.bufferPool.release(this.selection);
+    this.services.bufferPool.release(this.vertices);
+    if (this.texture) this.services.textureManager.release(this.texture);
+  }
+}

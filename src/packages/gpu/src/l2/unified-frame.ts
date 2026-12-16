@@ -110,6 +110,17 @@ export class UnifiedFrame {
     return result;
   }
 
+  /** Read depth only for subscribed events. @param x CSS x. @param y CSS y. @returns Reversed depth. @example await frame.depthAt(2,2) @stability internal */
+  async depthAt(x:number,y:number):Promise<number|null>{
+    const target=this.current;
+    if(!target||!Number.isFinite(x)||!Number.isFinite(y))return null;
+    const {width,height}=target.viewport, depth=target.textures.get('depth')!;
+    if(x<0||x>=width||y<0||y>=height)return null;
+    const data=await this.services.uploader.readbackTexture(depth,Math.floor(x*depth.width/width),
+      Math.floor(y*depth.height/height),1,1,this.lifetime.signal);
+    return new Float32Array(data)[0];
+  }
+
   /**
    * Compile after all outputs have been acquired. A failed resize leaves the old graph intact.
    * @param camera First camera for the generation.
@@ -128,7 +139,7 @@ export class UnifiedFrame {
       const outputs = ['surface', 'identity', 'depth'].map(name => {
         const format: GPUTextureFormat = name === 'depth' ? 'depth32float' : 'rgba8unorm';
         const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
-          (name === 'identity' ? GPUTextureUsage.COPY_SRC : 0);
+          (name !== 'surface' ? GPUTextureUsage.COPY_SRC : 0);
         textures.set(name, this.services.textureManager.create({ size: { width, height }, usage, format }, 'unified-' + name));
         return { name, format, type: 'texture' as const, usage: 'write' as const, imported: true };
       });

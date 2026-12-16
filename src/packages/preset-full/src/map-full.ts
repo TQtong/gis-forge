@@ -1,304 +1,736 @@
-// ============================================================
-// @gis-forge/preset-full — MapFull（2D/2.5D/3D 一体化预设）
-// 继承 Map25D，并在需要时惰性挂载 Globe3D 以提供全球与 3D Tiles 能力。
-// ============================================================
+import {
+  GeoForgeError,
+  GeoForgeErrorCode,
+  type LayerSpec,
+  type MapMouseEvent,
+} from '../../preset-2d/src/index.ts';
+import { Map25D, type Map25DOptions } from '../../preset-25d/src/index.ts';
+import type { Feature, FilterExpression, CameraState } from '../../core/src/types/index.ts';
+import { UnifiedFrame } from '../../gpu/src/index.ts';
+import {
+  createSceneGraph,
+  UnifiedLayer,
+  UnifiedRaster,
+  type UnifiedStyle,
+  type WorldLayerOptions,
+} from '../../scene/src/index.ts';
+import { WorldCamera, type WorldMode, type WorldTarget } from '../../view-morph/src/index.ts';
+import { computeSunDirectionECEF } from '../../globe/src/index.ts';
+import { UnifiedTileset } from '../../layer-3dtiles/src/index.ts';
+import { UnifiedVectorTiles } from '../../layer-tile-vector/src/index.ts';
+import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
 
-import { GeoForgeError, GeoForgeErrorCode } from '../../preset-2d/src/map-2d.ts';
-import { Map25D } from '../../preset-25d/src/map-25d.ts';
-import type { Map25DOptions } from '../../preset-25d/src/map-25d.ts';
-import { Globe3D } from '../../preset-3d/src/globe-3d.ts';
+const RAD = Math.PI / 180;
+const MAX_TOKEN = 0xffffff;
+/** The scale interval where the visible horizon starts to reveal curvature. */
+const PLANAR_ZOOM = 6;
+const GLOBAL_ZOOM = 2.5;
+const KINDS = ['raster', 'fill', 'line', 'circle', 'fill-extrusion', 'mesh'] as const;
 
-/**
- * MapFull 构造选项：在 {@link Map25DOptions} 上要求显式初始模式。
- */
+/** Full map configuration. A single geographic scene survives all view changes. */
 export interface MapFullOptions extends Map25DOptions {
-  /**
-   * 初始视图模式：平面 / 倾斜 / 全球。
-   */
-  readonly mode: '2d' | '25d' | '3d';
+  /** Initial world projection. */ readonly mode: WorldMode;
+  /** Optional synchronous height cache in WGS84 metres. */ readonly elevation?: (
+    lon: number,
+    lat: number,
+  ) => number | null;
 }
 
 /**
- * MapFull：统一入口，组合 Map25D 与 Globe3D（惰性）。
- *
- * @example
- * const map = new MapFull({ container: '#map', mode: '25d', center: [0, 0], zoom: 2 });
+ * Validate before allocating a DOM surface.
+ * @param mode Requested preset.
+ * @example checkMode('3d')
+ */
+function checkMode(mode: WorldMode): void {
+  if (!['2d', '25d', '3d'].includes(mode))
+    throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Unknown projection.', { mode });
+}
+
+/** Persistent geodetic map. Device, sources, interaction bindings and scene graph share one lifetime.
+ * @example const map=new MapFull({container:'#map',mode:'2d',center:[121.495,31.24],zoom:15})
+ * @stability experimental
  */
 export class MapFull extends Map25D {
-  /**
-   * 当前模式。
-   */
-  private _mode: '2d' | '25d' | '3d';
+  private mode: WorldMode;
+  private readonly world = new WorldCamera();
+  private readonly graph = createSceneGraph();
+  private readonly sharedScene: Map25D['scene'] = { layers: this._layerInstances };
+  private manualPitch?: number;
+  private pickSnapshot: readonly { layer: UnifiedLayer; batch: UnifiedLayer['batch']; first: number }[] = [];
+  private pickZoom = 0;
+  private readonly pose: UnifiedStyle = {
+    perspective: 0,
+    curvature: 0,
+    atmosphere: true,
+    shadows: true,
+    sun: new Float32Array([0.6, 0.78, 0.2]),
+    width: 1,
+    height: 1,
+    view: this.world.view,
+  };
+  private readonly viewport = { width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 };
+  private readonly clips = { near: 1, far: 1e7, orthographic: true };
+  private readonly lifetime = new AbortController();
+  private readonly sample?: MapFullOptions['elevation'];
+  private terrainScale = 1;
+  private frame?: UnifiedFrame;
 
-  /**
-   * 惰性初始化的 3D 地球实例。
-   */
-  private _globe: Globe3D | null = null;
+  private serial = 0;
+  private index = 0;
+  private redraw = true;
+  private last: readonly UnifiedLayer[] = [];
+  private readonly invalidate = (): void => {
+    this.redraw = true;
+  };
+  private readonly report = (cause: unknown): void => {
+    if (this._destroyed || this.lifetime.signal.aborted || !this.loaded()) return;
+    const error =
+      cause instanceof GeoForgeError
+        ? cause
+        : new GeoForgeError(
+            GeoForgeErrorCode.GPU_INIT_FAILED,
+            cause instanceof Error ? cause.message : 'Scene rendering failed.',
+            {},
+            cause,
+          );
+    this._emitBase('error', { type: 'error', target: this, error });
+  };
 
-  /**
-   * 覆盖在地图容器上的 3D 宿主层（绝对定位）。
-   */
-  private readonly _globeShell: HTMLDivElement;
-
-  /**
-   * 模式切换的定时器句柄（避免重复 morph）。
-   */
-  private _modeTimer: number | null = null;
-
-  /**
-   * @param options - 构造选项
-   *
-   * @example
-   * new MapFull({ container: '#map', mode: '2d', zoom: 1 });
-   */
-  public constructor(options: MapFullOptions) {
-    if (options === undefined || options === null) {
-      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'MapFullOptions 不能为空', {});
-    }
-    if (options.mode !== '2d' && options.mode !== '25d' && options.mode !== '3d') {
-      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'mode 必须是 2d | 25d | 3d', {
-        mode: options.mode,
-      });
-    }
-    super(options);
-    this._mode = options.mode;
-    // 创建覆盖层：默认隐藏，仅在 3D 模式显示
-    this._globeShell = document.createElement('div');
-    this._globeShell.style.position = 'absolute';
-    this._globeShell.style.inset = '0';
-    this._globeShell.style.zIndex = '2';
-    this._globeShell.style.visibility = 'hidden';
-    this._globeShell.style.pointerEvents = 'none';
-    this.getContainer().appendChild(this._globeShell);
-    // 应用初始模式（同步相机与可见性）
-    this._applyMode(this._mode, 0);
+  /** Construct exactly one map surface. @param options Initial view. @example new MapFull(options) @stability experimental */
+  constructor(options: MapFullOptions) {
+    checkMode(options?.mode);
+    super({
+      ...options,
+      pitch: options.mode === '2d' ? 0 : (options.pitch ?? (options.mode === '25d' ? 45 : 0)),
+      bearing: options.mode === '2d' ? 0 : options.bearing,
+    });
+    this.mode = options.mode;
+    this.sample = options.elevation;
+    this.world.values[5] = Number(this.mode !== '2d');
+    this.world.values[6] = Number(this.mode === '3d');
+    this.synchronize();
+    this._encodeScene = (dt, now) => this.renderWorld(dt, now);
+    this._releaseFrameOwner = () => {
+      this.lifetime.abort();
+      this.world.stop();
+      this.frame?.destroy();
+      this.frame = undefined;
+      for (const layer of this._layerInstances.values()) this.graph.removeLayer(layer.id);
+      this.last = [];
+      this.pickSnapshot = [];
+    };
+    this._pickLayerEvent = (event) => this.dispatchPick(event);
+    for (const event of ['move', 'zoom', 'resize', 'data'] as const) this.on(event, this.invalidate);
+    const interrupt = (): void => {
+      if (this.world.running) this.stop();
+    };
+    for (const type of ['pointerdown', 'wheel'])
+      this._canvas.addEventListener(type, interrupt, { capture: true, signal: this.lifetime.signal });
+    this._onProjectionZoom = () => this.bendOnZoom();
+    // Keep stop() independent from zoom events so it can freeze a half-bent view.
+    this._canvas.addEventListener(
+      'mousedown',
+      (event) => {
+        if (event.button === 1 && this.mode === '2d') this.setMode('25d', { pitch: 0, bearing: 0 });
+      },
+      { capture: true, signal: this.lifetime.signal },
+    );
+    this.installTouch();
   }
 
-  /**
-   * 返回惰性初始化的 Globe3D（用于 3D API）。
-   *
-   * @returns Globe3D 实例
+  /** Apply the same scale curve to wheel, pinch and programmatic zoom.
+   * An explicit orthographic view stays flat. A local globe stays spherical
+   * until the user zooms back through the automatic transition interval.
+   * @example this.bendOnZoom()
    */
-  private _ensureGlobe(): Globe3D {
-    if (this._globe !== null) {
-      return this._globe;
-    }
-    try {
-      this._globe = new Globe3D({ container: this._globeShell });
-      return this._globe;
-    } catch (err) {
-      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Globe3D 初始化失败', {}, err);
+  private bendOnZoom(): void {
+    if (this.mode === '2d' || this.world.running) return;
+    const zoom = this.getZoom();
+    if (zoom >= PLANAR_ZOOM && this.manualPitch === undefined) return;
+    const t = Math.max(0, Math.min(1, (PLANAR_ZOOM - zoom) / (PLANAR_ZOOM - GLOBAL_ZOOM)));
+    const curvature = t * t * (3 - 2 * t);
+    this.manualPitch ??= this._pitch;
+    this._pitch = this.manualPitch * (1 - curvature);
+    if (t === 0 && !this.isMoving()) this.manualPitch = undefined;
+    this.world.values[5] = 1;
+    this.world.values[6] = curvature;
+    const next = curvature >= 0.5 ? '3d' : '25d';
+    this.redraw = true;
+    if (this.mode !== next) {
+      this.mode = next;
+      this._emitBase('modechange', { type: 'modechange', target: this });
     }
   }
 
-  /**
-   * 将 MapFull 模式映射到相机俯仰（度）：2D→0，25D→45，3D→60（占位）。
-   *
-   * @param mode - 模式
-   * @returns 建议俯仰角（度）
-   */
-  private _suggestPitchDegForMode(mode: '2d' | '25d' | '3d'): number {
-    if (mode === '2d') {
-      return 0;
-    }
-    if (mode === '25d') {
-      return 45;
-    }
-    return 60;
+  /** @inheritdoc */
+  protected override get _maxPitchRadians(): number {
+    return this.mode === '2d' && this.world?.values[5] === 0 ? 0 : super._maxPitchRadians;
+  }
+  /** @inheritdoc */
+  override get scene(): Map25D['scene'] {
+    this._ensureAlive();
+    return this.sharedScene;
+  }
+  /** @inheritdoc */
+  override get camera(): Map25D['camera'] {
+    return { ...super.camera, getPitch: () => this._pitch };
   }
 
-  /**
-   * 应用模式到 UI 与相机（无动画）。
-   *
-   * @param mode - 目标模式
-   * @param durationMs - 动画毫秒数（0 表示立即）
-   */
-  private _applyMode(mode: '2d' | '25d' | '3d', durationMs: number): void {
-    const pitchDeg = this._suggestPitchDegForMode(mode);
-    // 2D/25D：主地图可见；3D：显示地球覆盖层
-    const mapCanvas = this.getCanvas();
-    if (mode === '3d') {
-      this._globeShell.style.visibility = 'visible';
-      this._globeShell.style.pointerEvents = 'auto';
-      mapCanvas.style.visibility = 'hidden';
-      // 确保 Globe 已构造
-      const g = this._ensureGlobe();
-      if (durationMs > 0) {
-        g.morphTo3D({ duration: durationMs });
-      } else {
-        void g.morphTo3D({ duration: 0 });
-      }
-    } else {
-      this._globeShell.style.visibility = 'hidden';
-      this._globeShell.style.pointerEvents = 'none';
-      mapCanvas.style.visibility = 'visible';
-      if (this._globe !== null) {
-        if (durationMs > 0) {
-          if (mode === '2d') {
-            this._globe.morphTo2D({ duration: durationMs });
-          } else {
-            this._globe.morphTo25D({ duration: durationMs });
-          }
+  /** Bridge touch drags and pinches to the same inverse projection as mouse input. @example this.installTouch() */
+  private installTouch(): void {
+    const fingers = new Map<number, [number, number]>();
+    const canvas = this._canvas,
+      signal = this.lifetime.signal;
+    const point = (event: PointerEvent): [number, number] => {
+      const r = canvas.getBoundingClientRect();
+      return [event.clientX - r.left, event.clientY - r.top];
+    };
+    canvas.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (event.pointerType !== 'touch' || fingers.size >= 2) return;
+        canvas.setPointerCapture(event.pointerId);
+        fingers.set(event.pointerId, point(event));
+      },
+      { signal },
+    );
+    canvas.addEventListener(
+      'pointermove',
+      (event) => {
+        const previous = fingers.get(event.pointerId);
+        if (!previous) return;
+        const current = point(event),
+          others = [...fingers.entries()].find(([id]) => id !== event.pointerId)?.[1];
+        fingers.set(event.pointerId, current);
+        if (others) {
+          const d = Math.hypot(others[0] - previous[0], others[1] - previous[1]);
+          const n = Math.hypot(others[0] - current[0], others[1] - current[1]);
+          if (d > 1 && n > 1) this.setZoom(this.getZoom() + Math.log2(n / d));
         } else {
-          if (mode === '2d') {
-            void this._globe.morphTo2D({ duration: 0 });
-          } else {
-            void this._globe.morphTo25D({ duration: 0 });
+          const a = this._unprojectGround(previous),
+            b = this._unprojectGround(current),
+            center = this.getCenter();
+          if (a && b)
+            this.setCenter([
+              ((center[0] + a[0] - b[0] + 540) % 360) - 180,
+              Math.max(-85, Math.min(85, center[1] + a[1] - b[1])),
+            ]);
+        }
+      },
+      { signal },
+    );
+    for (const type of ['pointercancel', 'pointerup', 'lostpointercapture'] as const) {
+      canvas.addEventListener(type, (event) => fingers.delete(event.pointerId), { signal });
+    }
+  }
+
+  /** Synchronize input and projection without waiting for RAF. @returns Current shared state. @example this.synchronize() */
+  private synchronize(): CameraState {
+    const v = this.world.values,
+      center = this.getCenter();
+    v[0] = center[0];
+    v[1] = center[1];
+    v[2] = this.getZoom();
+    v[3] = this._bearing / RAD;
+    v[4] = this._pitch / RAD;
+    const w = Math.max(1, this._canvas.clientWidth || this.getContainer().clientWidth);
+    const h = Math.max(1, this._canvas.clientHeight || this.getContainer().clientHeight);
+    const state = this.world.snapshot(w, h);
+    this.pose.width = w;
+    this.pose.height = h;
+    this.pose.perspective = v[5];
+    this.pose.curvature = v[6];
+    this.clips.near = this.world.view.near;
+    this.clips.far = this.world.view.far;
+    this.clips.orthographic = v[5] === 0;
+    return state;
+  }
+
+  /** Advance both endpoints on the map's single animation clock. @param now Milliseconds. @example this.advance(performance.now()) */
+  private advance(now: number): void {
+    if (!this.world.running) return;
+    const complete = this.world.step(now),
+      v = this.world.values;
+    super.jumpTo({
+      center: [((v[0] + 540) % 360) - 180, v[1]],
+      zoom: v[2],
+      bearing: v[3] * RAD,
+      pitch: v[4] * RAD,
+    });
+    this.redraw = true;
+    if (complete) this.finishMove();
+  }
+
+  /** Notify observers after camera and mode agree. @example this.finishMove() */
+  private finishMove(): void {
+    for (const type of ['modechange', 'morph-end', 'moveend'] as const)
+      this._emitBase(type, { type, target: this });
+  }
+
+  /** Current destination. @returns Mode name. @example map.currentMode @stability experimental */
+  get currentMode(): WorldMode {
+    return this.mode;
+  }
+  /** True during continuous projection or camera motion. @returns Motion status. @example map.isMoving() @stability experimental */
+  override isMoving(): boolean {
+    return this.world.running || super.isMoving();
+  }
+  /** Stop without replacing data or snapping the camera. @returns This map. @example map.stop() @stability experimental */
+  override stop(): this {
+    this.world?.stop();
+    return super.stop();
+  }
+
+  /**
+   * Move between projections while retaining layer identity, selection and source caches.
+   * @param mode Target projection.
+   * @param options Optional destination camera, in degrees and milliseconds.
+   * @returns Same instance.
+   * @example map.setMode('3d',{duration:2000,zoom:2.25,pitch:0})
+   * @stability experimental
+   */
+  setMode(mode: WorldMode, options: WorldTarget = {}): this {
+    this._ensureAlive();
+    checkMode(mode);
+    const center = options.center ?? this.getCenter(),
+      duration = options.duration ?? 0;
+    const pitch = options.pitch ?? (mode === '25d' && this._pitch === 0 ? 45 : this._pitch / RAD);
+    const bearing = options.bearing ?? this._bearing / RAD,
+      zoom = options.zoom ?? this.getZoom();
+    if (
+      ![...center, duration, zoom, pitch, bearing].every(Number.isFinite) ||
+      duration < 0 ||
+      center.length !== 2 ||
+      Math.abs(center[0]) > 180 ||
+      Math.abs(center[1]) > 90
+    )
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid projection destination.');
+    this.stop();
+    this.synchronize();
+    this.manualPitch = undefined;
+    this.mode = mode;
+    const to = {
+      center,
+      duration,
+      zoom: Math.min(this._maxZoom, Math.max(this._minZoom, zoom)),
+      pitch: mode === '2d' ? 0 : Math.min(85, this._maxPitchRadians / RAD, Math.max(0, pitch)),
+      bearing: mode === '2d' ? 0 : bearing,
+    };
+    this.world.begin(mode, to, performance.now());
+    this._emitBase('morph-start', { type: 'morph-start', target: this });
+    if (duration === 0) {
+      super.jumpTo({ center, zoom: to.zoom, bearing: to.bearing * RAD, pitch: to.pitch * RAD });
+      this.synchronize();
+      this.finishMove();
+    }
+    this.redraw = true;
+    return this;
+  }
+
+  /** @inheritdoc */
+  override jumpTo(options: Parameters<Map25D['jumpTo']>[0]): this {
+    if (this.world?.running) this.stop();
+    super.jumpTo(options);
+    if (this.world && options.zoom !== undefined) this.bendOnZoom();
+    return this;
+  }
+
+  /** @inheritdoc */
+  override getPitch(): number {
+    this._ensureAlive();
+    return this._pitch / RAD;
+  }
+
+  /** Sample the viewport perimeter and bisect rays that miss the horizon.
+   * @returns Visible geographic envelope unwrapped around the current centre.
+   * @example map.getBounds()
+   * @stability experimental
+   */
+  override getBounds(): ReturnType<Map25D['getBounds']> {
+    const { center } = this.synchronize();
+    const { width, height, view } = this.pose;
+    const cx = width / 2,
+      cy = height / 2;
+    let west = center[0],
+      east = west,
+      south = center[1],
+      north = south;
+    const steps = 32;
+    for (let side = 0; side < 4; side++)
+      for (let i = 0; i < steps; i++) {
+        const t = i / steps;
+        const dx = (side === 0 ? t : side === 1 ? 1 : side === 2 ? 1 - t : 0) * width - cx;
+        const dy = (side === 0 ? 0 : side === 1 ? t : side === 2 ? 1 : 1 - t) * height - cy;
+        let hit = view.unproject(cx + dx, cy + dy);
+        if (!hit) {
+          let inner = 0,
+            outer = 1;
+          for (let n = 0; n < 16; n++) {
+            const mid = (inner + outer) / 2;
+            const sample = view.unproject(cx + mid * dx, cy + mid * dy);
+            if (sample) {
+              inner = mid;
+              hit = sample;
+            } else outer = mid;
           }
         }
+        if (!hit) continue;
+        const lon = hit[0] + 360 * Math.round((center[0] - hit[0]) / 360);
+        west = Math.min(west, lon);
+        east = Math.max(east, lon);
+        south = Math.min(south, hit[1]);
+        north = Math.max(north, hit[1]);
+      }
+    for (const lat of [-90, 90]) {
+      const pixel = view.project(center[0], lat);
+      if (pixel && pixel[0] >= 0 && pixel[0] <= width && pixel[1] >= 0 && pixel[1] <= height) {
+        west = center[0] - 180;
+        east = center[0] + 180;
+        if (lat < 0) south = -90;
+        else north = 90;
       }
     }
-    // 同步 2.5D 地图俯仰（度）
-    if (durationMs === 0) {
-      this.setPitch(pitchDeg, { duration: 0 });
-    } else {
-      this.setPitch(pitchDeg, { duration: durationMs });
-    }
+    return { west, south, east, north };
+  }
+  /** @inheritdoc */
+  override project(lngLat: [number, number]): [number, number] {
+    this.synchronize();
+    return this.world.view.project(...lngLat) ?? [NaN, NaN];
+  }
+  /** Project an elevated feature, returning null behind the world. @param lon Longitude. @param lat Latitude. @param height Metres. @returns CSS coordinates. @example map.cartographicToScreen(120,31,100) @stability experimental */
+  cartographicToScreen(lon: number, lat: number, height = 0): [number, number] | null {
+    this.synchronize();
+    return this.world.view.project(lon, lat, height * this.pose.perspective);
+  }
+  /** @inheritdoc */
+  protected override _unprojectGround(point: [number, number]): [number, number] | null {
+    this.synchronize();
+    return this.world.view.unproject(...point);
+  }
+  /** @inheritdoc */
+  override unproject(point: [number, number]): [number, number] {
+    return this._unprojectGround(point) ?? this.getCenter();
   }
 
-  /**
-   * 切换显示模式。
-   *
-   * @param mode - 目标模式
-   * @param options - 过渡选项
-   * @returns this
-   *
-   * @example
-   * map.setMode('3d', { duration: 1200 });
-   */
-  public setMode(mode: '2d' | '25d' | '3d', options?: { duration?: number }): this {
-    if (mode !== '2d' && mode !== '25d' && mode !== '3d') {
-      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'setMode: 非法 mode', { mode });
+  /** @inheritdoc */
+  protected override _createLayerInstance(spec: LayerSpec): void {
+    const source = typeof spec.source === 'string' ? spec.source : spec.id;
+    if (spec.source && typeof spec.source === 'object') {
+      this.addSource(source, spec.source);
+      this._inlineSources.add(source);
     }
-    const duration = options?.duration ?? 0;
-    if (!Number.isFinite(duration) || duration < 0) {
-      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'setMode: duration 非法', { duration });
-    }
-    if (this._modeTimer !== null) {
-      window.clearTimeout(this._modeTimer);
-      this._modeTimer = null;
-    }
-    this._mode = mode;
-    if (duration === 0) {
-      this._applyMode(mode, 0);
-      return this;
-    }
-    // 延迟一帧应用，避免与正在进行的相机动画冲突（MVP）
-    this._modeTimer = window.setTimeout(() => {
-      this._applyMode(mode, duration);
-      this._modeTimer = null;
-    }, 0);
+    const config = this.getSource(source),
+      kind = KINDS.find((k) => k === spec.type);
+    if (!config || !kind)
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Unsupported world layer.', {
+        type: spec.type,
+      });
+    const url = config.tiles?.[0] ?? config.url;
+    const opts: WorldLayerOptions = {
+      id: spec.id,
+      kind,
+      source,
+      paint: spec.paint,
+      layout: spec.layout,
+      filter: spec.filter,
+      minzoom: spec.minzoom,
+      maxzoom: spec.maxzoom,
+      style: this.pose,
+      workers: this._workers,
+      dirty: this.invalidate,
+      report: this.report,
+      state: (id) => this.getFeatureState({ source, id }),
+    };
+    const record = this._geoSources.get(source);
+    if (kind === 'raster' && url && config.type === 'raster') {
+      opts.raster = (device, services, pipeline) =>
+        new UnifiedRaster({
+          device,
+          services,
+          pipeline,
+          workers: this._workers,
+          url,
+          geographic: config.scheme === 'geographic',
+          tms: config.tmsFlipY ?? false,
+          maxzoom: config.maxzoom ?? 19,
+          sample: this.sample ? (lon, lat) => (this.sample?.(lon, lat) ?? 0) * this.terrainScale : undefined,
+          report: this.report,
+          dirty: this.invalidate,
+        });
+    } else if (kind !== 'raster' && record) {
+      opts.features = record.ready.then((data) => data.features);
+      // The base source owns startup errors, including failure before device acquisition.
+      void opts.features.catch(this.report);
+    } else if (kind !== 'raster' && url && (config.type === 'vector' || config.type === '3dtiles')) {
+      const tileOptions = {
+        url,
+        sourceLayer: spec['source-layer'],
+        minzoom: config.minzoom,
+        maxzoom: config.maxzoom,
+        maximumScreenSpaceError: config.maximumScreenSpaceError,
+      };
+      opts.tiles = (change) =>
+        config.type === 'vector'
+          ? new UnifiedVectorTiles(tileOptions, change, this.report)
+          : new UnifiedTileset(tileOptions, change, this.report);
+    } else
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Source and geometry types do not match.', {
+        source,
+        kind,
+      });
+    const layer = new UnifiedLayer(opts);
+    this.graph.addLayer(layer);
+    this._layerInstances.set(spec.id, layer);
+    if (this._depthManager) layer.onAdd(this._buildLayerContext(spec.id));
+    this.reorder();
+  }
+  /** Match explicit insertion and movement order. @example this.reorder() */
+  private reorder(): void {
+    this._layerOrder.forEach((id, i) => {
+      const layer = this._layerInstances.get(id);
+      if (layer) layer.zIndex = i;
+    });
+    this.redraw = true;
+  }
+  /** @inheritdoc */
+  override removeLayer(id: string): this {
+    if (this._layerInstances.has(id)) this.graph.removeLayer(id);
+    super.removeLayer(id);
+    this.reorder();
     return this;
   }
-
-  /**
-   * 当前模式（只读）。
-   */
-  public get currentMode(): '2d' | '25d' | '3d' {
-    return this._mode;
-  }
-
-  /**
-   * 注册 3D Tiles（转发到 Globe3D）。
-   *
-   * @param options - tileset 选项
-   * @returns 记录 id
-   *
-   * @example
-   * map.add3DTileset({ url: 'https://example.com/tileset.json' });
-   */
-  public add3DTileset(options: { url: string; maximumScreenSpaceError?: number; show?: boolean }): string {
-    return this._ensureGlobe().add3DTileset(options);
-  }
-
-  /**
-   * 移除 3D Tiles。
-   *
-   * @param id - 记录 id
-   * @returns this
-   */
-  public remove3DTileset(id: string): this {
-    this._ensureGlobe().remove3DTileset(id);
+  /** @inheritdoc */
+  override moveLayer(id: string, beforeId?: string): this {
+    super.moveLayer(id, beforeId);
+    this.reorder();
     return this;
   }
-
-  /**
-   * 设置地形夸大。
-   *
-   * @param value - 夸大系数
-   * @returns this
-   */
-  public setTerrainExaggeration(value: number): this {
-    this._ensureGlobe().setTerrainExaggeration(value);
+  /** @inheritdoc */
+  override setFilter(id: string, filter: FilterExpression): this {
+    super.setFilter(id, filter);
+    const layer = this._layerInstances.get(id);
+    if (layer instanceof UnifiedLayer) layer.filterBy(filter);
     return this;
   }
-
-  /**
-   * 查询地形高度（异步）。
-   *
-   * @param lon - 经度
-   * @param lat - 纬度
-   * @returns 海拔（米）
-   */
-  public async getTerrainHeight(lon: number, lat: number): Promise<number> {
-    return this._ensureGlobe().getTerrainHeight(lon, lat);
+  /** @inheritdoc */
+  override setFeatureState(
+    feature: { source: string; id: string | number },
+    state: Record<string, unknown>,
+  ): void {
+    super.setFeatureState(feature, state);
+    this.repaintState(feature.source, 'color' in state);
   }
-
-  /**
-   * 开关大气层（转发 Globe3D）。
-   *
-   * @param enabled - 是否启用
-   * @returns this
-   */
-  public setAtmosphereEnabled(enabled: boolean): this {
-    this._ensureGlobe().setAtmosphereEnabled(enabled);
-    return this;
+  /** @inheritdoc */
+  override removeFeatureState(feature: { source: string; id: string | number }, key?: string): void {
+    super.removeFeatureState(feature, key);
+    this.repaintState(feature.source, !key || key === 'color');
   }
-
-  /**
-   * 开关阴影。
-   *
-   * @param enabled - 是否启用
-   * @returns this
-   */
-  public setShadowsEnabled(enabled: boolean): this {
-    this._ensureGlobe().setShadowsEnabled(enabled);
-    return this;
-  }
-
-  /**
-   * 设置仿真时间（转发 Globe3D）。
-   *
-   * @param date - 时间
-   * @returns this
-   */
-  public setDateTime(date: Date): this {
-    this._ensureGlobe().setDateTime(date);
-    return this;
-  }
-
-  /**
-   * 销毁：移除覆盖层并释放 Globe3D。
-   */
-  public override remove(): void {
-    if (this._modeTimer !== null) {
-      window.clearTimeout(this._modeTimer);
-      this._modeTimer = null;
-    }
-    try {
-      this._globe?.remove();
-    } catch {
-      // 忽略重复销毁
-    }
-    this._globe = null;
-    try {
-      const c = this.getContainer();
-      if (this._globeShell.parentElement === c) {
-        c.removeChild(this._globeShell);
+  /** Refresh affected draws only. @param source Source ID. @param rebuild Refresh per-vertex colors. @example this.repaintState('map',false) */
+  private repaintState(source: string, rebuild: boolean): void {
+    for (const layer of this._layerInstances.values()) {
+      if (layer instanceof UnifiedLayer && layer.source === source) {
+        layer.syncState();
+        if (rebuild && layer.isLoaded) layer.refresh();
       }
-    } catch {
-      // 地图已销毁或容器不可用时跳过后续 DOM 操作
     }
-    super.remove();
+  }
+
+  /**
+   * Encode the complete scene only after an input, resize, animation or tile arrival.
+   * @param dt Frame delta in seconds.
+   * @param now Monotonic timestamp.
+   * @example this.renderWorld(0.016,performance.now())
+   */
+  private renderWorld(dt: number, now: number): void {
+    try {
+      this.advance(now);
+      if (this._destroyed || !this._depthManager) return;
+      const vp = this.viewport;
+      if (!this.redraw && vp.physicalWidth === this._canvas.width && vp.physicalHeight === this._canvas.height)
+        return;
+      this.redraw = false;
+      const camera = this.synchronize();
+      this._cameraState = camera;
+      vp.width = this.pose.width;
+      vp.height = this.pose.height;
+      vp.physicalWidth = this._canvas.width;
+      vp.physicalHeight = this._canvas.height;
+      vp.pixelRatio = vp.physicalWidth / vp.width;
+      if (!this.frame) {
+        const ctx = this._buildLayerContext('world-frame');
+        this.frame = new UnifiedFrame(
+          ctx.gpuDevice!,
+          this._canvas,
+          this.renderer.format,
+          ctx.renderServices!,
+          this._depthManager,
+          this.clips,
+          (pass) => {
+            for (const layer of this.last) layer.encode(pass);
+          },
+        );
+      }
+      this.last = this.graph
+        .getVisibleLayers()
+        .filter((layer): layer is UnifiedLayer => layer instanceof UnifiedLayer);
+      // Pack only current batches. Every upload keeps its own local IDs, so scrolling
+      // or replacing a tileset cannot exhaust the token space over the map lifetime.
+      let offset = 0;
+      for (const layer of this.last) {
+        layer.onUpdate(dt, camera);
+        layer.pickOffset = offset;
+        offset += layer.batch?.features.length ?? 0;
+        if (offset > MAX_TOKEN)
+          throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_ID, 'Frame picking ID range exhausted.');
+      }
+      void this.frame.render(camera, vp, ++this.index).catch(this.report);
+      // Keep the source generation that produced these pixels, including when a
+      // worker completes between two frames or an asynchronous read is in flight.
+      this.pickZoom = camera.zoom;
+      if (
+        this.last.length !== this.pickSnapshot.length ||
+        this.last.some((layer, i) => {
+          const entry = this.pickSnapshot[this.last.length - 1 - i];
+          return entry.layer !== layer || entry.batch !== layer.batch;
+        })
+      )
+        this.pickSnapshot = this.last
+          .map((layer) => ({ layer, batch: layer.batch, first: layer.pickOffset + 1 }))
+          .reverse();
+      this._emitBase('postrender', { type: 'postrender', target: this });
+      this._emitBase('render', { type: 'render', target: this });
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  /** @inheritdoc */
+  override async queryRenderedFeatures(
+    area?: [number, number] | [[number, number], [number, number]],
+    options?: { layers?: string[]; filter?: FilterExpression },
+  ): Promise<Feature[]> {
+    this._ensureAlive();
+    if (!this.frame) return [];
+    const box: [number, number, number, number] | undefined =
+      area === undefined
+        ? undefined
+        : typeof area[0] === 'number'
+          ? [area[0], Number(area[1]), area[0], Number(area[1])]
+          : [area[0][0], area[0][1], (area[1] as number[])[0], (area[1] as number[])[1]];
+    const candidates = this.pickSnapshot,
+      zoom = this.pickZoom;
+    const ids = await this.frame.pick(box),
+      results: Feature[] = [];
+    this._ensureAlive();
+    for (const { layer, batch, first } of candidates) {
+      if (
+        !batch ||
+        this._layerInstances.get(layer.id) !== layer ||
+        (options?.layers && !options.layers.includes(layer.id))
+      )
+        continue;
+      for (const id of ids) {
+        const feature = batch.features[id - first];
+        if (feature && matchesGeoJSONFilter(feature, options?.filter, zoom))
+          results.push(this._featureSnapshot(feature, layer.source, layer.id));
+      }
+    }
+    return results;
+  }
+
+  /** Lookup a visible GPU token only if a layer actually subscribes. @param event Input event. @example this.dispatchPick(event) */
+  private dispatchPick(event: MapMouseEvent): void {
+    if (!this.frame || !this.last.some((layer) => this._emitter.has(event.type + ':' + layer.id))) return;
+    void Promise.all([this.queryRenderedFeatures(event.point), this.frame.depthAt(...event.point)])
+      .then(([hits, depth]) => {
+        if (this._destroyed || depth === null) return;
+        for (const feature of hits) {
+          const layerId = feature._layerId!,
+            sourceId = feature._sourceId!;
+          this._emitter.emit(event.type + ':' + layerId, {
+            ...event,
+            features: [
+              {
+                featureId: feature.id ?? null,
+                sourceId,
+                layerId,
+                coordinates: event.lngLat,
+                screenPosition: event.point,
+                depth,
+                properties: feature.properties ?? undefined,
+              },
+            ],
+          });
+        }
+      })
+      .catch(this.report);
+  }
+
+  /**
+   * Add a streamed tileset to the same depth and ID target as the ground.
+   * @param options Manifest, maximum SSE, visibility and optional ID.
+   * @returns Layer/source key.
+   * @example map.add3DTileset({url:'/city/tileset.json'})
+   * @stability experimental
+   */
+  add3DTileset(options: { url: string; maximumScreenSpaceError?: number; show?: boolean; id?: string }): string {
+    const id = options.id ?? 'tileset-' + ++this.serial;
+    this.addLayer({
+      id,
+      type: 'mesh',
+      source: { type: '3dtiles', url: options.url, maximumScreenSpaceError: options.maximumScreenSpaceError },
+      layout: { visibility: options.show === false ? 'none' : 'visible' },
+    });
+    return id;
+  }
+  /** Remove a tileset and release its inline source. @param id Tileset ID. @returns This map. @example map.remove3DTileset(id) @stability experimental */
+  remove3DTileset(id: string): this {
+    if (this.getLayer(id)?.type !== 'mesh')
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_NOT_FOUND, 'Unknown tileset.', { id });
+    return this.removeLayer(id);
+  }
+  /** Update terrain mesh amplitude. @param value Nonnegative scale. @returns This map. @example map.setTerrainExaggeration(2) @stability experimental */
+  setTerrainExaggeration(value: number): this {
+    this._ensureAlive();
+    if (!Number.isFinite(value) || value < 0)
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid terrain scale.');
+    this.terrainScale = value;
+    for (const layer of this._layerInstances.values())
+      if (layer instanceof UnifiedLayer && layer.raster) {
+        void layer.raster.invalidateTerrain().catch((error) => {
+          if (error?.name !== 'AbortError') this.report(error);
+        });
+      }
+    return this;
+  }
+  /** Get the current terrain height. @param lon Longitude. @param lat Latitude. @returns Metres. @example await map.getTerrainHeight(121,31) @stability experimental */
+  async getTerrainHeight(lon: number, lat: number): Promise<number> {
+    this._ensureAlive();
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90)
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid position.');
+    return (this.sample?.(lon, lat) ?? 0) * this.terrainScale;
+  }
+  /** Control the rim of the ellipsoid. @param value Visibility. @returns This map. @example map.setAtmosphereEnabled(true) @stability experimental */
+  setAtmosphereEnabled(value: boolean): this {
+    this._ensureAlive();
+    this.pose.atmosphere = value;
+    this.redraw = true;
+    return this;
+  }
+  /** Toggle projected building shadows. @param value Visibility. @returns This map. @example map.setShadowsEnabled(true) @stability experimental */
+  setShadowsEnabled(value: boolean): this {
+    this._ensureAlive();
+    this.pose.shadows = value;
+    this.redraw = true;
+    return this;
+  }
+  /** Compute solar direction for a UTC instant. @param date Current instant. @returns This map. @example map.setDateTime(new Date()) @stability experimental */
+  setDateTime(date: Date): this {
+    this._ensureAlive();
+    if (!(date instanceof Date) || !Number.isFinite(date.getTime()))
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid simulation date.');
+    this.pose.sun.set(computeSunDirectionECEF(date));
+    this.redraw = true;
+    return this;
   }
 }

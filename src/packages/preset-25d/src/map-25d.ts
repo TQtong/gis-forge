@@ -452,7 +452,7 @@ export class Map25D extends Map2D {
 
   private _sampleTerrain = (lng: number, lat: number): number | null => {
     for (const layer of this._layerInstances.values()) {
-      if (layer.type !== 'raster' || !layer.visible) { continue; }
+      if (layer.type !== 'raster' || !layer.visible || !('querySurfaceElevation' in layer)) { continue; }
       const rendered = (layer as RasterTileLayer).querySurfaceElevation(lng, lat);
       if (rendered !== null) { return rendered; }
     }
@@ -544,7 +544,7 @@ export class Map25D extends Map2D {
   /** Every raster is draped over one surface; the terrain layer only supplies heights. */
   private _syncRasterRenderState(): void {
     for (const layer of this._layerInstances.values()) {
-      if (layer.type === 'raster') {
+      if (layer.type === 'raster' && 'setTerrainSource' in layer) {
         (layer as RasterTileLayer).setTerrainSource(this._terrainSource, this._terrainBudget, this._terrainLight);
       }
     }

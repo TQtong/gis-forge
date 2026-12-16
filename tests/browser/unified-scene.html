@@ -1,0 +1,236 @@
+<!doctype html><meta charset="utf-8" /><title>Single geodetic scene lifecycle</title>
+<style>
+  body {
+    margin: 0;
+    background: #102032;
+    color: white;
+  }
+  #world {
+    width: 920px;
+    height: 640px;
+  }
+</style>
+<div id="world"></div>
+<output>running</output>
+<script type="module">
+  import { MapFull } from '/src/packages/preset-full/src/index.ts';
+  // The fixture has no app or network dependency beyond the Vite module graph.
+  const el = document.querySelector('#world'),
+    log = document.querySelector('output');
+  const anchor = [121.495, 31.24],
+    selected = { source: 'buildings', id: 'beacon' };
+  const errors = [];
+  const check = (ok, what) => {
+    if (!ok) throw Error(what);
+  };
+  const next = () => new Promise((r) => requestAnimationFrame(r));
+  const map = new MapFull({ container: el, mode: '2d', center: anchor, zoom: 15.45 });
+  map.on('error', (e) => errors.push(e.error.message));
+  let frames = 0;
+  map.on('render', () => frames++);
+  const ring = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+    [-1, -1],
+  ].map(([x, y]) => [anchor[0] + x * 0.00032, anchor[1] + y * 0.00028]);
+  const beacon = {
+    type: 'Feature',
+    id: 'beacon',
+    properties: { height: 274 },
+    geometry: { type: 'Polygon', coordinates: [ring] },
+  };
+  const source = { type: 'geojson', data: { type: 'FeatureCollection', features: [beacon] } };
+  map.addSource('buildings', source);
+  map.addLayer({
+    id: 'buildings',
+    type: 'fill-extrusion',
+    source: 'buildings',
+    minzoom: 10,
+    paint: { 'selection-marker': true },
+  });
+  map.setFeatureState(selected, { selected: true });
+  try {
+    await map.ready();
+    const canvas = map.getCanvas(),
+      device = map.renderer.device,
+      scene = map.scene,
+      layer = scene.layers.get('buildings');
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+    const surface = () => {
+      check(el.querySelectorAll('canvas').length === 1 && map.getCanvas() === canvas, 'canvas replaced');
+      check(
+        map.scene === scene && map.scene.layers.get('buildings') === layer && map.renderer.device === device,
+        'resource replacement',
+      );
+      check(map.getSource('buildings') === source && map.getFeatureState(selected).selected, 'source/state lost');
+    };
+    const landmark = async (label) => {
+      surface();
+      const xy = map.cartographicToScreen(...anchor, 274);
+      check(xy, label + ' clipped');
+      const result = await map.queryRenderedFeatures(xy);
+      check(
+        result[0]?.id === 'beacon' && result[0]?._state?.selected,
+        label + ' missed ' + JSON.stringify({ xy, id: result[0]?.id }),
+      );
+    };
+    await next();
+    await landmark('2d');
+    map.setPitch(41);
+    map.setBearing(29);
+    check(map.getPitch() === 0 && map.getBearing() === 0, 'orthographic rotation drift');
+    let selection;
+    map.on('click', 'buildings', (e) => {
+      selection = e.features[0];
+    });
+    canvas.dispatchEvent(new MouseEvent('click', { clientX: 460, clientY: 320, bubbles: true }));
+    for (let i = 0; i < 90 && !selection; i++) await next();
+    check(selection?.featureId === 'beacon' && selection.depth > 0 && selection.depth <= 1, 'event pick depth');
+    map.setMode('25d', { duration: 450, pitch: 53, bearing: 24 });
+    let samples = 0;
+    while (map.isMoving()) {
+      await next();
+      await landmark('tilt');
+      samples++;
+    }
+    check(samples > 1, 'no animated poses');
+    map.setMode('3d', { duration: 550, zoom: 15.45, pitch: 46 });
+    while (map.isMoving()) {
+      await next();
+      await landmark('bending');
+      samples++;
+    }
+    map.setMode('2d', { duration: 1800 });
+    await next();
+    await next();
+    map.stop();
+    check(!map.isMoving(), 'stop ignored');
+    map.setMode('3d', { zoom: 2.25, pitch: 0 });
+    await next();
+    surface();
+    const bounds = map.getBounds();
+    check(
+      bounds.west < anchor[0] && bounds.east > anchor[0] && bounds.north > anchor[1] && bounds.south < anchor[1],
+      'globe bounds invalid',
+    );
+    const global = await map.queryRenderedFeatures(map.project(anchor));
+    check(global[0]?.id === 'beacon', 'selected globe marker missing');
+    map.setMode('2d', { zoom: 15.45 });
+    await next();
+    await landmark('return');
+    el.style.width = '680px';
+    await next();
+    await next();
+    await landmark('resized');
+    map.setLayerVisibility('buildings', false);
+    await next();
+    check(!(await map.queryRenderedFeatures()).length, 'hidden layer still pickable');
+    map.setLayerVisibility('buildings', true);
+    await next();
+    await landmark('shown');
+    map.setMode('25d', { pitch: 40 });
+    await next();
+    map.setZoom(2.25);
+    await next();
+    check(map.currentMode === '3d', 'manual overview did not bend');
+    map.setZoom(15.45);
+    await next();
+    check(map.currentMode === '25d', 'manual close-up did not unfold');
+    await landmark('wheel endpoints');
+    const wheel = (deltaY) =>
+      canvas.dispatchEvent(
+        new WheelEvent('wheel', { clientX: 340, clientY: 320, deltaY, bubbles: true, cancelable: true }),
+      );
+    wheel(13200);
+    await next();
+    check(map.currentMode === '3d', 'wheel did not zoom out');
+    wheel(-13200);
+    await next();
+    check(map.currentMode === '25d' && Math.abs(map.getPitch() - 40) < 0.01, 'wheel did not restore pitch');
+    await landmark('wheel return');
+    map.jumpTo({ zoom: 2.25 });
+    await next();
+    check(map.currentMode === '3d', 'jump did not bend');
+    map.jumpTo({ zoom: 15.45 });
+    await next();
+    check(map.currentMode === '25d', 'jump did not flatten');
+    await landmark('jump return');
+    for (let i = 0; i < 30; i++) {
+      map.setMode(['2d', '25d', '3d'][i % 3], { zoom: 15.45, pitch: 40 });
+      await next();
+      surface();
+    }
+    // Exercise live binary downloads, worker decoding, GPU depth and picking on the same map.
+    map.setMode('3d', { center: [0, 0], zoom: 16, pitch: 0, bearing: 0 });
+    const doc = {
+      asset: { version: '2.0' },
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      buffers: [{ byteLength: 36 }],
+      bufferViews: [{ buffer: 0, byteLength: 36 }],
+      accessors: [{ bufferView: 0, type: 'VEC3', componentType: 5126, count: 3 }],
+    };
+    const text = new TextEncoder().encode(JSON.stringify(doc)),
+      n = Math.ceil(text.length / 4) * 4;
+    const glb = new ArrayBuffer(n + 64);
+    new Uint32Array(glb, 0, 5).set([0x46546c67, 2, glb.byteLength, n, 0x4e4f534a]);
+    new Uint8Array(glb, 20, n).fill(32).set(text);
+    new Uint32Array(glb, 20 + n, 2).set([36, 0x004e4942]);
+    new Float32Array(glb, 28 + n, 9).set([50, -60, 60, 50, 60, 60, 50, 0, -60]);
+    const uri = URL.createObjectURL(new Blob([glb]));
+    const root = {
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 6378137, 0, 0, 1],
+      geometricError: 0,
+      boundingVolume: { sphere: [0, 0, 0, 150] },
+      content: { uri },
+    };
+    const manifest = URL.createObjectURL(new Blob([JSON.stringify({ root })], { type: 'application/json' }));
+    const mvt = URL.createObjectURL(
+      new Blob([Uint8Array.of(26, 18, 10, 1, 115, 18, 9, 8, 7, 24, 1, 34, 3, 9, 16, 16, 40, 16, 120, 2)]),
+    );
+    async function waitForLayer(id) {
+      for (let i = 0; i < 180; i++) {
+        await next();
+        const feature = (await map.queryRenderedFeatures([340, 320]))[0];
+        if (feature?._layerId === id) return feature;
+        if (errors.length) break;
+      }
+      throw Error('missing streamed ' + id);
+    }
+    try {
+      map.addLayer({
+        id: 'stations',
+        type: 'circle',
+        source: { type: 'vector', tiles: [mvt + '#{z}/{x}/{y}'], maxzoom: 0 },
+        'source-layer': 's',
+      });
+      check((await waitForLayer('stations')).id === 7, 'MVT id');
+      map.add3DTileset({ id: 'roof', url: manifest });
+      await waitForLayer('roof');
+      map.moveLayer('stations');
+      await next();
+      check(
+        (await map.queryRenderedFeatures([340, 320]))[0]?._layerId === 'roof',
+        'depth did not occlude station',
+      );
+      map.remove3DTileset('roof');
+      check(!map.getSource('roof'), 'orphaned tileset source');
+      await waitForLayer('stations');
+      map.removeLayer('stations');
+      check(!map.getSource('stations'), 'orphaned MVT source');
+    } finally {
+      for (const url of [mvt, uri, manifest]) URL.revokeObjectURL(url);
+    }
+    await device.queue.onSubmittedWorkDone();
+    map.remove();
+    map.remove();
+    check(el.querySelectorAll('canvas').length === 0 && !errors.length, JSON.stringify(errors));
+    log.textContent = JSON.stringify({ status: 'PASS', frames, samples, errors });
+  } catch (error) {
+    log.textContent = JSON.stringify({ status: 'FAILED', message: error.message, stack: error.stack, errors });
+    throw error;
+  }
+</script>

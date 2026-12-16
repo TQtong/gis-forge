@@ -146,3 +146,6 @@ export function initializeL4(): L4Context {
     spatialQuery, a11y, layerManager, sceneGraph,
   };
 }
+export { UnifiedLayer, type WorldBatch, type WorldLayerOptions } from './unified-layer.ts';
+export { UnifiedRaster } from './unified-raster.ts';
+export type { UnifiedStyle } from './unified-draw.ts';

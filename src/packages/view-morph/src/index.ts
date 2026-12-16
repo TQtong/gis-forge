@@ -14,3 +14,4 @@ export type {
   ViewMorphAnimation,
   ViewMode,
 } from './ViewMorph.ts';
+export { WorldCamera, type WorldMode, type WorldTarget } from './world-camera.ts';

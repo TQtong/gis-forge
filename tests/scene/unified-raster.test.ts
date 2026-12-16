@@ -1,0 +1,170 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DualGridOptions } from '../../src/packages/core/src/algorithm/dual-grid.ts';
+import { handleWorkerMessage } from '../../src/packages/runtime/src/worker-entry.ts';
+import type { WorkerTask } from '../../src/packages/runtime/src/worker-pool.ts';
+import { UnifiedRaster, type UnifiedRasterOptions } from '../../src/packages/scene/src/unified-raster.ts';
+import type { UnifiedStyle } from '../../src/packages/scene/src/unified-draw.ts';
+import { UnifiedView } from '../../src/packages/view-morph/src/unified-view.ts';
+
+/** Use actual worker and projection code; observe the final GPU allocation/encoding boundary. */
+const gpu = vi.hoisted(() => ({ uploads: 0, releases: 0, draws: [] as string[], elevations: [] as number[] }));
+vi.mock('../../src/packages/scene/src/unified-draw.ts', () => ({
+  UnifiedDraw: class {
+    readonly url: string;
+    constructor(_device: unknown, _services: unknown, vertices: Float32Array, _pipeline: unknown, image: { url: string }) {
+      gpu.uploads++; gpu.elevations.push(vertices[10]);
+      this.url = image.url;
+    }
+    encode(): void { gpu.draws.push(this.url); }
+    destroy(): void { gpu.releases++; }
+  },
+}));
+
+const fixtures: UnifiedRaster[] = [];
+afterEach(() => {
+  for (const raster of fixtures.splice(0)) raster.destroy();
+  gpu.uploads = gpu.releases = gpu.draws.length = gpu.elevations.length = 0;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/**
+ * Set up the scheduler against deterministic URL-bearing blobs.
+ * @param overrides Any source parameter.
+ * @returns Raster and asynchronous observation points.
+ * @example await setup().raster.initialize()
+ */
+function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
+  const fetch = vi.fn(async (url: string) => new Response(url));
+  const closed = vi.fn(), report = vi.fn(), dirty = vi.fn();
+  const bitmap = vi.fn(async (blob: Blob) => ({ width: 256, height: 256, url: await blob.text(), close: closed }));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('createImageBitmap', bitmap);
+  const requests: DualGridOptions[] = [];
+  const submit = vi.fn(async (task: WorkerTask<{ operation: string; options: DualGridOptions }>) => {
+    requests.push(task.input.options);
+    const result = handleWorkerMessage({ id: task.id, type: task.type, payload: task.input });
+    if (!result.ok) throw new TypeError(result.error);
+    return { output: result.result };
+  });
+  const raster = new UnifiedRaster({
+    device: {} as GPUDevice, services: {} as UnifiedRasterOptions['services'],
+    workers: { submit } as unknown as UnifiedRasterOptions['workers'], pipeline: {} as GPURenderPipeline,
+    url: '/earth/{z}/{x}/{y}.jpg', geographic: true, maxzoom: 2, tms: true, report, dirty, ...overrides,
+  });
+  fixtures.push(raster);
+  const style: UnifiedStyle = { width: 500, height: 300, sun: new Float32Array(3), curvature: 0, perspective: 0,
+    atmosphere: false, shadows: false, view: new UnifiedView() };
+  const draw = (lon = 0, lat = 0, zoom = 8, curve = 0): string[] => {
+    style.curvature = curve;
+    style.perspective = curve;
+    style.view.update(lon, lat, zoom, 0, 0, curve, curve, style.width, style.height);
+    raster.update(lon, lat, zoom, style);
+    gpu.draws.length = 0;
+    raster.encode({} as GPURenderPassEncoder, style, 1);
+    return [...gpu.draws];
+  };
+  return { raster, fetch, bitmap, requests, closed, report, dirty, draw };
+}
+
+describe('unified raster lifetime', () => {
+  it('shares one complete TMS matrix through a pole, the date line and all projection endpoints', async () => {
+    const { raster, fetch, requests, draw, closed } = setup();
+    await Promise.all([raster.initialize(), raster.initialize()]);
+    expect(new Set(fetch.mock.calls.map(([url]) => url)).size).toBe(32);
+    const expected = draw(179.5, 89, 1.5, 1);
+    expect(expected).toHaveLength(32);
+    expect(expected[0]).toBe('/earth/2/0/3.jpg');
+    expect(expected.at(-1)).toBe('/earth/2/7/0.jpg');
+    expect(requests[0]).toMatchObject({ x: 0, y: 0, z: 2, geographic: true });
+    expect(draw(-179.5, -88, 1.5, 0.4)).toEqual(expected);
+    expect(draw(121.495, 31.24, 15.5, 0)).toEqual(expected);
+    expect(fetch).toHaveBeenCalledTimes(32);
+    expect(closed).toHaveBeenCalledTimes(32);
+    raster.destroy(); raster.destroy();
+    expect(gpu.releases).toBe(32);
+    expect(draw()).toEqual([]);
+  });
+
+  it('uses a complete fallback until the last detail bitmap is ready, then draws only the replacement set', async () => {
+    const { raster, bitmap, dirty, draw, fetch } = setup({ geographic: false, tms: false, maxzoom: 10 });
+    await raster.initialize();
+    const gate = Promise.withResolvers<void>();
+    bitmap.mockImplementationOnce(async blob => {
+      await gate.promise;
+      return { width: 256, height: 256, url: await blob.text(), close: vi.fn() };
+    });
+    const parents = draw(179.99, 0);
+    expect(parents).toHaveLength(4);
+    await vi.waitFor(() => expect(gpu.uploads).toBeGreaterThan(5));
+    expect(draw(179.99, 0)).toEqual(parents);
+    gate.resolve();
+    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    const children = draw(179.99, 0);
+    expect(children.every(url => url.startsWith('/earth/9/'))).toBe(true);
+    expect(children.some(url => url.includes('/9/511/'))).toBe(true);
+    expect(children.some(url => url.includes('/9/0/'))).toBe(true);
+    const count = fetch.mock.calls.length;
+    expect(draw(0, 0, 0)).toEqual(parents);
+    expect(draw(179.99, 0)).toEqual(children);
+    expect(fetch).toHaveBeenCalledTimes(count);
+    // A new close-up can reuse its complete previously visible ancestor set
+    // rather than falling all the way back to a world-resolution bitmap.
+    const previous = draw(179.99, 0, 9);
+    expect(previous.length).toBeGreaterThan(0);
+    expect(previous.every(url => children.includes(url))).toBe(true);
+  });
+
+  it('rejects failed elevation refresh atomically, and refreshes from encoded imagery without another request', async () => {
+    let height = 15;
+    const { raster, draw, fetch } = setup({ maxzoom: 0, sample: () => height });
+    await raster.initialize();
+    const before = draw();
+    expect(gpu.elevations).toEqual([15, 15]);
+    height = NaN;
+    await expect(raster.invalidateTerrain()).rejects.toThrow();
+    expect(draw()).toEqual(before);
+    expect(gpu.releases).toBe(0);
+    height = -3;
+    await raster.invalidateTerrain();
+    expect(gpu.elevations).toEqual([15, 15, -3, -3]);
+    expect(gpu.releases).toBe(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(draw()).toEqual(before);
+  });
+
+  it('discards a bitmap delivered after removal and never publishes a stale ready event', async () => {
+    const { bitmap, raster, closed, dirty } = setup({ maxzoom: 0, geographic: false });
+    const gate = Promise.withResolvers<void>();
+    bitmap.mockImplementationOnce(async blob => {
+      await gate.promise;
+      return { width: 256, height: 256, url: await blob.text(), close: closed };
+    });
+    const promise = raster.initialize();
+    await vi.waitFor(() => expect(bitmap).toHaveBeenCalled());
+    raster.destroy();
+    gate.resolve();
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(raster.initialize()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(gpu.uploads).toBe(0);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(dirty).not.toHaveBeenCalled();
+  });
+
+  it('keeps parent areas visible on decode failure and cancels pending retries on removal', async () => {
+    const { bitmap, raster, draw, report } = setup({ maxzoom: 8, geographic: false, tms: false });
+    await raster.initialize();
+    bitmap.mockRejectedValueOnce(new TypeError('Image format error'));
+    const parents = draw();
+    await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    expect(report.mock.calls[0][0]).toMatchObject({ code: 'DATA_TILE_LOAD' });
+    expect(draw()).toEqual(parents);
+    raster.destroy();
+    expect(gpu.releases).toEqual(gpu.uploads);
+  });
+
+  it.each([{ maxzoom: NaN }, { maxzoom: 30 }, { maxzoom: -1 }, { url: '/bad/{x}' },
+    { url: '/q/{quadkey}.jpg', geographic: true }])('rejects incompatible matrix options %o', options => {
+    expect(() => setup(options)).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));
+  });
+});

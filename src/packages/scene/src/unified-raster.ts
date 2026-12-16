@@ -1,0 +1,438 @@
+import { Geographic } from '../../core/src/geo/geographic-tiling-scheme.ts';
+import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
+import { createTileSource, tileUrl, type TileSource } from '../../core/src/geo/tile-source.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import type { DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
+import type { TileCoord } from '../../core/src/types/index.ts';
+import { createErrorRecovery, createRequestScheduler, type RenderResourceServices, type WorkerPool } from '../../runtime/src/index.ts';
+import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
+
+/** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
+export interface UnifiedRasterOptions {
+  /** Device bound to the map surface. */ device: GPUDevice;
+  /** L1 allocation and transfer services. */ services: RenderResourceServices;
+  /** Already initialized shared pool. */ workers: WorkerPool;
+  /** Shared geodetic pipeline. */ pipeline: GPURenderPipeline;
+  /** XYZ, TMS or quadkey template. */ url: string;
+  /** Use the two-column geographic root with real poles. */ geographic: boolean;
+  /** Flip the URL row only. */ tms: boolean;
+  /** Last available source level, 0–29. */ maxzoom: number;
+  /** Report failed detail requests while retaining coverage. */ report: (cause: unknown) => void;
+  /** Request another frame after content changes. */ dirty: () => void;
+  /** Current ellipsoid height, in metres, or null outside DEM coverage. */ sample?: (lon: number, lat: number) => number | null;
+}
+
+interface Tile extends TileCoord {
+  /** XYZ address, before URL-specific TMS conversion. */ key: string;
+}
+
+interface Resident {
+  /** GPU-owned resources. */ draw: UnifiedDraw;
+  /** Retained encoded imagery permits a terrain change without another fetch. */ blob: Blob;
+  /** Vertex, texture and compressed byte estimates for LRU. */ bytes: number;
+}
+
+/** Limit network and decoding together, including when the cache is cold. */
+const CONCURRENCY = 6;
+/** 32 base tiles + at most 64 visible detail draws, leaving room for overlays. */
+const DETAIL_LIMIT = 64;
+/** Unpinned tile memory must fit this share of the 512 MiB map budget. */
+const CACHE_BYTES = 96 * 1024 * 1024;
+/** Retry a failed detail group after RequestScheduler's own jittered backoff. */
+const RETRY_MS = 30_000;
+/** Worker task IDs must remain unique even across layers sharing a pool. */
+let nextJob = 0;
+
+/**
+ * Make a cache key from an XYZ address.
+ * @param z Source zoom.
+ * @param x Wrapped column.
+ * @param y North-origin row.
+ * @returns Source-local tile.
+ * @example tile(2, 4, 1)
+ */
+function tile(z: number, x: number, y: number): Tile {
+  return { z, x, y, key: z + '/' + x + '/' + y };
+}
+
+/**
+ * Whole-world fallback plus viewport-resolution imagery. Geometry is cached independently
+ * of the current projection, so an animated bend never reuploads a loaded mesh.
+ */
+export class UnifiedRaster {
+  private readonly options: UnifiedRasterOptions;
+  private readonly source: TileSource;
+  private readonly requests = createRequestScheduler({ maxConcurrent: CONCURRENCY, maxPerHost: CONCURRENCY }, createErrorRecovery());
+  private readonly roots: Tile[] = [];
+  private readonly cache = new Map<string, Resident>();
+  private readonly active = new Map<string, AbortController>();
+  private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pinned = new Set<string>();
+  private readonly previous = new Float64Array(11).fill(NaN);
+  private bytes = 0;
+  private generation?: AbortController;
+  private startup?: Promise<void>;
+  private ready = false;
+  private disposed = false;
+  private desired: Tile[] = [];
+  private visible: Tile[] = [];
+
+  /**
+   * Choose a small complete world matrix. Bounded sources such as Natural Earth
+   * can stay entirely resident, even while looking straight at a pole.
+   * @param options Map resource owners and source description.
+   * @example new UnifiedRaster(options)
+   * @stability internal
+   */
+  constructor(options: UnifiedRasterOptions) {
+    if (!options || !Number.isInteger(options.maxzoom) || options.maxzoom < 0 || options.maxzoom > 29 ||
+      !options.url?.trim() || (!options.url.includes('{quadkey}') &&
+        !(options.url.includes('{z}') && options.url.includes('{x}') && /\{-?y\}/.test(options.url)))) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Invalid unified raster source.');
+    }
+    this.options = options;
+    const scheme = options.geographic ? Geographic : WebMercator;
+    this.source = createTileSource({ scheme, urlTemplate: options.url, tmsFlipY: options.tms, maxZoom: options.maxzoom });
+    const level = options.maxzoom <= 2 ? options.maxzoom : 1;
+    for (let y = 0; y < scheme.numY(level); y++) {
+      for (let x = 0; x < scheme.numX(level); x++) this.roots.push(tile(level, x, y));
+    }
+  }
+
+  /**
+   * Await complete fallback imagery before allowing a map load event.
+   * @returns Same promise for simultaneous callers. Failures leave the source retryable.
+   * @example await raster.initialize()
+   * @stability internal
+   */
+  initialize(): Promise<void> {
+    if (this.disposed) return Promise.reject(new DOMException('Raster removed.', 'AbortError'));
+    return this.startup ??= this.rebuild().catch(cause => { this.startup = undefined; throw cause; });
+  }
+
+  /**
+   * Refresh a changed elevation sampler after initialization. Supersession aborts
+   * the previous generation and keeps the most recent complete generation visible.
+   * @returns Resolves when all visible and fallback resources have been swapped.
+   * @example await raster.invalidateTerrain()
+   * @stability internal
+   */
+  async invalidateTerrain(): Promise<void> {
+    await this.initialize();
+    if (this.options.sample) await this.rebuild();
+  }
+
+  /**
+   * Sample WGS84 coordinates at the exact grid nodes consumed by the worker.
+   * @param coord Source tile, in XYZ order.
+   * @returns Grid job with optional transferable elevations.
+   * @example this.grid(tile(2, 5, 1))
+   */
+  private grid(coord: Tile): DualGridOptions {
+    const { z, x, y } = coord;
+    const { sample, geographic } = this.options;
+    // Hold angular error constant over the first levels. At z=2 the geographic
+    // mesh occupies 15 MiB for all 32 tiles (32² cells × 6 × 80 bytes each).
+    const segments = Math.max(sample ? 16 : 4, (geographic ? 128 : 192) / 2 ** z);
+    const options = { x, y, z, geographic, segments };
+    if (!sample) return options;
+    const heights = new Float32Array((segments + 1) ** 2);
+    const scheme = this.source.scheme;
+    for (let row = 0; row <= segments; row++) {
+      const lat = scheme.yLat(y + row / segments, z);
+      for (let col = 0; col <= segments; col++) {
+        const lon = scheme.xLng(x + col / segments, z);
+        // Both polar fans and the antimeridian must sample a single height per shared vertex.
+        const canonical = Math.abs(lat) === 90 ? 0 : lon === 180 ? -180 : lon;
+        heights[row * (segments + 1) + col] = sample(canonical, lat) ?? 0;
+      }
+    }
+    return { ...options, heights };
+  }
+
+  /**
+   * Load one bitmap and worker grid. Ownership passes to the receiving cache only
+   * if the caller is still current; ImageBitmap is closed after upload in all cases.
+   * @param coord Canonical tile address.
+   * @param controller Cancel requests, queued work and stale uploads.
+   * @param cached Existing image bytes when refreshing only elevations.
+   * @returns New resident tile.
+   * @example await this.load(coord, controller)
+   */
+  private async load(coord: Tile, controller: AbortController, cached?: Blob): Promise<Resident> {
+    const { device, workers, pipeline, services } = this.options;
+    const id = 'unified-raster-' + ++nextJob;
+    const { signal } = controller;
+    const blob = cached ?? await this.requests.schedule<Blob>({
+      id, priority: this.ready ? 'normal' : 'high', url: tileUrl(this.source, coord.z, coord.x, coord.y),
+      responseType: 'blob', abortController: controller,
+    });
+    signal.throwIfAborted();
+    const options = this.grid(coord);
+    const result = await workers.submit<{ operation: 'dual-grid'; options: DualGridOptions }, Float32Array>({
+      id, type: 'custom', priority: this.ready ? 1 : 5, input: { operation: 'dual-grid', options },
+      abortSignal: signal, transferables: options.heights ? [options.heights.buffer] : undefined,
+    });
+    signal.throwIfAborted();
+    const bitmap = await createImageBitmap(blob);
+    try {
+      signal.throwIfAborted();
+      const bytes = result.output.byteLength + bitmap.width * bitmap.height * 4 + blob.size;
+      return { draw: new UnifiedDraw(device, services, result.output, [pipeline], bitmap), bytes, blob };
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  /**
+   * Stage all base meshes and the active high-resolution set, never mixing DEM generations.
+   * @returns Completion of the atomic cache change.
+   * @example await this.rebuild()
+   */
+  private async rebuild(): Promise<void> {
+    if (this.disposed) throw new DOMException('Raster removed.', 'AbortError');
+    this.generation?.abort();
+    this.cancelDetails();
+    const controller = new AbortController();
+    this.generation = controller;
+    const visible = this.visible.length ? this.visible : this.roots;
+    const work = visible === this.roots ? this.roots : this.roots.concat(visible);
+    const staged = new Map<string, Resident>();
+    let index = 0;
+    const lane = async (): Promise<void> => {
+      while (index < work.length) {
+        const coord = work[index++];
+        const result = await this.load(coord, controller, this.cache.get(coord.key)?.blob);
+        if (controller.signal.aborted) { result.draw.destroy(); controller.signal.throwIfAborted(); }
+        staged.set(coord.key, result);
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, work.length) }, lane));
+      controller.signal.throwIfAborted();
+      for (const entry of this.cache.values()) entry.draw.destroy();
+      this.cache.clear();
+      this.bytes = 0;
+      for (const [key, entry] of staged) {
+        this.cache.set(key, entry);
+        this.bytes += entry.bytes;
+      }
+      staged.clear();
+      this.visible = visible;
+      this.desired = visible;
+      this.ready = true;
+    } catch (cause) {
+      controller.abort();
+      for (const entry of staged.values()) entry.draw.destroy();
+      throw cause;
+    } finally {
+      if (this.generation === controller) {
+        this.generation = undefined;
+        this.previous.fill(NaN);
+        if (this.ready && !this.disposed) this.options.dirty();
+      }
+    }
+  }
+
+  /**
+   * Select a uniform-resolution patch with a whole-tile border. At a silhouette or
+   * during a wide-angle bend the fallback is a complete matrix, not a clipped box.
+   * @param lon Map anchor, degrees.
+   * @param lat Map anchor, degrees.
+   * @param zoom Continuous map zoom.
+   * @param style Per-frame metric camera.
+   * @returns Wrapped, non-overlapping target tiles.
+   * @example this.cover(179.8, 52, 8, style)
+   */
+  private cover(lon: number, lat: number, zoom: number, style: UnifiedStyle): Tile[] {
+    const { scheme, maxZoom } = this.source;
+    const base = this.roots[0].z;
+    let z = Math.min(maxZoom, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
+    if (z <= base) return this.roots;
+    let west = lon, east = lon, south = lat, north = lat;
+    let globe = style.curvature > 0 && style.curvature < 1 && zoom < 6;
+    // The centre meridian defines the unwrapped interval. Opposite sides of
+    // ±180° thus remain neighbouring columns, including while flying across it.
+    for (let i = 0; i < 9 && !globe; i++) {
+      const point = style.view.unproject((i % 3) * style.width / 2, Math.floor(i / 3) * style.height / 2);
+      if (!point) { globe = true; break; }
+      const x = point[0] + Math.round((lon - point[0]) / 360) * 360;
+      west = Math.min(west, x); east = Math.max(east, x);
+      south = Math.min(south, point[1]); north = Math.max(north, point[1]);
+    }
+    // If the far edge covers too many tiles, back off one level at a time.
+    for (; z > base; z--) {
+      const nx = scheme.numX(z), ny = scheme.numY(z);
+      const x0 = globe ? 0 : Math.floor(scheme.lngX(west, z)) - 1;
+      const x1 = globe ? nx - 1 : Math.min(x0 + nx - 1, Math.floor(scheme.lngX(east, z)) + 1);
+      const y0 = globe ? 0 : Math.max(0, Math.floor(scheme.latY(north, z)) - 1);
+      const y1 = globe ? ny - 1 : Math.min(ny - 1, Math.floor(scheme.latY(south, z)) + 1);
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > DETAIL_LIMIT) continue;
+      const tiles: Tile[] = [];
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) tiles.push(tile(z, ((x % nx) + nx) % nx, y));
+      }
+      return tiles.length ? tiles : this.roots;
+    }
+    return this.roots;
+  }
+
+  /**
+   * Reuse the nearest complete cached ancestor patch when zooming in. No parent
+   * may be combined with a child in the same draw, even if the child is ready.
+   * @param target Wrapped XYZ detail matrix.
+   * @returns One complete cached resolution or the pinned world.
+   * @example this.ancestors(target)
+   */
+  private ancestors(target: Tile[]): Tile[] {
+    const first = target[0].z;
+    for (let z = first - 1; z > this.roots[0].z; z--) {
+      const factor = 2 ** (first - z);
+      const parents = new Map<string, Tile>();
+      for (const child of target) {
+        const parent = tile(z, Math.floor(child.x / factor), Math.floor(child.y / factor));
+        if (!this.cache.has(parent.key)) { parents.clear(); break; }
+        parents.set(parent.key, parent);
+      }
+      if (parents.size) return [...parents.values()];
+    }
+    return this.roots;
+  }
+
+  /**
+   * Select new content only after an actual view change. Previously loaded
+   * meshes are reused when switching between projection modes.
+   * @param lon Longitude in degrees.
+   * @param lat Latitude in degrees.
+   * @param zoom Scalar map zoom.
+   * @param style Current frame projection.
+   * @example raster.update(121, 31, 12, style)
+   * @stability internal
+   */
+  update(lon: number, lat: number, zoom: number, style: UnifiedStyle): void {
+    if (this.disposed || !this.ready || this.generation || this.source.maxZoom === this.roots[0].z) return;
+    const p = this.previous, matrix = style.view.vp;
+    if (style.width <= 0 || style.height <= 0) return;
+    if (!Number.isFinite(lon + lat + zoom + style.width + style.height) || Math.abs(lat) > 90 || Math.abs(lon) > 540) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Invalid raster view.', { lon, lat, zoom });
+    }
+    if (p[0] === lon && p[1] === lat && p[2] === zoom && p[3] === style.width && p[4] === style.height &&
+      p[5] === style.curvature && p[6] === style.perspective && p[7] === matrix[0] && p[8] === matrix[4] &&
+      p[9] === matrix[9] && p[10] === matrix[5]) return;
+    p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
+    p[5] = style.curvature; p[6] = style.perspective;
+    p[7] = matrix[0]; p[8] = matrix[4]; p[9] = matrix[9]; p[10] = matrix[5];
+
+    const target = this.cover(lon, lat, zoom, style);
+    if (target.length === this.desired.length && target.every((t, i) => this.desired[i].key === t.key)) return;
+    this.desired = target;
+    this.pinned.clear();
+    for (const coord of this.roots) this.pinned.add(coord.key);
+    for (const coord of target) {
+      this.pinned.add(coord.key);
+      const cached = this.cache.get(coord.key);
+      if (cached) { this.cache.delete(coord.key); this.cache.set(coord.key, cached); }
+    }
+    this.cancelDetails(this.pinned);
+    // Never draw the parent underneath a depressed terrain patch; the parent
+    // could win Reversed-Z and cover otherwise valid pixels in a valley.
+    this.visible = this.ancestors(target);
+    for (const coord of this.visible) this.pinned.add(coord.key);
+    this.pump();
+  }
+
+  /**
+   * Start the next group of downloads. A failed child keeps its parent until retry.
+   * @example this.pump()
+   */
+  private pump(): void {
+    if (this.disposed || this.generation) return;
+    let complete = true;
+    for (const coord of this.desired) {
+      const key = coord.key;
+      if (this.cache.has(key)) continue;
+      complete = false;
+      if (this.active.size >= CONCURRENCY) break;
+      if (this.active.has(key) || this.retries.has(key)) continue;
+      const controller = new AbortController();
+      this.active.set(key, controller);
+      void this.load(coord, controller).then(entry => {
+        if (this.active.get(key) !== controller) { entry.draw.destroy(); return; }
+        this.cache.set(key, entry);
+        this.bytes += entry.bytes;
+      }).catch(cause => {
+        if (this.active.get(key) !== controller || controller.signal.aborted) return;
+        this.retries.set(key, setTimeout(() => {
+          this.retries.delete(key);
+          this.pump();
+        }, RETRY_MS));
+        this.options.report(cause instanceof GeoForgeError ? cause : new GeoForgeError(
+          GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster detail failed.', { key }, cause instanceof Error ? cause : undefined));
+      }).finally(() => {
+        if (this.active.get(key) !== controller) return;
+        this.active.delete(key);
+        this.pump();
+      });
+    }
+    for (const [key, resident] of this.cache) {
+      if (this.bytes <= CACHE_BYTES) break;
+      if (this.pinned.has(key)) continue;
+      this.cache.delete(key);
+      this.bytes -= resident.bytes;
+      resident.draw.destroy();
+    }
+    if (complete && this.visible !== this.desired) {
+      this.visible = this.desired;
+      this.options.dirty();
+    }
+  }
+
+  /**
+   * Draw exactly one resolution for every visible patch.
+   * @param pass Shared geometry pass.
+   * @param style Current frame projection.
+   * @param opacity Whole-layer opacity.
+   * @example raster.encode(pass, style, 1)
+   * @stability internal
+   */
+  encode(pass: GPURenderPassEncoder, style: UnifiedStyle, opacity: number): void {
+    if (this.disposed || opacity <= 0) return;
+    for (const coord of this.visible) this.cache.get(coord.key)?.draw.encode(pass, style, 0, opacity, false);
+  }
+
+  /**
+   * Drop obsolete detail work before a replacement can reuse the same key.
+   * @param retain Optional new working set.
+   * @example this.cancelDetails()
+   */
+  private cancelDetails(retain?: Set<string>): void {
+    for (const [key, controller] of this.active) {
+      if (retain?.has(key)) continue;
+      this.active.delete(key);
+      controller.abort();
+    }
+    for (const [key, timer] of this.retries) {
+      if (retain?.has(key)) continue;
+      this.retries.delete(key);
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Release the layer's own resources and cancel network, decode and retry lifetimes.
+   * @example raster.destroy()
+   * @stability internal
+   */
+  destroy(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.generation?.abort();
+    this.cancelDetails();
+    this.requests.cancelAll();
+    for (const resident of this.cache.values()) resident.draw.destroy();
+    this.cache.clear();
+    this.pinned.clear();
+    this.visible = this.desired = [];
+    this.bytes = 0;
+  }
+}
