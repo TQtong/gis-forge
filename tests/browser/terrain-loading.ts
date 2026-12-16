@@ -158,6 +158,37 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
   let reference: Uint8Array | undefined;
 
   /**
+   * 逐帧回读生产管线。显式额度走预设的先准备、再编码路径，零额度不得在编码时重新采样。
+   * @param tiles 覆盖本次窗口的影像。
+   * @param source 当前高程源，保持实例以跨帧复用缓存。
+   * @param grant 指定共享额度时同步传递同一帧的时刻。
+   * @returns 剩余网格数及颜色和深度快照。
+   * @example const frame = await draw(tiles, source, 0)
+   */
+  async function draw(tiles: readonly SurfaceTile[], source: TerrainSurfaceSource, grant?: number) {
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: color.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+      depthStencilAttachment: { view: depth.view, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: REVERSED_DEPTH_CLEAR },
+    });
+    if (grant !== undefined) {
+      surface.prepare(tiles, source);
+      if (!surface.prepareFrame(pass, camera, tiles, source, grant, performance.now())) {
+        throw new GeoForgeError(GeoForgeErrorCode.SUBMISSION_FAILED, '地表未能在编码前完成准备');
+      }
+    }
+    surface.encode(pass, camera, tiles, source, groups.camera, groups.style, 1);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+
+    const pending = surface.prepare(tiles, source);
+    const { x, y, width, height } = ROI;
+    const rgba = new Uint8Array(await uploader.readbackTexture(color, x, y, width, height));
+    const depths = new Float32Array(await uploader.readbackTexture(depth, x, y, width, height));
+    return { pending, rgba, depths };
+  }
+
+  /**
    * 单独提交每一帧，先完成当前帧的回读再允许下一批网格或 Uniform 覆盖其资源。
    * @param label 结果行名称。
    * @param sample 高程数据，null 表示当前尚未覆盖。
@@ -175,20 +206,9 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
     for (let frame = 1; frame <= batches + 1; frame++) {
       // 最后一帧独立验收动画已收敛。先前帧仅以真实 GPU 完成为间隔，保留排队和接入时的真实状态。
       if (frame > batches) await new Promise<void>(resolve => setTimeout(resolve, SETTLE_MS));
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [{ view: color.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
-        depthStencilAttachment: { view: depth.view, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: REVERSED_DEPTH_CLEAR },
-      });
-      surface.encode(pass, camera, tiles, source, groups.camera, groups.style, 1);
-      pass.end();
-      device.queue.submit([encoder.finish()]);
-
-      const pending = surface.prepare(tiles, source);
+      const { pending, rgba, depths } = await draw(tiles, source);
       const stable = frame === batches + 1;
-      const { x, y, width, height } = ROI;
-      const rgba = new Uint8Array(await uploader.readbackTexture(color, x, y, width, height));
-      const depths = new Float32Array(await uploader.readbackTexture(depth, x, y, width, height));
+      const { y, width } = ROI;
       const stats = measure(rgba, depths, reference);
 
       // 稳态应能看到 y6207 底部和 y6208 顶部的纹理行号从约 255 跳到 0。
@@ -233,6 +253,47 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
       const tileX = (lng + 180) / 360 * 2 ** ZOOM;
       return HEIGHT + amplitude * Math.sin(Math.PI * cells * (tileX - WEST));
     }, true);
+
+    // 约 5% 东西坡，三角形线性插值应精确再现。保持视矩阵与影像象限不变，
+    // 单独把 3 块 z14 网格分成 12 块 z15，比较排队、部分完成和全部完成的 GPU 像素。
+    const metresPerDegree = 4200;
+    const slope: TerrainSurfaceSource = {
+      revision: 0, exaggeration: 1, hillshade: 0, elevationRange: [-12000, 9000],
+      lightDirection: [0, 0, 1], sampleElevation: lng => HEIGHT + (lng - camera.center[0]) * metresPerDegree,
+    };
+    const coarse = coverage(groups.imagery, false);
+    const fine = coverage(groups.imagery, true);
+    for (let i = 0; i < coarse.length; i += BATCH) await draw(coarse, slope, BATCH);
+    await new Promise<void>(resolve => setTimeout(resolve, SETTLE_MS));
+    const warm = await draw(coarse, slope, 0);
+    const children = fine.filter(tile => tile.targetCoord.z > ZOOM).length;
+    passed &&= warm.pending === 0 && !surface.needsRedraw;
+
+    const borrowed = await draw(fine, slope, 0);
+    const partial = await draw(fine, slope, BATCH);
+    const ready = await draw(fine, slope, BATCH);
+    await new Promise<void>(resolve => setTimeout(resolve, SETTLE_MS));
+    const settled = await draw(fine, slope, 0);
+    // 必须与水平面明显不同，防止所有帧均绘制同一张水平面而误判通过。
+    const nonFlat = measure(settled.rgba, settled.depths, reference).changed;
+    passed &&= nonFlat > PIXELS / 4 && !surface.needsRedraw;
+    log(`坡面与恒高稳态异行像素 ${nonFlat}，预热剩余 ${warm.pending}，最终待重绘 ${surface.needsRedraw}`);
+    for (const [name, frame, expected] of [
+      ['借用父网格', borrowed, children], ['部分接入', partial, children - BATCH],
+      ['全部接入', ready, 0], ['稳态', settled, 0],
+    ] as const) {
+      const stats = measure(frame.rgba, frame.depths, settled.rgba);
+      let maxRelativeDepth = 0;
+      for (let i = 0; i < PIXELS; i++) {
+        maxRelativeDepth = Math.max(maxRelativeDepth, Math.abs(frame.depths[i] / settled.depths[i] - 1));
+      }
+      // 允许 f32 光栅化导致少量最近邻采样恰好跨行，深度单独验证至万分之一。
+      const ok = frame.pending === expected && stats.gaps === 0 && stats.invalidDepth === 0 &&
+        stats.stretched === 0 && stats.changed <= PIXELS / 1000 && maxRelativeDepth < 1e-4;
+      passed &&= ok;
+      log(`${ok ? '✓' : '✗'} 放大·${name} 排队 ${frame.pending}/${children}，空洞 ${stats.gaps}，无效深度 ${stats.invalidDepth}，`
+        + `长重复列 ${stats.stretched}，异行像素 ${stats.changed}，最大相对深度差 ${maxRelativeDepth.toExponential(3)}`);
+    }
     return passed;
   } finally {
     surface.destroy();

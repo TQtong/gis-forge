@@ -24,3 +24,9 @@
 - `npm test -- tests/camera/terrain-zoom-continuity.test.ts tests/camera/terrain-mesh-budget.test.ts tests/camera/terrain-loading-seams.test.ts tests/camera/terrain-loading-gaps.test.ts tests/camera/terrain-global-light.test.ts tests/camera/terrain-regional-refresh.test.ts --maxWorkers=2` 通过 6 文件 40 项，`npx tsc --noEmit` 通过。
 - 独立重放 z20 → z22，近景无点变平，最大投影差 0.0104 像素。正常加载 z14 → z22 时，到达帧最大偏差 0.012 像素。中途 z18.375 的一块旧父数据与后到数据存在差异，最大偏移 18.48 像素，下一步 z18.5 消失。区域新数据到达时仍有由粗至细的真实高程过渡。
 - 两条轨迹检查 47400 次绘制，其中 3363 次借用祖先。按实际上传字节模拟 164787 个借用顶点，含共边修正的最大 CPU 差 0.290 毫米。属于生产链的 CPU 投影与设备命令测试，Chrome 实际 GPU 像素和用户原场景未验证。
+
+### 2026-12-16 Chrome 实机复验
+
+Windows Chrome 通过现有标签页运行 [WebGPU 像素页](../../tests/browser/terrain-loading.html)，显卡 NVIDIA Lovelace。测试使用合成行号纹理、[116.3974°, 39.9093°]、z14、俯仰 75°、方位 0°、1200 × 800、DPR 1。先验证恒高、南半块缺测和跨级共边。11 帧均无空洞、无效深度或长重复列。南半块 6045 个缺测样本补齐后与恒高稳态异行数为 0。
+
+新增坡面测试固定相机，把中间一行 3 块父网格细分为 12 块子网格。每帧回读 372736 个颜色与反向深度样本。坡面与恒高面有 362841 个像素纹理行不同。子块全部排队、排队六块和刚刚全部就绪时，与稳态相比均仅 1 个像素采到不同行，最大相对深度差 1.025 × 10⁻⁵。所有帧无空洞、无效深度和长重复列。GPU 错误为 0，释放后 L1 计量为 0 字节。这项测试验证借用 GPU 缓冲和[同一帧准备与绘制](2026-12-16-terrain-frame-focus.md)。用户原场景未验证。

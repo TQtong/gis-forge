@@ -469,14 +469,6 @@ export class Map25D extends Map2D {
     return this._sampleTerrain;
   }
 
-  private _collisionTerrain = (lng: number, lat: number): number | null => {
-    const source = this._terrainSource();
-    const actual = source?.sampleElevation(lng, lat);
-    const rendered = this._sampleTerrain(lng, lat);
-    if (actual == null) { return rendered; }
-    return Math.max(actual * source!.exaggeration, rendered ?? -Infinity);
-  };
-
   /**
    * 以当前透视视图投影地表，包括第一帧之前或两次渲染之间的视图修改。
    * @param lngLat 经纬度，度
@@ -588,14 +580,15 @@ export class Map25D extends Map2D {
    * 3. Camera25D.update 生成相机相对世界像素空间的透视 VP 矩阵
    * 4. 将该矩阵直接交给使用相机相对顶点坐标的图层
    *
+   * @param forCoverage 首轮调度使用源高度，定格地表后按实际渲染面求最终相机。
    * @returns CameraState 快照（vpMatrix 为相机相对透视投影）
    * @example this._computeCameraState()
    * @stability internal
    */
-  protected override _computeCameraState(): CameraState {
+  protected override _computeCameraState(forCoverage = false): CameraState {
     const frame = this._cameraPool.acquire();
     try {
-      const camera = this._cameraForView(frame, this._viewport25D(), this.getCenter(), this.getZoom());
+      const camera = this._cameraForView(frame, this._viewport25D(), this.getCenter(), this.getZoom(), forCoverage);
       if (this._terrainFrame) this._cameraPool.release(this._terrainFrame);
       this._terrainFrame = frame;
       return camera;
@@ -639,19 +632,22 @@ export class Map25D extends Map2D {
    * @param viewport 当前视口
    * @param center 注视点经纬度，度
    * @param zoom 连续缩放级别
+   * @param forCoverage 只在网格准备前使用原始高程安排覆盖。
    * @returns 已考虑碰撞与高程的相机
    * @example this._cameraForView(frame, viewport, [116, 40], 12)
    */
-  private _cameraForView(frame: TerrainCameraFrame, viewport: Viewport, center: [number, number], zoom: number): CameraState {
+  private _cameraForView(frame: TerrainCameraFrame, viewport: Viewport, center: [number, number], zoom: number,
+    forCoverage = false): CameraState {
     // 使用未约束的用户目标。退出山脊后仍可恢复原俯仰，不把碰撞结果再写回目标。
     const view = super.camera;
     this._cam25d.jumpTo({ center, zoom, bearing: view.getBearing(), pitch: view.getPitch() });
     const source = this._terrainSource();
     const elevationRange: readonly [number, number] = source
       ? [source.elevationRange[0] * source.exaggeration, source.elevationRange[1] * source.exaggeration] : [0, 0];
-    // The orbit target follows source elevation, independent of display LOD.
-    // Collision checks still include the transitioning surface the user sees.
-    return constrainCameraToTerrain(this._cam25d.update(0, viewport), viewport, this._sourceElevation, elevationRange, this._collisionTerrain, frame);
+    // 初步覆盖不跟随正在过渡的网格，防止 LOD 反馈。绘制和交互对准实际表面，
+    // 眼点和近裁剪面也使用同一份高度。超出网格的点由 _sampleTerrain 回退到数据源。
+    const sample = forCoverage ? this._sourceElevation : this._sampleTerrain;
+    return constrainCameraToTerrain(this._cam25d.update(0, viewport), viewport, sample, elevationRange, sample, frame);
   }
 
   // ==================== 2.5D 公共 API ====================

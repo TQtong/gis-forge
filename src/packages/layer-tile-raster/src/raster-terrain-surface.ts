@@ -166,6 +166,8 @@ export class RasterTerrainSurface {
   /** 同一套边界约束供顶点着色、拾取及相机使用。 */
   private readonly edges = new TerrainEdges(MAX_SURFACE_TILES);
   private maxVisibleZoom = 0;
+  /** 当帧地表已定格的绘制通道，在首次编码或换源时失效。 */
+  private preparedPass: GPURenderPassEncoder | null = null;
   private animating = false;
   private destroyed = false;
 
@@ -474,34 +476,27 @@ export class RasterTerrainSurface {
   whenReady(): Promise<void> { return this.ready; }
 
   /**
-   * 将本帧地表编码到现有场景通道。
-   * @param pass 场景绘制通道。
-   * @param camera 相机快照。
-   * @param tiles 当前可见的影像瓦片。
-   * @param source 可选的高程源。
-   * @param cameraGroup 相机绑定。
-   * @param styleGroup 栅格样式绑定。
-   * @param opacity 图层不透明度，范围 [0, 1]。
-   * @param grant 宿主已登记需求时的配额，未指定时单独管理。
-   * @param globalLight 已校验的地图光照，未指定时保留源山影。
-   * @returns 无返回值，更新当前可见网格的查询索引。
-   * @example surface.encode(pass, camera, tiles, source, cameraGroup, styleGroup, 1)
+   * 按同一帧时刻推进网格并求解边界。预设可在计算最终相机之前调用，后续编码不再推进。
+   * @param pass 当前帧绘制通道。
+   * @param camera 用于安排覆盖范围的相机。
+   * @param tiles 已有影像绑定的显示集合。
+   * @param source 当前高程源。
+   * @param grant 多图层地图分配的额度。
+   * @param now 帧时刻，毫秒。
+   * @returns 已准备可查询地表时返回 true。
+   * @example surface.prepareFrame(pass, camera, tiles, source, grant, now)
    * @stability internal
    */
-  encode(pass: GPURenderPassEncoder, camera: CameraState, tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null,
-    cameraGroup: GPUBindGroup, styleGroup: GPUBindGroup, opacity: number, grant?: number, globalLight?: TerrainLight): void {
-    if (this.destroyed || !this.pipeline) { return; }
+  prepareFrame(pass: GPURenderPassEncoder, camera: CameraState, tiles: readonly SurfaceTile[],
+    source: TerrainSurfaceSource | null, grant: number | undefined, now: number): boolean {
+    if (this.destroyed || !this.pipeline) { return false; }
     if (tiles.length > MAX_SURFACE_TILES) {
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Terrain draw count exceeds the cover budget.', { count: tiles.length });
     }
-    const now = performance.now(), world = 512 * 2 ** camera.zoom;
     // 共享模式已在 UPDATE 阶段登记完整需求，独立调用仍支持直接编码。
     if (grant === undefined || this.source !== source) { this.prepare(tiles, source); }
     const base = source && Number.isFinite(camera.targetElevation) ? Math.fround(camera.targetElevation!) : 0;
     this.refresh(Math.min(MESH_BUDGET, Math.floor(grant ?? MESH_BUDGET)), now, base);
-    const cx = (camera.center[0] + 180) / 360 * world;
-    const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
-    const ppm = world / (EQUATOR_METRES * Math.cos(camera.center[1] * Math.PI / 180));
     this.maxVisibleZoom = 0;
     this.animating = false;
     this.inherited.clear();
@@ -527,6 +522,37 @@ export class RasterTerrainSurface {
       }
     }
     this.edges.solve();
+    this.preparedPass = pass;
+    return true;
+  }
+
+  /**
+   * 将本帧地表编码到现有场景通道。
+   * @param pass 场景绘制通道。
+   * @param camera 相机快照。
+   * @param tiles 当前可见的影像瓦片。
+   * @param source 可选的高程源。
+   * @param cameraGroup 相机绑定。
+   * @param styleGroup 栅格样式绑定。
+   * @param opacity 图层不透明度，范围 [0, 1]。
+   * @param grant 宿主已登记需求时的配额，未指定时单独管理。
+   * @param globalLight 已校验的地图光照，未指定时保留源山影。
+   * @returns 无返回值，更新当前可见网格的查询索引。
+   * @example surface.encode(pass, camera, tiles, source, cameraGroup, styleGroup, 1)
+   * @stability internal
+   */
+  encode(pass: GPURenderPassEncoder, camera: CameraState, tiles: readonly SurfaceTile[], source: TerrainSurfaceSource | null,
+    cameraGroup: GPUBindGroup, styleGroup: GPUBindGroup, opacity: number, grant?: number, globalLight?: TerrainLight): void {
+    if (this.destroyed || !this.pipeline) { return; }
+    // 独立图层未经过预设的准备阶段，仍可直接编码。通道只消费一次，避免多帧复用旧进度。
+    if (this.preparedPass !== pass || this.source !== source) {
+      this.prepareFrame(pass, camera, tiles, source, grant, performance.now());
+    }
+    this.preparedPass = null;
+    const world = 512 * 2 ** camera.zoom;
+    const cx = (camera.center[0] + 180) / 360 * world;
+    const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
+    const ppm = world / (EQUATOR_METRES * Math.cos(camera.center[1] * Math.PI / 180));
     const parameters = this.uniformData;
     parameters[11] = globalLight ? 1 : 0;
     if (globalLight) {
@@ -600,6 +626,7 @@ export class RasterTerrainSurface {
   private clearMeshes(): void {
     for (const mesh of this.meshes.values()) { this.services.bufferPool.release(mesh.vertex); }
     this.meshes.clear(); this.edges.clear(); this.pinned.clear(); this.pending.clear();
+    this.preparedPass = null;
     this.inherited.clear(); this.borrowed.clear();
     this.animating = false;
   }

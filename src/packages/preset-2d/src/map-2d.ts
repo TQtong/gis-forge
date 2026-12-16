@@ -1394,9 +1394,12 @@ export class Map2D {
      * 保证 float32 在高缩放级别下的精度。
      * Map25D 子类覆盖此方法以生成透视投影矩阵。
      *
+     * @param _forCoverage 是否用于初步调度。正交视图的覆盖相机与绘制相机相同。
      * @returns CameraState 快照
+     * @example this._computeCameraState(true)
+     * @stability internal
      */
-    protected _computeCameraState(): CameraState {
+    protected _computeCameraState(_forCoverage = false): CameraState {
         const rect = this._canvas.getBoundingClientRect();
         const w = Math.max(1, rect.width);
         const h = Math.max(1, rect.height);
@@ -1476,10 +1479,10 @@ export class Map2D {
             return;
         }
 
-        // 计算相机状态
-        this._cameraState = this._computeCameraState();
-
+        // prerender 可同步跳转或移除地图。回调完成后再取视角，保证调度与绘制覆盖同一中心。
         this._emitBase('prerender', { type: 'prerender', target: this });
+        if (this._destroyed) { return; }
+        this._cameraState = this._computeCameraState(true);
 
         // 更新所有图层
         for (const layerInstance of this._layerInstances.values()) {
@@ -1535,6 +1538,17 @@ export class Map2D {
                 depthStoreOp: 'store',
             },
         });
+
+        // 所有图层已在 onUpdate 登记需求。先统一推进 2.5D 网格，再让整张地图
+        // 使用同一帧的高度求最终 VP，避免相机抢先于渲染中的高程过渡。
+        if (this._usesUnifiedTerrain()) {
+            let prepared = false;
+            for (const layer of this._layerInstances.values()) {
+                if (layer.type !== 'raster' || !layer.visible) { continue; }
+                if ((layer as RasterTileLayer).prepareTerrainFrame?.(pass, this._cameraState, now)) { prepared = true; }
+            }
+            if (prepared) { this._cameraState = this._computeCameraState(); }
+        }
 
         // 编码所有可见图层的绘制命令
         for (const id of this._layerOrder) {

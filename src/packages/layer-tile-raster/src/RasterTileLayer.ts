@@ -652,6 +652,16 @@ export interface RasterTileLayer extends Layer {
    * @stability internal
    */
   setTerrainSource(source: (() => TerrainSurfaceSource | null) | null, budget?: TerrainMeshBudget, light?: TerrainLight): void;
+  /**
+   * 在地图确定最终的地形相机之前，定格本帧地表并领取共享配额。
+   * @param pass 当前帧场景通道。
+   * @param camera 本帧用于可见性调度的相机。
+   * @param now 共享帧时刻，毫秒。
+   * @returns 已准备可供相机和拾取查询的地表。
+   * @example layer.prepareTerrainFrame?.(pass, camera, now)
+   * @stability internal
+   */
+  prepareTerrainFrame?(pass: GPURenderPassEncoder, camera: CameraState, now: number): boolean;
   /** Rendered elevation in metres, including the current geometry transition. */
   querySurfaceElevation(lng: number, lat: number): number | null;
 
@@ -2501,6 +2511,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
   let terrainBudget: TerrainMeshBudget | undefined;
   let terrainLight: TerrainLight | undefined;
   let terrainSurface: RasterTerrainSurface | null = null;
+  /** 已为本次绘制领取配额的通道，编码后立即释放引用。 */
+  let terrainPass: GPURenderPassEncoder | null = null;
   let styleDirty = true;
   const paintProps = new Map<string, unknown>();
   const layoutProps = new Map<string, unknown>();
@@ -3115,7 +3127,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
    * 销毁所有 GPU 资源。
    */
   function destroyGPUResources(): void {
-    terrainSurface?.destroy(); terrainSurface = null;
+    terrainSurface?.destroy(); terrainSurface = null; terrainPass = null;
     cameraUniformBuffer?.destroy();
     styleUniformBuffer?.destroy();
     vertexBuffer?.destroy();
@@ -3581,8 +3593,10 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
 
       if (terrainSource !== null) {
+        const grant = terrainPass === encoder ? undefined : terrainBudget?.take(encoder, layer);
+        terrainPass = null;
         terrainSurface?.encode(encoder, camera, currentVisibleTiles, terrainSource(), cameraBindGroup, styleBindGroup,
-          styleUniforms.opacity, terrainBudget?.take(encoder, layer), terrainLight);
+          styleUniforms.opacity, grant, terrainLight);
         checkIdle();
         return;
       }
@@ -3823,9 +3837,19 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       terrainBudget = source ? budget : undefined;
       terrainSource = source;
       terrainLight = source ? light : undefined;
-      if (source === null) { terrainSurface?.destroy(); terrainSurface = null; checkIdle(); }
+      if (source === null) { terrainSurface?.destroy(); terrainSurface = null; terrainPass = null; checkIdle(); }
       else { prepareSurface(); }
     },
+    prepareTerrainFrame(pass, camera, now): boolean {
+      if (!terrainSource || !terrainSurface || !layer.visible || !renderEnabled || !currentVisibleTiles.length ||
+        !device || !pipeline || !cameraBindGroup || !styleBindGroup || !vertexBuffer || !indexBuffer ||
+        !cameraUniformBuffer || !styleUniformBuffer) { return false; }
+      if (terrainPass === pass) { return true; }
+      const ready = terrainSurface.prepareFrame(pass, camera, currentVisibleTiles, terrainSource(), terrainBudget?.take(pass, layer), now);
+      terrainPass = ready ? pass : null;
+      return ready;
+    },
+
     querySurfaceElevation(lng, lat): number | null {
       if (!layer.visible || !renderEnabled || currentVisibleTiles.length === 0) { return null; }
       return terrainSurface?.sampleElevation(lng, lat) ?? null;
