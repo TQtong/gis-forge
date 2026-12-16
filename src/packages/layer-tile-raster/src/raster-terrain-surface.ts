@@ -7,7 +7,7 @@ import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { createLayerBufferResources, createLayerShaderServices, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/index.ts';
 import { MESH_BUDGET } from './terrain-mesh-budget.ts';
-import { edgeIndex, GRID_SIZE as N, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
+import { BLEND_CELLS, edgeIndex, GRID_SIZE as N, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
 
 /** 与影像覆盖预算一致，统一地表不绘制子格拼合。 */
 export const MAX_SURFACE_TILES = 200;
@@ -25,6 +25,8 @@ const VERTEX_FLOATS = 4;
 const DEFAULT_ALIGNMENT = 256;
 /** 已显示几何向新高程过渡的时长，毫秒。 */
 const TRANSITION_MS = 250;
+/** WGS84 赤道周长，米。墨卡托当地格距还要乘纬度余弦。 */
+const EQUATOR_METRES = 2 * Math.PI * 6378137;
 /** 默认地表光照方向。 */
 const DEFAULT_LIGHT = [-0.5, -0.7, 1] as const;
 
@@ -58,8 +60,8 @@ interface Mesh {
   heights: Float32Array;
   /** 动画开始时的可见高程，单位米。 */
   previousHeights: Float32Array;
-  /** 仅真实命中的样本可以跨版本复用，临时插值不能遮挡下一批数据。 */
-  sampled: Uint8Array;
+  /** 最近一次有效的未夸张源高程，米。未命中为 NaN，绝不写入临时插值。 */
+  observed: Float32Array;
   /** 缓存目标高程所用的垂直夸张倍数。 */
   exaggeration: number;
   /** 最后采样的数据版本。 */
@@ -96,6 +98,29 @@ function bridgeLine(data: Float32Array, start: number, step: number): void {
 }
 
 /**
+ * 对缺测点的历史修正量做双向距离变换。每跨一格最多恢复一格水平距离的高差。
+ * @param delta 历史高度与本次插值的差，真实命中、无历史的位置均为零。
+ * @param step 正向扫描为 1，反向为 -1。
+ * @param metres 网格间隔的地面长度，米。
+ * @returns 原地限制修正量，保持原有符号，不改变实测高程。
+ * @example limitHistory(delta, 1, 58.6)
+ */
+function limitHistory(delta: Float32Array, step: 1 | -1, metres: number): void {
+  const side = N + 1;
+  for (let k = 0; k < SAMPLE_COUNT; k++) {
+    const i = step === 1 ? k : SAMPLE_COUNT - 1 - k;
+    if (delta[i] === 0) { continue; }
+    // 异号修正之间也需要过渡。两侧各只允许占半格，避免正负相加形成双倍落差。
+    const sign = Math.sign(delta[i]);
+    let limit = Infinity;
+    if (k % side !== 0) { limit = sign * delta[i - step]; }
+    if (k >= side) { limit = Math.min(limit, sign * delta[i - side * step]); }
+    const bound = limit < 0 ? metres / 2 : metres + limit;
+    delta[i] = sign * Math.min(Math.abs(delta[i]), bound);
+  }
+}
+
+/**
  * 同一地理位置的多个世界副本共享几何，绘制参数由独立动态偏移指定。
  * @param c 墨卡托显示瓦片。
  * @returns 规范化的网格缓存键。
@@ -122,9 +147,10 @@ export class RasterTerrainSurface {
   private readonly services: Pick<LayerBufferResources, 'bufferPool' | 'uploader'>;
   private readonly flat: SurfaceBuffer;
   private readonly vertexData = new Float32Array(VERTEX_COUNT * VERTEX_FLOATS);
-  /** 显示网格的临时高程与命中标记。上传成功后才发布缓存。 */
+  /** 显示网格的临时高程、原始采样和缺测修正量。上传成功后才发布缓存。 */
   private readonly samples = new Float32Array(SAMPLE_COUNT);
-  private readonly hits = new Uint8Array(SAMPLE_COUNT);
+  private readonly observations = new Float32Array(SAMPLE_COUNT);
+  private readonly corrections = new Float32Array(SAMPLE_COUNT);
   /** 上传平地裙边时只写入尾段，保持所有内点都在海平面。 */
   private readonly skirtData = this.vertexData.subarray(SAMPLE_COUNT * VERTEX_FLOATS);
   /** 当前高程源已采样到的最大海平面以下深度，单位米。 */
@@ -275,17 +301,38 @@ export class RasterTerrainSurface {
         const lng = sourceX === count - 1 && x === N ? -180 : (sourceX + x / N) / count * 360 - 180;
         const value = source.sampleElevation(lng, lat, 'surface');
         const sample = value == null ? NaN : Math.fround(value * source.exaggeration);
-        // 地理 DEM 与墨卡托网格并不共边。缺失时仅复用同源、同点的已知高程。
-        this.samples[i] = Number.isFinite(sample) ? sample : mesh?.sampled[i] ? mesh.heights[i] * scale : NaN;
-        this.hits[i] = Number.isFinite(this.samples[i]) ? 1 : 0;
-        valid += this.hits[i];
+        // 先只用当前源重建。历史值不能充当本次命中，否则一个空洞会留下永久的断面。
+        const hit = Number.isFinite(sample);
+        this.samples[i] = hit ? sample : NaN;
+        this.observations[i] = hit ? value! : mesh?.observed[i] ?? NaN;
+        if (hit) { valid++; }
       }
     }
-    if (valid === 0) { this.samples.fill(0); }
-    else if (valid < SAMPLE_COUNT) {
+    const empty = valid === 0 && (!mesh || mesh.empty);
+    if (valid === 0) {
+      // 整块丢失时没有任何新证据，保持最后一张无裂缝的目标面，允许改变夸张倍数。
+      if (!mesh || empty) { this.samples.fill(0); }
+      else for (let i = 0; i < SAMPLE_COUNT; i++) { this.samples[i] = mesh.heights[i] * scale; }
+    } else if (valid < SAMPLE_COUNT) {
+      const delta = this.corrections;
+      for (let i = 0; i < SAMPLE_COUNT; i++) {
+        delta[i] = Number.isNaN(this.samples[i]) ? this.observations[i] * source.exaggeration : NaN;
+      }
       // 只补显示网格，不向原始量化三角网写回。整行缺失时纵向连接有数据的行。
       for (let i = 0; i <= N; i++) { bridgeLine(this.samples, i * (N + 1), 1); }
       for (let i = 0; i <= N; i++) { bridgeLine(this.samples, i, N + 1); }
+      if (mesh && !mesh.empty) {
+        // 只有在现有过渡带内能接回的历史细节才可用。差异超过带宽时退回当次空间插值。
+        const metres = EQUATOR_METRES / (count * N * Math.cosh(Math.PI * (1 - 2 * (coord.y + 0.5) / count)));
+        const span = metres * BLEND_CELLS;
+        for (let i = 0; i < SAMPLE_COUNT; i++) {
+          const difference = Number.isFinite(delta[i]) ? delta[i] - this.samples[i] : 0;
+          delta[i] = Math.sign(difference) * Math.max(0, Math.min(Math.abs(difference), span - Math.abs(difference)));
+        }
+        limitHistory(delta, 1, metres);
+        limitHistory(delta, -1, metres);
+        for (let i = 0; i < SAMPLE_COUNT; i++) { this.samples[i] += delta[i]; }
+      }
     }
     let changed = !mesh;
     let min = Infinity, max = -Infinity;
@@ -298,8 +345,8 @@ export class RasterTerrainSurface {
       data[i * VERTEX_FLOATS + 2] = previous;
       data[i * VERTEX_FLOATS + 3] = elevation;
     }
-    if (mesh && !changed && mesh.empty === (valid === 0)) {
-      mesh.sampled.set(this.hits);
+    if (mesh && !changed && mesh.empty === empty) {
+      mesh.observed.set(this.observations);
       mesh.exaggeration = source.exaggeration;
       mesh.revision = source.revision;
       return mesh;
@@ -320,15 +367,15 @@ export class RasterTerrainSurface {
       throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to upload terrain grid.',
         { coord, reason: String(cause) }, cause instanceof Error ? cause : undefined);
     }
-    // 每个缓存项只保留两组样本，后续更新原地复用。
+    // 上一显示面、目标面和源观测各自独立，后续更新原地复用。
     mesh ??= {
       vertex, version: 0, empty: false, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
-      sampled: new Uint8Array(SAMPLE_COUNT), exaggeration: source.exaggeration,
+      observed: new Float32Array(SAMPLE_COUNT), exaggeration: source.exaggeration,
       revision: source.revision, updatedAt: now, drawnProgress: 0,
     };
-    mesh.sampled.set(this.hits);
+    mesh.observed.set(this.observations);
     mesh.version++;
-    mesh.empty = valid === 0;
+    mesh.empty = empty;
     mesh.exaggeration = source.exaggeration;
     for (let i = 0; i < SAMPLE_COUNT; i++) {
       mesh.previousHeights[i] = data[i * VERTEX_FLOATS + 2];
@@ -450,7 +497,7 @@ export class RasterTerrainSurface {
     }
     const cx = (camera.center[0] + 180) / 360 * world;
     const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
-    const ppm = world / (40075016.68557849 * Math.cos(camera.center[1] * Math.PI / 180));
+    const ppm = world / (EQUATOR_METRES * Math.cos(camera.center[1] * Math.PI / 180));
     this.maxVisibleZoom = 0;
     this.animating = false;
     // 接入新影像时，以本帧相机锚点所在高程托住待生成区域，避免在山地近景跌到海平面。
