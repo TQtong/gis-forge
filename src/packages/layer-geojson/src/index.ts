@@ -4,6 +4,8 @@
 // ============================================================
 
 export { createGeoJSONLayer } from './GeoJSONLayer.ts';
+export { buildUnifiedMesh, UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
+export type { UnifiedMeshOptions } from '../../core/src/algorithm/unified-geometry.ts';
 export { matchesGeoJSONFilter } from './circle-style.ts';
 export type { GeoJSONIncrementalDiffStats, GeoJSONLayer, GeoJSONLayerOptions } from './GeoJSONLayer.ts';
 
