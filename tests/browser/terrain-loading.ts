@@ -1,9 +1,11 @@
 import { constrainCameraToTerrain, createCamera25D } from '../../src/packages/camera-25d/src/index.ts';
+import { terrainPixelSpace } from '../../src/packages/camera-25d/src/terrain-camera.ts';
 import { tileToBBox } from '../../src/packages/core/src/geo/mercator.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../src/packages/core/src/infra/errors.ts';
 import { REVERSED_DEPTH_CLEAR, SCENE_DEPTH_FORMAT } from '../../src/packages/core/src/math/depth.ts';
 import type { CameraState, Viewport } from '../../src/packages/core/src/types/viewport.ts';
 import { createDeviceManager, createGPUMemoryTracker } from '../../src/packages/gpu/src/index.ts';
+import { computeRasterCoveringTiles } from '../../src/packages/layer-tile-raster/src/RasterTileLayer.ts';
 import { RasterTerrainSurface, type SurfaceTile } from '../../src/packages/layer-tile-raster/src/raster-terrain-surface.ts';
 import { terrainPipeline } from '../../src/packages/layer-tile-raster/src/terrain-pipeline.ts';
 import { createLayerShaderServices, createRenderResourceScope, type RenderResourceServices } from '../../src/packages/runtime/src/index.ts';
@@ -45,14 +47,15 @@ async function bindings(device: GPUDevice, services: RenderResourceServices, cam
    * 为相机或样式创建作用域托管的 Uniform。
    * @param index 生产管线的组号。
    * @param values WGSL 对齐数据。
-   * @returns 可供绘制直接使用的绑定组。
+   * @returns 绘制绑定组和可供后续更新矩阵的 L1 缓冲句柄。
    * @example uniform(0, camera.vpMatrix)
    */
-  function uniform(index: number, values: Float32Array): GPUBindGroup {
+  function uniform(index: number, values: Float32Array) {
     const handle = bufferPool.acquire(values.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     uploader.writeUniform(handle, values);
-    return device.createBindGroup({ layout: pipeline.getBindGroupLayout(index),
+    const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(index),
       entries: [{ binding: 0, resource: { buffer: handle.buffer, size: values.byteLength } }] });
+    return { group, handle };
   }
 
   // 每行恰好 256 字节，颜色只随 V 变化，避免透视下 U 的变化掩盖同一行被竖向拉伸。
@@ -72,7 +75,38 @@ async function bindings(device: GPUDevice, services: RenderResourceServices, cam
     { binding: 0, resource: device.createSampler({ minFilter: 'nearest', magFilter: 'nearest' }) },
     { binding: 1, resource: texture.view },
   ] });
-  return { camera: uniform(0, camera.vpMatrix), style: uniform(1, new Float32Array(4)), imagery };
+  const view = uniform(0, camera.vpMatrix);
+  return { camera: view.group, cameraBuffer: view.handle, style: uniform(1, new Float32Array(4)).group, imagery };
+}
+
+/**
+ * 将已知平面 z = slope * x + h 变换至裁剪空间，直接核对每个像素中心应有的反向深度。
+ * 此基准不读取地表采样结果、顶点缓冲或过渡参数。
+ * @param camera 本帧上传的视角。
+ * @param depth GPU 实际回读。
+ * @param height 中心点的已夸张高程，米。
+ * @param slope 对应墨卡托像素坐标系的东西坡度。
+ * @returns 检测窗口内最大的相对深度差。
+ * @example planeDepthError(camera, depth, 1800, 0.09)
+ */
+function planeDepthError(camera: CameraState, depth: Float32Array, height: number, slope: number): number {
+  const inverse = camera.inverseVPMatrix;
+  const h = height * terrainPixelSpace(camera).ppm;
+  const normal = [0, 4, 8, 12].map(i => inverse[i + 2] - slope * inverse[i] - h * inverse[i + 3]);
+  if (normal.some(n => !Number.isFinite(n)) || normal[2] === 0) return Infinity;
+
+  // 左上角为屏幕原点，纵轴转为 NDC 时反向。z/w 是屏幕坐标的仿射函数。
+  let worst = 0;
+  for (let row = 0; row < ROI.height; row++) {
+    const y = 1 - 2 * (ROI.y + row + 0.5) / VIEW.height;
+    for (let col = 0; col < ROI.width; col++) {
+      const x = 2 * (ROI.x + col + 0.5) / VIEW.width - 1;
+      const expected = -(normal[0] * x + normal[1] * y + normal[3]) / normal[2];
+      if (!(expected > 0 && expected <= 1)) return Infinity;
+      worst = Math.max(worst, Math.abs(depth[row * ROI.width + col] / expected - 1));
+    }
+  }
+  return worst;
 }
 
 /**
@@ -145,7 +179,7 @@ function measure(rgba: Uint8Array, depth: Float32Array, reference?: Uint8Array) 
  */
 async function scenarios(device: GPUDevice, services: RenderResourceServices, log: Log): Promise<boolean> {
   const controller = createCamera25D({ center: [116.3974, 39.9093], zoom: ZOOM, pitch: 75 * Math.PI / 180, bearing: 0 });
-  const camera = constrainCameraToTerrain(controller.update(0, VIEW), VIEW, () => HEIGHT);
+  let camera = constrainCameraToTerrain(controller.update(0, VIEW), VIEW, () => HEIGHT);
   controller.destroy();
   const groups = await bindings(device, services, camera);
   const { textureManager, uploader } = services;
@@ -323,6 +357,55 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
       before.invalidDepth + before.gaps + after.invalidDepth + after.gaps === 0;
     passed &&= ended;
     log(`${ended ? '✓' : '✗'} ${duration} ms 收敛，起点和终点相对中点异行像素 ${before.changed} / ${after.changed}`);
+
+    // 贴地回放采用连续相机、生产视锥和固定模拟时间步。每次只允许刷新六块，其余必须保留已有坡面。
+    const center: [number, number] = [113.7086, 32.542];
+    const metres = 2 * Math.PI * 6378137 * Math.cos(center[1] * Math.PI / 180) / 360;
+    const grade = 0.05, exaggeration = 1.8, altitude = 1000;
+    const near = {
+      ...slope, exaggeration, sampleElevation: (lng: number) => altitude + (lng - center[0]) * metres * grade,
+    };
+    const orbit = createCamera25D({ center, zoom: 20, pitch: 77.9 * Math.PI / 180, bearing: 331.5 * Math.PI / 180 });
+    try {
+      const step = 0.125, interval = 16;
+      let now = start + duration + interval;
+      let cover: ReturnType<typeof computeRasterCoveringTiles> | undefined;
+      let worst = 0, queuedFrames = 0, frames = 0, gaps = 0, invalid = 0;
+      for (let zoom = 20; zoom <= 22; zoom += step) {
+        orbit.jumpTo({ zoom });
+        camera = constrainCameraToTerrain(orbit.update(0, VIEW), VIEW, lng => near.sampleElevation(lng) * exaggeration,
+          [near.elevationRange[0] * exaggeration, near.elevationRange[1] * exaggeration]);
+        uploader.writeUniform(groups.cameraBuffer, camera.vpMatrix);
+        cover = computeRasterCoveringTiles(camera, VIEW.width, VIEW.height, 1, 25, cover);
+        const tiles = cover.map((targetCoord): SurfaceTile => ({
+          targetCoord, uvOffset: [0, 0], uvScale: [1, 1], entry: { bindGroup: groups.imagery, fadeProgress: 1 },
+        }));
+        if (zoom === 20) {
+          // 预热完整的初始视口，随后不等待瓦片或动画结束，逐帧检查整个窗口。
+          for (let i = 0; i < tiles.length; i += BATCH) {
+            now += interval;
+            await draw(tiles, near, BATCH, now);
+          }
+          now += SETTLE_MS;
+        }
+        const frame = await draw(tiles, near, BATCH, now);
+        const stats = measure(frame.rgba, frame.depths);
+        const error = planeDepthError(camera, frame.depths, altitude * exaggeration, grade * exaggeration);
+        worst = Math.max(worst, error);
+        gaps += stats.gaps;
+        invalid += stats.invalidDepth;
+        if (frame.pending > 0) queuedFrames++;
+        frames++;
+        now += interval;
+      }
+      // 近景海拔 1800 米允许单精度和硬件光栅化带来的千分之一相对深度差。
+      const stable = queuedFrames > 0 && gaps === 0 && invalid === 0 && worst < 1e-3;
+      passed &&= stable;
+      log(`${stable ? '✓' : '✗'} 贴地 z20 → z22，${frames} 帧，${queuedFrames} 帧有排队，空洞 ${gaps}，`
+        + `无效深度 ${invalid}，相对解析坡面最大深度差 ${worst.toExponential(4)}`);
+    } finally {
+      orbit.destroy();
+    }
     return passed;
   } finally {
     surface.destroy();
