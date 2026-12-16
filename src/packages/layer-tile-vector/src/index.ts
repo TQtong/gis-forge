@@ -9,3 +9,4 @@ export type { VectorTileLayer, VectorTileLayerOptions } from './VectorTileLayer.
 // --- MVT Protobuf 解码器 ---
 export { decodeMVT } from './mvt-decoder.ts';
 export type { MVTTile, MVTLayer, MVTFeature, MVTGeometryType } from './mvt-decoder.ts';
+export { UnifiedVectorTiles } from './unified-vector.ts';

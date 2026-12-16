@@ -13,3 +13,4 @@ export type { TileNode, BoundingVolume, TraversalCamera, VisibleTile } from './t
 // --- glTF / glb 解析器 ---
 export { parseGLTF } from './gltf-parser.ts';
 export type { GLTFData, GLTFMesh, GLTFPrimitive, GLTFMaterial, GLTFTexture, GLTFImage, GLTFNode } from './gltf-parser.ts';
+export { UnifiedTileset } from './unified-tiles.ts';
