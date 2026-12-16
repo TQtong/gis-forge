@@ -23,6 +23,79 @@ const RETRY_BASE_MS = 1000, RETRY_CAP_MS = 30000;
 const RETRY_JITTER = 0.2;
 /** 元数据失败后的首次重试间隔，毫秒。 */
 const METADATA_RETRY_MS = 3000;
+/** 仅在细级地理块外侧八分之一接入粗级，相当于标准网格的八个间隔。 */
+const DEM_BLEND_SPAN = 1 / 8;
+
+/**
+ * 邻块尚无同级数据时，沿其可用祖先的真实边界采样。
+ * @param cache 已加载的地理三角网。
+ * @param z 细块级别。
+ * @param x 相邻地理块的连续列。
+ * @param y 相邻地理块的 TMS 行。
+ * @param u 投影到共边后的相邻块横坐标，范围 [0, 1]。
+ * @param v 投影到共边后的相邻块纵坐标，范围 [0, 1]。
+ * @param minZoom 提供者最低有效级别。
+ * @returns 相邻粗级在共边处的高度；同级已到达或无粗数据则无需混合。
+ * @example neighbourHeight(cache, 10, 401, 210, 0, 0.5, 0)
+ */
+function neighbourHeight(cache: ReadonlyMap<string, QuantizedMeshSampler>, z: number,
+  x: number, y: number, u: number, v: number, minZoom: number): number | null {
+  const n = 2 ** z;
+  if (y < 0 || y >= n) { return null; }
+  x = wrapTileColumn(x, n * 2);
+  if (cache.has(`${z}/${x}/${y}`)) { return null; }
+  // 保留边界属于哪一个半块的信息。直接 floor 共边坐标可能会查回细块自己。
+  while (z > minZoom) {
+    u = ((x % 2) + u) * 0.5;
+    v = ((y % 2) + v) * 0.5;
+    x = Math.floor(x / 2); y = Math.floor(y / 2); z--;
+    const sample = cache.get(`${z}/${x}/${y}`)?.sample(u, v);
+    if (sample != null) { return sample; }
+  }
+  return null;
+}
+
+/**
+ * 仅对相邻 DEM 的精度发生变化的边缘使用平滑过渡。
+ * @param distance 瓦片归一化距离。
+ * @returns 距离为零时完全跟随粗边，超出带宽时保持原细节。
+ * @example edgeWeight(0)
+ */
+function edgeWeight(distance: number): number {
+  const t = Math.max(0, 1 - distance / DEM_BLEND_SPAN);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * 细块内点向不同精度的邻边过渡，保留同级相接处的原始起伏。
+ * @param cache 已就绪的量化网格。
+ * @param z 当前采样层级。
+ * @param x 当前规范化列。
+ * @param y 当前 TMS 行。
+ * @param u 块内水平位置。
+ * @param v 块内垂直位置。
+ * @param minZoom 最低可采样级别。
+ * @param height 当前最细原始高度，米。
+ * @returns 仅用于显示的米制高度。
+ * @example surfaceHeight(cache, 10, 400, 210, 0.96, 0.4, 0, 600)
+ */
+function surfaceHeight(cache: ReadonlyMap<string, QuantizedMeshSampler>, z: number, x: number, y: number,
+  u: number, v: number, minZoom: number, height: number): number {
+  const dx = Math.min(u, 1 - u), dy = Math.min(v, 1 - v);
+  if (z <= minZoom || Math.min(dx, dy) >= DEM_BLEND_SPAN) { return height; }
+  const horizontal = dx < DEM_BLEND_SPAN
+    ? neighbourHeight(cache, z, x + (u < 0.5 ? -1 : 1), y, u < 0.5 ? 1 : 0, v, minZoom) : null;
+  const vertical = dy < DEM_BLEND_SPAN
+    ? neighbourHeight(cache, z, x, y + (v < 0.5 ? -1 : 1), u, v < 0.5 ? 1 : 0, minZoom) : null;
+  if (horizontal === null && vertical === null) { return height; }
+  // 两条边均为粗级时，归一化角区权重，确保叠加后不会超出三者的高度范围。
+  const a = horizontal === null ? 0 : edgeWeight(dx);
+  const b = vertical === null ? 0 : edgeWeight(dy);
+  const wa = a * (1 - b), wb = b * (1 - a), local = (1 - a) * (1 - b);
+  const total = wa + wb + local;
+  if (total === 0) { return ((horizontal ?? height) + (vertical ?? height)) / 2; }
+  return (height * local + (horizontal ?? height) * wa + (vertical ?? height) * wb) / total;
+}
 
 /**
  * 求连续显示瓦片在指定级别的主世界数据坐标。地理根层有两列。
@@ -311,7 +384,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
       }
     },
     encode() { /* Elevations only: the raster surface owns every ground draw call. */ },
-    sampleElevation(lng, lat) {
+    sampleElevation(lng, lat, mode) {
       if (!mounted || !layer.visible || layer.opacity <= 0 || !provider.metadata ||
           !Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
       // 统一相机、网格边界和鼠标反投影传入的等价经度，避免把下一世界误判为越界。
@@ -324,7 +397,11 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
         const cached = cache.get(`${z}/${x}/${y}`);
         if (cached) {
           const value = cached.sample(fx - x, fy - y);
-          if (value !== null) { return value; }
+          if (value !== null) {
+            return mode === 'surface'
+              ? surfaceHeight(cache, z, x, y, fx - x, fy - y, provider.metadata.minZoom, value)
+              : value;
+          }
         }
       }
       return null;

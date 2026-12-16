@@ -77,6 +77,44 @@ function settleBatch(): Promise<void> {
 }
 
 describe('terrain ancestor coverage', () => {
+  it('blends only the display surface while the neighbouring geographic tile uses an ancestor', async () => {
+    const { layer, load } = await coldTerrain();
+    const camera = coldView(undefined, 14, 75);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    let first: readonly [number, number] | undefined;
+    let ready = false;
+    load.mockImplementation(async (z, x, y) => {
+      if (z < 14) { return plateau(400); }
+      if (first && !ready) { throw new TypeError('neighbour delayed'); }
+      first ??= [x, y];
+      return plateau(1200);
+    });
+    for (let batch = 0; batch < 40; batch++) {
+      layer.onUpdate(0, camera);
+      await settleBatch();
+    }
+    expect(first).toBeDefined();
+    const [x, y] = first!;
+    const span = 180 / 2 ** 14, lon = (x + 0.5) * span - 180, edge = (y + 1) * span - 90;
+    const near = edge - span / 256;
+    expect(layer.sampleElevation(lon, near)).toBeCloseTo(1200);
+    expect(layer.sampleElevation(lon, edge + span / 256)).toBeCloseTo(400);
+    const display = layer.sampleElevation(lon, near, 'surface');
+    expect(display).toBeGreaterThan(400);
+    expect(display).toBeLessThan(405);
+    expect(layer.sampleElevation(lon, edge - span / 2, 'surface')).toBeCloseTo(1200);
+    // 同级邻居到达后整块恢复原始细节，不能永久磨平正常地形。
+    ready = true;
+    clock.mockReturnValue(5000);
+    for (let batch = 0; batch < 40 && !layer.isLoaded; batch++) {
+      layer.onUpdate(0, camera);
+      await settleBatch();
+    }
+    expect(layer.sampleElevation(lon, edge + span / 256)).toBeCloseTo(1200);
+    expect(layer.sampleElevation(lon, near, 'surface')).toBeCloseTo(1200);
+    layer.onRemove();
+  });
+
   it.each([
     { camera: coldView(), visible: 450 },
     { camera: coldView([113.7086, 32.542], 20.33, 77.9, 331.5), visible: 480 },

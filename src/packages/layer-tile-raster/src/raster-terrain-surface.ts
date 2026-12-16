@@ -273,7 +273,7 @@ export class RasterTerrainSurface {
       for (let x = 0; x <= N; x++) {
         const i = y * (N + 1) + x;
         const lng = sourceX === count - 1 && x === N ? -180 : (sourceX + x / N) / count * 360 - 180;
-        const value = source.sampleElevation(lng, lat);
+        const value = source.sampleElevation(lng, lat, 'surface');
         const sample = value == null ? NaN : Math.fround(value * source.exaggeration);
         // 地理 DEM 与墨卡托网格并不共边。缺失时仅复用同源、同点的已知高程。
         this.samples[i] = Number.isFinite(sample) ? sample : mesh?.sampled[i] ? mesh.heights[i] * scale : NaN;
