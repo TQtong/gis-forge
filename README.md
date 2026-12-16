@@ -15,9 +15,18 @@
 
 ## 快速开始
 
+运行 `npm run dev`，用启用了 WebGPU 的浏览器访问终端显示的本机地址。默认首页为[江湾港](./src/native-scene/HarborScene.tsx)。全球影像取自仓库内 Natural Earth II，港区、桥梁与周边区域是虚构的设计数据。场景不需要影像令牌。
+
+- 点击建筑，再点右下角的「巡航」。动画依次经过正交地图、倾斜街区、WGS84 地球并回到近景。选中建筑在远景缩为同一要素的圆点。
+- 按 `1`、`2`、`3` 切换视角，空格开始或停止巡航，Esc 中断，Home 返回港口。可拖动平移、中键拖动旋转或倾斜、滚轮缩放。倾斜视图向外缩小时自动进入球面，显式 2D 保持正交。
+- 从「图层」开关区域底图、街区、水系、绿地、道路、建筑、立体桥梁及地标。四座桥的三角网格与建筑、道路共用场景深度。
+- 右上角「经典版」或 `/?classic=1` 可进入原有工作台。以下影像和地名搜索配置适用于经典版。
+
+开发服务器提供 [WebGPU 同场景回归](./tests/browser/unified-scene.html) 和[深度回读回归](./tests/browser/unified-frame.html)。浏览器访问对应的 `/tests/browser/` 路径，页面显示 PASS 表示当前环境通过。
+
 [2026-12-15 修复与验收记录](./doc/2026-12-15-gis-forge-repairs.md)列出了本次提交、已接通的能力、验证结果和仍待解决的问题。
 
-### Cesium ion 航空影像
+### 经典版 Cesium ion 航空影像
 
 在项目根目录的 `.env.local` 设置 `CESIUM_ION_TOKEN`，使用有权读取资产 2 的 [Cesium ion 访问令牌](https://cesium.com/learn/ion/cesium-ion-access-tokens/)。启动 `npm run dev` 或运行 `npm run build` 后用 `npm run preview` 查看。2D、2.5D 和 3D 主页都会优先加载 [Bing Maps Aerial](https://cesium.com/platform/cesium-ion/content/bing-maps-imagery/)，右下角显示影像来源和[署名](https://cesium.com/learn/ion/content-usage-and-attribution-guide/)。瓦片由浏览器直接读取，继续使用 GIS-Forge 的 WebGPU 管线。
 
@@ -26,7 +35,7 @@
 - 未配置令牌时沿用 OpenStreetMap。服务异常或连续 30 秒没有可用影像时，三维切回本地 Natural Earth II，平面视图切回 OpenStreetMap，后者需要联网。用户可重试。显式配置 `VITE_GLOBE_IMAGERY_URL` 仍可覆盖三维图源，设为 `off` 或空串可让地球只用本地底图。
 - 高层缺图时按四叉树寻找有图的父层。[平面图层](./doc/bug-fixes/2026-12-15-planar-ion-imagery.md)、[地球图层](./doc/bug-fixes/2026-12-15-globe-ion-imagery.md)和[当前视口覆盖](./doc/bug-fixes/2026-12-15-visible-imagery.md)的回归记录说明了测试条件及限制。
 
-### 地名搜索与定位
+### 经典版地名搜索与定位
 
 运行 `npm run dev` 后，主页搜索框可查找离线城镇，也可直接输入 `116.3974,39.9093` 或 `39°54′N 116°23′E`。选择结果会定位当前地图，标记五秒后自动消失。离线城镇数据来自 [Natural Earth](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/)。只有配置 `VITE_GEOCODER_URL` 才会将地名查询发给自托管服务。[服务接口与数据来源](./doc/bug-fixes/2026-12-15-place-search.md)说明了查询参数和响应格式。
 
@@ -64,21 +73,32 @@ globe.flyTo({
 });
 ```
 
-全功能模式切换：
+### 同一个 MapFull 实例连续切换投影
+
+容器需有非零宽高，以下示例使用仓库内影像。图层只注册一次。`setMode` 接受目标中心、缩放、以度为单位的俯仰和方位以及毫秒时长。
 
 ```typescript
 import { MapFull } from '@gis-forge/preset-full';
 
 const map = new MapFull({
-  container: 'map',
+  container: document.getElementById('map')!,
   mode: '2d',
-  center: [116.39, 39.91],
-  zoom: 10,
+  center: [121.495, 31.24],
+  zoom: 5,
 });
-
-// 运行时切换到 3D
-map.setMode('3d', { duration: 2000 });
+map.addSource('earth', {
+  type: 'raster',
+  tiles: ['/NaturalEarthII/{z}/{x}/{y}.jpg'],
+  scheme: 'geographic',
+  tmsFlipY: true,
+  maxzoom: 2,
+});
+map.addLayer({ id: 'earth', type: 'raster', source: 'earth' });
+await map.ready();
+map.setMode('3d', { zoom: 2.25, pitch: 0, bearing: 0, duration: 2000 });
 ```
+
+[MapFull](./src/packages/preset-full/src/map-full.ts) 的统一路径支持栅格、GeoJSON 点线面、拉伸建筑、三角网格、MVT 和显式层级 3D Tiles 的 GLB 或 b3dm 三角面。三维瓦片当前使用基础色，未覆盖纹理、Draco、隐式层级及全部内容类型。独立 Globe3D 与经典工作台保留各自原入口。详见[场景生命周期记录](./doc/bug-fixes/2026-12-16-mapfull-projection-lifetime.md)。
 
 ## 架构
 
