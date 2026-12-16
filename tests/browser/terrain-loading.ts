@@ -162,10 +162,11 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
    * @param tiles 覆盖本次窗口的影像。
    * @param source 当前高程源，保持实例以跨帧复用缓存。
    * @param grant 指定共享额度时同步传递同一帧的时刻。
+   * @param now 确定性帧时间，毫秒。未指定时使用实际时钟。
    * @returns 剩余网格数及颜色和深度快照。
    * @example const frame = await draw(tiles, source, 0)
    */
-  async function draw(tiles: readonly SurfaceTile[], source: TerrainSurfaceSource, grant?: number) {
+  async function draw(tiles: readonly SurfaceTile[], source: TerrainSurfaceSource, grant?: number, now = performance.now()) {
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: color.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
@@ -173,7 +174,7 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
     });
     if (grant !== undefined) {
       surface.prepare(tiles, source);
-      if (!surface.prepareFrame(pass, camera, tiles, source, grant, performance.now())) {
+      if (!surface.prepareFrame(pass, camera, tiles, source, grant, now)) {
         throw new GeoForgeError(GeoForgeErrorCode.SUBMISSION_FAILED, '地表未能在编码前完成准备');
       }
     }
@@ -294,6 +295,34 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
       log(`${ok ? '✓' : '✗'} 放大·${name} 排队 ${frame.pending}/${children}，空洞 ${stats.gaps}，无效深度 ${stats.invalidDepth}，`
         + `长重复列 ${stats.stretched}，异行像素 ${stats.changed}，最大相对深度差 ${maxRelativeDepth.toExponential(3)}`);
     }
+    // 把整个坡面从低 50 米变为高 50 米。正中间的几何应与上一组独立构造的原坡完全一致。
+    // 使用固定时刻隔离 GPU 回读耗时，防止慢设备在排队与接入之间自动结束过渡。
+    const delta = 50, duration = 250, start = performance.now() + SETTLE_MS;
+    let offset = -delta;
+    const moving = {
+      ...slope, revision: 0, sampleElevation: (lng: number) => HEIGHT + offset + (lng - camera.center[0]) * metresPerDegree,
+    };
+    for (let i = 0; i < coarse.length; i += BATCH) await draw(coarse, moving, BATCH, start - SETTLE_MS);
+    const low = await draw(coarse, moving, 0, start);
+    offset = delta;
+    moving.revision++;
+    for (let i = 0; i < coarse.length; i += BATCH) await draw(coarse, moving, BATCH, start);
+    for (const [grant, expected] of [[0, children], [BATCH, children - BATCH], [BATCH, 0]]) {
+      const mid = await draw(fine, moving, grant, start + duration / 2);
+      const stats = measure(mid.rgba, mid.depths, settled.rgba);
+      const ok = surface.needsRedraw && mid.pending === expected && stats.gaps === 0 && stats.invalidDepth === 0 &&
+        stats.stretched === 0 && stats.changed <= PIXELS / 1000;
+      passed &&= ok;
+      log(`${ok ? '✓' : '✗'} 过渡中点 排队 ${mid.pending}/${children}，空洞 ${stats.gaps}，无效深度 ${stats.invalidDepth}，`
+        + `相对独立坡面异行像素 ${stats.changed}`);
+    }
+    const high = await draw(fine, moving, 0, start + duration);
+    const before = measure(low.rgba, low.depths, settled.rgba);
+    const after = measure(high.rgba, high.depths, settled.rgba);
+    const ended = !surface.needsRedraw && before.changed > PIXELS / 4 && after.changed > PIXELS / 4 &&
+      before.invalidDepth + before.gaps + after.invalidDepth + after.gaps === 0;
+    passed &&= ended;
+    log(`${ended ? '✓' : '✗'} ${duration} ms 收敛，起点和终点相对中点异行像素 ${before.changed} / ${after.changed}`);
     return passed;
   } finally {
     surface.destroy();

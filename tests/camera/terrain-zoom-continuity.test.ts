@@ -16,6 +16,100 @@ const CENTER_Y = (1 - Math.asinh(Math.tan(LAT * Math.PI / 180)) / Math.PI) * COL
 // 在纬度 32.542°、z22，1 厘米对应不到 1 个世界像素，且明显大于米制高程转 f32 的舍入误差。
 const TOLERANCE_METRES = 0.01;
 
+it('有高程过渡的父块细分后，直接接入与排队的子块共用原本的结束时间', () => {
+  let value = 100;
+  const f = terrainLoading(() => value);
+  const parents = [surfaceTile(10, 300, 512), surfaceTile(10, 301, 512)];
+  const children = Array.from({ length: 8 }, (_, i) => surfaceTile(11, 600 + i % 4, 1024 + Math.floor(i / 4)));
+  f.frame(0, parents);
+  value = 200;
+  f.source.revision++;
+  f.frame(100, parents);
+  f.frame(125, parents);
+  expect(f.height(10, 300.25, 512.25)).toBeCloseTo(110);
+
+  // 前六块直接接入，后两块先借用 50 ms，再取得自有网格。全部应在 t=350 ms 到达目标。
+  for (const time of [150, 200, 250, 350]) {
+    f.frame(time, children);
+    const expected = 100 + (time - 100) * 100 / 250;
+    for (const { targetCoord: c } of children) {
+      expect(f.height(c.z, c.x + 0.5, c.y + 0.5), `t=${time} ms，列 ${c.x} 行 ${c.y}`).toBeCloseTo(expected, 3);
+    }
+  }
+  expect(f.surface.needsRedraw).toBe(false);
+});
+
+it('父块过渡途中被新高程取代，排队子块保留上一次实际高度再向新目标过渡', () => {
+  let value = 100;
+  const f = terrainLoading(() => value);
+  const parent = [surfaceTile(10, 300, 512)];
+  f.frame(0, parent);
+  value = 200;
+  f.source.revision++;
+  f.frame(100, parent);
+  f.frame(125, parent);
+  // 同区有了新版本，不能在排队期间继续上升到已经失效的 200 米。
+  value = 90;
+  f.source.revision++;
+  const child = surfaceTile(11, 600, 1024);
+  const queued = Array.from({ length: 6 }, (_, i) => surfaceTile(11, 700 + i, 1024));
+  f.frame(150, [...queued, child]);
+  expect(f.height(11, 600.5, 1024.5)).toBeCloseTo(110);
+  for (const [time, expected] of [[200, 110], [325, 100], [450, 90]]) {
+    f.frame(time, [child]);
+    expect(f.height(11, 600.5, 1024.5)).toBeCloseTo(expected);
+  }
+  expect(f.surface.needsRedraw).toBe(false);
+});
+
+it('连续细分的多个子块共享过期父面时，在六块额度内同步更新仍排在队尾的区域', () => {
+  let samples = 0, value = 100;
+  const f = terrainLoading(() => { samples++; return value; });
+  const parent = [surfaceTile(10, 300, 512)];
+  f.frame(0, parent);
+  value = 200;
+  f.source.revision++;
+  f.frame(100, parent);
+  f.frame(125, parent);
+  value = 90;
+  f.source.revision++;
+  // 远处 24 块先入队。两块相邻的近景在取到自己的配额之前应能同时看到新数据逐渐接入。
+  const queue = Array.from({ length: 24 }, (_, i) => surfaceTile(11, 700 + i, 1024));
+  queue.push(surfaceTile(11, 600, 1024), surfaceTile(11, 601, 1024));
+  for (const time of [150, 175, 300]) {
+    samples = 0;
+    f.frame(time, queue);
+    expect(samples).toBe(6 * 65 * 65);
+    for (const x of [600.5, 601.5]) {
+      expect(f.height(11, x, 1024.5)).toBeCloseTo(time === 300 ? 100 : 110);
+    }
+  }
+  f.frame(425, queue);
+  expect(f.height(11, 601.5, 1024.5)).toBeCloseTo(90);
+  // 先前有一个额度用于旧父面，故第四批后还剩一个远景和两个近景。最后一块远景还要从平地过渡。
+  expect(f.surface.prepare(queue, f.source)).toBe(3);
+  f.frame(675, queue);
+  expect(f.surface.prepare(queue, f.source)).toBe(0);
+  expect(f.height(11, 601.5, 1024.5)).toBeCloseTo(90);
+  f.frame(925, queue);
+  expect(f.surface.needsRedraw).toBe(false);
+});
+
+it('连续收到相同的目标高度时，共享父面的进度不会在每次刷新时清零', () => {
+  let value = 100;
+  const f = terrainLoading(() => value);
+  f.frame(0, [surfaceTile(10, 300, 512)]);
+  const queue = Array.from({ length: 30 }, (_, i) => surfaceTile(11, 700 + i, 1024));
+  queue.push(surfaceTile(11, 600, 1024), surfaceTile(11, 601, 1024));
+  f.frame(100, queue);
+  value = 200;
+  for (const time of [125, 250, 375]) {
+    f.source.revision++;
+    f.frame(time, queue);
+    expect(f.height(11, 600.5, 1024.5)).toBeCloseTo(100 + (time - 125) * 100 / 250);
+  }
+});
+
 /**
  * 构造向东升高 5% 的平面。父网格和子网格的三角形都能精确表示该坡度。
  * @param lng 经度，度。

@@ -63,12 +63,16 @@ fn parentHeight(ij: vec2<u32>) -> f32 {
   let cell = min(vec2<u32>(point), vec2<u32>(N - 1u));
   let t = point - vec2<f32>(cell);
   let a = cell.y * (N + 1u) + cell.x;
-  let b = parentGrid[a + 1u].w;
-  let c = parentGrid[a + N + 1u].w;
+  // 取同一顶点缓冲中的起始、目标两列。切至子块不能提前结束父块高度动画。
+  let b = parentGrid[a + 1u].zw;
+  let c = parentGrid[a + N + 1u].zw;
+  var heights: vec2<f32>;
   if (t.x + t.y <= 1.0) {
-    return parentGrid[a].w * (1.0 - t.x - t.y) + b * t.x + c * t.y;
+    heights = parentGrid[a].zw * (1.0 - t.x - t.y) + b * t.x + c * t.y;
+  } else {
+    heights = b * (1.0 - t.y) + c * (1.0 - t.x) + parentGrid[a + N + 2u].zw * (t.x + t.y - 1.0);
   }
-  return b * (1.0 - t.y) + c * (1.0 - t.x) + parentGrid[a + N + 2u].w * (t.x + t.y - 1.0);
+  return mix(heights.x, heights.y, tile.params.y);
 }
 
 // 同一粗格内的细边顶点归并到最近的共用端点。平分点向角点收拢，与 CPU 一致。

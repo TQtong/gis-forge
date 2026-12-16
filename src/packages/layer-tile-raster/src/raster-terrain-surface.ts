@@ -23,6 +23,8 @@ const VERTEX_FLOATS = 4;
 const DEFAULT_ALIGNMENT = 256;
 /** 已显示几何向新高程过渡的时长，毫秒。 */
 const TRANSITION_MS = 250;
+/** IEEE 754 单精度尾数显式存储 23 位，比较不同采样路径的分辨率。 */
+const F32_EPSILON = 2 ** -23;
 /** WGS84 赤道周长，米。墨卡托当地格距还要乘纬度余弦。 */
 const EQUATOR_METRES = 2 * Math.PI * 6378137;
 /** 默认地表光照方向。 */
@@ -50,6 +52,8 @@ type SurfaceBuffer = ReturnType<RenderResourceServices['bufferPool']['acquire']>
 interface Mesh {
   /** 原始显示网格的墨卡托层级，供更细瓦片映射采样位置。 */
   readonly level: number;
+  /** 缓存的规范化范围，用于判断父网格的过渡目标是否已经失效。 */
+  readonly footprint: TileCoord;
   /** 首次被子块借用时创建，生命周期跟随该顶点缓冲。 */
   parentGroup?: GPUBindGroup;
   /** 顶点版本。其他瓦片的数据变化不需要重算共边。 */
@@ -70,6 +74,8 @@ interface Mesh {
   revision: number;
   /** 动画开始时间，performance.now 毫秒。 */
   updatedAt: number;
+  /** 当前过渡时长，毫秒。子网格接续同一目标时只用父网格的剩余时间。 */
+  duration: number;
   /** 最近一次绘制所用的 f32 插值系数，范围 [0, 1]。 */
   drawnProgress: number;
 }
@@ -159,6 +165,8 @@ export class RasterTerrainSurface {
   private readonly inherited = new Map<string, Mesh>();
   /** 借用期间阻止 LRU 归还仍在当前帧绘制和拾取的网格。 */
   private readonly borrowed = new Set<Mesh>();
+  /** 统计仍在排队且共同依赖同一父面的不同区域，用后清空。 */
+  private readonly parentDemand = new Map<Mesh, number>();
   /** Map 保留入队次序。版本持续变化也不会反复优先更新同一批近景。 */
   private readonly pending = new Map<string, TileCoord>();
   private readonly pinned = new Set<string>();
@@ -249,7 +257,7 @@ export class RasterTerrainSurface {
   }
 
   /**
-   * 共用动态参数和光照，子块直接从已上传的祖先顶点读取目标面。
+   * 共用动态参数和光照，子块直接从已上传的祖先顶点读取两组高度。
    * @param grid L1 管理的网格，普通绘制使用共享平地满足静态绑定布局。
    * @returns 可由所有借用此网格的子块共享的绑定组。
    * @example this.bindGrid(mesh.vertex)
@@ -287,6 +295,29 @@ export class RasterTerrainSurface {
       if (displayed) { return this.inherited.get(key); }
     }
     return undefined;
+  }
+
+  /**
+   * 子块取得自有几何之前，按父网格原来的时钟推进。当地数据已更新时，
+   * 暂留在最后显示的高度，避免在排队期间往已失效的目标移动。
+   * @param mesh 可用的父网格。
+   * @param source 当前高程源。
+   * @param now 共用的帧时间，毫秒。
+   * @returns 目标仍有效且可接续原时钟时为真。
+   * @example this.advanceParent(parent, source, now)
+   */
+  private advanceParent(mesh: Mesh, source: TerrainSurfaceSource, now: number): boolean {
+    if (mesh.drawnProgress === 1) { return false; }
+    if (mesh.revision !== source.revision) {
+      if (source.affectsTileSince?.(mesh.footprint, mesh.revision) !== false) {
+        // 仅扣除确实停留在旧面上的时间。若下一次采样确认目标未变，仍能推进下一帧。
+        mesh.updatedAt = now - mesh.duration * mesh.drawnProgress;
+        return false;
+      }
+      mesh.revision = source.revision;
+    }
+    mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / mesh.duration)));
+    return mesh.drawnProgress < 1;
   }
 
   /**
@@ -352,14 +383,22 @@ export class RasterTerrainSurface {
     let changed = !mesh;
     const factor = ancestor ? 2 ** (coord.z - ancestor.level) : 1;
     const x0 = (sourceX % factor) * N, y0 = (coord.y % factor) * N;
+    let sameTarget = ancestor ? this.advanceParent(ancestor, source, now) : false;
     let morph = false;
     for (let i = 0; i < SAMPLE_COUNT; i++) {
       const elevation = this.samples[i];
       changed ||= elevation !== mesh?.heights[i];
       // 过渡中收到新版本，从屏幕上的插值高度接续。待采样区也沿用最后显示的基准面。
-      const previous = ancestor
-        ? parentHeight(ancestor.heights, (x0 + i % (N + 1)) / factor, (y0 + Math.floor(i / (N + 1))) / factor)
-        : fromFlat ?? (mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation);
+      let previous: number;
+      if (ancestor) {
+        const x = (x0 + i % (N + 1)) / factor, y = (y0 + Math.floor(i / (N + 1))) / factor;
+        const target = parentHeight(ancestor.heights, x, y), t = ancestor.drawnProgress;
+        previous = t === 1 ? target : Math.fround(parentHeight(ancestor.previousHeights, x, y) * (1 - t) + target * t);
+        // 平面在不同子格上独立取样可能相差一个 f32 舍入单位。真实细节变化保留完整过渡时间。
+        sameTarget &&= Math.abs(target - elevation) <= Math.max(1, Math.abs(elevation)) * F32_EPSILON;
+      } else {
+        previous = fromFlat ?? (mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation);
+      }
       morph ||= previous !== elevation;
       data[i * VERTEX_FLOATS + 2] = previous;
       data[i * VERTEX_FLOATS + 3] = elevation;
@@ -383,9 +422,10 @@ export class RasterTerrainSurface {
     }
     // 上一显示面、目标面和源观测各自独立，后续更新原地复用。
     mesh ??= {
-      vertex, level: coord.z, version: 0, empty: false, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
+      vertex, level: coord.z, footprint: { x: sourceX, y: coord.y, z: coord.z },
+      version: 0, empty: false, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
       observed: new Float32Array(SAMPLE_COUNT), exaggeration: source.exaggeration,
-      revision: source.revision, updatedAt: now, drawnProgress: 0,
+      revision: source.revision, updatedAt: now, duration: TRANSITION_MS, drawnProgress: 0,
     };
     mesh.observed.set(this.observations);
     mesh.version++;
@@ -396,7 +436,9 @@ export class RasterTerrainSurface {
       mesh.heights[i] = data[i * VERTEX_FLOATS + 3];
     }
     mesh.revision = source.revision;
+    mesh.duration = sameTarget && ancestor ? ancestor.duration * (1 - ancestor.drawnProgress) : TRANSITION_MS;
     mesh.updatedAt = morph ? now : now - TRANSITION_MS;
+    mesh.drawnProgress = morph ? 0 : 1;
     return mesh;
   }
 
@@ -438,7 +480,40 @@ export class RasterTerrainSurface {
   }
 
   /**
-   * 按图层获得的额度先入先出地处理网格，超出额度的工作保留至后续帧。
+   * 同一片近景连续细分时，新键可能反复排到队尾。优先修正仍在被多个排队子块
+   * 共同使用的过期父网格，不挤占只剩一个额度时的正常队列。
+   * @param source 与当前影像层关联的高程源。
+   * @param now 共用的帧时间，毫秒。
+   * @returns 实际消耗的网格额度，零或一。
+   * @example budget -= this.refreshSharedParent(source, now)
+   */
+  private refreshSharedParent(source: TerrainSurfaceSource, now: number): number {
+    let selected: Mesh | undefined, most = 1;
+    try {
+      for (const [key, parent] of this.inherited) {
+        if (!this.pending.has(key) || parent.revision === source.revision) { continue; }
+        const count = (this.parentDemand.get(parent) ?? 0) + 1;
+        this.parentDemand.set(parent, count);
+        if (count <= most) { continue; }
+        // 只重新采样受变化影响的区域。独立世界副本使用同一键，不能重复计票。
+        if (source.affectsTileSince?.(parent.footprint, parent.revision) === false) {
+          parent.revision = source.revision;
+          continue;
+        }
+        selected = parent;
+        most = count;
+      }
+    } finally {
+      this.parentDemand.clear();
+    }
+    if (!selected) { return 0; }
+    // 原地写回，所有借用者继续指向同一个缓冲。重采样目标未变时沿用原有时钟。
+    this.updateMesh(selected.footprint, source, selected, undefined, now);
+    return 1;
+  }
+
+  /**
+   * 共享父面至多用一个额度，其余按先入先出处理，超出额度的工作保留至后续帧。
    * @param budget 分配给本层的本帧网格数。
    * @param now 单调时间，毫秒。
    * @param base 本帧所有尚未命中高程的区域共享的相机目标面，米。
@@ -448,6 +523,9 @@ export class RasterTerrainSurface {
   private refresh(budget: number, now: number, base: number): void {
     const source = this.source;
     if (!source) { return; }
+    if (budget > 1 && this.pending.size > budget && this.inherited.size > 1) {
+      budget -= this.refreshSharedParent(source, now);
+    }
     for (const [key, coord] of this.pending) {
       if (!(budget > 0)) { break; }
       const previous = this.edges.canonical.get(key);
@@ -509,12 +587,14 @@ export class RasterTerrainSurface {
       const mesh = this.meshes.get(canonical);
       this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
       if (mesh && !mesh.empty) {
-        mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / TRANSITION_MS)));
+        mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / mesh.duration)));
         this.animating ||= mesh.drawnProgress < 1;
         this.edges.add(key, c, mesh, mesh.version, 0);
       } else {
         const parent = source ? this.ancestorOf(c) : undefined;
-        if (parent) {
+        if (parent && source) {
+          // 借用仍在过渡的祖先也需要后续帧。已失效的父目标由排队子块接替。
+          if (this.advanceParent(parent, source, now)) { this.animating = true; }
           this.inherited.set(canonical, parent);
           this.borrowed.add(parent);
           this.edges.add(key, c, parent, parent.version, 0);

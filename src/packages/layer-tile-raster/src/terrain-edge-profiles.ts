@@ -30,10 +30,10 @@ export interface TerrainSamples {
 
 /**
  * 在祖先网格的两个三角形上读取目标高度，保持与地表索引相同的东北至西南对角线。
- * @param heights 祖先网格的目标高程，米。
+ * @param heights 祖先网格的一组顶点高程，米。
  * @param x 祖先网格内的列坐标，[0, N]。
  * @param y 祖先网格内的行坐标，[0, N]。
- * @returns 三角形内插值，米。离屏祖先不依赖冻结的过渡进度。
+ * @returns 三角形内插值，米。
  * @example parentHeight(samples, 3.25, 4.5)
  * @stability internal
  */
@@ -134,8 +134,12 @@ export class TerrainPatch {
   raw(i: number): number {
     const m = this.mesh;
     if (m && this.parentStep > 0) {
-      return parentHeight(m.heights, this.parentX + (i % SIDE) * this.parentStep,
-        this.parentY + Math.floor(i / SIDE) * this.parentStep);
+      const x = this.parentX + (i % SIDE) * this.parentStep;
+      const y = this.parentY + Math.floor(i / SIDE) * this.parentStep;
+      const target = parentHeight(m.heights, x, y);
+      // 过渡时两张高程表使用同一个三角形，与顶点着色器的插值顺序一致。
+      return this.progress === 1 ? target : Math.fround(
+        parentHeight(m.previousHeights, x, y) * (1 - this.progress) + target * this.progress);
     }
     return m ? Math.fround(m.previousHeights[i] * (1 - this.progress) + m.heights[i] * this.progress) : this.base;
   }
@@ -293,7 +297,7 @@ export class TerrainEdges {
     if (this.visible.get(key) !== p) { this.rebuild = true; }
     // 两个世界副本共享高程，偏移使用非负余数，保证日期线以西的子格也落在祖先内部。
     const factor = 2 ** (c.z - (mesh?.level ?? c.z));
-    const progress = factor > 1 ? 1 : mesh?.drawnProgress ?? 1;
+    const progress = mesh?.drawnProgress ?? 1;
     p.parentStep = factor > 1 ? 1 / factor : 0;
     p.parentX = factor > 1 ? wrapTileColumn(c.x, factor) * N / factor : 0;
     p.parentY = factor > 1 ? (c.y % factor) * N / factor : 0;
