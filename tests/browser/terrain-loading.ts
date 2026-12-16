@@ -8,6 +8,7 @@ import { createDeviceManager, createGPUMemoryTracker } from '../../src/packages/
 import { computeRasterCoveringTiles } from '../../src/packages/layer-tile-raster/src/RasterTileLayer.ts';
 import { RasterTerrainSurface, type SurfaceTile } from '../../src/packages/layer-tile-raster/src/raster-terrain-surface.ts';
 import { terrainPipeline } from '../../src/packages/layer-tile-raster/src/terrain-pipeline.ts';
+import { NO_ANCESTOR, TerrainImages } from '../../src/packages/layer-tile-raster/src/terrain-imagery.ts';
 import { createLayerShaderServices, createRenderResourceScope, type RenderResourceServices } from '../../src/packages/runtime/src/index.ts';
 import type { TerrainSurfaceSource } from '../../src/packages/scene/src/terrain-surface.ts';
 
@@ -71,12 +72,10 @@ async function bindings(device: GPUDevice, services: RenderResourceServices, cam
     }
   }
   const texture = uploader.uploadTextureFromBuffer(data, width, ROWS, { format: FORMAT });
-  const imagery = device.createBindGroup({ layout: pipeline.getBindGroupLayout(2), entries: [
-    { binding: 0, resource: device.createSampler({ minFilter: 'nearest', magFilter: 'nearest' }) },
-    { binding: 1, resource: texture.view },
-  ] });
+  const images = new TerrainImages(device, device.createSampler({ minFilter: 'nearest', magFilter: 'nearest' }));
+  const imagery = images.single(texture.texture).group;
   const view = uniform(0, camera.vpMatrix);
-  return { camera: view.group, cameraBuffer: view.handle, style: uniform(1, new Float32Array(4)).group, imagery };
+  return { camera: view.group, cameraBuffer: view.handle, style: uniform(1, new Float32Array(4)).group, imagery, images };
 }
 
 /**
@@ -266,10 +265,82 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
     throw new GeoForgeError(GeoForgeErrorCode.SUBMISSION_FAILED, '未渲染稳态帧', { label });
   }
 
+  /**
+   * 按原图坐标编码 RG，比较一次采样整图和同一网格分象限采样的颜色与深度。
+   * @returns 完整图、半图回退、无祖先时可见部分都匹配才成功。
+   * @example await verifyQuadrants()
+   */
+  async function verifyQuadrants(): Promise<boolean> {
+    const half = 256 / RGBA; // 最小 256 字节对齐行宽。
+    const full = half * 2;
+    const source: TerrainSurfaceSource = {
+      revision: 0, exaggeration: 1, hillshade: 0, elevationRange: [-12000, 9000],
+      lightDirection: [0, 0, 1], sampleElevation: () => HEIGHT,
+    };
+    /**
+     * 上传原图或它的一块裁剪，B 通道区分祖先和子图。
+     * @param size 正方形边长，像素。
+     * @param left 原图起始列。
+     * @param top 原图起始行。
+     * @param blue 数据集标记。
+     * @returns 本次作用域持有的纹理。
+     * @example image(full, 0, 0, 255)
+     */
+    function image(size: number, left: number, top: number, blue: number): GPUTexture {
+      const pixels = new Uint8Array(size * size * RGBA);
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        pixels.set([x + left, y + top, blue, 255], (y * size + x) * RGBA);
+      }
+      return uploader.uploadTextureFromBuffer(pixels, size, size, { format: FORMAT }).texture;
+    }
+    const tiles = coverage(groups.images.single(image(full, 0, 0, 255)).group, false);
+    const all = [image(half, 0, 0, 255), image(half, half, 0, 255),
+      image(half, 0, half, 255), image(half, half, half, 255)];
+    const fallback = image(full, 0, 0, 0);
+    const west = [all[0], fallback, all[2], fallback];
+    const complete = 0b1111, partial = 0b0101;
+    // 视口有 12 个网格。等两批真实顶点及过渡结束后，所有对照帧共享同一套几何。
+    const start = performance.now();
+    await draw(tiles, source, BATCH, start);
+    await draw(tiles, source, BATCH, start + 16);
+    const expected = await draw(tiles, source, 0, start + 16 + SETTLE_MS);
+    let ok = true;
+    for (const mask of [complete, partial, partial | NO_ANCESTOR]) {
+      const terrainImage = groups.images.combine('rotating', mask, mask === complete ? all : west, []);
+      const frame = await draw(tiles.map(tile => ({ ...tile, terrainImage })), source, 0, start + 16 + SETTLE_MS);
+      let seen = 0, errors = 0;
+      for (let p = 0; p < PIXELS; p++) {
+        const i = p * RGBA;
+        const x = expected.rgba[i], y = expected.rgba[i + 1];
+        seen |= 1 << (Number(x >= half) + 2 * Number(y >= half));
+        const missing = mask !== complete && x >= half;
+        const skipped = missing && (mask & NO_ANCESTOR) !== 0;
+        if (expected.rgba[i + 3] !== 255 || (skipped
+          ? frame.rgba[i + 3] !== 0 || frame.depths[p] !== REVERSED_DEPTH_CLEAR
+          : frame.rgba[i] !== x || frame.rgba[i + 1] !== y || frame.rgba[i + 2] !== (missing ? 0 : 255)
+            || frame.rgba[i + 3] !== 255 || frame.depths[p] !== expected.depths[p])) errors++;
+      }
+      // 与真实深度写入范围对照，避免查询到被片元着色器丢弃的区域。
+      let queryErrors = 0;
+      for (const { targetCoord: c } of tiles) {
+        for (let q = 0; q < 4; q++) {
+          const box = tileToBBox(c.x * 2 + q % 2, c.y * 2 + Math.floor(q / 2), c.z + 1);
+          const value = surface.sampleElevation((box.west + box.east) / 2, (box.north + box.south) / 2);
+          if (value !== ((mask & NO_ANCESTOR) && q % 2 ? null : HEIGHT)) queryErrors++;
+        }
+      }
+      const match = errors === 0 && seen === complete && queryErrors === 0;
+      log(`${match ? '✓' : '✗'} 旋转影像象限 mask=${mask}，覆盖 ${seen}，像素或深度差异 ${errors}/${PIXELS}，查询错误 ${queryErrors}`);
+      ok &&= match;
+    }
+    return ok;
+  }
+
   try {
     await surface.whenReady();
     log(`每帧回读 ${ROI.width} × ${ROI.height} = ${PIXELS} 个颜色及深度样本，长重复列阈值 ${STRETCH_PX}px。`);
     reference = await render('1200 米', () => HEIGHT, false);
+    passed = await verifyQuadrants() && passed;
 
     // 仅遮去 y6207 南半块。它与北半块共用一张网格，必须实际触发 null 样本。
     const southHalf = tileToBBox(WEST * 2, SEAM * 2 - 1, ZOOM + 1);

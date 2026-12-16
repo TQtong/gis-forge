@@ -1,5 +1,6 @@
 import { terrainBindings, terrainPipeline, TILE_UNIFORM_FLOATS } from './terrain-pipeline.ts';
 import type { TerrainLight } from './terrain-light.ts';
+import { NO_ANCESTOR, type TerrainImage } from './terrain-imagery.ts';
 import type { CameraState } from '../../core/src/types/viewport.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
@@ -31,6 +32,8 @@ const EQUATOR_METRES = 2 * Math.PI * 6378137;
 const DEFAULT_LIGHT = [-0.5, -0.7, 1] as const;
 
 export interface SurfaceTile {
+  /** 实际绘制的影像组合，省略时由调用者直接提供兼容的组 2。 */
+  terrainImage?: TerrainImage;
   /** 含世界副本偏移的墨卡托显示坐标。 */
   targetCoord: TileCoord;
   /** 由纹理缓存持有的绑定和渐变状态。 */
@@ -163,6 +166,8 @@ export class RasterTerrainSurface {
   private readonly meshes = new Map<string, Mesh>();
   /** 当前帧临时借用的祖先，按子块规范化键查找，不复制几何。 */
   private readonly inherited = new Map<string, Mesh>();
+  /** 没有祖先影像的稀疏位置，CPU 查询与片元丢弃共用相同的子图有效位。 */
+  private readonly sparseImages = new Map<string, number>();
   /** 借用期间阻止 LRU 归还仍在当前帧绘制和拾取的网格。 */
   private readonly borrowed = new Set<Mesh>();
   /** 统计仍在排队且共同依赖同一父面的不同区域，用后清空。 */
@@ -579,11 +584,14 @@ export class RasterTerrainSurface {
     this.animating = false;
     this.inherited.clear();
     this.borrowed.clear();
+    this.sparseImages.clear();
     // 保留子块自己的影像与 UV，只借用祖先的高度。冷启动没有任何可用网格时才使用目标面。
     for (const tile of tiles) {
       if (!tile.entry.bindGroup) { continue; }
       const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
       const canonical = meshKey(c);
+      const mask = tile.terrainImage?.mask ?? 0;
+      if (mask & NO_ANCESTOR) this.sparseImages.set(canonical, mask);
       const mesh = this.meshes.get(canonical);
       this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
       if (mesh && !mesh.empty) {
@@ -675,13 +683,14 @@ export class RasterTerrainSurface {
       uniform[0] = c.x * size - cx; uniform[1] = c.y * size - cy; uniform[2] = size; uniform[3] = ppm;
       uniform.set(tile.uvScale, 4); uniform.set(tile.uvOffset, 6);
       uniform[8] = opacity; uniform[9] = patch.progress; uniform[10] = source?.hillshade ?? 0;
-      uniform[15] = patch.adjusted ? 1 : 0;
+      // 共边占最低位，按象限选择的影像信息占其余位，均可由 f32 精确表示。
+      uniform[15] = ((tile.terrainImage?.mask ?? 0) << 1) | (patch.adjusted ? 1 : 0);
       this.services.uploader.writeUniform(this.tileUniform, uniform, offset);
       if (patch.adjusted) {
         this.services.uploader.writeUniform(this.tileUniform, patch.profile, offset + uniform.byteLength);
       }
       this.dynamicOffset[0] = offset;
-      pass.setBindGroup(2, tile.entry.bindGroup);
+      pass.setBindGroup(2, tile.terrainImage?.group ?? tile.entry.bindGroup);
       const parent = this.inherited.get(key);
       const group = parent ? parent.parentGroup ??= this.bindGrid(parent.vertex) : this.tileGroup;
       pass.setBindGroup(3, group, this.dynamicOffset, 0, 1);
@@ -707,7 +716,7 @@ export class RasterTerrainSurface {
     for (const mesh of this.meshes.values()) { this.services.bufferPool.release(mesh.vertex); }
     this.meshes.clear(); this.edges.clear(); this.pinned.clear(); this.pending.clear();
     this.preparedPass = null;
-    this.inherited.clear(); this.borrowed.clear();
+    this.inherited.clear(); this.borrowed.clear(); this.sparseImages.clear();
     this.animating = false;
   }
 
@@ -755,6 +764,12 @@ export class RasterTerrainSurface {
       }
     }
     if (!best) { return null; }
+    if (this.sparseImages.size) {
+      // 和 WGSL 一样，象限边界归东侧或南侧。空白处允许后面的图层接管查询。
+      const mask = this.sparseImages.get(meshKey(best));
+      const quadrant = Number(u >= 0.5) + 2 * Number(v >= 0.5);
+      if (mask !== undefined && !(mask & (1 << quadrant))) return null;
+    }
     return best.sample(u * N, v * N);
   }
 }

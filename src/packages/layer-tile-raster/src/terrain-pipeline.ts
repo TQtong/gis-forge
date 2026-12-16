@@ -1,6 +1,7 @@
 import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
 import type { RenderResourceServices } from '../../runtime/src/index.ts';
 import { BLEND_CELLS, GRID_SIZE } from './terrain-edge-profiles.ts';
+import { NO_ANCESTOR, terrainImageLayout } from './terrain-imagery.ts';
 
 /** 统一地表按原有影像图层约定借用先前三组绑定。 */
 type ShaderServices = Pick<RenderResourceServices, 'shaderAssembler' | 'pipelineCache'>;
@@ -16,7 +17,7 @@ struct Tile {
   originSize: vec4<f32>,
   uv: vec4<f32>,
   params: vec4<f32>, // opacity, elevation progress, hillshade, global light enabled
-  light: vec4<f32>,
+  light: vec4<f32>, // xyz direction, w bit 0 edge adjustment, remaining bits imagery mask
   boundary: array<vec4<f32>, ${GRID_SIZE + 1}>,
   delta: array<vec4<f32>, ${GRID_SIZE + 1}>,
   seam: vec4<f32>, // base elevation (m), ancestor grid origin xy, grid step (0 = native)
@@ -82,7 +83,7 @@ fn snapEdge(i: u32, stride: u32) -> u32 {
 }
 
 fn stitch(ij: vec2<u32>) -> vec2<u32> {
-  if (tile.light.w == 0.0) { return ij; }
+  if ((u32(tile.light.w) & 1u) == 0u) { return ij; }
   if (ij.y == 0u || ij.y == N) {
     let stride = u32(select(tile.strides.x, tile.strides.y, ij.y == N));
     return vec2<u32>(snapEdge(ij.x, stride), ij.y);
@@ -97,7 +98,7 @@ fn stitch(ij: vec2<u32>) -> vec2<u32> {
 // 与 CPU 地表查询共用同向边界、米制改变量和角点扣除项。
 fn terrainHeight(input: VertexInput, ij: vec2<u32>) -> f32 {
   let raw = mix(input.uvHeight.z, input.uvHeight.w, tile.params.y);
-  if (tile.light.w == 0.0) { return raw; }
+  if ((u32(tile.light.w) & 1u) == 0u) { return raw; }
   let x = ij.x;
   let y = ij.y;
   if (y == 0u || y == N) { return tile.boundary[x][select(0u, 1u, y == N)]; }
@@ -125,7 +126,7 @@ fn processVertex(input: VertexInput) -> VertexOutput {
   var out: VertexOutput;
   out.world = vec3<f32>(xy, height);
   out.position = projectPosition(out.world);
-  out.uv = uv * tile.uv.xy + tile.uv.zw;
+  out.uv = uv;
   return out;
 }
 `;
@@ -135,11 +136,36 @@ struct Style { brightness: f32, contrast: f32, saturation: f32, hue: f32, }
 @group(1) @binding(0) var<uniform> style: Style;
 @group(2) @binding(0) var imagerySampler: sampler;
 @group(2) @binding(1) var imagery: texture_2d<f32>;
+@group(2) @binding(2) var northEast: texture_2d<f32>;
+@group(2) @binding(3) var southWest: texture_2d<f32>;
+@group(2) @binding(4) var southEast: texture_2d<f32>;
 @group(3) @binding(1) var<uniform> sun: vec4<f32>;
 
+// 在象限分歧前取完整地表的梯度，防止接缝处跨图 UV 跳变误选低分辨率 mip。
+fn sampleImagery(point: vec2<f32>) -> vec4<f32> {
+  let mask = u32(tile.light.w) >> 1u;
+  let dx = dpdx(point);
+  let dy = dpdy(point);
+  if (mask == 0u) {
+    return textureSampleGrad(imagery, imagerySampler, point * tile.uv.xy + tile.uv.zw, dx * tile.uv.xy, dy * tile.uv.xy);
+  }
+  let cell = select(vec2<u32>(0u), vec2<u32>(1u), point >= vec2<f32>(0.5));
+  let quadrant = cell.x + 2u * cell.y;
+  let child = (mask & (1u << quadrant)) != 0u;
+  if (!child && (mask & ${NO_ANCESTOR}u) != 0u) { discard; }
+  let scale = select(tile.uv.xy, vec2<f32>(2.0), child);
+  let uv = point * scale + select(tile.uv.zw, -vec2<f32>(cell), child);
+  switch quadrant {
+    case 1u: { return textureSampleGrad(northEast, imagerySampler, uv, dx * scale, dy * scale); }
+    case 2u: { return textureSampleGrad(southWest, imagerySampler, uv, dx * scale, dy * scale); }
+    case 3u: { return textureSampleGrad(southEast, imagerySampler, uv, dx * scale, dy * scale); }
+    default: { return textureSampleGrad(imagery, imagerySampler, uv, dx * scale, dy * scale); }
+  }
+}
+
 fn computeColor(input: FragmentInput) -> vec4<f32> {
-  let base = textureSample(imagery, imagerySampler, input.uv);
   let area = cross(dpdx(input.world), dpdy(input.world));
+  let base = sampleImagery(input.uv);
   var normal = area * inverseSqrt(max(dot(area, area), 1.0e-30));
   if (normal.z < 0.0) { normal = -normal; }
   let light = normalize(tile.light.xyz);
@@ -205,8 +231,7 @@ export function terrainPipeline(services: ShaderServices, device: GPUDevice, for
     bindGroupLayouts: [
       { entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }] },
       { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] },
-      { entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} }] },
+      { entries: terrainImageLayout() },
       { entries: terrainBindings() },
     ],
   };

@@ -15,6 +15,7 @@ import type { FilterExpression } from '../../core/src/types/style-spec.ts';
 import type { Layer } from '../../scene/src/scene-graph.ts';
 import type { LayerContext } from '../../scene/src/layer-manager.ts';
 import { MAX_SURFACE_TILES, RasterTerrainSurface } from './raster-terrain-surface.ts';
+import { NO_ANCESTOR, QUADRANTS, TerrainImages, type TerrainImage } from './terrain-imagery.ts';
 import type { TerrainMeshBudget } from './terrain-mesh-budget.ts';
 import type { TerrainLight } from './terrain-light.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
@@ -387,6 +388,8 @@ interface CacheEntry {
  * 可能是原始请求的瓦片，也可能是祖先瓦片占位（此时 UV 为子区域）。
  */
 interface VisibleTile {
+  /** 仅统一地形使用的绑定。四张子图不会额外占用地形网格或绘制名额。 */
+  terrainImage?: TerrainImage;
   /** 请求的原始瓦片坐标（决定绘制在世界中的位置） */
   targetCoord: TileCoord;
   /** 实际使用的缓存条目（可能是祖先） */
@@ -1998,6 +2001,45 @@ function computeLayerAlpha(
 }
 
 /**
+ * 当前细网格合并为一个尚无影像的父位置时，保留已加载的各个象限。
+ * 只查缓存，不因临时显示而请求额外子图。缺失的象限仍采样祖先的相应区域。
+ * @param r 当前需要的父位置。
+ * @param cache 该图层的影像缓存。
+ * @param images 与地形管线兼容的图片绑定缓存。
+ * @param ancestor 已解析 UV 的祖先或空值。
+ * @returns 至少有一张可用子图时返回单个绘制位置。
+ * @example const tile = terrainChildren(r, cache, images, ancestor)
+ */
+function terrainChildren(r: ResolvedTile, cache: TileCache, images: TerrainImages,
+  ancestor: VisibleTile | null): VisibleTile | null {
+  const z = r.displayZ + 1;
+  const keys: string[] = [];
+  const textures: GPUTexture[] = [];
+  let first: CacheEntry | undefined, mask = 0;
+  for (let i = 0; i < QUADRANTS; i++) {
+    const x = wrapTileColumn(r.displayX * 2 + (i & 1), 2 ** z);
+    const entry = cache.get(tileKey(z, x, r.displayY * 2 + (i >> 1)));
+    if (entry?.state !== 'ready' || !entry.texture || !entry.bindGroup) continue;
+    first ??= entry;
+    keys.push(entry.key);
+    textures[i] = entry.texture;
+    mask |= 1 << i;
+  }
+  if (!first?.texture) return null;
+
+  // 冷启动没有祖先时仍需提供四个合法槽位。着色器丢弃缺失区域，不把相邻影像拉过去。
+  const fallback = ancestor?.entry.texture ?? first.texture;
+  for (let i = 0; i < QUADRANTS; i++) textures[i] ??= fallback;
+  if (!ancestor) mask |= NO_ANCESTOR;
+  return {
+    targetCoord: { z: r.displayZ, x: r.displayX, y: r.displayY },
+    entry: ancestor?.entry ?? first,
+    uvOffset: ancestor?.uvOffset ?? [0, 0], uvScale: ancestor?.uvScale ?? [1, 1],
+    terrainImage: images.combine(r.requestKey, mask, textures, keys),
+  };
+}
+
+/**
  * 从 ResolvedTile[] 构建 VisibleTile[]——统一 overzoom UV 子区域与
  * Tile Solutions §方案一的父瓦片占位/子瓦片拼合机制。
  *
@@ -2009,6 +2051,7 @@ function computeLayerAlpha(
  * @param resolved - resolveTile 映射后的 ResolvedTile 列表
  * @param cache - 瓦片缓存
  * @param maxSourceZoom - 数据源最大原生 zoom（用于限制子瓦片拼合搜索深度）
+ * @param images - 统一地形使用的分象限影像绑定，正交模式不提供。
  * @returns 可渲染的 VisibleTile 列表
  *
  * @see doc/architecture/GeoForge_Tile_Overzoom_Solutions.md §五
@@ -2017,9 +2060,10 @@ function resolveVisibleTilesFromResolved(
   resolved: ResolvedTile[],
   cache: TileCache,
   maxSourceZoom: number,
-  allowChildComposite: boolean = true,
+  images: TerrainImages | null,
 ): VisibleTile[] {
   const result: VisibleTile[] = [];
+  images?.begin();
 
   for (const r of resolved) {
     // ① request 瓦片已缓存就绪——直接用 resolved 的 UV 子区域
@@ -2028,6 +2072,7 @@ function resolveVisibleTilesFromResolved(
       result.push({
         targetCoord: { z: r.displayZ, x: r.displayX, y: r.displayY },
         entry,
+        terrainImage: images?.single(entry.texture),
         uvOffset: r.uvOffset,
         uvScale: r.uvScale,
       });
@@ -2035,7 +2080,7 @@ function resolveVisibleTilesFromResolved(
     }
 
     // ② 非 overzoom 时尝试子瓦片逐格拼合（zoom-out 场景：父格缺失但子格可用）
-    if (allowChildComposite && !r.isOverzoomed) {
+    if (!images && !r.isOverzoomed) {
       const composite = resolveChildrenOrAncestors(
         { z: r.displayZ, x: r.displayX, y: r.displayY },
         cache,
@@ -2054,7 +2099,12 @@ function resolveVisibleTilesFromResolved(
       { z: r.displayZ, x: r.displayX, y: r.displayY },
       cache,
     );
+    if (images && !r.isOverzoomed && r.displayZ === r.requestZ && r.displayZ < maxSourceZoom) {
+      const combined = terrainChildren(r, cache, images, ancestor);
+      if (combined) { result.push(combined); continue; }
+    }
     if (ancestor !== null) {
+      if (images && ancestor.entry.texture) ancestor.terrainImage = images.single(ancestor.entry.texture);
       result.push(ancestor);
     }
     // 无可用纹理 → 该位置显示背景色（仅在冷启动极短窗口可能发生）
@@ -2511,6 +2561,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
   let terrainBudget: TerrainMeshBudget | undefined;
   let terrainLight: TerrainLight | undefined;
   let terrainSurface: RasterTerrainSurface | null = null;
+  let terrainImages: TerrainImages | null = null;
   /** 已为本次绘制领取配额的通道，编码后立即释放引用。 */
   let terrainPass: GPURenderPassEncoder | null = null;
   let styleDirty = true;
@@ -3087,6 +3138,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     // 键仅含 z/x/y。源变更时清除旧纹理、缺失记录和已计算的覆盖，防止串图。
     cancelAllRequests();
     cache.destroy();
+    terrainImages = null;
     prober.destroy();
     retainedVisibleTiles = [];
     currentVisibleTiles = [];
@@ -3127,7 +3179,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
    * 销毁所有 GPU 资源。
    */
   function destroyGPUResources(): void {
-    terrainSurface?.destroy(); terrainSurface = null; terrainPass = null;
+    terrainSurface?.destroy(); terrainSurface = null; terrainPass = null; terrainImages = null;
     cameraUniformBuffer?.destroy();
     styleUniformBuffer?.destroy();
     vertexBuffer?.destroy();
@@ -3478,9 +3530,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       //   ② 非 overzoom → 尝试 zoom-out 子瓦片拼合
       //   ③ 兜底 → 在缓存中搜索 display 坐标的最近祖先
       // ════════════════════════════════════════════════════
-      const newVisible = resolveVisibleTilesFromResolved(
-        resolved, cache, sourceZoomRange.maxNativeZoom, terrainSource === null,
-      );
+      if (terrainSource && sampler) terrainImages ??= new TerrainImages(device, sampler);
+      const newVisible = resolveVisibleTilesFromResolved(resolved, cache, sourceZoomRange.maxNativeZoom, terrainImages);
       hasVisibleImagery = newVisible.length > 0;
 
       // 统计新帧覆盖情况（按 displayKey 维度）
@@ -3526,6 +3577,9 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       const pinKeys: string[] = [];
       for (const vt of currentVisibleTiles) {
         pinKeys.push(vt.entry.key);
+        if (vt.terrainImage) {
+          for (const key of vt.terrainImage.keys) pinKeys.push(key);
+        }
       }
       // 永久 pin z=0~2 预加载瓦片——它们是全局兜底祖先
       const maxPreZ = Math.min(PRELOAD_ANCESTOR_MAX_ZOOM, sourceZoomRange.maxNativeZoom);
@@ -3837,7 +3891,9 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       terrainBudget = source ? budget : undefined;
       terrainSource = source;
       terrainLight = source ? light : undefined;
-      if (source === null) { terrainSurface?.destroy(); terrainSurface = null; terrainPass = null; checkIdle(); }
+      if (source === null) {
+        terrainSurface?.destroy(); terrainSurface = null; terrainPass = null; terrainImages = null; checkIdle();
+      }
       else { prepareSurface(); }
     },
     prepareTerrainFrame(pass, camera, now): boolean {
