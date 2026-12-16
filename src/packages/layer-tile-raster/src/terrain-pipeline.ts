@@ -19,12 +19,13 @@ struct Tile {
   light: vec4<f32>,
   boundary: array<vec4<f32>, ${GRID_SIZE + 1}>,
   delta: array<vec4<f32>, ${GRID_SIZE + 1}>,
-  seam: vec4<f32>, // base elevation (m), fine edge mask, padding
+  seam: vec4<f32>, // base elevation (m), padding
+  strides: vec4<f32>, // north, south, west, east in fine grid cells
 }
 @group(3) @binding(0) var<uniform> tile: Tile;
 `;
 const VERTEX = `
-struct VertexInput { @location(0) uvHeight: vec4<f32>, @builtin(vertex_index) index: u32, }
+struct VertexInput { @location(0) uvHeight: vec4<f32>, }
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) uv: vec2<f32>,
@@ -54,24 +55,32 @@ fn projectPosition(worldPos: vec3<f32>) -> vec4<f32> {
 `;
 const GRID = `
 const N = ${GRID_SIZE}u;
-const SIDE = N + 1u;
+
+// 同一粗格内的细边顶点归并到最近的共用端点。平分点向角点收拢，与 CPU 一致。
+fn snapEdge(i: u32, stride: u32) -> u32 {
+  let bias = select(stride / 2u, (stride - 1u) / 2u, i < N / 2u);
+  return ((i + bias) / stride) * stride;
+}
+
+fn stitch(ij: vec2<u32>) -> vec2<u32> {
+  if (tile.light.w == 0.0) { return ij; }
+  if (ij.y == 0u || ij.y == N) {
+    let stride = u32(select(tile.strides.x, tile.strides.y, ij.y == N));
+    return vec2<u32>(snapEdge(ij.x, stride), ij.y);
+  }
+  if (ij.x == 0u || ij.x == N) {
+    let stride = u32(select(tile.strides.z, tile.strides.w, ij.x == N));
+    return vec2<u32>(ij.x, snapEdge(ij.y, stride));
+  }
+  return ij;
+}
 
 // 与 CPU 地表查询共用同向边界、米制改变量和角点扣除项。
-fn terrainHeight(input: VertexInput) -> f32 {
+fn terrainHeight(input: VertexInput, ij: vec2<u32>) -> f32 {
   let raw = mix(input.uvHeight.z, input.uvHeight.w, tile.params.y);
   if (tile.light.w == 0.0) { return raw; }
-  let ij = vec2<u32>(input.uvHeight.xy * f32(N));
   let x = ij.x;
   let y = ij.y;
-  if (input.index >= SIDE * SIDE) {
-    // 只在粗细接点的细侧保留不超过一个格距 1/32、最多 25 厘米的防漏光边。
-    let edge = (input.index - SIDE * SIDE) / SIDE;
-    let h = tile.boundary[select(y, x, edge < 2u)][edge];
-    let activeEdge = (u32(tile.seam.y) & (1u << edge)) != 0u;
-    let cellMetres = tile.originSize.z / (tile.originSize.w * f32(N));
-    let limit = min(0.25, cellMetres / 32.0);
-    return select(h, clamp(raw + tile.seam.x, h - limit, h), activeEdge);
-  }
   if (y == 0u || y == N) { return tile.boundary[x][select(0u, 1u, y == N)]; }
   if (x == 0u || x == N) { return tile.boundary[y][select(2u, 3u, x == N)]; }
 
@@ -88,13 +97,15 @@ fn terrainHeight(input: VertexInput) -> f32 {
 }
 
 fn processVertex(input: VertexInput) -> VertexOutput {
-  let uvHeight = input.uvHeight;
-  let xy = tile.originSize.xy + uvHeight.xy * tile.originSize.z;
-  let height = terrainHeight(input) * tile.originSize.w;
+  // 位置、高度和影像坐标同步移动，不保留任何向下延展的纹理面。
+  let ij = stitch(vec2<u32>(input.uvHeight.xy * f32(N)));
+  let uv = vec2<f32>(ij) / f32(N);
+  let xy = tile.originSize.xy + uv * tile.originSize.z;
+  let height = terrainHeight(input, ij) * tile.originSize.w;
   var out: VertexOutput;
   out.world = vec3<f32>(xy, height);
   out.position = projectPosition(out.world);
-  out.uv = uvHeight.xy * tile.uv.xy + tile.uv.zw;
+  out.uv = uv * tile.uv.xy + tile.uv.zw;
   return out;
 }
 `;

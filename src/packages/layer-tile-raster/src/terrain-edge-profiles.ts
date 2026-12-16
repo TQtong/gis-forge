@@ -8,8 +8,11 @@ const SIDE = N + 1;
 /** 每个 vec4 依次存储北、南、西、东的一个高度。 */
 const EDGES = 4;
 const LENGTH = SIDE * EDGES;
-/** 边界值、相对改变量、整块偏移和裙边选项。 */
-export const PROFILE_FLOATS = LENGTH * 2 + EDGES;
+/** 两组边界数组之后是基准高程 vec4 和四边各自的跨级步长 vec4。 */
+const STEPS = LENGTH * 2 + EDGES;
+export const PROFILE_FLOATS = STEPS + EDGES;
+/** 网格单位下的重心容差，吸收投影往返误差。 */
+const EDGE_EPSILON = 1e-9;
 /** 高差修正最多延伸到四分之一边长，网格中央保持原始细节。 */
 export const BLEND_CELLS = N / 4;
 
@@ -56,6 +59,19 @@ function influence(distance: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * 细边顶点归并到距离最近的粗边端点。恰好等距时向最近的角点收拢，
+ * 避免两条相邻粗边把角格拉成三个不同高度共线的顶点。
+ * @param i 沿边的网格顶点编号。
+ * @param stride 以细格为单位的粗格跨度，范围 1 至 N。
+ * @returns 对齐后的细侧边界序号。
+ * @example snap(1, 2) // 0
+ */
+function snap(i: number, stride: number): number {
+  const bias = i < N / 2 ? (stride - 1) >> 1 : stride >> 1;
+  return Math.floor((i + bias) / stride) * stride;
+}
+
 /** 单个显示位置的边界。副本共享采样结果，但各自的相邻网格可有不同 LOD。 */
 export class TerrainPatch {
   /** 连续世界列号。 */
@@ -78,8 +94,8 @@ export class TerrainPatch {
   progress = 1;
   /** 暂缺整块高程时的显示基准，米。 */
   base = 0;
-  /** 非零时仅细侧下伸防止粗边 T 接点出现亚像素孔隙。 */
-  guardMask = 0;
+  /** 至少有一边贴合更粗的网格，需要使用接合后的外圈三角形。 */
+  stitched = false;
   /** 高度完全相同时跳过扩展 Uniform 上传和着色计算。 */
   adjusted = false;
 
@@ -93,6 +109,77 @@ export class TerrainPatch {
   raw(i: number): number {
     const m = this.mesh;
     return m ? Math.fround(m.previousHeights[i] * (1 - this.progress) + m.heights[i] * this.progress) : this.base;
+  }
+
+  /**
+   * 返回与 GPU 相同的实际顶点编号，只有边界上的细分点会移动。
+   * @param i 规则网格的顶点下标。
+   * @returns 归并后的行主序下标。
+   * @example patch.vertexIndex(1)
+   * @stability internal
+   */
+  vertexIndex(i: number): number {
+    if (!this.stitched) { return i; }
+    const x = i % SIDE, y = Math.floor(i / SIDE);
+    if (y === 0 || y === N) { return y * SIDE + snap(x, this.profile[STEPS + (y === 0 ? 0 : 1)]); }
+    if (x === 0 || x === N) { return x + SIDE * snap(y, this.profile[STEPS + (x === 0 ? 2 : 3)]); }
+    return i;
+  }
+
+  /**
+   * 对归并后的三角形做重心插值。重合顶点形成的零面积三角形不参与拾取。
+   * @param x 查询列，单位为细格。
+   * @param y 查询行，单位为细格。
+   * @param a 第一个实际顶点编号。
+   * @param b 第二个实际顶点编号。
+   * @param c 第三个实际顶点编号。
+   * @returns 交点高程，米。未命中时返回 null。
+   * @example this.triangle(1.5, 1.5, 66, 131, 67)
+   */
+  private triangle(x: number, y: number, a: number, b: number, c: number): number | null {
+    if (a === b || b === c || c === a) { return null; }
+    const ax = a % SIDE, ay = Math.floor(a / SIDE);
+    const bx = b % SIDE - ax, by = Math.floor(b / SIDE) - ay;
+    const cx = c % SIDE - ax, cy = Math.floor(c / SIDE) - ay;
+    const det = bx * cy - by * cx;
+    if (!det) { return null; }
+    const u = ((x - ax) * cy - (y - ay) * cx) / det;
+    const v = ((y - ay) * bx - (x - ax) * by) / det;
+    if (u < -EDGE_EPSILON || v < -EDGE_EPSILON || u + v > 1 + EDGE_EPSILON) { return null; }
+    return this.height(a) * (1 - u - v) + this.height(b) * u + this.height(c) * v;
+  }
+
+  /**
+   * 以实际绘制的三角形查询地表。规则内点直接寻址，外圈只在半个粗格范围内查找。
+   * @param x 网格列坐标，范围 [0, N]。
+   * @param y 网格行坐标，范围 [0, N]。
+   * @returns 夸张和过渡后的可见高程，米。
+   * @example patch.sample(20.25, 0.5)
+   * @stability internal
+   */
+  sample(x: number, y: number): number {
+    if (this.stitched && (x <= 1 || x >= N - 1 || y <= 1 || y >= N - 1)) {
+      for (let e = 0; e < EDGES; e++) {
+        const stride = this.profile[STEPS + e];
+        const across = e < 2 ? y : x;
+        if (stride <= 1 || ((e & 1) ? N - across : across) > 1) { continue; }
+        // 着色器最多平移半个粗格。共角处两个扇形都可能包含目标点。
+        const along = e < 2 ? x : y;
+        const end = Math.min(N - 1, Math.floor(along + stride / 2));
+        for (let k = Math.max(0, Math.ceil(along - stride / 2) - 1); k <= end; k++) {
+          const i = edgeIndex(e, k) - (e === 1 ? SIDE : e === 3 ? 1 : 0);
+          const a = this.vertexIndex(i), b = this.vertexIndex(i + 1);
+          const c = this.vertexIndex(i + SIDE), d = this.vertexIndex(i + SIDE + 1);
+          const h = this.triangle(x, y, a, c, b) ?? this.triangle(x, y, b, c, d);
+          if (h !== null) { return h; }
+        }
+      }
+    }
+    const col = Math.min(N - 1, Math.floor(x)), row = Math.min(N - 1, Math.floor(y));
+    const dx = x - col, dy = y - row, a = row * SIDE + col;
+    return dx + dy <= 1
+      ? this.height(a) * (1 - dx - dy) + this.height(a + 1) * dx + this.height(a + SIDE) * dy
+      : this.height(a + 1) * (1 - dy) + this.height(a + SIDE) * (1 - dx) + this.height(a + SIDE + 1) * (dx + dy - 1);
   }
 
   /**
@@ -207,17 +294,21 @@ export class TerrainEdges {
     this.active.sort((a, b) => a.z - b.z);
     for (const p of this.active) {
       const n = 2 ** p.z;
-      p.guardMask = 0;
+      p.stitched = false;
       for (let e = 0; e < EDGES; e++) {
         let x = p.x + (e === 2 ? -1 : e === 3 ? 1 : 0);
         let y = p.y + (e === 0 ? -1 : e === 1 ? 1 : 0);
         p.neighbours[e] = undefined;
+        p.profile[STEPS + e] = 1;
         if (y < 0 || y >= n) { continue; }
         for (let z = p.z; z >= 0; z--) {
           const other = this.visible.get(`${z}/${x}/${y}`);
           if (other && other !== p) {
             p.neighbours[e] = other;
-            if (z < p.z) { p.guardMask |= 1 << e; }
+            if (z < p.z) {
+              p.stitched = true;
+              p.profile[STEPS + e] = Math.min(N, 2 ** (p.z - z));
+            }
             break;
           }
           x = Math.floor(x / 2); y = Math.floor(y / 2);
@@ -276,7 +367,7 @@ export class TerrainEdges {
    */
   private resolve(p: TerrainPatch): void {
     const data = p.profile;
-    p.adjusted = p.guardMask !== 0 || p.base !== 0;
+    p.adjusted = p.stitched || p.base !== 0;
     for (let edge = 0; edge < EDGES; edge++) {
       const other = p.neighbours[edge];
       const start = edge < 2 ? edge * 2 : edge - 2;
@@ -296,7 +387,6 @@ export class TerrainEdges {
       }
     }
     data[2 * LENGTH] = p.base;
-    data[2 * LENGTH + 1] = p.guardMask;
   }
 
   /**

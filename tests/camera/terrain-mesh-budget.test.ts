@@ -5,7 +5,11 @@ import type { TerrainSurfaceSource } from '../../src/packages/scene/src/terrain-
 import { GeoForgeError } from '../../src/packages/core/src/infra/errors.ts';
 
 const viewport = { width: 1200, height: 800, physicalWidth: 1200, physicalHeight: 800, pixelRatio: 1 };
-const samplesPerGrid = 65 * 65;
+const side = 65;
+const samplesPerGrid = side * side;
+const floatsPerVertex = 4;
+const surfaceIndices = (side - 1) ** 2 * 6;
+const boundaryStart = 16;
 const group = {} as GPUBindGroup;
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -38,24 +42,51 @@ function fixture() {
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
   const geometry = new Map<GPUBuffer, Float32Array>();
   const drawsByTile: GPUBuffer[] = [];
-  const write = vi.fn((buffer: GPUBuffer, offset: number, input: ArrayBufferView | ArrayBuffer) => {
-    // 模拟队列对上传数据的即时复制，后续复用 CPU 临时数组不会篡改快照。
+  const uniforms = new Map<GPUBuffer, ArrayBuffer>();
+  const bindings = new Map<GPUBindGroup, GPUBufferBinding>();
+  const uniformsByTile: Float32Array[] = [];
+  const indicesByTile: number[] = [];
+  const write = vi.fn((buffer: GPUBuffer, offset: number, input: ArrayBufferView | ArrayBuffer, start = 0, size?: number) => {
+    // GPUUploader.writeUniform 传底层 ArrayBuffer，源、目标偏移及长度的单位均为字节。
+    if (input instanceof ArrayBuffer) {
+      new Uint8Array(uniforms.get(buffer)!, offset).set(new Uint8Array(input, start, size));
+      return;
+    }
+    // 顶点直接传 Float32Array，起点与长度按元素计。复用临时数组前先复制本次上传。
     if (!(input instanceof Float32Array)) { return; }
-    if (offset === 0) { geometry.set(buffer, input.slice()); }
-    else { geometry.get(buffer)!.set(input, offset / Float32Array.BYTES_PER_ELEMENT); }
+    const copied = input.slice(start, size === undefined ? undefined : start + size);
+    if (offset === 0) { geometry.set(buffer, copied); }
+    else { geometry.get(buffer)!.set(copied, offset / Float32Array.BYTES_PER_ELEMENT); }
   });
   const device = {
     limits: { minUniformBufferOffsetAlignment: 256 },
     createBindGroupLayout: vi.fn(() => ({})), createRenderPipeline: vi.fn(() => ({})), createShaderModule: vi.fn(() => ({})),
-    createPipelineLayout: vi.fn(() => ({})), createBindGroup: vi.fn(() => ({})),
-    createBuffer: () => { allocations++; return { destroy: () => { releases++; } }; },
+    createPipelineLayout: vi.fn(() => ({})),
+    createBindGroup: ({ entries }: GPUBindGroupDescriptor) => {
+      const binding = {} as GPUBindGroup;
+      for (const entry of entries) {
+        if (entry.binding === 0 && 'buffer' in entry.resource) bindings.set(binding, entry.resource);
+      }
+      return binding;
+    },
+    createBuffer: ({ size, usage }: GPUBufferDescriptor) => {
+      allocations++;
+      const buffer = { destroy: () => { releases++; } } as unknown as GPUBuffer;
+      if (usage & GPUBufferUsage.UNIFORM) uniforms.set(buffer, new ArrayBuffer(size));
+      return buffer;
+    },
     queue: { writeBuffer: write },
   } as unknown as GPUDevice;
   const pass = {
-    setPipeline: vi.fn(), setIndexBuffer: vi.fn(), drawIndexed: () => { draws++; },
+    setPipeline: vi.fn(), setIndexBuffer: vi.fn(), drawIndexed: (count: number) => { draws++; indicesByTile.push(count); },
     setVertexBuffer: (_slot: number, vertex: GPUBuffer) => { vertices.add(vertex); drawsByTile.push(vertex); },
-    setBindGroup: (slot: number, _group: GPUBindGroup, values: Uint32Array) => {
-      if (slot === 3) { offsets.add(values[0]); }
+    setBindGroup: (slot: number, binding: GPUBindGroup, values: Uint32Array, start = 0) => {
+      if (slot !== 3) return;
+      // 按实际绑定区间解读每次绘制。视图保留至该帧结束，可以发现后一次写入覆盖先前参数的错误。
+      const entry = bindings.get(binding)!;
+      const offset = (entry.offset ?? 0) + values[start];
+      offsets.add(offset);
+      uniformsByTile.push(new Float32Array(uniforms.get(entry.buffer)!, offset, entry.size! / Float32Array.BYTES_PER_ELEMENT));
     },
   } as unknown as GPURenderPassEncoder;
   const source = {
@@ -65,10 +96,11 @@ function fixture() {
   const camera = createCamera25D({ center: [0, 0], zoom: 10, pitch: Math.PI / 4 }).update(0, viewport);
   const surface = new RasterTerrainSurface(device, []);
   return {
-    surface, source, write, offsets, vertices,
+    surface, source, write, offsets, vertices, uniformsByTile, indicesByTile,
     frame(visible: SurfaceTile[], dem: TerrainSurfaceSource | null = source) {
       samples = draws = 0;
       offsets.clear(); vertices.clear(); drawsByTile.length = 0;
+      uniformsByTile.length = indicesByTile.length = 0;
       surface.encode(pass, camera, visible, dem, group, group, 1);
       return { samples, draws, allocations, releases };
     },
@@ -78,34 +110,67 @@ function fixture() {
   };
 }
 
+/**
+ * 按着色器绑定契约检查第六块东边与第七块西边全部顶点，包含两个共用角点。
+ * @param f 刚完成一帧绘制的设备记录。
+ * @param height 此时两块网格应共用的高程，米。
+ * @returns 校验所有绘制仅含主体网格，且两侧在相同位置相接。
+ * @example checkBoundary(f, -50)
+ */
+function checkBoundary(f: ReturnType<typeof fixture>, height: number): void {
+  expect(f.indicesByTile).toEqual(Array(7).fill(surfaceIndices));
+  expect(f.uniformsByTile).toHaveLength(7);
+  for (let draw = 0; draw < 7; draw++) {
+    expect(f.geometry(draw)).toHaveLength(samplesPerGrid * floatsPerVertex);
+  }
+  for (const draw of [5, 6]) {
+    const data = f.geometry(draw), uniform = f.uniformsByTile[draw];
+    const x = draw === 5 ? side - 1 : 0;
+    for (let y = 0; y < side; y++) {
+      const vertex = (y * side + x) * floatsPerVertex;
+      expect(data[vertex]).toBe(x / (side - 1));
+      expect(data[vertex + 1]).toBe(y / (side - 1));
+      // 未开启边界修正时用实际进度混合两代高程，忽略绑定区内残留的旧边界。
+      const raw = data[vertex + 2] * (1 - uniform[9]) + data[vertex + 3] * uniform[9];
+      const edge = draw === 5 ? 3 : 2;
+      const shared = uniform[boundaryStart + y * 4 + edge];
+      expect(uniform[15] === 0 ? raw : shared, `draw=${draw}, y=${y}`).toBeCloseTo(height, 4);
+      // 角点在着色器优先按北/南边读取，两个分量必须一致。
+      if (uniform[15] !== 0 && (y === 0 || y === side - 1)) {
+        expect(uniform[boundaryStart + x * 4 + (y === 0 ? 0 : 1)]).toBeCloseTo(height, 4);
+      }
+    }
+  }
+}
+
 describe('terrain mesh budget', () => {
-  it('closes the lower edge of a flat placeholder next to negative DEM through the entire transition', () => {
+  it('joins the complete negative DEM boundary during loading, animation and source removal without skirts', () => {
     const f = fixture();
     const visible = tiles(7);
     const source = { ...f.source, elevationRange: [-100, 0] as const, sampleElevation: () => -100 };
-    // 第七块的西边缘在前一块 -100 米的地形旁。检查真正写入 GPU 缓冲的端点。
-    const westEdge = (65 * 65 + 2 * 65) * 4;
+    // 第六块已到 −100 米，第七块暂用平地。共边两侧初始应同为 −50 米。
     f.frame(visible, source);
     const placeholder = f.geometry(6);
     expect(placeholder[2]).toBe(0);
     expect(placeholder[3]).toBe(0);
-    expect(placeholder[westEdge + 2]).toBeLessThanOrEqual(-100);
-    expect(placeholder[westEdge + 3]).toBeLessThanOrEqual(-100);
+    checkBoundary(f, -50);
     f.advance(16);
     f.frame(visible, source);
     const transition = f.geometry(6);
     expect(transition[2]).toBe(0);
     expect(transition[3]).toBe(-100);
-    expect(transition[westEdge + 2]).toBeLessThanOrEqual(-100);
-    expect(transition[westEdge + 3]).toBeLessThanOrEqual(-100);
+    checkBoundary(f, -50);
     f.advance(125);
     f.frame(visible, source);
     expect(f.height(306)).toBeCloseTo(-50);
+    checkBoundary(f, -75);
     f.advance(125);
     f.frame(visible, source);
     expect(f.height(306)).toBeCloseTo(-100);
+    checkBoundary(f, -100);
     f.frame(visible, null);
-    expect(f.geometry(6)[westEdge + 2]).toBe(0);
+    checkBoundary(f, 0);
+    expect(f.height(306)).toBe(0);
     f.surface.destroy();
   });
 

@@ -7,18 +7,16 @@ import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { createLayerBufferResources, createLayerShaderServices, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/index.ts';
 import { MESH_BUDGET } from './terrain-mesh-budget.ts';
-import { BLEND_CELLS, edgeIndex, GRID_SIZE as N, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
+import { BLEND_CELLS, GRID_SIZE as N, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
 
 /** 与影像覆盖预算一致，统一地表不绘制子格拼合。 */
 export const MAX_SURFACE_TILES = 200;
 /** LRU 预留上一视口的部分几何，容量大于最大可见数。 */
 const MAX_CACHED_MESHES = 256;
-/** 仅地面三角形。跨层衔接时才需要额外的防漏光索引。 */
+/** 同级和跨级均使用唯一的地表三角网。 */
 const SURFACE_INDICES = N * N * 6;
 /** 不含裙边的高程样本数。 */
 const SAMPLE_COUNT = (N + 1) ** 2;
-/** 包含四条裙边的顶点数。 */
-const VERTEX_COUNT = SAMPLE_COUNT + (N + 1) * 4;
 /** 位置 UV、起始和目标高程各占一个浮点分量。 */
 const VERTEX_FLOATS = 4;
 /** WebGPU 默认动态 Uniform 起点对齐字节数。 */
@@ -139,24 +137,17 @@ export class RasterTerrainSurface {
   private uploadedLight?: TerrainLight;
   private readonly tileLayout: GPUBindGroupLayout;
   private readonly index: SurfaceBuffer;
-  private readonly indexCount: number;
   private readonly tileUniform: SurfaceBuffer;
   private readonly tileGroup: GPUBindGroup;
   private readonly tileStride: number;
   private readonly local: LayerBufferResources | null;
   private readonly services: Pick<LayerBufferResources, 'bufferPool' | 'uploader'>;
   private readonly flat: SurfaceBuffer;
-  private readonly vertexData = new Float32Array(VERTEX_COUNT * VERTEX_FLOATS);
+  private readonly vertexData = new Float32Array(SAMPLE_COUNT * VERTEX_FLOATS);
   /** 显示网格的临时高程、原始采样和缺测修正量。上传成功后才发布缓存。 */
   private readonly samples = new Float32Array(SAMPLE_COUNT);
   private readonly observations = new Float32Array(SAMPLE_COUNT);
   private readonly corrections = new Float32Array(SAMPLE_COUNT);
-  /** 上传平地裙边时只写入尾段，保持所有内点都在海平面。 */
-  private readonly skirtData = this.vertexData.subarray(SAMPLE_COUNT * VERTEX_FLOATS);
-  /** 当前高程源已采样到的最大海平面以下深度，单位米。 */
-  private requiredDepth = 0;
-  /** 共享平地当前实际上传的裙边下伸长度，单位米。 */
-  private uploadedDepth = 0;
   private readonly uniformData = new Float32Array(TILE_UNIFORM_FLOATS);
   private readonly dynamicOffset = new Uint32Array(1);
   private readonly meshes = new Map<string, Mesh>();
@@ -190,21 +181,13 @@ export class RasterTerrainSurface {
       const a = y * (N + 1) + x, b = a + 1, c = a + N + 1, d = c + 1;
       indices.push(a, c, b, b, c, d);
     }
-    for (let edge = 0; edge < 4; edge++) for (let i = 0; i < N; i++) {
-      const a = edgeIndex(edge, i);
-      const b = a + (edge < 2 ? 1 : N + 1);
-      const s = (N + 1) ** 2 + edge * (N + 1) + i;
-      indices.push(a, s, b, b, s, s + 1);
-    }
     const data = new Uint16Array(indices);
-    this.indexCount = data.length;
     // 只写一次全覆盖的零高程网格。等待分批采样的所有瓦片直接借用该缓冲。
     for (let y = 0; y <= N; y++) for (let x = 0; x <= N; x++) {
       const offset = (y * (N + 1) + x) * VERTEX_FLOATS;
       this.vertexData[offset] = x / N;
       this.vertexData[offset + 1] = y / N;
     }
-    this.writeSkirts(0);
     if (services) {
       this.services = services;
       this.local = null;
@@ -254,25 +237,6 @@ export class RasterTerrainSurface {
       this.local?.dispose();
       throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to initialize terrain buffers.',
         { reason: String(cause) }, cause instanceof Error ? cause : undefined);
-    }
-  }
-
-  /**
-   * 将每条边的高程向下延伸，封闭不同细分层级的边缝。
-   * @param skirt 裙边的长度，单位米。
-   * @param flat 为 true 时裙边以海平面为基准，不读取上一个网格的高程。
-   * @returns 结果写入可复用的顶点上传区。
-   * @example this.writeSkirts(10)
-   */
-  private writeSkirts(skirt: number, flat = false): void {
-    const data = this.vertexData;
-    for (let edge = 0; edge < 4; edge++) for (let i = 0; i <= N; i++) {
-      const a = edgeIndex(edge, i);
-      const src = a * VERTEX_FLOATS;
-      const dst = (SAMPLE_COUNT + edge * (N + 1) + i) * VERTEX_FLOATS;
-      data[dst] = data[src]; data[dst + 1] = data[src + 1];
-      data[dst + 2] = (flat ? 0 : data[src + 2]) - skirt;
-      data[dst + 3] = (flat ? 0 : data[src + 3]) - skirt;
     }
   }
 
@@ -335,13 +299,11 @@ export class RasterTerrainSurface {
       }
     }
     let changed = !mesh;
-    let min = Infinity, max = -Infinity;
     for (let i = 0; i < SAMPLE_COUNT; i++) {
       const elevation = this.samples[i];
       changed ||= elevation !== mesh?.heights[i];
       // 过渡中收到新版本，从屏幕上的插值高度接续。待采样区也沿用最后显示的基准面。
       const previous = fromFlat ?? (mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation);
-      min = Math.min(min, elevation, previous); max = Math.max(max, elevation, previous);
       data[i * VERTEX_FLOATS + 2] = previous;
       data[i * VERTEX_FLOATS + 3] = elevation;
     }
@@ -351,11 +313,6 @@ export class RasterTerrainSurface {
       mesh.revision = source.revision;
       return mesh;
     }
-    // 顶点保留向下的最大覆盖范围，实际只在细网格一侧按格距限制下伸量。
-    const minSkirt = 10;
-    const relief = max - min;
-    this.writeSkirts(Math.max(minSkirt, relief, max));
-
     // 顶点写入完成才发布新版本，失败时旧几何与查询样本保持一致。
     const { bufferPool } = this.services;
     const firstVisible = !mesh && fromFlat === undefined;
@@ -383,7 +340,6 @@ export class RasterTerrainSurface {
     }
     mesh.revision = source.revision;
     mesh.updatedAt = firstVisible ? now - TRANSITION_MS : now;
-    this.requiredDepth = Math.max(this.requiredDepth, -min);
     return mesh;
   }
 
@@ -486,19 +442,6 @@ export class RasterTerrainSurface {
     if (grant === undefined || this.source !== source) { this.prepare(tiles, source); }
     const base = source && Number.isFinite(camera.targetElevation) ? Math.fround(camera.targetElevation!) : 0;
     this.refresh(Math.min(MESH_BUDGET, Math.floor(grant ?? MESH_BUDGET)), now, base);
-    // 低于海平面的地表无法靠向下的地形裙边连接到上方的平地。
-    // 每帧最多追加一次尾段上传，只有出现更深样本或更换数据源时才更新。
-    if (this.requiredDepth !== this.uploadedDepth) {
-      this.writeSkirts(this.requiredDepth, true);
-      try {
-        this.device.queue.writeBuffer(this.flat.buffer, this.skirtData.byteOffset, this.skirtData);
-        this.uploadedDepth = this.requiredDepth;
-      } catch (cause) {
-        // 保留旧的已上传深度，下次编码重试完整裙边。
-        throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to upload terrain skirts.',
-          { depth: this.requiredDepth, reason: String(cause) }, cause instanceof Error ? cause : undefined);
-      }
-    }
     const cx = (camera.center[0] + 180) / 360 * world;
     const cy = (1 - Math.asinh(Math.tan(camera.center[1] * Math.PI / 180)) / Math.PI) / 2 * world;
     const ppm = world / (EQUATOR_METRES * Math.cos(camera.center[1] * Math.PI / 180));
@@ -570,7 +513,7 @@ export class RasterTerrainSurface {
       pass.setBindGroup(2, tile.entry.bindGroup);
       pass.setBindGroup(3, this.tileGroup, this.dynamicOffset, 0, 1);
       pass.setVertexBuffer(0, (mesh && !mesh.empty ? mesh.vertex : this.flat).buffer);
-      pass.drawIndexed(patch.guardMask ? this.indexCount : SURFACE_INDICES);
+      pass.drawIndexed(SURFACE_INDICES);
       offset += this.tileStride;
     }
     // 只释放非可见几何，Uniform 与平地网格在整个图层生命周期内复用。
@@ -590,7 +533,6 @@ export class RasterTerrainSurface {
   private clearMeshes(): void {
     for (const mesh of this.meshes.values()) { this.services.bufferPool.release(mesh.vertex); }
     this.meshes.clear(); this.edges.clear(); this.pinned.clear(); this.pending.clear();
-    this.requiredDepth = 0;
     this.animating = false;
   }
 
@@ -638,10 +580,6 @@ export class RasterTerrainSurface {
       }
     }
     if (!best) { return null; }
-    const x = Math.min(N - 1, Math.floor(u * N)), y = Math.min(N - 1, Math.floor(v * N));
-    const dx = u * N - x, dy = v * N - y, a = y * (N + 1) + x;
-    return dx + dy <= 1
-      ? best.height(a) * (1 - dx - dy) + best.height(a + 1) * dx + best.height(a + N + 1) * dy
-      : best.height(a + 1) * (1 - dy) + best.height(a + N + 1) * (1 - dx) + best.height(a + N + 2) * (dx + dy - 1);
+    return best.sample(u * N, v * N);
   }
 }

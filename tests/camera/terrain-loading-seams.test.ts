@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { constrainCameraToTerrain, createCamera25D } from '../../src/packages/camera-25d/src/index.ts';
 import { computeRasterCoveringTiles } from '../../src/packages/layer-tile-raster/src/RasterTileLayer.ts';
+import { TerrainEdges } from '../../src/packages/layer-tile-raster/src/terrain-edge-profiles.ts';
 import { surfaceTile, terrainLoading, terrainViewport } from '../fixtures/terrain-loading.ts';
 
 // 在边界两侧分别命中不同块。即使地形在一个细格内升降数千米，取样位置差也小于厘米级容差。
@@ -131,7 +132,7 @@ describe('2.5D 地形加载时的相邻网格', () => {
       surfaceTile(10, edge - 1, 512),
       surfaceTile(11, edge * 2, 1024), surfaceTile(11, edge * 2, 1025),
     ];
-    f.frame(0, tiles);
+    expect(f.frame(0, tiles)).toEqual(tiles.map(() => FACE_INDEX_COUNT));
     for (const i of [0, 3, 31, 32, 48, 63]) {
       const y = 512 + (i + 0.5) / GRID;
       const coarse = f.height(10, edge - EPSILON, y);
@@ -142,6 +143,46 @@ describe('2.5D 地形加载时的相邻网格', () => {
     }
     // 只有共边受约束，细级内部的高频起伏应保留。
     expect(f.height(10, edge + 0.25, 512 + 0.5 / GRID)).toBeCloseTo(1300, 2);
+  });
+
+  it.each([1, 2, 4, 6])('相差 %i 级时，所有角点周围的三角形覆盖守恒且拾取落在绘制面上', difference => {
+    const side = GRID + 1, stride = 2 ** difference;
+    const edges = new TerrainEdges(3);
+    // 避免线性斜面恰好让未归并的三角形也取得相同高度。
+    const heights = Float32Array.from({ length: side ** 2 }, (_, i) => 600 + 200 * Math.sin(i));
+    const mesh = { heights, previousHeights: heights, drawnProgress: 1 };
+    for (const east of [false, true]) for (const south of [false, true]) {
+      const x = east ? 127 : 128, y = south ? 127 : 128;
+      const z = 8 - difference;
+      const col = Math.floor(x / stride), row = Math.floor(y / stride);
+      const key = `8/${x}/${y}`;
+      edges.add(key, { x, y, z: 8 }, mesh, 1, 0);
+      edges.add('vertical', { x: col + (east ? 1 : -1), y: row, z }, mesh, 1, 0);
+      edges.add('horizontal', { x: col, y: row + (south ? 1 : -1), z }, mesh, 1, 0);
+      edges.solve();
+      const patch = edges.visible.get(key)!;
+      expect(patch.stitched).toBe(true);
+      let area = 0, error = 0, collapsed = 0;
+      for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) {
+        const a = j * side + i, b = a + 1, c = a + side, d = c + 1;
+        for (const tri of [[a, c, b], [b, c, d]]) {
+          const [p, q, r] = tri.map(index => patch.vertexIndex(index));
+          if (p === q || q === r || p === r) { collapsed++; continue; }
+          const px = p % side, qx = q % side, rx = r % side;
+          const py = Math.floor(p / side), qy = Math.floor(q / side), ry = Math.floor(r / side);
+          const twice = (qy - py) * (rx - px) - (qx - px) * (ry - py);
+          // 三个不同端点绝不允许共线或翻面，否则会再次形成竖直面或重叠面。
+          if (twice <= 0) { expect(twice).toBeGreaterThan(0); }
+          area += twice / 2;
+          const centroid = patch.sample((px + qx + rx) / 3, (py + qy + ry) / 3);
+          const expected = (patch.height(p) + patch.height(q) + patch.height(r)) / 3;
+          error = Math.max(error, Math.abs(centroid - expected));
+        }
+      }
+      expect(collapsed).toBe(2 * (GRID - GRID / stride));
+      expect(area).toBe(GRID ** 2);
+      expect(error).toBeLessThan(1e-6);
+    }
   });
 
   it('南北混合层级的 T 形接点在细块分批到达期间保持三方相接', () => {
