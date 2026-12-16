@@ -7,7 +7,7 @@ import { wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { createLayerBufferResources, createLayerShaderServices, type LayerBufferResources, type RenderResourceServices } from '../../runtime/src/index.ts';
 import { MESH_BUDGET } from './terrain-mesh-budget.ts';
-import { BLEND_CELLS, GRID_SIZE as N, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
+import { BLEND_CELLS, GRID_SIZE as N, parentHeight, PROFILE_FLOATS, TerrainEdges, type TerrainPatch } from './terrain-edge-profiles.ts';
 
 /** 与影像覆盖预算一致，统一地表不绘制子格拼合。 */
 export const MAX_SURFACE_TILES = 200;
@@ -48,6 +48,10 @@ export interface SurfaceTile {
 type SurfaceBuffer = ReturnType<RenderResourceServices['bufferPool']['acquire']>;
 
 interface Mesh {
+  /** 原始显示网格的墨卡托层级，供更细瓦片映射采样位置。 */
+  readonly level: number;
+  /** 首次被子块借用时创建，生命周期跟随该顶点缓冲。 */
+  parentGroup?: GPUBindGroup;
   /** 顶点版本。其他瓦片的数据变化不需要重算共边。 */
   version: number;
   /** 整块没有可用样本时使用同一帧的相机目标面。 */
@@ -151,6 +155,10 @@ export class RasterTerrainSurface {
   private readonly uniformData = new Float32Array(TILE_UNIFORM_FLOATS);
   private readonly dynamicOffset = new Uint32Array(1);
   private readonly meshes = new Map<string, Mesh>();
+  /** 当前帧临时借用的祖先，按子块规范化键查找，不复制几何。 */
+  private readonly inherited = new Map<string, Mesh>();
+  /** 借用期间阻止 LRU 归还仍在当前帧绘制和拾取的网格。 */
+  private readonly borrowed = new Set<Mesh>();
   /** Map 保留入队次序。版本持续变化也不会反复优先更新同一批近景。 */
   private readonly pending = new Map<string, TileCoord>();
   private readonly pinned = new Set<string>();
@@ -206,17 +214,15 @@ export class RasterTerrainSurface {
       this.index = bufferPool.acquire(data.byteLength, GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST, 'terrain:indices');
       acquired.push(this.index);
       device.queue.writeBuffer(this.index.buffer, 0, data);
-      this.flat = bufferPool.acquire(this.vertexData.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'terrain:flat');
+      this.flat = bufferPool.acquire(this.vertexData.byteLength,
+        GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'terrain:flat');
       acquired.push(this.flat);
       device.queue.writeBuffer(this.flat.buffer, 0, this.vertexData);
       // 独立尾段共享同一缓冲句柄和对齐规则，更新颜色不重建瓦片、绑定组或几何。
       const sunOffset = this.tileStride * MAX_SURFACE_TILES;
       this.tileUniform = bufferPool.acquire(sunOffset + this.sun.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'terrain:tiles');
       acquired.push(this.tileUniform);
-      this.tileGroup = device.createBindGroup({ layout: this.tileLayout, entries: [
-        { binding: 0, resource: { buffer: this.tileUniform.buffer, size: bindingSize } },
-        { binding: 1, resource: { buffer: this.tileUniform.buffer, offset: sunOffset, size: this.sun.byteLength } },
-      ] });
+      this.tileGroup = this.bindGrid(this.flat);
       // 资源完整后才启动编译，防止构造失败时留下未被监听的任务。
       const result = terrainPipeline(services ?? this.localShaders!, device, format);
       if (result instanceof Promise) {
@@ -241,16 +247,59 @@ export class RasterTerrainSurface {
   }
 
   /**
+   * 共用动态参数和光照，子块直接从已上传的祖先顶点读取目标面。
+   * @param grid L1 管理的网格，普通绘制使用共享平地满足静态绑定布局。
+   * @returns 可由所有借用此网格的子块共享的绑定组。
+   * @example this.bindGrid(mesh.vertex)
+   */
+  private bindGrid(grid: SurfaceBuffer): GPUBindGroup {
+    const size = this.uniformData.byteLength + PROFILE_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+    try {
+      return this.device.createBindGroup({ layout: this.tileLayout, entries: [
+        { binding: 0, resource: { buffer: this.tileUniform.buffer, size } },
+        { binding: 1, resource: { buffer: this.tileUniform.buffer, offset: this.tileStride * MAX_SURFACE_TILES, size: this.sun.byteLength } },
+        { binding: 2, resource: { buffer: grid.buffer, size: this.vertexData.byteLength } },
+      ] });
+    } catch (cause) {
+      throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Failed to bind cached terrain grid.',
+        { reason: String(cause) }, cause instanceof Error ? cause : undefined);
+    }
+  }
+
+  /**
+   * 向上查找同一数据源中分辨率最高的非空网格，不触发高程请求。
+   * @param c 需要覆盖的连续世界坐标。
+   * @param displayed 只查找上一帧相同世界副本真正绘制过的祖先，避免从其他副本引入动画。
+   * @returns 借用的几何。冷启动、换源或缓存未命中时返回 undefined。
+   * @example this.ancestorOf(coord)
+   */
+  private ancestorOf(c: TileCoord, displayed = false): Mesh | undefined {
+    let x = c.x, y = c.y;
+    for (let z = c.z - 1; z >= 0; z--) {
+      x = Math.floor(x / 2);
+      y = Math.floor(y / 2);
+      if (displayed && !this.edges.visible.has(`${z}/${x}/${y}`)) { continue; }
+      const key = `${z}/${wrapTileColumn(x, 2 ** z)}/${y}`;
+      const ancestor = this.meshes.get(key);
+      if (ancestor && !ancestor.empty) { return ancestor; }
+      if (displayed) { return this.inherited.get(key); }
+    }
+    return undefined;
+  }
+
+  /**
    * 在预算内为一个位置生成完整的 64 × 64 网格，未变化时沿用原版本动画。
    * @param coord 连续世界显示坐标。
    * @param source 当前高程源。
    * @param mesh 该地理位置的已有网格。
    * @param fromFlat 正在显示的临时基准高度，米。没有旧网格时为 undefined。
    * @param now 本帧单调时间，毫秒。
+   * @param ancestor 跨级放大时，细节从已缓存的父级三角网接续。
    * @returns 新建或复用的网格。
    * @example this.updateMesh(coord, source, mesh, undefined, performance.now())
    */
-  private updateMesh(coord: TileCoord, source: TerrainSurfaceSource, mesh: Mesh | undefined, fromFlat: number | undefined, now: number): Mesh {
+  private updateMesh(coord: TileCoord, source: TerrainSurfaceSource, mesh: Mesh | undefined,
+    fromFlat: number | undefined, now: number, ancestor?: Mesh): Mesh {
     const count = 2 ** coord.z;
     const sourceX = wrapTileColumn(coord.x, count);
     const data = this.vertexData;
@@ -299,11 +348,17 @@ export class RasterTerrainSurface {
       }
     }
     let changed = !mesh;
+    const factor = ancestor ? 2 ** (coord.z - ancestor.level) : 1;
+    const x0 = (sourceX % factor) * N, y0 = (coord.y % factor) * N;
+    let morph = false;
     for (let i = 0; i < SAMPLE_COUNT; i++) {
       const elevation = this.samples[i];
       changed ||= elevation !== mesh?.heights[i];
       // 过渡中收到新版本，从屏幕上的插值高度接续。待采样区也沿用最后显示的基准面。
-      const previous = fromFlat ?? (mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation);
+      const previous = ancestor
+        ? parentHeight(ancestor.heights, (x0 + i % (N + 1)) / factor, (y0 + Math.floor(i / (N + 1))) / factor)
+        : fromFlat ?? (mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation);
+      morph ||= previous !== elevation;
       data[i * VERTEX_FLOATS + 2] = previous;
       data[i * VERTEX_FLOATS + 3] = elevation;
     }
@@ -315,8 +370,8 @@ export class RasterTerrainSurface {
     }
     // 顶点写入完成才发布新版本，失败时旧几何与查询样本保持一致。
     const { bufferPool } = this.services;
-    const firstVisible = !mesh && fromFlat === undefined;
-    const vertex = mesh?.vertex ?? bufferPool.acquire(data.byteLength, GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST, 'terrain:mesh');
+    const vertex = mesh?.vertex ?? bufferPool.acquire(data.byteLength,
+      GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'terrain:mesh');
     try {
       this.device.queue.writeBuffer(vertex.buffer, 0, data);
     } catch (cause) {
@@ -326,7 +381,7 @@ export class RasterTerrainSurface {
     }
     // 上一显示面、目标面和源观测各自独立，后续更新原地复用。
     mesh ??= {
-      vertex, version: 0, empty: false, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
+      vertex, level: coord.z, version: 0, empty: false, heights: new Float32Array(SAMPLE_COUNT), previousHeights: new Float32Array(SAMPLE_COUNT),
       observed: new Float32Array(SAMPLE_COUNT), exaggeration: source.exaggeration,
       revision: source.revision, updatedAt: now, drawnProgress: 0,
     };
@@ -339,7 +394,7 @@ export class RasterTerrainSurface {
       mesh.heights[i] = data[i * VERTEX_FLOATS + 3];
     }
     mesh.revision = source.revision;
-    mesh.updatedAt = firstVisible ? now - TRANSITION_MS : now;
+    mesh.updatedAt = morph ? now : now - TRANSITION_MS;
     return mesh;
   }
 
@@ -398,7 +453,9 @@ export class RasterTerrainSurface {
       // 相机目标点首次收到 DEM 时，先前整块缺测和仍排队的影像同时跟随目标面。
       // 从旧的海平面单独抬升已采样的六块，会在高 zoom 下再次形成近乎垂直的坡。
       const start = cached?.empty || (previous && !previous.mesh) ? base : undefined;
-      const mesh = this.updateMesh(coord, source, cached, start, now);
+      // 只在屏幕上已有粗网格时从它接续。首帧直接绘制已就绪的最高精度。
+      const ancestor = !cached || cached.empty ? this.inherited.get(key) ?? this.ancestorOf(coord, true) : undefined;
+      const mesh = this.updateMesh(coord, source, cached, start, now, ancestor);
       this.meshes.set(key, mesh);
       this.pending.delete(key);
       budget--;
@@ -447,18 +504,26 @@ export class RasterTerrainSurface {
     const ppm = world / (EQUATOR_METRES * Math.cos(camera.center[1] * Math.PI / 180));
     this.maxVisibleZoom = 0;
     this.animating = false;
-    // 接入新影像时，以本帧相机锚点所在高程托住待生成区域，避免在山地近景跌到海平面。
+    this.inherited.clear();
+    this.borrowed.clear();
+    // 保留子块自己的影像与 UV，只借用祖先的高度。冷启动没有任何可用网格时才使用目标面。
     for (const tile of tiles) {
       if (!tile.entry.bindGroup) { continue; }
       const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
-      const mesh = this.meshes.get(meshKey(c));
+      const canonical = meshKey(c);
+      const mesh = this.meshes.get(canonical);
       this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
       if (mesh && !mesh.empty) {
         mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / TRANSITION_MS)));
         this.animating ||= mesh.drawnProgress < 1;
         this.edges.add(key, c, mesh, mesh.version, 0);
       } else {
-        this.edges.add(key, c, undefined, 0, base);
+        const parent = source ? this.ancestorOf(c) : undefined;
+        if (parent) {
+          this.inherited.set(canonical, parent);
+          this.borrowed.add(parent);
+          this.edges.add(key, c, parent, parent.version, 0);
+        } else { this.edges.add(key, c, undefined, 0, base); }
       }
     }
     this.edges.solve();
@@ -511,7 +576,9 @@ export class RasterTerrainSurface {
       }
       this.dynamicOffset[0] = offset;
       pass.setBindGroup(2, tile.entry.bindGroup);
-      pass.setBindGroup(3, this.tileGroup, this.dynamicOffset, 0, 1);
+      const parent = this.inherited.get(key);
+      const group = parent ? parent.parentGroup ??= this.bindGrid(parent.vertex) : this.tileGroup;
+      pass.setBindGroup(3, group, this.dynamicOffset, 0, 1);
       pass.setVertexBuffer(0, (mesh && !mesh.empty ? mesh.vertex : this.flat).buffer);
       pass.drawIndexed(SURFACE_INDICES);
       offset += this.tileStride;
@@ -519,7 +586,7 @@ export class RasterTerrainSurface {
     // 只释放非可见几何，Uniform 与平地网格在整个图层生命周期内复用。
     for (const [key, mesh] of this.meshes) {
       if (this.meshes.size <= MAX_CACHED_MESHES) { break; }
-      if (this.pinned.has(key)) { continue; }
+      if (this.pinned.has(key) || this.borrowed.has(mesh)) { continue; }
       this.services.bufferPool.release(mesh.vertex);
       this.meshes.delete(key);
     }
@@ -533,6 +600,7 @@ export class RasterTerrainSurface {
   private clearMeshes(): void {
     for (const mesh of this.meshes.values()) { this.services.bufferPool.release(mesh.vertex); }
     this.meshes.clear(); this.edges.clear(); this.pinned.clear(); this.pending.clear();
+    this.inherited.clear(); this.borrowed.clear();
     this.animating = false;
   }
 

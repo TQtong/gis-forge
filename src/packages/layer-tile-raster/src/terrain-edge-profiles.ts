@@ -18,12 +18,31 @@ export const BLEND_CELLS = N / 4;
 
 /** 上一帧采样版本及当前帧插值状态，不拥有 GPU 资源。 */
 export interface TerrainSamples {
+  /** 原始采样网格级别。省略时等同于当前显示级别。 */
+  readonly level?: number;
   /** 当前目标高度，米。 */
   heights: Float32Array;
   /** 插值开始时的高度，米。 */
   previousHeights: Float32Array;
   /** 与 WGSL 参数一致的 f32 进度。 */
   drawnProgress: number;
+}
+
+/**
+ * 在祖先网格的两个三角形上读取目标高度，保持与地表索引相同的东北至西南对角线。
+ * @param heights 祖先网格的目标高程，米。
+ * @param x 祖先网格内的列坐标，[0, N]。
+ * @param y 祖先网格内的行坐标，[0, N]。
+ * @returns 三角形内插值，米。离屏祖先不依赖冻结的过渡进度。
+ * @example parentHeight(samples, 3.25, 4.5)
+ * @stability internal
+ */
+export function parentHeight(heights: Float32Array, x: number, y: number): number {
+  const col = Math.min(N - 1, Math.floor(x)), row = Math.min(N - 1, Math.floor(y));
+  const dx = x - col, dy = y - row, a = row * SIDE + col;
+  return Math.fround(dx + dy <= 1
+    ? heights[a] * (1 - dx - dy) + heights[a + 1] * dx + heights[a + SIDE] * dy
+    : heights[a + 1] * (1 - dy) + heights[a + SIDE] * (1 - dx) + heights[a + SIDE + 1] * (dx + dy - 1));
 }
 
 /** 同一地理角点只求解一次，细网格的 T 接点可由粗边锁定。 */
@@ -94,6 +113,12 @@ export class TerrainPatch {
   progress = 1;
   /** 暂缺整块高程时的显示基准，米。 */
   base = 0;
+  /** 子块原点在祖先网格中的列，单位为祖先网格间隔。 */
+  parentX = 0;
+  /** 子块原点在祖先网格中的行，单位为祖先网格间隔。 */
+  parentY = 0;
+  /** 单个子格占祖先网格间隔的比例。零表示使用自有顶点。 */
+  parentStep = 0;
   /** 至少有一边贴合更粗的网格，需要使用接合后的外圈三角形。 */
   stitched = false;
   /** 高度完全相同时跳过扩展 Uniform 上传和着色计算。 */
@@ -108,6 +133,10 @@ export class TerrainPatch {
    */
   raw(i: number): number {
     const m = this.mesh;
+    if (m && this.parentStep > 0) {
+      return parentHeight(m.heights, this.parentX + (i % SIDE) * this.parentStep,
+        this.parentY + Math.floor(i / SIDE) * this.parentStep);
+    }
     return m ? Math.fround(m.previousHeights[i] * (1 - this.progress) + m.heights[i] * this.progress) : this.base;
   }
 
@@ -262,7 +291,12 @@ export class TerrainEdges {
   add(key: string, c: TileCoord, mesh: TerrainSamples | undefined, version: number, base: number): void {
     const p = this.pool[this.count++];
     if (this.visible.get(key) !== p) { this.rebuild = true; }
-    const progress = mesh?.drawnProgress ?? 1;
+    // 两个世界副本共享高程，偏移使用非负余数，保证日期线以西的子格也落在祖先内部。
+    const factor = 2 ** (c.z - (mesh?.level ?? c.z));
+    const progress = factor > 1 ? 1 : mesh?.drawnProgress ?? 1;
+    p.parentStep = factor > 1 ? 1 / factor : 0;
+    p.parentX = factor > 1 ? wrapTileColumn(c.x, factor) * N / factor : 0;
+    p.parentY = factor > 1 ? (c.y % factor) * N / factor : 0;
     if (p.mesh !== mesh || p.version !== version || p.progress !== progress || p.base !== base) { this.dirty = true; }
     p.x = c.x; p.y = c.y; p.z = c.z;
     p.mesh = mesh; p.version = version; p.progress = progress; p.base = base;
@@ -367,7 +401,7 @@ export class TerrainEdges {
    */
   private resolve(p: TerrainPatch): void {
     const data = p.profile;
-    p.adjusted = p.stitched || p.base !== 0;
+    p.adjusted = p.stitched || p.base !== 0 || p.parentStep > 0;
     for (let edge = 0; edge < EDGES; edge++) {
       const other = p.neighbours[edge];
       const start = edge < 2 ? edge * 2 : edge - 2;
@@ -387,6 +421,9 @@ export class TerrainEdges {
       }
     }
     data[2 * LENGTH] = p.base;
+    data[2 * LENGTH + 1] = p.parentX;
+    data[2 * LENGTH + 2] = p.parentY;
+    data[2 * LENGTH + 3] = p.parentStep;
   }
 
   /**

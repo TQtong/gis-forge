@@ -38,12 +38,14 @@ function fixture() {
   const vertices = new Set<GPUBuffer>();
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
-  vi.stubGlobal('GPUBufferUsage', { INDEX: 1, VERTEX: 2, UNIFORM: 4, COPY_DST: 8 });
+  vi.stubGlobal('GPUBufferUsage', { INDEX: 1, VERTEX: 2, UNIFORM: 4, COPY_DST: 8, STORAGE: 16 });
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
   const geometry = new Map<GPUBuffer, Float32Array>();
   const drawsByTile: GPUBuffer[] = [];
   const uniforms = new Map<GPUBuffer, ArrayBuffer>();
   const bindings = new Map<GPUBindGroup, GPUBufferBinding>();
+  const grids = new Map<GPUBindGroup, GPUBufferBinding>();
+  const sampledGrids: GPUBufferBinding[] = [];
   const uniformsByTile: Float32Array[] = [];
   const indicesByTile: number[] = [];
   const write = vi.fn((buffer: GPUBuffer, offset: number, input: ArrayBufferView | ArrayBuffer, start = 0, size?: number) => {
@@ -66,12 +68,13 @@ function fixture() {
       const binding = {} as GPUBindGroup;
       for (const entry of entries) {
         if (entry.binding === 0 && 'buffer' in entry.resource) bindings.set(binding, entry.resource);
+        if (entry.binding === 2 && 'buffer' in entry.resource) grids.set(binding, entry.resource);
       }
       return binding;
     },
     createBuffer: ({ size, usage }: GPUBufferDescriptor) => {
       allocations++;
-      const buffer = { destroy: () => { releases++; } } as unknown as GPUBuffer;
+      const buffer = { usage, destroy: () => { releases++; } } as unknown as GPUBuffer;
       if (usage & GPUBufferUsage.UNIFORM) uniforms.set(buffer, new ArrayBuffer(size));
       return buffer;
     },
@@ -82,6 +85,7 @@ function fixture() {
     setVertexBuffer: (_slot: number, vertex: GPUBuffer) => { vertices.add(vertex); drawsByTile.push(vertex); },
     setBindGroup: (slot: number, binding: GPUBindGroup, values: Uint32Array, start = 0) => {
       if (slot !== 3) return;
+      sampledGrids.push(grids.get(binding)!);
       // 按实际绑定区间解读每次绘制。视图保留至该帧结束，可以发现后一次写入覆盖先前参数的错误。
       const entry = bindings.get(binding)!;
       const offset = (entry.offset ?? 0) + values[start];
@@ -96,11 +100,12 @@ function fixture() {
   const camera = createCamera25D({ center: [0, 0], zoom: 10, pitch: Math.PI / 4 }).update(0, viewport);
   const surface = new RasterTerrainSurface(device, []);
   return {
-    surface, source, write, offsets, vertices, uniformsByTile, indicesByTile,
+    surface, source, write, offsets, vertices, uniformsByTile, indicesByTile, sampledGrids, drawsByTile,
     frame(visible: SurfaceTile[], dem: TerrainSurfaceSource | null = source) {
       samples = draws = 0;
       offsets.clear(); vertices.clear(); drawsByTile.length = 0;
       uniformsByTile.length = indicesByTile.length = 0;
+      sampledGrids.length = 0;
       surface.encode(pass, camera, visible, dem, group, group, 1);
       return { samples, draws, allocations, releases };
     },
@@ -144,6 +149,27 @@ function checkBoundary(f: ReturnType<typeof fixture>, height: number): void {
 }
 
 describe('terrain mesh budget', () => {
+  it('跨两级放大时按子区域读取父级 GPU 顶点，并且换源后不再引用旧缓冲', () => {
+    const f = fixture();
+    const parent = tiles(1, 1023);
+    f.frame(parent);
+    const cached = f.drawsByTile[0];
+    expect(cached.usage & GPUBufferUsage.STORAGE).toBeTruthy();
+    // 前六块用完采样额度。第七块为日期线西侧连续负列，落在祖先的第 3 列和第 2 行。
+    const pending = tiles(7);
+    pending[6].targetCoord = { x: -1, y: 2050, z: 12 };
+    expect(f.frame(pending).samples).toBe(6 * samplesPerGrid);
+    expect(f.sampledGrids[6].buffer).toBe(cached);
+    expect(f.sampledGrids[6].size).toBe(samplesPerGrid * floatsPerVertex * 4);
+    const seam = boundaryStart + 2 * side * 4;
+    expect(f.uniformsByTile[6][15]).toBe(1);
+    expect(Array.from(f.uniformsByTile[6].subarray(seam, seam + 4))).toEqual([0, 48, 32, 0.25]);
+    f.frame(pending, null);
+    expect(f.uniformsByTile[6][15]).toBe(0);
+    expect(f.sampledGrids[6].buffer).not.toBe(cached);
+    f.surface.destroy();
+  });
+
   it('joins the complete negative DEM boundary during loading, animation and source removal without skirts', () => {
     const f = fixture();
     const visible = tiles(7);

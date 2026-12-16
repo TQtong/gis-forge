@@ -19,7 +19,7 @@ struct Tile {
   light: vec4<f32>,
   boundary: array<vec4<f32>, ${GRID_SIZE + 1}>,
   delta: array<vec4<f32>, ${GRID_SIZE + 1}>,
-  seam: vec4<f32>, // base elevation (m), padding
+  seam: vec4<f32>, // base elevation (m), ancestor grid origin xy, grid step (0 = native)
   strides: vec4<f32>, // north, south, west, east in fine grid cells
 }
 @group(3) @binding(0) var<uniform> tile: Tile;
@@ -55,6 +55,21 @@ fn projectPosition(worldPos: vec3<f32>) -> vec4<f32> {
 `;
 const GRID = `
 const N = ${GRID_SIZE}u;
+@group(3) @binding(2) var<storage, read> parentGrid: array<vec4<f32>>;
+
+// 祖先数据仍在顶点缓冲里。按地表的三角形对角线插值，避免双线性采样改变折面。
+fn parentHeight(ij: vec2<u32>) -> f32 {
+  let point = tile.seam.yz + vec2<f32>(ij) * tile.seam.w;
+  let cell = min(vec2<u32>(point), vec2<u32>(N - 1u));
+  let t = point - vec2<f32>(cell);
+  let a = cell.y * (N + 1u) + cell.x;
+  let b = parentGrid[a + 1u].w;
+  let c = parentGrid[a + N + 1u].w;
+  if (t.x + t.y <= 1.0) {
+    return parentGrid[a].w * (1.0 - t.x - t.y) + b * t.x + c * t.y;
+  }
+  return b * (1.0 - t.y) + c * (1.0 - t.x) + parentGrid[a + N + 2u].w * (t.x + t.y - 1.0);
+}
 
 // 同一粗格内的细边顶点归并到最近的共用端点。平分点向角点收拢，与 CPU 一致。
 fn snapEdge(i: u32, stride: u32) -> u32 {
@@ -85,7 +100,8 @@ fn terrainHeight(input: VertexInput, ij: vec2<u32>) -> f32 {
   if (x == 0u || x == N) { return tile.boundary[y][select(2u, 3u, x == N)]; }
 
   // 仅在靠近边缘的过渡带采样修正项，中心保留原 DEM 分辨率。
-  let h = raw + tile.seam.x;
+  var h = raw + tile.seam.x;
+  if (tile.seam.w > 0.0) { h = parentHeight(ij); }
   let dist = min(ij, vec2<u32>(N) - ij);
   if (min(dist.x, dist.y) >= ${BLEND_CELLS}u) { return h; }
   let t = max(vec2<f32>(0.0), vec2<f32>(1.0) - vec2<f32>(dist) / ${BLEND_CELLS}.0);
@@ -151,6 +167,7 @@ export function terrainBindings(): GPUBindGroupLayoutEntry[] {
   return [
     { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform', hasDynamicOffset: true } },
     { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+    { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
   ];
 }
 
