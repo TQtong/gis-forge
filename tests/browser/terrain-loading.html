@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>2.5D 地形加载 · WebGPU 像素回归</title>
+  <style>
+    body { margin: 2rem auto; padding: 0 1rem; max-width: 75rem; font: 1rem/1.6 system-ui, sans-serif; }
+    h1 { font-size: 1.35rem; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.95rem; }
+    [data-result="PASS"] { color: #166534; }
+    [data-result="FAIL"] { color: #b91c1c; }
+  </style>
+</head>
+<body>
+  <h1>2.5D 地形加载 · WebGPU 像素回归</h1>
+  <p>北京 116.3974° E，39.9093° N · z14 · 俯仰 75° · 方位 0° · 1200 × 800 · DPR 1</p>
+  <strong id="result" role="status">正在运行</strong>
+  <pre id="report"></pre>
+  <script type="module">
+    const result = document.getElementById('result');
+    const report = document.getElementById('report');
+    try {
+      const { runTerrainLoading } = await import('./terrain-loading.ts');
+      const passed = await runTerrainLoading(line => { report.textContent += line + '\n'; });
+      result.dataset.result = passed ? 'PASS' : 'FAIL';
+    } catch (cause) {
+      result.dataset.result = 'FAIL';
+      report.textContent += cause instanceof Error ? cause.stack ?? cause.message : String(cause);
+    }
+    result.textContent = result.dataset.result;
+    document.title = result.dataset.result + ' · 2.5D 地形加载 · WebGPU 像素回归';
+  </script>
+</body>
+</html>

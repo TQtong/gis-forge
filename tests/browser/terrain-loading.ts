@@ -1,0 +1,279 @@
+import { constrainCameraToTerrain, createCamera25D } from '../../src/packages/camera-25d/src/index.ts';
+import { tileToBBox } from '../../src/packages/core/src/geo/mercator.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../src/packages/core/src/infra/errors.ts';
+import { REVERSED_DEPTH_CLEAR, SCENE_DEPTH_FORMAT } from '../../src/packages/core/src/math/depth.ts';
+import type { CameraState, Viewport } from '../../src/packages/core/src/types/viewport.ts';
+import { createDeviceManager, createGPUMemoryTracker } from '../../src/packages/gpu/src/index.ts';
+import { RasterTerrainSurface, type SurfaceTile } from '../../src/packages/layer-tile-raster/src/raster-terrain-surface.ts';
+import { terrainPipeline } from '../../src/packages/layer-tile-raster/src/terrain-pipeline.ts';
+import { createLayerShaderServices, createRenderResourceScope, type RenderResourceServices } from '../../src/packages/runtime/src/index.ts';
+import type { TerrainSurfaceSource } from '../../src/packages/scene/src/terrain-surface.ts';
+
+/** 固定相机和离屏附件，无需浏览器窗口具备对应的 CSS 尺寸。 */
+const VIEW: Viewport = { width: 1200, height: 800, physicalWidth: 1200, physicalHeight: 800, pixelRatio: 1 };
+const ZOOM = 14;
+const WEST = 13488;
+const SEAM = 6208;
+const HEIGHT = 1200;
+const FORMAT = 'rgba8unorm';
+/** 红通道的 256 个值逐行编码 V 坐标，透明度专用于区分背景。 */
+const ROWS = 256;
+const RGBA = 4;
+// 该窗口避开外轮廓，并完整覆盖 y6207 南边在 1200 米及 0 米的投影 [396.61, 689.36]。
+const ROI = { x: 152, y: 320, width: 896, height: 416 };
+const PIXELS = ROI.width * ROI.height;
+/** 本窗口内稳态每个纹理行投影不足 3 px，给临时坡面留出余量，旧竖墙长约 293 px。 */
+const STRETCH_PX = 32;
+/** 回归场景固定六块一批。最后一批过渡耗时 250 ms，额外预留两帧。 */
+const BATCH = 6;
+const SETTLE_MS = 285;
+type Log = (line: string) => void;
+
+/**
+ * 使用生产管线的前三组布局，上传真实 VP、无调色样式和行号纹理。
+ * @param device 当前设备。
+ * @param services 本次验证独有的资源作用域。
+ * @param camera 已对准 1200 米高程的相机。
+ * @returns 与 RasterTerrainSurface 共用显式布局的绑定组。
+ * @example const groups = await bindings(device, scope.services, camera)
+ */
+async function bindings(device: GPUDevice, services: RenderResourceServices, camera: CameraState) {
+  const pipeline = await terrainPipeline(services, device, FORMAT);
+  const { bufferPool, uploader } = services;
+
+  /**
+   * 为相机或样式创建作用域托管的 Uniform。
+   * @param index 生产管线的组号。
+   * @param values WGSL 对齐数据。
+   * @returns 可供绘制直接使用的绑定组。
+   * @example uniform(0, camera.vpMatrix)
+   */
+  function uniform(index: number, values: Float32Array): GPUBindGroup {
+    const handle = bufferPool.acquire(values.byteLength, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+    uploader.writeUniform(handle, values);
+    return device.createBindGroup({ layout: pipeline.getBindGroupLayout(index),
+      entries: [{ binding: 0, resource: { buffer: handle.buffer, size: values.byteLength } }] });
+  }
+
+  // 每行恰好 256 字节，颜色只随 V 变化，避免透视下 U 的变化掩盖同一行被竖向拉伸。
+  const width = 256 / RGBA;
+  const data = new Uint8Array(width * ROWS * RGBA);
+  for (let row = 0; row < ROWS; row++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (row * width + x) * RGBA;
+      data[offset] = row;
+      data[offset + 1] = ROWS - 1 - row;
+      data[offset + 2] = row % 2 ? 255 : 0;
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = uploader.uploadTextureFromBuffer(data, width, ROWS, { format: FORMAT });
+  const imagery = device.createBindGroup({ layout: pipeline.getBindGroupLayout(2), entries: [
+    { binding: 0, resource: device.createSampler({ minFilter: 'nearest', magFilter: 'nearest' }) },
+    { binding: 1, resource: texture.view },
+  ] });
+  return { camera: uniform(0, camera.vpMatrix), style: uniform(1, new Float32Array(4)), imagery };
+}
+
+/**
+ * 按北到南建立 3 列 × 4 行的覆盖，先采样的两行与待处理的两行共享中心边。
+ * @param bindGroup 已有影像。
+ * @param mixed 是否将紧邻南侧的一行替换为 z15 子瓦片。
+ * @returns 无父子重叠的覆盖，子瓦片仍采样相应的父纹理象限。
+ * @example const tiles = coverage(imagery, false)
+ */
+function coverage(bindGroup: GPUBindGroup, mixed: boolean): SurfaceTile[] {
+  const tiles: SurfaceTile[] = [];
+  for (let y = SEAM - 2; y < SEAM + 2; y++) {
+    const split = mixed && y === SEAM;
+    const factor = split ? 2 : 1;
+    for (let x = WEST; x < WEST + 3; x++) {
+      for (let dy = 0; dy < factor; dy++) for (let dx = 0; dx < factor; dx++) {
+        tiles.push({
+          targetCoord: { z: split ? ZOOM + 1 : ZOOM, x: x * factor + dx, y: y * factor + dy },
+          entry: { bindGroup, fadeProgress: 1 },
+          uvOffset: [dx / factor, dy / factor], uvScale: [1 / factor, 1 / factor],
+        });
+      }
+    }
+  }
+  return tiles;
+}
+
+/**
+ * 比较颜色覆盖与独立的反向深度覆盖，沿屏幕每列测量同一纹理行占据的最长连续区段。
+ * @param rgba 实际渲染到颜色附件的紧密 RGBA8 像素。
+ * @param depth 同次提交的浮点深度。
+ * @param reference 可选恒高稳态帧，统计纹理行发生变化的像素数。
+ * @returns 内部裂缝、重复行长度、不同纹理行数及像素差异。
+ * @example const stats = measure(rgba, depth)
+ */
+function measure(rgba: Uint8Array, depth: Float32Array, reference?: Uint8Array) {
+  if (rgba.length !== PIXELS * RGBA || depth.length !== PIXELS) {
+    throw new GeoForgeError(GeoForgeErrorCode.READBACK_FAILED, '回读范围与检测窗口不匹配');
+  }
+  const rows = new Set<number>();
+  let gaps = 0, invalidDepth = 0, longest = 0, stretched = 0, changed = 0;
+  for (let x = 0; x < ROI.width; x++) {
+    let previous = -1, run = 0, peak = 0;
+    for (let y = 0; y < ROI.height; y++) {
+      const i = y * ROI.width + x;
+      if (!(depth[i] > REVERSED_DEPTH_CLEAR && depth[i] <= 1)) invalidDepth++;
+      if (rgba[i * RGBA + 3] !== 255) { gaps++; run = 0; continue; }
+
+      // UV 到纹理行是离散映射，读回红通道即可精确判别相邻像素是否重复。
+      const row = rgba[i * RGBA];
+      rows.add(row);
+      if (reference && reference[i * RGBA] !== row) changed++;
+      run = previous === row ? run + 1 : 1;
+      previous = row;
+      peak = Math.max(peak, run);
+    }
+    if (peak >= STRETCH_PX) stretched++;
+    longest = Math.max(longest, peak);
+  }
+  return { gaps, invalidDepth, longest, stretched, changed, rows: rows.size };
+}
+
+/**
+ * 从同一生产实例依次切换高程源。每次切换均清空几何缓存，避免旧的命中值掩盖缺测。
+ * @param device 当前测试设备。
+ * @param services L1 资源管理器和生产着色器服务。
+ * @param log 网页可见的证据输出。
+ * @returns 所有帧的颜色、深度、有效绘制和分批调度断言是否通过。
+ * @example await scenarios(device, scope.services, log)
+ */
+async function scenarios(device: GPUDevice, services: RenderResourceServices, log: Log): Promise<boolean> {
+  const controller = createCamera25D({ center: [116.3974, 39.9093], zoom: ZOOM, pitch: 75 * Math.PI / 180, bearing: 0 });
+  const camera = constrainCameraToTerrain(controller.update(0, VIEW), VIEW, () => HEIGHT);
+  controller.destroy();
+  const groups = await bindings(device, services, camera);
+  const { textureManager, uploader } = services;
+  const size = { width: VIEW.physicalWidth, height: VIEW.physicalHeight };
+  const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+  const color = textureManager.create({ size, format: FORMAT, usage });
+  const depth = textureManager.create({ size, format: SCENE_DEPTH_FORMAT, usage });
+  const surface = new RasterTerrainSurface(device, [], services, FORMAT);
+  let passed = true;
+  let reference: Uint8Array | undefined;
+
+  /**
+   * 单独提交每一帧，先完成当前帧的回读再允许下一批网格或 Uniform 覆盖其资源。
+   * @param label 结果行名称。
+   * @param sample 高程数据，null 表示当前尚未覆盖。
+   * @param mixed 跨级场景允许合法山坡与恒高稳态不同。
+   * @returns 最终帧的行号颜色，用作独立场景的参照。
+   * @example const flat = await render('恒高', () => HEIGHT, false)
+   */
+  async function render(label: string, sample: TerrainSurfaceSource['sampleElevation'], mixed: boolean): Promise<Uint8Array> {
+    const source: TerrainSurfaceSource = {
+      revision: 0, exaggeration: 1, hillshade: 0, elevationRange: [-12000, 9000],
+      lightDirection: [0, 0, 1], sampleElevation: sample,
+    };
+    const tiles = coverage(groups.imagery, mixed);
+    const batches = Math.ceil(tiles.length / BATCH);
+    for (let frame = 1; frame <= batches + 1; frame++) {
+      // 最后一帧独立验收动画已收敛。先前帧仅以真实 GPU 完成为间隔，保留排队和接入时的真实状态。
+      if (frame > batches) await new Promise<void>(resolve => setTimeout(resolve, SETTLE_MS));
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view: color.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+        depthStencilAttachment: { view: depth.view, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: REVERSED_DEPTH_CLEAR },
+      });
+      surface.encode(pass, camera, tiles, source, groups.camera, groups.style, 1);
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+
+      const pending = surface.prepare(tiles, source);
+      const stable = frame === batches + 1;
+      const { x, y, width, height } = ROI;
+      const rgba = new Uint8Array(await uploader.readbackTexture(color, x, y, width, height));
+      const depths = new Float32Array(await uploader.readbackTexture(depth, x, y, width, height));
+      const stats = measure(rgba, depths, reference);
+
+      // 稳态应能看到 y6207 底部和 y6208 顶部的纹理行号从约 255 跳到 0。
+      // 这两个屏幕位置来自原始高度投影，若整片地表被错误地画在海平面，行号不可能吻合。
+      const above = rgba[((394 - y) * width + width / 2) * RGBA];
+      const below = rgba[((399 - y) * width + width / 2) * RGBA];
+      const queued = pending === Math.max(0, tiles.length - frame * BATCH) && (!stable || !surface.needsRedraw);
+      const covered = stats.gaps === 0 && stats.invalidDepth === 0 && stats.rows > ROWS / 4;
+      const heightOK = !stable || mixed || (above > 240 && below < 16);
+      const matches = !stable || !reference || (mixed ? stats.changed > 0 : stats.changed === 0);
+      const ok = queued && covered && heightOK && matches && (mixed || stats.stretched === 0);
+      passed &&= ok;
+
+      const diff = stable && reference ? `，与恒高稳态异行像素 ${stats.changed}` : '';
+      log(`${ok ? '✓' : '✗'} ${label} ${stable ? '稳态' : '帧 ' + frame}  排队 ${pending}/${tiles.length}，待重绘 ${surface.needsRedraw}，`
+        + `空洞 ${stats.gaps}，无效深度 ${stats.invalidDepth}，纹理行 ${stats.rows}，最长重复 ${stats.longest}px，`
+        + `长重复列 ${stats.stretched}，接缝行号 ${above} → ${below}${diff}`);
+      if (stable) return rgba;
+    }
+    throw new GeoForgeError(GeoForgeErrorCode.SUBMISSION_FAILED, '未渲染稳态帧', { label });
+  }
+
+  try {
+    await surface.whenReady();
+    log(`每帧回读 ${ROI.width} × ${ROI.height} = ${PIXELS} 个颜色及深度样本，长重复列阈值 ${STRETCH_PX}px。`);
+    reference = await render('1200 米', () => HEIGHT, false);
+
+    // 仅遮去 y6207 南半块。它与北半块共用一张网格，必须实际触发 null 样本。
+    const southHalf = tileToBBox(WEST * 2, SEAM * 2 - 1, ZOOM + 1);
+    let missing = 0;
+    await render('南半块缺测', (_lng, lat) => {
+      if (lat > southHalf.south && lat < southHalf.north) { missing++; return null; }
+      return HEIGHT;
+    }, false);
+    log(`南半块缺测样本 ${missing}`);
+    passed &&= missing > 0;
+
+    // 粗格顶点每隔 1/64 瓦片恰好落在正弦零点。细格中点相差 ±100 米，可令未衔接的 T 接点漏出背景。
+    const cells = 64;
+    const amplitude = 100;
+    await render('z14/z15 接缝', lng => {
+      const tileX = (lng + 180) / 360 * 2 ** ZOOM;
+      return HEIGHT + amplitude * Math.sin(Math.PI * cells * (tileX - WEST));
+    }, true);
+    return passed;
+  } finally {
+    surface.destroy();
+  }
+}
+
+/**
+ * 浏览器入口。编译、编码、设备或读回失败均显式报告失败，并清理本次运行的全部资源。
+ * @param log 输出适配器、逐帧像素统计和销毁结果。
+ * @returns 仅所有场景、GPU 检查及资源释放均达标时为 true。
+ * @example await runTerrainLoading(console.log)
+ * @stability internal
+ */
+export async function runTerrainLoading(log: Log): Promise<boolean> {
+  const manager = createDeviceManager();
+  try {
+    await manager.initialize();
+    const { device, capabilities } = manager;
+    const errors: string[] = [];
+    log(`WebGPU  ${capabilities.vendor} ${capabilities.architecture} ${capabilities.description}`);
+    manager.onDeviceLost(reason => errors.push(reason));
+    device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+    device.pushErrorScope('validation');
+
+    const tracker = createGPUMemoryTracker();
+    const { shaderAssembler, pipelineCache } = createLayerShaderServices(device);
+    const scope = createRenderResourceScope(device, tracker, shaderAssembler, pipelineCache);
+    let passed: boolean;
+    try {
+      passed = await scenarios(device, scope.services, log);
+      await device.queue.onSubmittedWorkDone();
+    } finally {
+      scope.dispose();
+      pipelineCache.clear();
+      const validation = await device.popErrorScope();
+      if (validation) errors.push(validation.message);
+      for (const error of errors) log(`GPU 错误  ${error}`);
+      log(`GPU 错误 ${errors.length}，销毁后 L1 计量 ${tracker.totalBytes} 字节。`);
+    }
+    return passed && errors.length === 0 && tracker.totalBytes === 0;
+  } finally {
+    manager.destroy();
+  }
+}

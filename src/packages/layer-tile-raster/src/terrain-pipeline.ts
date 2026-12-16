@@ -1,5 +1,6 @@
 import { SCENE_DEPTH_FORMAT } from '../../core/src/math/depth.ts';
 import type { RenderResourceServices } from '../../runtime/src/index.ts';
+import { BLEND_CELLS, GRID_SIZE } from './terrain-edge-profiles.ts';
 
 /** 统一地表按原有影像图层约定借用先前三组绑定。 */
 type ShaderServices = Pick<RenderResourceServices, 'shaderAssembler' | 'pipelineCache'>;
@@ -16,11 +17,14 @@ struct Tile {
   uv: vec4<f32>,
   params: vec4<f32>, // opacity, elevation progress, hillshade, global light enabled
   light: vec4<f32>,
+  boundary: array<vec4<f32>, ${GRID_SIZE + 1}>,
+  delta: array<vec4<f32>, ${GRID_SIZE + 1}>,
+  seam: vec4<f32>, // base elevation (m), fine edge mask, padding
 }
 @group(3) @binding(0) var<uniform> tile: Tile;
 `;
 const VERTEX = `
-struct VertexInput { @location(0) uvHeight: vec4<f32>, }
+struct VertexInput { @location(0) uvHeight: vec4<f32>, @builtin(vertex_index) index: u32, }
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) uv: vec2<f32>,
@@ -49,10 +53,44 @@ fn projectPosition(worldPos: vec3<f32>) -> vec4<f32> {
 }
 `;
 const GRID = `
+const N = ${GRID_SIZE}u;
+const SIDE = N + 1u;
+
+// 与 CPU 地表查询共用同向边界、米制改变量和角点扣除项。
+fn terrainHeight(input: VertexInput) -> f32 {
+  let raw = mix(input.uvHeight.z, input.uvHeight.w, tile.params.y);
+  if (tile.light.w == 0.0) { return raw; }
+  let ij = vec2<u32>(input.uvHeight.xy * f32(N));
+  let x = ij.x;
+  let y = ij.y;
+  if (input.index >= SIDE * SIDE) {
+    // 只在粗细接点的细侧保留不超过一个格距 1/32、最多 25 厘米的防漏光边。
+    let edge = (input.index - SIDE * SIDE) / SIDE;
+    let h = tile.boundary[select(y, x, edge < 2u)][edge];
+    let activeEdge = (u32(tile.seam.y) & (1u << edge)) != 0u;
+    let cellMetres = tile.originSize.z / (tile.originSize.w * f32(N));
+    let limit = min(0.25, cellMetres / 32.0);
+    return select(h, clamp(raw + tile.seam.x, h - limit, h), activeEdge);
+  }
+  if (y == 0u || y == N) { return tile.boundary[x][select(0u, 1u, y == N)]; }
+  if (x == 0u || x == N) { return tile.boundary[y][select(2u, 3u, x == N)]; }
+
+  // 仅在靠近边缘的过渡带采样修正项，中心保留原 DEM 分辨率。
+  let h = raw + tile.seam.x;
+  let dist = min(ij, vec2<u32>(N) - ij);
+  if (min(dist.x, dist.y) >= ${BLEND_CELLS}u) { return h; }
+  let t = max(vec2<f32>(0.0), vec2<f32>(1.0) - vec2<f32>(dist) / ${BLEND_CELLS}.0);
+  let w = t * t * (vec2<f32>(3.0) - 2.0 * t);
+  let ns = select(0u, 1u, y > N / 2u);
+  let ew = select(2u, 3u, x > N / 2u);
+  let corner = tile.delta[select(0u, N, x > N / 2u)][ns];
+  return h + w.x * tile.delta[y][ew] + w.y * tile.delta[x][ns] - w.x * w.y * corner;
+}
+
 fn processVertex(input: VertexInput) -> VertexOutput {
   let uvHeight = input.uvHeight;
   let xy = tile.originSize.xy + uvHeight.xy * tile.originSize.z;
-  let height = mix(uvHeight.z, uvHeight.w, tile.params.y) * tile.originSize.w;
+  let height = terrainHeight(input) * tile.originSize.w;
   var out: VertexOutput;
   out.world = vec3<f32>(xy, height);
   out.position = projectPosition(out.world);
