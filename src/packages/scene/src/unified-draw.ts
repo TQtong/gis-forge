@@ -1,10 +1,12 @@
 import type { RenderResourceServices } from '../../runtime/src/index.ts';
 import type { UnifiedView } from '../../view-morph/src/index.ts';
+import { WGS84_A, WGS84_E2 } from '../../core/src/geo/ellipsoid.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 const FLOATS = 52; // mat4 + nine aligned vec4s
 const KEY = 'unified-geodetic-v1';
+const DRAPED_KEY = 'unified-cartography-v1';
 const VERTEX = `
 struct VertexInput {
   @location(0) merc: vec4f,
@@ -26,7 +28,7 @@ struct VertexOutput {
 {{GEOMETRY_MODULE}}
 @vertex fn vs_main(i:VertexInput)->VertexOutput { return processVertex(i); }
 `;
-const PROJECTION = `
+const FRAME = `
 struct Frame {
   vp: mat4x4f,
   merc: vec4f,
@@ -40,10 +42,21 @@ struct Frame {
   sun: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame:Frame;
+`;
+const PROJECTION =
+  FRAME +
+  `
 @group(1) @binding(0) var<storage,read> selectedBits:array<u32>;
 fn projectPosition(worldPos:vec3f)->vec4f { return frame.vp * vec4f(worldPos, 1); }
 `;
-const GEOMETRY = `
+/**
+ * Share the vertex transform while carrying local metres for draped lines and fills.
+ * @param draped True for the cartographic surface variant.
+ * @returns Geometry module for ShaderAssembler.
+ * @example geometryModule(false)
+ */
+function geometryModule(draped: boolean): string {
+  return `
 fn processVertex(i:VertexInput)->VertexOutput {
   // A flat tile wraps as a unit. While bending, its shared edges must agree
   // even when the neighbouring tile belongs to the other Mercator world copy.
@@ -74,10 +87,9 @@ fn processVertex(i:VertexInput)->VertexOutput {
     local.z-=height;
   }
   var clip=projectPosition(local);
-  // At overview scales distinct coplanar triangles interpolate depth a few ULPs
-  // apart. Keep the thematic map stack in front of zero-height imagery while
-  // leaving screen coordinates, physical models and terrain untouched.
-  if (frame.screen.w>0.0 && clip.w>0.0) {
+  // Billboards keep the anchor depth. Lines and fills apply this bias once,
+  // after solving the ellipsoid intersection in the fragment stage.
+  if (i.extra.z==1.0 && frame.screen.w>0.0 && clip.w>0.0) {
     clip.z=min(clip.w,clip.z*(1.0+frame.screen.w*(0.4+max(0.0,i.elevation))));
   }
   let marker=i.extra.z==3.0;
@@ -98,7 +110,7 @@ fn processVertex(i:VertexInput)->VertexOutput {
   output.clipPosition=clip;
   let token=u32(i.token);
   output.token=select(0u,token+u32(frame.style.x),token>0u);
-  output.extra=i.extra;
+  output.extra=${draped ? 'vec4f(local,i.elevation)' : 'i.extra'};
   let selected=(selectedBits[token>>5u] & (1u<<(token&31u)))!=0u;
   let chosen=mix(vec3f(0.97,0.31,0.06),vec3f(1.0,0.8,0.25),i.color.r);
   output.color=vec4f(select(i.color.rgb,chosen,selected),i.color.a*frame.style.y);
@@ -109,20 +121,71 @@ fn processVertex(i:VertexInput)->VertexOutput {
   return output;
 }
 `;
-const FRAGMENT = `
+}
+
+/** Only the draped variant writes fragment depth. Meshes and imagery retain early Z.
+ * @param draped Whether this template targets cartographic lines and fills.
+ * @returns ShaderAssembler fragment template with matching colour and pick outputs.
+ * @example fragmentTemplate(true)
+ */
+function fragmentTemplate(draped: boolean): string {
+  return `
 struct FragmentInput {
   @location(0) color: vec4f,
   @location(1) extra: vec4f,
   @location(2) @interpolate(flat) token: u32,
   @location(3) light: vec2f,
 }
-struct Pixel { @location(0) color: vec4f, @location(1) identity: vec4f }
+struct Pixel {
+  @location(0) color: vec4f,
+  @location(1) identity: vec4f,
+  ${draped ? '@builtin(frag_depth) depth: f32,' : ''}
+}
 {{STYLE_MODULE}}
 @fragment fn fs_main(i:FragmentInput)->Pixel {
   let color=computeColor(i);
   if (color.a<=0.002) {discard;}
   let id=i.token;
-  return Pixel(vec4f(color.rgb*color.a,color.a),vec4f(f32(id&255u),f32((id>>8u)&255u),f32((id>>16u)&255u),255)/255.0);
+  let identity=vec4f(f32(id&255u),f32((id>>8u)&255u),f32((id>>16u)&255u),255)/255.0;
+  return Pixel(vec4f(color.rgb*color.a,color.a),identity${draped ? ',cartographicDepth(i.extra)' : ''});
+}
+`;
+}
+const DRAPED_STYLE =
+  FRAME +
+  `
+fn computeColor(i:FragmentInput)->vec4f { return i.color; }
+
+// In the origin's ENU frame, WGS84 is p.Q.p + 2*N*p.z = 0.
+// Q is the ECEF ellipsoid metric rotated into ENU. Using relative metres
+// avoids subtracting two Earth-sized squares at street scale.
+fn metric(u:vec3f,v:vec3f)->f32 {
+  let pole=vec3f(frame.east.z,frame.north.z,frame.up.z);
+  return dot(u,v)+${WGS84_E2 / (1 - WGS84_E2)}*dot(u,pole)*dot(v,pole);
+}
+fn cartographicDepth(surface:vec4f)->f32 {
+  let p=surface.xyz;
+  let vp=frame.vp;
+  let forward=-normalize(vec3f(vp[0].z,vp[1].z,vp[2].z));
+  // The homogeneous W row gives the reciprocal focal distance, zero for ortho.
+  let d=forward+p*length(vec3f(vp[0].w,vp[1].w,vp[2].w));
+  let n=frame.north.w;
+  let bend=frame.loCurve.w;
+  let h=surface.w*frame.east.w;
+  // Intersect the pixel ray p+t*d with the reference surface at style height.
+  // Scaling the quadratic term gives the plane at zero and WGS84 at one.
+  // The linear height term is for low-relief map annotations, not terrain.
+  let a=bend*metric(d,d);
+  let b=bend*metric(p,d)+n*d.z;
+  let c=bend*metric(p,p)+2.0*n*(p.z-h);
+  let disc=b*b-a*c;
+  // Reject the far side instead of draping hidden features onto the near side.
+  if (b>=0.0 || disc<0.0) { discard; }
+  let t=c/(sqrt(disc)-b);
+  let clip=vp*vec4f(p+t*d,1);
+  if (clip.w<=0.0 || clip.z<0.0 || clip.z>clip.w) { discard; }
+  let bias=frame.screen.w*(0.4+max(0.0,surface.w));
+  return min(1.0,clip.z/clip.w*(1.0+bias));
 }
 `;
 const STYLE = `
@@ -179,18 +242,24 @@ type TextureLease = ReturnType<RenderResourceServices['textureManager']['create'
 /**
  * Register modular shaders and asynchronously prewarm normal and cast-shadow variants.
  * @param services Shared device scope.
- * @param shadow True for a color-only shadow.
+ * @param variant Surface, colour-only shadow or a draped line/fill.
  * @returns Cached pipeline.
- * @example await unifiedPipeline(services,false)
+ * @example await unifiedPipeline(services,'surface')
  * @stability internal
  */
-export function unifiedPipeline(services: RenderResourceServices, shadow: boolean): Promise<GPURenderPipeline> {
+export function unifiedPipeline(
+  services: RenderResourceServices,
+  variant: 'surface' | 'shadow' | 'cartography',
+): Promise<GPURenderPipeline> {
   const assembler = services.shaderAssembler;
-  if (!assembler.getModule('style', KEY)) {
-    assembler.registerRenderTemplate({ id: KEY, vertexCode: VERTEX, fragmentCode: FRAGMENT });
-    assembler.registerModule({ type: 'projection', id: KEY, wgslCode: PROJECTION });
-    assembler.registerModule({ type: 'geometry', id: KEY, wgslCode: GEOMETRY });
-    assembler.registerModule({ type: 'style', id: KEY, wgslCode: STYLE });
+  const shadow = variant === 'shadow',
+    draped = variant === 'cartography';
+  const key = draped ? DRAPED_KEY : KEY;
+  if (!assembler.getModule('style', key)) {
+    assembler.registerRenderTemplate({ id: key, vertexCode: VERTEX, fragmentCode: fragmentTemplate(draped) });
+    assembler.registerModule({ type: 'projection', id: key, wgslCode: PROJECTION });
+    assembler.registerModule({ type: 'geometry', id: key, wgslCode: geometryModule(draped) });
+    assembler.registerModule({ type: 'style', id: key, wgslCode: draped ? DRAPED_STYLE : STYLE });
   }
   const attributes: GPUVertexAttribute[] = [
     { shaderLocation: 0, offset: 0, format: 'float32x4' },
@@ -203,7 +272,7 @@ export function unifiedPipeline(services: RenderResourceServices, shadow: boolea
   ];
   const over: GPUBlendComponent = { operation: 'add', srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
   return services.pipelineCache.getOrCreateAsync({
-    shaderVariant: { template: KEY, projection: KEY, geometry: KEY, style: KEY, features: [] },
+    shaderVariant: { template: key, projection: key, geometry: key, style: key, features: [] },
     topology: 'triangle-list',
     cullMode: 'none',
     depthCompare: shadow ? 'always' : 'greater-equal',
@@ -221,7 +290,7 @@ export function unifiedPipeline(services: RenderResourceServices, shadow: boolea
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: draped ? GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT : GPUShaderStage.VERTEX,
             buffer: { type: 'uniform', minBindingSize: FLOATS * 4 },
           },
         ],
@@ -397,14 +466,16 @@ export class UnifiedDraw {
     a.set(view.east, 28);
     a[31] = style.perspective;
     a.set(view.north, 32);
+    // Prime vertical radius at the ENU origin. Use the padding slot beside north.
+    a[35] = cartography ? WGS84_A / Math.sqrt(1 - WGS84_E2 * view.up[2] * view.up[2]) : 0;
     a.set(view.up, 36);
     a[40] = 2 / style.width;
     a[41] = 2 / style.height;
     a[42] = Number(marker);
     // Fade out the relative depth offset by 24 m/px before street-level
     // objects appear. At 104 m/px, 0.04 m style steps stay ~27 ULPs apart.
-    const overview = Math.min(1,Math.max(0,(view.resolution-24)/80));
-    a[43] = cartography ? overview * 0.00008 * (1-style.curvature) : 0;
+    const overview = Math.min(1, Math.max(0, (view.resolution - 24) / 80));
+    a[43] = cartography ? overview * 0.00008 : 0;
     a[44] = token;
     a[45] = opacity;
     a[46] = Number(style.atmosphere);

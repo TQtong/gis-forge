@@ -45,6 +45,7 @@ export interface WorldLayerOptions {
 export interface WorldBatch {
   /** Inputs in encoded order. */ features: readonly Feature[];
   /** Device-local draw, absent for an empty source. */ draw?: UnifiedDraw;
+  /** Keep the offset uniform and shader in sync until the next generation is ready. */ cartography: boolean;
 }
 
 /** A common layer contract for raster, vector, extrusion and spatial mesh data. */
@@ -119,8 +120,8 @@ export class UnifiedLayer implements Layer {
    * @example await this.initialize(device,services)
    */
   private async initialize(device: GPUDevice, services: RenderResourceServices): Promise<void> {
-    const variants = [unifiedPipeline(services, false)];
-    if (this.type === 'fill-extrusion') variants.push(unifiedPipeline(services, true));
+    const variants = [unifiedPipeline(services, 'surface')];
+    if (this.type === 'fill-extrusion') variants.push(unifiedPipeline(services, 'shadow'));
     const [pipelines, features] = await Promise.all([Promise.all(variants), this.opts.features]);
     if (this.abort.signal.aborted) return;
     this.pipeline = pipelines;
@@ -171,20 +172,37 @@ export class UnifiedLayer implements Layer {
       base: Number(this.paint['fill-extrusion-base'] ?? 0),
     };
     const input = { operation: 'unified-mesh', features: styled, options };
+    // Opted-in lines and fills drape their fragments. Symbols keep their billboard depth,
+    // and meshes, extrusions and imagery always retain their original geometry.
+    const cartography =
+      this.paint['cartographic-offset'] === true && (kind === 'line' || kind === 'fill' || kind === 'circle');
+    const draped = cartography && kind !== 'circle';
     try {
-      const { output } = await this.opts.workers.submit<typeof input, Float32Array>({
+      const mesh = this.opts.workers.submit<typeof input, Float32Array>({
         id: 'world-' + this.id + '-' + first + '-' + revision,
         type: 'custom',
         input,
         priority: 1,
         abortSignal: this.job.signal,
       });
+      const [{ output }, pipeline] = await Promise.all([
+        mesh,
+        draped ? unifiedPipeline(this.services, 'cartography') : undefined,
+      ]);
       if (this.abort.signal.aborted || revision !== this.revision) return;
       const previous = this.batch;
       this.batch = {
         features,
+        cartography,
         draw: output.length
-          ? new UnifiedDraw(this.device, this.services, output, this.pipeline, undefined, features.length)
+          ? new UnifiedDraw(
+              this.device,
+              this.services,
+              output,
+              pipeline ? [pipeline] : this.pipeline,
+              undefined,
+              features.length,
+            )
           : undefined,
       };
       previous?.draw?.destroy();
@@ -252,15 +270,7 @@ export class UnifiedLayer implements Layer {
     const draw = this.batch?.draw;
     if (draw && style.shadows && style.perspective > 0 && this.type === 'fill-extrusion')
       draw.encode(pass, style, 0, this.opacity, true);
-    draw?.encode(
-      pass,
-      style,
-      this.pickOffset,
-      this.opacity,
-      false,
-      false,
-      this.paint['cartographic-offset'] === true,
-    );
+    draw?.encode(pass, style, this.pickOffset, this.opacity, false, false, this.batch?.cartography);
   }
   /** @inheritdoc */
   onRemove(): void {

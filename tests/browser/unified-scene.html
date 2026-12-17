@@ -144,6 +144,62 @@
       check(hits[0]?.id === 'beacon', 'tilted ground clipped marker at ' + dy);
     }
     check((await map.queryRenderedFeatures([mx, my + 28]))[0]?.id === 'region', 'regional surface missing');
+    // A second, much smaller face at sea level used to bury the coarse region's chord.
+    map.addLayer({
+      id: 'shore',
+      type: 'fill',
+      beforeId: 'regional',
+      source: {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              id: 'shore',
+              properties: {},
+              geometry: {
+                type: 'Polygon',
+                coordinates: [
+                  [
+                    [121.3, 31.0],
+                    [121.7, 31.0],
+                    [121.7, 31.5],
+                    [121.3, 31.5],
+                    [121.3, 31.0],
+                  ],
+                ],
+              },
+            },
+          ],
+        },
+      },
+    });
+    await map.scene.layers.get('shore').whenReady();
+    map.setMode('3d', { zoom: 8.4, pitch: 30, bearing: 12 });
+    await next();
+    for (const [x, y] of [
+      [420, 320],
+      [460, 348],
+      [505, 356],
+    ]) {
+      const top = (await map.queryRenderedFeatures([x, y]))[0]?.id;
+      check(top === 'region', 'ellipsoid chord exposed ' + top + ' at ' + [x, y]);
+    }
+    check((await map.queryRenderedFeatures([460, 320]))[0]?.id === 'beacon', 'draping covered marker');
+    // Even with no imagery occluder, the far side must not project onto the near hemisphere.
+    map.setMode('3d', { center: [anchor[0] - 180, -anchor[1]], zoom: 2.25, pitch: 0, bearing: 0 });
+    await next();
+    check(
+      !(await map.queryRenderedFeatures([460, 320])).some((hit) => hit.id === 'region'),
+      'far side draped onto near side',
+    );
+    map.setMode('3d', { center: anchor, zoom: 8.4, pitch: 30, bearing: 12 });
+    map.setPaintProperty('regional', 'cartographic-offset', false);
+    await map.scene.layers.get('regional').whenReady();
+    await next();
+    check((await map.queryRenderedFeatures([460, 348]))[0]?.id === 'shore', 'unflagged chord was moved');
+    map.removeLayer('shore');
     map.removeLayer('regional');
     map.setMode('3d', { zoom: 2.25, pitch: 0 });
     await next();
