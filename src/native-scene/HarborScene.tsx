@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import {
-  ArrowUpRight, Building2, CircleHelp, Crosshair, Layers3, LoaderCircle,
+  ArrowUpRight, Building2, CircleHelp, Crosshair, Expand, Layers3, LoaderCircle,
   Minus, Play, Plus, Square, Waves, X,
 } from 'lucide-react';
 import { GeoForgeErrorCode, MapFull, type Feature } from '../packages/preset-full/src/index.ts';
@@ -14,7 +14,8 @@ const ANCHOR: [number, number] = [121.495, 31.24];
 const LOCAL_ZOOM = 15.45;
 /** UnifiedView accounts for the shorter viewport dimension when fitting a globe. */
 const GLOBE_ZOOM = 2.25;
-const LOCAL_PITCH = 53, LOCAL_BEARING = 24;
+const LOCAL_PITCH = 45, SPATIAL_PITCH = 62, LOCAL_BEARING = 24;
+const RAD = Math.PI / 180;
 /** City detail becomes available at this zoom. */
 const DISTRICT_ZOOM = 11.4;
 /** Blend city-scale cartography into the local Natural Earth overview. */
@@ -25,7 +26,7 @@ const TILT_MS = 1050, FLIGHT_MS = 2600, REST_MS = 1450;
 /** Keep React text updates independent of GPU frame rate. */
 const READOUT_MS = 95;
 const VIEWS = [
-  ['2d', '2D', '平面'], ['25d', '2.5D', '倾斜'], ['3d', '3D', '地球'],
+  ['2d', '2D', '正交平面'], ['25d', '2.5D', '倾斜地图'], ['3d', '3D', '三维地球'],
 ] as const;
 const LAYERS = [
   ['ground', '街区', 'fill'], ['water', '水系', 'fill'], ['parks', '绿地', 'fill'],
@@ -34,7 +35,7 @@ const LAYERS = [
 ] as const;
 type ViewMode = typeof VIEWS[number][0];
 type Panel = 'layers' | 'help' | null;
-type Command = ViewMode | 'near' | 'tour' | 'in' | 'out' | 'stop';
+type Command = ViewMode | 'near' | 'overview' | 'tour' | 'in' | 'out' | 'stop';
 
 /** React only reflects the active engine. A mode change never remounts the surface. */
 interface Controls {
@@ -149,7 +150,6 @@ export function HarborScene(): ReactElement {
       owner = map;
       let selected: string | number = 'beacon';
       let lastRead = -Infinity;
-      let local = { center: [...ANCHOR] as [number, number], zoom: cityZoom(element) };
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
       /** Synchronize the readout after gestures or flight frames. @returns Nothing. @example read() */
@@ -170,46 +170,52 @@ export function HarborScene(): ReactElement {
       }
 
       /**
-       * Preserve the last district target for the return leg.
-       * @param mode Destination projection.
-       * @param reset True to restore the landmark bookmark.
-       * @returns Duration in milliseconds, zero for reduced motion.
-       * @example navigate('25d', true)
+       * Change projection in place. The visible target and scale belong to the user.
+       * @param mode Requested projection from the toolbar or its keyboard shortcut.
+       * @example navigate('3d')
        */
-      function navigate(mode: ViewMode, reset = false): number {
-        const zoom = map.getZoom(), far = zoom < DISTRICT_ZOOM;
-        const global = mode === '3d';
-        if (reset) local = { center: [...ANCHOR], zoom: cityZoom(element) };
-        else if (!far && map.currentMode !== '3d') local = { center: map.getCenter(), zoom };
-
-        const duration = reduced.matches ? 0 : (far !== global ? FLIGHT_MS : TILT_MS);
-        const flight = {
-          duration, center: global ? map.getCenter() : local.center,
-          zoom: global ? GLOBE_ZOOM : local.zoom,
-          pitch: mode === '25d' ? LOCAL_PITCH : 0,
-          bearing: mode === '25d' ? LOCAL_BEARING : 0,
-        };
-        map.setMode(mode, flight);
+      function navigate(mode: ViewMode): void {
+        if (map.currentMode === mode) return;
+        const pitch = mode === '25d' ? LOCAL_PITCH : mode === '3d' && map.getZoom() >= DISTRICT_ZOOM ? SPATIAL_PITCH : 0;
+        map.setMode(mode, { duration: reduced.matches ? 0 : TILT_MS, pitch });
         read();
+      }
+
+      /**
+       * Visit one camera bookmark in the active projection.
+       * @param near True for the harbour, false for the overview centred on the current target.
+       * @returns Travel time in milliseconds.
+       * @example bookmark(false)
+       */
+      function bookmark(near: boolean): number {
+        map.stop();
+        const mode = map.currentMode;
+        const pitch = mode === '3d' ? SPATIAL_PITCH : mode === '25d' ? LOCAL_PITCH : 0;
+        const zoom = near ? cityZoom(element) : GLOBE_ZOOM;
+        const duration = reduced.matches ? 0 : Math.abs(zoom - map.getZoom()) > 3 ? FLIGHT_MS : TILT_MS;
+        map.flyTo({
+          center: near ? [...ANCHOR] : map.getCenter(), zoom, duration,
+          pitch: near ? pitch * RAD : 0,
+          bearing: near && mode !== '2d' ? LOCAL_BEARING * RAD : 0,
+        });
         return duration;
       }
 
       /**
-       * Schedule one step at a time so cancellation never leaves queued camera operations.
+       * Tour the area and return to the harbour without changing the selected mode.
        * @param step Zero-based route index.
-       * @returns Nothing.
        * @example tour(0)
        */
       function tour(step: number): void {
         if (signal.aborted) return;
-        const route = ['2d', '25d', '3d', '25d'] as const;
+        const route = [true, false, true];
         if (step === route.length) {
           timer = undefined;
           setTouring(false);
           return;
         }
         try {
-          const time = navigate(route[step], step === 0);
+          const time = bookmark(route[step]);
           timer = window.setTimeout(() => tour(step + 1), time + (step + 1 === route.length ? 0 : REST_MS));
         } catch (error) {
           timer = undefined;
@@ -273,7 +279,7 @@ export function HarborScene(): ReactElement {
             if (stopTour) return;
             if (command === 'stop') map.stop();
             else if (command === 'tour') { setTouring(true); tour(0); }
-            else if (command === 'near') navigate('25d', true);
+            else if (command === 'near' || command === 'overview') bookmark(command === 'near');
             else if (command === 'in' || command === 'out') {
               const zoom = Math.min(22, Math.max(0, map.getZoom() + (command === 'in' ? 1 : -1)));
               map.stop();
@@ -384,7 +390,8 @@ export function HarborScene(): ReactElement {
             <dt>平移</dt><dd>拖动地图</dd>
             <dt>缩放</dt><dd>滚轮或 + / −</dd>
             <dt>倾斜和旋转</dt><dd>按住中键拖动</dd>
-            <dt>切换视角</dt><dd>1 / 2 / 3</dd>
+            <dt>原地切换模式</dt><dd>2D / 2.5D / 3D 按钮或数字键 1 / 2 / 3</dd>
+            <dt>查看整个地球</dt><dd>选择 3D，再点「全景」</dd>
             <dt>开始或停止巡航</dt><dd>空格</dd>
             <dt>返回近景</dt><dd>Home</dd>
             <dt>中断动画</dt><dd>Esc</dd>
@@ -403,8 +410,11 @@ export function HarborScene(): ReactElement {
           <button type="button" aria-label="缩小" disabled={view.zoom <= 0} onClick={() => controls.current?.run('out')}><Minus size={19} /></button>
         </div>
         <nav className="harbor-dock harbor-plate" aria-label="视角">
-          <button type="button" title="返回江湾港近景" onClick={() => controls.current?.run('near')}>
+          <button type="button" className="harbor-bookmark" title="返回江湾港近景，保持当前模式" onClick={() => controls.current?.run('near')}>
             <Crosshair size={17} />近景
+          </button>
+          <button type="button" className="harbor-bookmark" title="拉远查看全景，保持当前模式" onClick={() => controls.current?.run('overview')}>
+            <Expand size={17} />全景
           </button>
           <div role="group" aria-label="投影模式">
             {VIEWS.map(([id, label, title]) => <button type="button" key={id} title={title}

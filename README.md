@@ -17,12 +17,13 @@
 
 运行 `npm run dev`，用启用了 WebGPU 的浏览器访问终端显示的本机地址。默认首页为[江湾港](./src/native-scene/HarborScene.tsx)。全球影像取自仓库内 Natural Earth II，港区、桥梁与周边区域是虚构的设计数据。场景不需要影像令牌。
 
-- 点击建筑，再点右下角的「巡航」。动画依次经过正交地图、倾斜街区、WGS84 地球并回到近景。选中建筑在远景缩为同一要素的圆点。
-- 按 `1`、`2`、`3` 切换视角，空格开始或停止巡航，Esc 中断，Home 返回港口。可拖动平移、中键拖动旋转或倾斜、滚轮缩放。倾斜视图向外缩小时自动进入球面，显式 2D 保持正交。
+- 点击一栋建筑，再点右下角的 **2D、2.5D、3D** 按钮原地切换。三个模式保留当前中心、缩放级别和选中要素。数字键 `1`、`2`、`3` 对应三个按钮。
+- 查看完整地球时先点 **3D**，再点 **全景**。点 **近景** 或按 Home 返回江湾港。近景、全景、巡航、滚轮、双指缩放和加减按钮均保持当前模式。选中建筑在远景显示为同一要素的圆点。
+- 拖动平移，2.5D 和 3D 中按住中键拖动可旋转、倾斜。空格在当前模式下开始或停止巡航，Esc 结束动画。
 - 从「图层」开关区域底图、街区、水系、绿地、道路、建筑、立体桥梁及地标。四座桥的三角网格与建筑、道路共用场景深度。
 - 右上角「经典版」或 `/?classic=1` 可进入原有工作台。以下影像和地名搜索配置适用于经典版。
 
-开发服务器提供 [WebGPU 同场景回归](./tests/browser/unified-scene.html) 和[深度回读回归](./tests/browser/unified-frame.html)。浏览器访问对应的 `/tests/browser/` 路径，页面显示 PASS 表示当前环境通过。
+开发服务器提供[首页按钮回归](./tests/browser/harbor-buttons.html)、[WebGPU 同场景回归](./tests/browser/unified-scene.html)、[极区接缝回归](./tests/browser/unified-poles.html) 和[深度回读回归](./tests/browser/unified-frame.html)。浏览器访问对应的 `/tests/browser/` 路径，页面显示 PASS 表示当前环境通过。
 
 [2026-12-15 修复与验收记录](./doc/2026-12-15-gis-forge-repairs.md)列出了本次提交、已接通的能力、验证结果和仍待解决的问题。
 
@@ -95,7 +96,7 @@ map.addSource('earth', {
 });
 map.addLayer({ id: 'earth', type: 'raster', source: 'earth' });
 await map.ready();
-map.setMode('3d', { zoom: 2.25, pitch: 0, bearing: 0, duration: 2000 });
+map.setMode('3d', { duration: 1000 });
 ```
 
 [MapFull](./src/packages/preset-full/src/map-full.ts) 的统一路径支持栅格、GeoJSON 点线面、拉伸建筑、三角网格、MVT 和显式层级 3D Tiles 的 GLB 或 b3dm 三角面。三维瓦片当前使用基础色，未覆盖纹理、Draco、隐式层级及全部内容类型。独立 Globe3D 与经典工作台保留各自原入口。详见[场景生命周期记录](./doc/bug-fixes/2026-12-16-mapfull-projection-lifetime.md)。

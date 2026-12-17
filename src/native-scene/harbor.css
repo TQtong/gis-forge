@@ -204,7 +204,7 @@
 }
 @media (max-width: 880px) {
   .harbor-hint { display: none; }
-  .harbor-selection { max-width: calc(100vw - 460px); }
+  .harbor-selection { max-width: calc(100vw - 548px); }
 }
 @media (max-width: 720px) {
   .harbor { --edge: 12px; }
@@ -219,7 +219,7 @@
   .harbor-dock { left: var(--edge); padding: 5px; gap: 4px; justify-content: space-between; }
   .harbor-dock [role="group"] { flex: 1; justify-content: space-around; }
   .harbor-dock [role="group"] button { flex: 1; min-width: 36px; padding: 0 5px; font-size: 14px; }
-  .harbor .harbor-tour, .harbor-dock > button:first-child { min-width: 63px; padding: 0 6px; gap: 4px; font-size: 13px; }
+  .harbor .harbor-tour, .harbor .harbor-bookmark { min-width: 57px; padding: 0 6px; gap: 4px; font-size: 13px; }
   .harbor-selection { bottom: calc(var(--baseline) + 65px); max-width: calc(100vw - 89px); gap: 8px; padding: 6px 11px; min-height: 53px; }
   .harbor-height { padding-left: 11px; }
   .harbor-height strong { font-size: 21px; }
@@ -233,8 +233,9 @@
   .harbor { --baseline: calc(53px + env(safe-area-inset-bottom)); }
   .harbor-status span:last-child { width: 100%; text-align: center; }
 }
-@media (max-width: 330px) {
-  .harbor-title svg, .harbor-dock > button:first-child svg { display: none; }
+@media (max-width: 360px) {
+  .harbor-title svg, .harbor-bookmark svg { display: none; }
+  .harbor .harbor-bookmark { min-width: 39px; padding: 0 4px; }
 }
 @media (max-height: 450px) {
   .harbor { --edge: 8px; }
