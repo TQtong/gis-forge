@@ -120,6 +120,18 @@ describe('UnifiedView camera and the uploaded clip transform', () => {
     }
   });
 
+  it.each([-157.5, 157.5])('keeps the visible map edge continuous near zero curvature at %f°', longitude => {
+    const view = new UnifiedView();
+    const x = 520 + longitude * 512 / 360;
+    for (const c of [0, 1e-6, 0.0001, 0.001, 0.0001, 0]) {
+      view.update(0, 0, 0, 0, 0, 1, c, 1040, 780);
+      const point = view.project(longitude, 0);
+      expect(point).not.toBeNull();
+      expect(Math.abs(point![0] - x)).toBeLessThan(0.5);
+      expect(view.unproject(...point!)?.[0]).toBeCloseTo(longitude, 6);
+    }
+  });
+
   it.each([0.8, 0.9487343207, 0.999, 1])('joins longitudes at the polar caps for curvature %f', c => {
     const view = new UnifiedView();
     for (const sign of [-1,1]) {

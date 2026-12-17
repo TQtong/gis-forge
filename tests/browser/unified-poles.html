@@ -53,6 +53,27 @@
           samples++;
         }
     };
+    // At zoom zero the entire map is on screen. Both edges must still be present
+    // when a button first starts bending the sheet, and when the bend reverses.
+    map.setMode('25d', { center: [0, 0], zoom: 0, pitch: 0, bearing: 0 });
+    await next();
+    let edgeSamples = 0;
+    for (const mode of ['3d', '25d']) {
+      map.setMode(mode, { duration: 900, pitch: 0 });
+      const prior = edgeSamples;
+      while (map.isMoving()) {
+        await next();
+        const c = map.world.values[6];
+        if (c <= 0 || c > 0.035) continue;
+        for (const x of [296, 744]) {
+          check((await map.frame.depthAt(x, 390)) > 0, 'missing map edge at ' + [mode, x, c]);
+          edgeSamples++;
+        }
+      }
+      check(edgeSamples > prior, 'no edge frames for ' + mode);
+    }
+    map.setMode('3d', { center: [92, 63], zoom: 2.25, pitch: 0, bearing: 0 });
+    await next();
     map.setZoom(2.98);
     await checkCap(1);
     for (const [lon, sign] of [
@@ -95,7 +116,7 @@
       'camera reset',
     );
     check(!errors.length, JSON.stringify(errors));
-    log.textContent = JSON.stringify({ status: 'PASS', samples, transitionSamples, errors });
+    log.textContent = JSON.stringify({ status: 'PASS', samples, transitionSamples, edgeSamples, errors });
   } catch (error) {
     log.textContent = JSON.stringify({ status: 'FAILED', message: error.message, samples, errors });
     throw error;

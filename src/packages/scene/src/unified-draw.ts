@@ -64,7 +64,8 @@ fn processVertex(i:VertexInput)->VertexOutput {
   var xy=(i.merc.xy-frame.merc.xy)+(i.merc.zw-frame.merc.zw);
   if (frame.loCurve.w>0.0 && frame.loCurve.w<1.0) {
     xy.x-=round(xy.x/worldWidth)*worldWidth;
-    let rear=1.0-smoothstep(0.375,0.5,abs(xy.x)/worldWidth);
+    // Match the angular interval used by CPU projection and inverse picking.
+    let rear=smoothstep(0.0,frame.up.w,0.5-abs(xy.x)/worldWidth);
     // Recover geodetic cos(latitude) from the WGS84 surface normal.
     // cos(atan(sinh(pi))) is the cosine at the Web Mercator cutoff.
     let up=normalize(vec3f(i.hi.xy,i.hi.z/0.99330562001));
@@ -469,6 +470,7 @@ export class UnifiedDraw {
     // Prime vertical radius at the ENU origin. Use the padding slot beside north.
     a[35] = cartography ? WGS84_A / Math.sqrt(1 - WGS84_E2 * view.up[2] * view.up[2]) : 0;
     a.set(view.up, 36);
+    a[39] = view.rearWidth;
     a[40] = 2 / style.width;
     a[41] = 2 / style.height;
     a[42] = Number(marker);

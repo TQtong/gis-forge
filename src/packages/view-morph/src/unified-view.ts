@@ -10,6 +10,8 @@ import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts
 const RAD = Math.PI / 180;
 /** Taper the unused rear quarter of the projected world before its cut. */
 const REAR_INTERVAL = Math.PI / 4;
+/** Resolve the wrap over at least two float32 steps at half a world. */
+const MIN_REAR_INTERVAL = 2 * Math.PI * 2 ** -23;
 /** The polar cap lies outside the planar map. Its longitudes converge at the pole. */
 const CAP_COSINE = Math.cos(MAX_LATITUDE * RAD);
 
@@ -104,6 +106,7 @@ export class UnifiedView {
   private halfWidth = 0;
   private halfHeight = 0;
   private curvature = 0;
+  private rearInterval = MIN_REAR_INTERVAL;
   private inverseFocalDistance = 0;
   private hitLongitude = 0;
   private hitLatitude = 0;
@@ -111,6 +114,10 @@ export class UnifiedView {
 
   /** Centre scale converting Mercator deltas to local metres. @returns Scale. @example view.scale @stability experimental */
   get scale(): number { return this.flatScale; }
+  /** Rear taper in fractions of one turn, shared with WGSL.
+   * @returns Normalized angular width. @example view.rearWidth @stability internal
+   */
+  get rearWidth(): number { return this.rearInterval / (2 * Math.PI); }
   /** Target-plane metres per CSS pixel. @returns Resolution. @example view.resolution @stability experimental */
   get resolution(): number { return this.metresPerPixel; }
   /** Distance along the principal ray to the target in metres. @returns Range. @example view.distance @stability experimental */
@@ -152,6 +159,9 @@ export class UnifiedView {
     this.longitude = wrap(lon);
     this.latitude = curvature === 0 ? clampLatitude(lat) : lat;
     this.curvature = curvature;
+    // Start at the map cut and expand the seam only as the world bends.
+    // An immediate 45-degree fold would hide visible edges at low zoom.
+    this.rearInterval = Math.max(MIN_REAR_INTERVAL, curvature * REAR_INTERVAL);
     this.halfWidth = width / 2;
     this.halfHeight = height / 2;
     lngLatToMercator(this.origin, this.longitude, this.latitude);
@@ -287,7 +297,7 @@ export class UnifiedView {
     // Mercator X would still leave a strip of sky through a nearly closed globe.
     let x = this.mercator[0];
     if (c > 0 && c < 1) {
-      const rear = Math.min(1, Math.max(0, (Math.PI - Math.abs(delta * RAD)) / REAR_INTERVAL));
+      const rear = Math.min(1, Math.max(0, (Math.PI - Math.abs(delta * RAD)) / this.rearInterval));
       const cap = Math.min(1, Math.cos(latitude * RAD) / CAP_COSINE);
       x *= taper(rear) * taper(cap);
     }
@@ -438,9 +448,9 @@ export class UnifiedView {
       // Differentiate both factors in position() so that a pointer follows
       // the same cap and rear meridian as the raster vertices in transit.
       const angle = delta * RAD;
-      const rear = Math.min(1, Math.max(0, (Math.PI - Math.abs(angle)) / REAR_INTERVAL));
+      const rear = Math.min(1, Math.max(0, (Math.PI - Math.abs(angle)) / this.rearInterval));
       const cap = Math.min(1, cl / CAP_COSINE);
-      const rearSlope = -Math.sign(angle) * 6 * rear * (1 - rear) / REAR_INTERVAL;
+      const rearSlope = -Math.sign(angle) * 6 * rear * (1 - rear) / this.rearInterval;
       const capSlope = -sl * 6 * cap * (1 - cap) / CAP_COSINE;
       const lx = flat * taper(cap) * (taper(rear) + angle * rearSlope) + n * cl * cd;
       const ly = n * cl * sd * this.sinLat, lz = -n * cl * sd * this.cosLat;
