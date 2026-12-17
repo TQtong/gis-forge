@@ -35,6 +35,11 @@ export class UnifiedFrame {
   private readonly encode: (pass: GPURenderPassEncoder) => void;
   private readonly projection: FrameProjection;
 
+  /** Borrowed world color attachment after the latest allocation. */
+  get colorTexture(): TextureHandle | null { return this.current?.textures.get('surface') ?? null; }
+  /** Borrowed reversed-Z depth attachment after the latest allocation. */
+  get depthTexture(): TextureHandle | null { return this.current?.textures.get('depth') ?? null; }
+
   /**
    * Borrow the device and scope of the map. Layer callbacks may only encode draw commands.
    * @param device Shared device.

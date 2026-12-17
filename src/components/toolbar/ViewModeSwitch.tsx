@@ -1,10 +1,10 @@
 import { type ReactElement } from 'react';
 
 /** 三种视图模式的 key */
-export type MapViewMode = '2d' | '2.5d' | 'globe';
+export type MapViewMode = '2d' | '2.5d' | '3d' | 'globe';
 
 /** 按钮显示顺序 */
-const MODE_ORDER: MapViewMode[] = ['2d', '2.5d', 'globe'];
+const MODE_ORDER: MapViewMode[] = ['2d', '2.5d', '3d'];
 
 /**
  * @param mode - 内部 map mode key
@@ -12,7 +12,7 @@ const MODE_ORDER: MapViewMode[] = ['2d', '2.5d', 'globe'];
  */
 function modeLabel(mode: MapViewMode): string {
     if (mode === '2.5d') { return '2.5D'; }
-    if (mode === 'globe') { return 'Globe'; }
+    if (mode === '3d') { return '3D'; }
     return '2D';
 }
 
@@ -24,7 +24,7 @@ export interface ViewModeSwitchProps {
 }
 
 /**
- * 分段按钮组：2D / 2.5D / Globe。
+ * 分段按钮组：2D / 2.5D / 3D。
  * 受控组件——由父级 `App` 管理 `mode` 状态。
  */
 export function ViewModeSwitch({ mode, onModeChange }: ViewModeSwitchProps): ReactElement {

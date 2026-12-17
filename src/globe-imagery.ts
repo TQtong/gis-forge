@@ -41,7 +41,7 @@ export interface HomeImagery {
 }
 
 /** 通过白名单校验的线上图源，适用于三种视图。 */
-interface OnlineSource {
+export interface OnlineSource {
     /** 公开瓦片模板。 */
     readonly url: string;
     /** 原生瓦片的最高层级。 */
@@ -187,7 +187,7 @@ export function watchAerialTiles(
 }
 
 /** 公开的构建期配置，不应填写私有令牌。 */
-interface ImageryEnvironment {
+export interface ImageryEnvironment {
     /** 显式指定的三维 WebMercator XYZ 模板，空串或 off 强制本地。 */
     readonly VITE_GLOBE_IMAGERY_URL?: string;
     /** 自有模板的最高原生层级，整数 0～24，默认 19。 */
@@ -204,8 +204,9 @@ interface ImageryEnvironment {
  * @param env 部署时设置的公开变量。
  * @returns 可用的在线影像源和署名，配置无效时返回 null。
  * @example readOnlineSource(OSM_BASEMAP.url, {})
+ * @stability internal
  */
-function readOnlineSource(url: string, env: ImageryEnvironment): OnlineSource | null {
+export function readOnlineSource(url: string, env: ImageryEnvironment): OnlineSource | null {
     // tileUrl 每个坐标只替换一次。子域模板需要额外配置，主页暂不传入子域名。
     const rest = url.replace('{z}', '').replace('{x}', '').replace(/\{-?y\}/, '');
     if (!url.includes('{z}') || !url.includes('{x}') || !/\{-?y\}/.test(url) || /[{}#]/.test(rest)) return null;

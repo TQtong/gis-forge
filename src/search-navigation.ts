@@ -1,5 +1,6 @@
 import type { Globe3D } from './packages/preset-3d/src/index.ts';
 import type { Map2D } from './packages/preset-2d/src/index.ts';
+import type { MapFull } from './packages/preset-full/src/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from './packages/core/src/infra/errors.ts';
 import { clampLatitude, groundResolution } from './packages/core/src/geo/index.ts';
 
@@ -19,6 +20,7 @@ const OUTLINE = 2;
 /** 仅依赖各预设的公共方法。 */
 type LocationEngine =
     | Pick<Map2D, 'addLayer' | 'removeLayer' | 'getLayer' | 'getSource' | 'flyTo' | 'scene'>
+    | Pick<MapFull, 'addLayer' | 'removeLayer' | 'getLayer' | 'getSource' | 'flyTo' | 'scene' | 'currentMode'>
     | Pick<Globe3D, 'addEntity' | 'removeEntity' | 'flyTo' | 'camera'>;
 
 /** 一份定位会话仅绑定一个已就绪的地图实例。 */
@@ -70,7 +72,8 @@ export function createSearchNavigation(map: LocationEngine, height: () => number
             || zoom < 0 || zoom > MAX_ZOOM) {
             throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, '地点坐标或缩放级别超出范围');
         }
-        if (!('addEntity' in map) && clampLatitude(lat) !== lat) {
+        const isGlobe = 'addEntity' in map || ('currentMode' in map && map.currentMode === '3d');
+        if (!isGlobe && clampLatitude(lat) !== lat) {
             throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, '该纬度超出平面地图范围，请切换到地球模式');
         }
         clearMarker();

@@ -1,0 +1,113 @@
+<!doctype html><meta charset="utf-8" /><title>Shared terrain and online imagery</title>
+<style>
+  body {
+    margin: 0;
+    background: #091925;
+    color: white;
+  }
+  #host {
+    width: 1070px;
+    height: 750px;
+  }
+  output {
+    font: 12px monospace;
+    display: block;
+    max-width: 1070px;
+  }
+</style>
+<div id="host"></div>
+<output>running</output>
+<script type="module">
+  import { MapFull } from '/src/packages/preset-full/src/index.ts';
+  import { addLocalEarth, connectWorkbenchImagery, EARTH_LAYER, AERIAL_LAYER } from '/src/workbench-imagery.ts';
+  const host = document.querySelector('#host'),
+    log = document.querySelector('output');
+  const check = (v, msg) => {
+    if (!v) throw Error(msg);
+  };
+  const next = () => new Promise(requestAnimationFrame);
+  const errors = [],
+    params = new URLSearchParams(location.search);
+  const map = new MapFull({ container: host, mode: '3d', center: [107, 62], zoom: 2.25, pitch: 0 });
+  map.on('error', (e) => errors.push(e.error.message));
+  addLocalEarth(map);
+  let credit, imagery;
+  async function until(predicate) {
+    const end = performance.now() + 45000;
+    while (!predicate() && performance.now() < end) await next();
+    check(predicate(), 'timed out ' + credit?.notice);
+  }
+  try {
+    await map.ready();
+    const surface = map.getCanvas(),
+      local = map.scene.layers.get(EARTH_LAYER),
+      device = map.renderer.device;
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+    imagery = connectWorkbenchImagery(map, import.meta.env, (state) => (credit = state));
+    await next();
+    check(local.isLoaded && local.getData().visibleTiles > 0, 'waiting for network');
+    await until(() => credit?.online || (!credit?.loading && credit?.notice));
+    check(credit.online, credit.notice);
+    const online = map.scene.layers.get(AERIAL_LAYER);
+    await until(() => online.getData().level === 3);
+    const counters = online.getData();
+    check(counters.visibleTiles > 0, 'empty online image');
+    // Sample the actual framebuffer in both polar caps, including the transition at 85°.
+    let depths = 0;
+    for (const sign of [1, -1]) {
+      map.setCenter([107, 62 * sign]);
+      await next();
+      for (const lat of [83, 84.8, 85, 85.05, 85.2, 86, 88, 90]) {
+        for (const lon of [45, 107, 158]) {
+          const p = map.cartographicToScreen(lon, lat * sign);
+          check(p && (await map.frame.depthAt(...p)) > 0, 'missing cap ' + [lon, lat * sign]);
+          depths++;
+        }
+      }
+    }
+    const start = map.getCenter(),
+      level = map.getZoom();
+    for (const mode of ['25d', '2d', '3d']) {
+      map.setMode(mode, { pitch: mode === '25d' ? 45 : 0 });
+      await next();
+      check(
+        map.scene.layers.get(AERIAL_LAYER) === online && map.scene.layers.get(EARTH_LAYER) === local,
+        'layer replaced',
+      );
+      check(map.getZoom() === level && map.getCenter().every((v, i) => v === start[i]), 'camera reset');
+      check((mode === '3d') === local.getData().visibleTiles > 0, 'unexpected local coverage');
+      check((await map.frame.depthAt(535, 375)) > 0, 'missing centre ' + mode);
+    }
+    imagery.setOnline(false);
+    await next();
+    check(!credit.online && local.getData().visibleTiles === 32, 'missing offline matrix');
+    imagery.setOnline(true);
+    await next();
+    check(credit.online && map.scene.layers.get(AERIAL_LAYER) === online, 'cache discarded');
+    window.dispatchEvent(new Event('offline'));
+    await next();
+    check(!credit.online && !map.getLayer(AERIAL_LAYER) && !map.getSource(AERIAL_LAYER), 'offline retained layer');
+    window.dispatchEvent(new Event('online'));
+    await until(() => credit?.online);
+    await next();
+    map.setCenter([107, 62]);
+    await until(() => map.scene.layers.get(AERIAL_LAYER).getData().level === 3);
+    await next();
+    await device.queue.onSubmittedWorkDone();
+    check(map.renderer.device === device && map.getCanvas() === surface && !errors.length, errors.join(','));
+    log.value = JSON.stringify({ ok: true, source: credit.attribution, counters, depths });
+    if (!params.has('keep')) {
+      imagery.dispose();
+      imagery.dispose();
+      map.remove();
+    }
+  } catch (error) {
+    log.value = JSON.stringify({
+      ok: false,
+      error: String(error),
+      errors,
+      notice: credit?.notice,
+      status: map.scene.layers.get(AERIAL_LAYER)?.getData(),
+    });
+  }
+</script>

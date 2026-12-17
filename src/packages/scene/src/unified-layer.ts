@@ -127,6 +127,7 @@ export class UnifiedLayer implements Layer {
     this.pipeline = pipelines;
     if (this.opts.raster) {
       this.raster = this.opts.raster(device, services, pipelines[0]);
+      this.raster.setPolarOnly(this.paint['raster-polar-only'] === true);
       await this.raster.initialize();
     } else if (this.opts.tiles) {
       this.stream = this.opts.tiles((updated) => {
@@ -294,11 +295,28 @@ export class UnifiedLayer implements Layer {
   getLayoutProperty(name: string): unknown {
     return this.layout[name];
   }
+  /**
+   * Return current source statistics for the workbench, without exposing GPU leases.
+   * @returns Visible content or an imagery status snapshot.
+   * @example layer.getData()
+   * @stability internal
+   */
+  getData(): unknown {
+    const raster = this.raster;
+    if (!raster) return this.features;
+    return {
+      visibleTiles: this.inRange() ? raster.visibleTiles : 0,
+      level: raster.imageryLevel, cacheBytes: raster.cacheBytes, pendingTiles: raster.pendingTiles,
+      failedTiles: raster.failedTiles, terrainTiles: raster.terrainTileCount,
+    };
+  }
+
   /** @inheritdoc */
   setPaintProperty(name: string, value: unknown): void {
+    if (name === 'raster-polar-only') this.raster?.setPolarOnly(value === true);
     this.paint[name] = value;
     if (name.endsWith('-opacity')) this.updateOpacity();
-    else this.refresh();
+    else if (this.type !== 'raster') this.refresh();
     this.opts.dirty();
   }
   /** Read premultiplied coverage from the typed layer prefix. @example this.updateOpacity() */

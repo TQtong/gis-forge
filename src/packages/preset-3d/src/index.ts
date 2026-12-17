@@ -45,3 +45,5 @@ export type { GlobeImageryTileEvent, GlobeImageryTileErrorEvent } from './globe-
 export type { GlobePointStyle } from '../../globe/src/index.ts';
 export type { PerformanceBudget, PerformanceDowngrade, GlobeEffectsPassState, GlobeEffectsAssetStats } from '../../core/src/index.ts';
 export type { GlobePerformanceControls } from '../../runtime/src/index.ts';
+export { UnifiedEffects } from './unified-effects.ts';
+export type { UnifiedEffectsOptions } from './unified-effects.ts';

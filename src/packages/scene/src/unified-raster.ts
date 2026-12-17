@@ -74,6 +74,8 @@ export class UnifiedRaster {
   private generation?: AbortController;
   private startup?: Promise<void>;
   private ready = false;
+  private caps = false;
+  private drawn = 0;
   private disposed = false;
   private desired: Tile[] = [];
   private visible: Tile[] = [];
@@ -103,6 +105,49 @@ export class UnifiedRaster {
       for (let x = 0; x < scheme.numX(level); x++) this.roots.push(tile(level, x, y));
     }
   }
+
+  /**
+   * Restrict the fallback to the portion absent from Web Mercator. The
+   * complete matrix stays resident for a same-frame return to local imagery.
+   * @param enabled Use just the geographic caps.
+   * @example raster.setPolarOnly(true)
+   * @stability internal
+   */
+  setPolarOnly(enabled: boolean): void {
+    if (enabled && !this.options.geographic) {
+      throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Polar coverage requires geographic imagery.');
+    }
+    if (this.caps === enabled || this.disposed) return;
+    this.caps = enabled;
+    this.options.dirty();
+  }
+
+  /** Number of actually encoded tiles in the most recent draw.
+   * @returns Draw count. @example raster.visibleTiles @stability internal
+   */
+  get visibleTiles(): number { return this.drawn; }
+
+  /** CPU image and mesh/texture payload in the imagery cache.
+   * @returns Estimated bytes. @example raster.cacheBytes @stability internal
+   */
+  get cacheBytes(): number { return this.bytes; }
+
+  /** Inspect outstanding requests, including detail retries.
+   * @returns Outstanding tile count. @example raster.pendingTiles @stability internal
+   */
+  get pendingTiles(): number { return this.active.size + this.retries.size; }
+
+  /** Check progress of the current detail group.
+   * @returns Number of requested tiles awaiting retry.
+   * @example raster.failedTiles @stability internal
+   */
+  get failedTiles(): number { return this.retries.size; }
+
+  /** Level of the most recent complete texture set.
+   * @returns XYZ level, or null if the layer has not loaded yet.
+   * @example raster.imageryLevel @stability internal
+   */
+  get imageryLevel(): number | null { return this.visible[0]?.z ?? null; }
 
   /**
    * Await complete fallback imagery before allowing a map load event.
@@ -296,7 +341,7 @@ export class UnifiedRaster {
   updateTerrain(lon: number, lat: number, zoom: number, style: UnifiedStyle): void {
     if (this.disposed || !this.ready || !this.visible.length) return;
     const terrain = style.terrain;
-    if (!terrain || style.perspective === 0) {
+    if (!terrain || style.perspective === 0 || this.caps) {
       this.relief?.destroy();
       this.relief = undefined;
       this.meshImages = undefined;
@@ -450,15 +495,37 @@ export class UnifiedRaster {
    * @stability internal
    */
   encode(pass: GPURenderPassEncoder, style: UnifiedStyle, opacity: number): void {
+    this.drawn = 0;
     if (this.disposed || opacity <= 0) return;
+    if (this.caps) {
+      // Mercator has no polar area. Do not submit any background tile in
+      // orthographic or pitched planar views, even if terrain is enabled.
+      if (style.curvature === 0) return;
+      for (const coord of this.roots) {
+        const { y, z } = coord;
+        const scheme = this.source.scheme;
+        if (scheme.yLat(y, z) < 85 && scheme.yLat(y + 1, z) > -85) continue;
+        const entry = this.cache.get(coord.key);
+        if (!entry) continue;
+        entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, true);
+        this.drawn++;
+      }
+      return;
+    }
     const patches = this.relief?.patches;
     if (patches?.length && patches.every(p => this.cache.has(p.texture))) {
+      this.drawn = patches.length;
       for (const patch of patches) {
         this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
       }
       return;
     }
-    for (const coord of this.visible) this.cache.get(coord.key)?.draw.encode(pass, style, 0, opacity, false);
+    for (const coord of this.visible) {
+      const entry = this.cache.get(coord.key);
+      if (!entry) continue;
+      entry.draw.encode(pass, style, 0, opacity, false);
+      this.drawn++;
+    }
   }
 
   /**
@@ -496,6 +563,6 @@ export class UnifiedRaster {
     this.cache.clear();
     this.pinned.clear();
     this.visible = this.desired = [];
-    this.bytes = 0;
+    this.drawn = this.bytes = 0;
   }
 }

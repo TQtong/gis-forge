@@ -117,6 +117,12 @@ fn processVertex(i:VertexInput)->VertexOutput {
   let token=u32(i.token);
   output.token=select(0u,token+u32(frame.style.x),token>0u);
   output.extra=${draped ? 'vec4f(local,i.elevation)' : 'i.extra'};
+  if (i.extra.z==2.0) {
+    // The longitude wrap anchor is consumed above. Reuse this channel to
+    // interpolate cos(geodetic latitude) for a geographic polar underlay.
+    let up=normalize(vec3f(i.hi.xy,i.hi.z/0.99330562001));
+    output.extra.w=select(0.0,length(up.xy),frame.screen.z<0.0);
+  }
   let selected=(selectedBits[token>>5u] & (1u<<(token&31u)))!=0u;
   let chosen=mix(vec3f(0.97,0.31,0.06),vec3f(1.0,0.8,0.25),i.color.r);
   output.color=vec4f(select(i.color.rgb,chosen,selected),i.color.a*frame.style.y);
@@ -209,6 +215,9 @@ fn computeColor(i:FragmentInput)->vec4f {
     return vec4f(rgb,0.26*ring+0.74*disc);
   }
   if (i.extra.z>1.5) {
+    // A narrow overlap at the Web Mercator limit absorbs chord differences
+    // between the two tiling schemes. Both caps keep their real scene depth.
+    if (i.extra.w>0.08665) {discard;}
     let photo=textureSampleLevel(imagery,linearSampler,uv,0.0);
     return vec4f(mix(photo.rgb*i.color.rgb*i.light.x,vec3f(0.52,0.82,1.0),i.light.y),photo.a*i.color.a);
   }
@@ -444,6 +453,7 @@ export class UnifiedDraw {
    * @param marker Draw only the selected feature markers.
    * @param cartography Separate flat thematic overlays at regional scales.
    * @param relief Optional high-resolution geometry borrowing this draw's imagery texture.
+   * @param polarOnly Restrict a geographic fallback to the two polar caps.
    * @example batch.encode(pass,style,token,1,false)
    * @stability internal
    */
@@ -456,6 +466,7 @@ export class UnifiedDraw {
     marker = false,
     cartography = false,
     relief?: SurfacePatch,
+    polarOnly = false,
   ): void {
     const item = this.passes[shadow ? 1 : 0];
     if (!item || this.disposed || opacity <= 0) return;
@@ -482,7 +493,7 @@ export class UnifiedDraw {
     a[39] = view.rearWidth;
     a[40] = 2 / style.width;
     a[41] = 2 / style.height;
-    a[42] = Number(marker);
+    a[42] = polarOnly ? -1 : Number(marker);
     // Fade out the relative depth offset by 24 m/px before street-level
     // objects appear. At 104 m/px, 0.04 m style steps stay ~27 ULPs apart.
     const overview = Math.min(1, Math.max(0, (view.resolution - 24) / 80));
