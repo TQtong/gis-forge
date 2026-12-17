@@ -1,0 +1,86 @@
+<!doctype html><meta charset="utf-8" /><title>Physical globe presets</title>
+<style>
+  body {
+    margin: 0;
+    background: #122739;
+    color: white;
+  }
+  #host {
+    width: 1000px;
+    height: 660px;
+  }
+</style>
+<div id="host"></div>
+<output>running</output>
+<script type="module">
+  import { MapFull } from '/src/packages/preset-full/src/index.ts';
+  import { GLOBE_PRESETS } from '/src/components/layout/effects-presets.ts';
+  import { geodeticToECEF } from '/src/packages/core/src/geo/ellipsoid.ts';
+  const out = document.querySelector('output'),
+    container = document.querySelector('#host');
+  const next = () => new Promise(requestAnimationFrame);
+  const map = new MapFull({ container, mode: '3d', center: [116.3974, 39.9093], zoom: 2.25 });
+  const xyz = (eye) =>
+    geodeticToECEF(new Float64Array(3), (eye.lon * Math.PI) / 180, (eye.lat * Math.PI) / 180, eye.alt);
+  const check = (ok, message) => {
+    if (!ok) throw Error(message);
+  };
+  const errors = [],
+    samples = [];
+  map.on('error', (ev) => errors.push(ev.error.message));
+  map.addLayer({
+    id: 'earth',
+    type: 'raster',
+    source: {
+      type: 'raster',
+      scheme: 'geographic',
+      tmsFlipY: true,
+      tiles: ['/NaturalEarthII/{z}/{x}/{y}.jpg'],
+      maxzoom: 2,
+    },
+  });
+  try {
+    await map.ready();
+    const canvas = map.getCanvas();
+    map.renderer.device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+    for (const size of [
+      [1000, 660],
+      [390, 760],
+    ]) {
+      container.style.width = size[0] + 'px';
+      container.style.height = size[1] + 'px';
+      map.resize();
+      await next();
+      for (const preset of GLOBE_PRESETS) {
+        const eye = { lon: 116.3974, lat: 39.9093, ...preset.camera };
+        map.setCameraPosition(eye);
+        await next();
+        const a = xyz(eye),
+          b = xyz(map.getCameraPosition());
+        const delta = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        check(
+          delta < 0.01 && map.currentMode === '3d' && canvas === map.getCanvas(),
+          'misaligned ' + preset.id + ' ' + delta,
+        );
+        const depth = await map.frame.depthAt(size[0] / 2, size[1] / 2);
+        check(depth > 0, 'empty centre ' + preset.id);
+        samples.push([preset.id, delta, map.getPitch()]);
+      }
+    }
+    map.setMode('25d', { pitch: 88 });
+    check(map.getPitch() === 85, 'planar pitch limit');
+    let rejected = false;
+    try {
+      map.setCameraPosition({ alt: 8e3 });
+    } catch {
+      rejected = true;
+    }
+    check(rejected && map.currentMode === '25d', 'implicit projection change');
+    check(!errors.length, errors.join('; '));
+    out.value = JSON.stringify({ ok: true, samples });
+  } catch (e) {
+    out.value = JSON.stringify({ ok: false, message: String(e), errors, samples });
+  } finally {
+    map.remove();
+  }
+</script>

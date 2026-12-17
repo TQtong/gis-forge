@@ -14,7 +14,14 @@ import {
   type UnifiedStyle,
   type WorldLayerOptions,
 } from '../../scene/src/index.ts';
-import { UnifiedAnchorSolver, WorldCamera, type WorldMode, type WorldTarget } from '../../view-morph/src/index.ts';
+import {
+  UnifiedAnchorSolver,
+  UnifiedOrbit,
+  WorldCamera,
+  type UnifiedEye,
+  type WorldMode,
+  type WorldTarget,
+} from '../../view-morph/src/index.ts';
 import { computeSunDirectionECEF } from '../../globe/src/index.ts';
 import { UnifiedTileset } from '../../layer-3dtiles/src/index.ts';
 import { createTerrainElevationLayer, type TerrainElevationLayer } from '../../layer-cesium-terrain/src/index.ts';
@@ -23,6 +30,9 @@ import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
 
 const RAD = Math.PI / 180;
 const MAX_TOKEN = 0xffffff;
+/** A planar horizon becomes singular near 90°. WGS84 sunsets use a shallower line of sight. */
+const PLANAR_PITCH = 85,
+  ORBIT_PITCH = 89;
 
 const KINDS = ['raster', 'fill', 'line', 'circle', 'fill-extrusion', 'mesh'] as const;
 
@@ -53,6 +63,7 @@ export class MapFull extends Map25D {
   private mode: WorldMode;
   private readonly world = new WorldCamera();
   private readonly anchorSolver = new UnifiedAnchorSolver();
+  private readonly orbit = new UnifiedOrbit();
   private readonly graph = createSceneGraph();
   private readonly sharedScene: Map25D['scene'] = { layers: this._layerInstances };
   /** Only explicit requests may produce a modechange event. */
@@ -103,10 +114,12 @@ export class MapFull extends Map25D {
     checkMode(options?.mode);
     super({
       ...options,
+      maxPitch: Math.min(ORBIT_PITCH, options.maxPitch ?? ORBIT_PITCH),
       pitch: options.mode === '2d' ? 0 : (options.pitch ?? (options.mode === '25d' ? 45 : 0)),
       bearing: options.mode === '2d' ? 0 : options.bearing,
     });
     this.mode = this.settledMode = options.mode;
+    this._pitch = Math.min(this._pitch, this._maxPitchRadians);
     this.sample = options.elevation;
     this.world.values[5] = Number(this.mode !== '2d');
     this.world.values[6] = Number(this.mode === '3d');
@@ -139,7 +152,11 @@ export class MapFull extends Map25D {
 
   /** @inheritdoc */
   protected override get _maxPitchRadians(): number {
-    return this.mode === '2d' && this.world?.values[5] === 0 ? 0 : super._maxPitchRadians;
+    if (this.mode === '2d' && this.world?.values[5] === 0) return 0;
+    // The base constructor runs before the mode is set. Preserve its validated
+    // observer angle until the actual endpoint is known.
+    if (!this.mode || this.mode === '3d' || this.world?.values[6] > 0) return super._maxPitchRadians;
+    return Math.min(PLANAR_PITCH * RAD, super._maxPitchRadians);
   }
   /** @inheritdoc */
   override get scene(): Map25D['scene'] {
@@ -317,6 +334,7 @@ export class MapFull extends Map25D {
     if (!this.world?.running) return super.stop();
     this.world.settle(this.mode);
     if (this.mode === '2d') this._pitch = this._bearing = 0;
+    this._pitch = Math.min(this._pitch, this._maxPitchRadians);
     if (this.mode !== '3d') super.setCenter(this.getCenter());
     this.synchronize();
     this.redraw = true;
@@ -382,7 +400,10 @@ export class MapFull extends Map25D {
       center: mode === '3d' ? center : super._normalizeCenter(center),
       duration,
       zoom: Math.min(this._maxZoom, Math.max(this._minZoom, zoom)),
-      pitch: mode === '2d' ? 0 : Math.min(85, this._maxPitchRadians / RAD, Math.max(0, pitch)),
+      pitch:
+        mode === '2d'
+          ? 0
+          : Math.min(mode === '3d' ? ORBIT_PITCH : PLANAR_PITCH, this._maxPitchRadians / RAD, Math.max(0, pitch)),
       bearing: mode === '2d' ? 0 : bearing,
     };
     this.world.begin(mode, to, performance.now());
@@ -400,6 +421,61 @@ export class MapFull extends Map25D {
   override jumpTo(options: Parameters<Map25D['jumpTo']>[0]): this {
     if (this.world?.running) this.stop();
     return super.jumpTo(options);
+  }
+
+  /**
+   * Inspect the physical observer of a complete globe projection. Pitch follows
+   * Globe3D's horizon convention, with −90° looking straight down.
+   * @returns An independent longitude, latitude, altitude and orientation snapshot.
+   * @example const eye = map.getCameraPosition()
+   * @stability experimental
+   */
+  getCameraPosition(): Required<UnifiedEye> {
+    this._ensureAlive();
+    const camera = this.synchronize(),
+      vp = this.viewport;
+    if (this.mode !== '3d' || this.pose.curvature !== 1 || this.pose.perspective !== 1)
+      throw new GeoForgeError(
+        GeoForgeErrorCode.CONFIG_INVALID_VIEW,
+        'The camera is not in a complete globe view.',
+      );
+    // Before the first RAF or after a resize the physical attachment may not
+    // exist yet. Use an independent viewport so the resize cannot be skipped.
+    const width = this.pose.width,
+      height = this.pose.height;
+    const physicalWidth = this._canvas.width || width;
+    const viewport = {
+      ...vp,
+      width,
+      height,
+      physicalWidth,
+      physicalHeight: this._canvas.height || height,
+      pixelRatio: physicalWidth / width,
+    };
+    return { ...this.orbit.update(this.world.view, camera, viewport).eye };
+  }
+
+  /**
+   * Focus a WGS84 eye on its surface intersection without changing projection.
+   * An independent bank or ray entirely above the horizon has no orbit target.
+   * @param position Eye in degrees and metres, with clockwise bearing.
+   * @example map.setCameraPosition({lon:116.3974,lat:39.9093,alt:8000,bearing:270,pitch:-5})
+   * @stability experimental
+   */
+  setCameraPosition(position: Partial<UnifiedEye>): void {
+    this._ensureAlive();
+    if (!position || this.mode !== '3d') {
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Choose 3D before applying an observer.');
+    }
+    if (this.isMoving()) this.stop();
+    const eye = { ...this.getCameraPosition(), roll: 0, ...position };
+    const next = this.orbit.targetFromEye(eye, this.pose.width, this.pose.height);
+    if (next.zoom < this._minZoom || next.zoom > this._maxZoom || next.pitch > this._maxPitchRadians / RAD)
+      throw new GeoForgeError(
+        GeoForgeErrorCode.CONFIG_INVALID_VIEW,
+        'Observer outside the configured zoom or tilt range.',
+      );
+    this.jumpTo({ center: next.center, zoom: next.zoom, pitch: next.pitch * RAD, bearing: next.bearing * RAD });
   }
 
   /** @inheritdoc */
