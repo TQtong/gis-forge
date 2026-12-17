@@ -1,10 +1,13 @@
 import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
-// The unified workbench is the default. The accepted standalone globe demo remains available explicitly.
-const Scene = new URLSearchParams(location.search).has('harbor')
+// The unified workbench is the default. Existing classic and standalone globe routes remain explicit.
+const query = new URLSearchParams(location.search);
+const Scene = query.has('harbor')
     ? lazy(() => import('./native-scene/HarborScene').then(({ HarborScene: Scene }) => ({ default: Scene })))
-    : lazy(() => import('./UnifiedWorkbench').then(({ UnifiedWorkbench: Scene }) => ({ default: Scene })));
+    : query.has('classic')
+        ? lazy(() => import('./App').then(({ App: Scene }) => ({ default: Scene })))
+        : lazy(() => import('./UnifiedWorkbench').then(({ UnifiedWorkbench: Scene }) => ({ default: Scene })));
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element #root not found');
