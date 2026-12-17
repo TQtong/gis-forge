@@ -1,0 +1,124 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Real quantized mesh in one WebGPU scene</title>
+<style>
+  body {
+    margin: 0;
+    color: white;
+    background: #0a1c26;
+  }
+  #host {
+    width: 980px;
+    height: 668px;
+  }
+  output {
+    display: block;
+    max-width: 980px;
+    font: 12px monospace;
+  }
+</style>
+<div id="host"></div>
+<output>running</output>
+<script type="module">
+  import { MapFull } from '/src/packages/preset-full/src/index.ts';
+  const host = document.querySelector('#host'),
+    result = document.querySelector('output');
+  const check = (ok, text) => {
+    if (!ok) throw Error(text);
+  };
+  const next = () => new Promise(requestAnimationFrame);
+  const errors = [];
+  const map = new MapFull({
+    container: host,
+    mode: '25d',
+    center: [110.08, 34.485],
+    zoom: 12,
+    pitch: 55,
+    bearing: 168,
+  });
+  const url = 'https://sooncps.xwbuilders.com/api/ugis-dataprocess/v1/terrain/NhBLlMx3/';
+  map.on('error', (event) => errors.push(event.error.message));
+  map.addLayer({
+    id: 'earth',
+    type: 'raster',
+    source: {
+      type: 'raster',
+      scheme: 'geographic',
+      tmsFlipY: true,
+      tiles: ['/NaturalEarthII/{z}/{x}/{y}.jpg'],
+      maxzoom: 2,
+    },
+  });
+  const earth = map.scene.layers.get('earth');
+  const depth = async () => {
+    await next();
+    return map.frame.depthAt(490, 334);
+  };
+  const terrainData = () => map.scene.layers.get('terrain')?.getData();
+  async function waitFor(predicate, ms = 40000) {
+    const until = performance.now() + ms;
+    while (!predicate() && performance.now() < until && !errors.length) await next();
+    check(predicate(), 'timeout ' + JSON.stringify(terrainData()));
+  }
+  try {
+    await map.ready();
+    const canvas = map.getCanvas(),
+      device = map.renderer.device;
+    device.addEventListener('uncapturederror', (event) => errors.push(event.error.message));
+    const initial = await depth();
+    check(initial > 0, 'missing base');
+    map.addLayer({
+      id: 'terrain',
+      type: 'cesium-terrain',
+      source: { type: 'cesium-terrain', url },
+      paint: { 'terrain-exaggeration': 1.5, 'terrain-ambient': 0.3, 'terrain-light-direction': [-0.5, -0.7, 1] },
+      layout: { 'terrain-max-screen-space-error': 4 },
+    });
+    const terrain = map.scene.layers.get('terrain');
+    await waitFor(() => terrainData().cachedTiles > 0 && terrain.isLoaded && earth.raster.terrainTileCount > 0);
+    const altitude = await map.getTerrainHeight(...map.getCenter());
+    const patches = earth.raster.terrainTileCount;
+    check(altitude > 100 && patches > 0 && (await depth()) > 0, 'missing sampled relief ' + altitude);
+    map.setMode('2d');
+    await next();
+    check(!earth.raster.terrainTileCount && (await depth()) > 0, 'incorrect 2D drape');
+    map.setMode('3d', { pitch: 55, bearing: 168 });
+    await waitFor(() => earth.raster.terrainTileCount > 0 && terrain.isLoaded);
+    check(
+      map.getCanvas() === canvas && map.renderer.device === device && map.scene.layers.get('earth') === earth,
+      'replaced scene',
+    );
+    const globeDepth = await depth();
+    check(
+      globeDepth > 0 && Math.abs((await map.getTerrainHeight(...map.getCenter())) - altitude) < 3,
+      'lost heights during morph',
+    );
+    map.setTerrainExaggeration(0.75);
+    check(
+      Math.abs((await map.getTerrainHeight(...map.getCenter())) - altitude / 2) < 0.01,
+      'invalid amplification',
+    );
+    map.setLayoutProperty('terrain', 'visibility', 'none');
+    await next();
+    check(
+      !earth.raster.terrainTileCount && (await map.getTerrainHeight(...map.getCenter())) === 0,
+      'hidden terrain active',
+    );
+    map.setLayoutProperty('terrain', 'visibility', 'visible');
+    map.setTerrainExaggeration(1.5);
+    await waitFor(() => earth.raster.terrainTileCount > 0);
+    await next();
+    await device.queue.onSubmittedWorkDone();
+    check(!errors.length, errors.join(', '));
+    result.value = JSON.stringify({ ok: true, altitude, patches, globeDepth, ...terrainData() });
+    if (!location.search.includes('keep')) {
+      map.removeLayer('terrain');
+      await next();
+      check(!earth.raster.terrainTileCount && !map.scene.layers.has('terrain'), 'stale surface');
+      map.remove();
+    }
+  } catch (error) {
+    result.value = JSON.stringify({ ok: false, error: String(error), errors, source: terrainData() });
+    map.remove();
+  }
+</script>

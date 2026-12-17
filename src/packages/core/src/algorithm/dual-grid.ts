@@ -1,4 +1,4 @@
-import { geodeticToECEF } from '../geo/ellipsoid.ts';
+import { WGS84_A, WGS84_E2, geodeticToECEF } from '../geo/ellipsoid.ts';
 import { Geographic } from '../geo/geographic-tiling-scheme.ts';
 import { lngLatToMercator } from '../geo/mercator.ts';
 import { WebMercator } from '../geo/web-mercator-tiling-scheme.ts';
@@ -30,6 +30,14 @@ export interface DualGridOptions {
   readonly segments: number;
   /** (segments + 1)² row-major ellipsoid heights in metres from NW to SE, default zero. */
   readonly heights?: Float32Array;
+  /** Supply one extra row and column on all four sides for shared normals, giving (segments + 3)² samples. */
+  readonly padded?: boolean;
+  /** Imagery ancestor level. A finer DEM mesh reuses the corresponding subrectangle of that texture. */
+  readonly textureZoom?: number;
+  /** Optional east/north/up vector toward the local relief light. */
+  readonly light?: readonly [number, number, number];
+  /** Diffuse ambient fraction, zero to one, default 0.3. */
+  readonly ambient?: number;
 }
 
 /**
@@ -59,21 +67,34 @@ export function buildDualGrid(options: DualGridOptions): Float32Array {
   if (!options || typeof options.geographic !== 'boolean') {
     throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Dual grid requires a tile scheme.', {});
   }
-  const { z, x, y, geographic, segments, heights } = options;
+  const { z, x, y, geographic, segments, heights, textureZoom = z } = options;
   const scheme = geographic ? Geographic : WebMercator;
   if (!Number.isInteger(z) || z < 0 || z > MAX_LEVEL ||
       !Number.isInteger(x) || x < 0 || x >= scheme.numX(z) ||
       !Number.isInteger(y) || y < 0 || y >= scheme.numY(z) ||
-      !Number.isInteger(segments) || segments < 1 || segments > MAX_SEGMENTS) {
+      !Number.isInteger(segments) || segments < 1 || segments > MAX_SEGMENTS ||
+      !Number.isInteger(textureZoom) || textureZoom < 0 || textureZoom > z) {
     throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Invalid dual grid extent or subdivisions.',
       { z, x, y, geographic, segments });
   }
 
   // Reject truncated DEM rows before allocating the larger expanded triangle list.
   const nodes = segments + 1;
-  if (heights !== undefined && (!(heights instanceof Float32Array) || heights.length !== nodes * nodes)) {
+  // A single low-resolution image can cover many independent relief tiles.
+  // Derive the UV offset from integer child coordinates to match adjacent edges.
+  const span = 2 ** (z - textureZoom);
+  const column = x % span, line = y % span;
+  const padding = options.padded ? 1 : 0;
+  const stride = nodes + padding * 2;
+  if (heights !== undefined && (!(heights instanceof Float32Array) || heights.length !== stride * stride ||
+      (padding && !heights.every(Number.isFinite)))) {
     throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED, 'Invalid elevation grid dimensions.',
-      { z, x, y, expected: nodes * nodes, actual: heights?.length });
+      { z, x, y, expected: stride * stride, actual: heights?.length });
+  }
+  const { light, ambient = 0.3 } = options;
+  const lightLength = light ? Math.hypot(light[0], light[1], light[2]) : 1;
+  if (!Number.isFinite(lightLength) || !(lightLength > 0) || !Number.isFinite(ambient) || ambient < 0 || ambient > 1) {
+    throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Invalid relief light.', { ambient });
   }
   const result = new Float32Array(segments * segments * VERTICES_PER_CELL * UNIFIED_VERTEX_FLOATS);
   let previous = new Float32Array(nodes * UNIFIED_VERTEX_FLOATS);
@@ -87,9 +108,18 @@ export function buildDualGrid(options: DualGridOptions): Float32Array {
   for (let row = 0; row < nodes; row++) {
     const v = row / segments;
     const lat = scheme.yLat(y + v, z);
+    // Adjacent meshes share both sides of the normal stencil. Unpadded
+    // inputs retain a one-sided gradient at their outer boundary.
+    const top = Math.max(-padding, row - 1), bottom = Math.min(segments + padding, row + 1);
+    const d = 1 - WGS84_E2 * Math.sin(lat * RAD) ** 2;
+    const radius = WGS84_A / Math.sqrt(d);
+    const dx = (2 * Math.PI / (scheme.numX(z) * segments)) * radius * Math.cos(lat * RAD);
+    const dy = (scheme.yLat(y + top / segments, z) - scheme.yLat(y + bottom / segments, z)) *
+      RAD * radius * (1 - WGS84_E2) / d;
     for (let col = 0; col < nodes; col++) {
       const u = col / segments, lon = scheme.xLng(x + u, z);
-      const height = heights ? heights[row * nodes + col] : 0;
+      const sample = (row + padding) * stride + col + padding;
+      const height = heights ? heights[sample] : 0;
       if (!Number.isFinite(height)) {
         throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED, 'Non-finite terrain height.', { z, x, y, row, col });
       }
@@ -110,9 +140,20 @@ export function buildDualGrid(options: DualGridOptions): Float32Array {
       // Raster colour comes entirely from the sampled texture. Zero is the
       // reserved non-feature ID so foreground geometry always owns its pick.
       current[i + 10] = height;
-      current[i + 11] = current[i + 12] = current[i + 13] = current[i + 14] = 1;
+      let shade = 1;
+      if (heights && light && Math.abs(lat) < 90 && dx > 0 && dy > 0) {
+        const west = Math.max(-padding, col - 1), east = Math.min(segments + padding, col + 1);
+        const nx = (heights[sample + west - col] - heights[sample + east - col]) / ((east - west) * dx);
+        const ny = (heights[sample + (bottom - row) * stride] - heights[sample + (top - row) * stride]) / dy;
+        const diffuse = Math.max(0, nx * light[0] + ny * light[1] + light[2]) / Math.hypot(nx, ny, 1);
+        // Preserve the original photograph over level ground, including oceans.
+        const baseline = ambient + (1 - ambient) * Math.max(0, light[2]) / lightLength;
+        shade = (ambient + (1 - ambient) * diffuse / lightLength) / (baseline || 1);
+      }
+      current[i + 11] = current[i + 12] = current[i + 13] = shade;
+      current[i + 14] = 1;
       current[i + 15] = 0;
-      current[i + 16] = u; current[i + 17] = v;
+      current[i + 16] = (column + u) / span; current[i + 17] = (line + v) / span;
       current[i + 18] = RASTER_KIND; current[i + 19] = centreX;
       if (row === 0 || col === 0) continue;
 

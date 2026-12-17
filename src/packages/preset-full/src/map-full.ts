@@ -17,6 +17,7 @@ import {
 import { UnifiedAnchorSolver, WorldCamera, type WorldMode, type WorldTarget } from '../../view-morph/src/index.ts';
 import { computeSunDirectionECEF } from '../../globe/src/index.ts';
 import { UnifiedTileset } from '../../layer-3dtiles/src/index.ts';
+import { createTerrainElevationLayer, type TerrainElevationLayer } from '../../layer-cesium-terrain/src/index.ts';
 import { UnifiedVectorTiles } from '../../layer-tile-vector/src/index.ts';
 import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
 
@@ -73,6 +74,7 @@ export class MapFull extends Map25D {
   private readonly lifetime = new AbortController();
   private readonly sample?: MapFullOptions['elevation'];
   private terrainScale = 1;
+  private readonly terrainLayers = new Map<string, TerrainElevationLayer>();
   private frame?: UnifiedFrame;
 
   private serial = 0;
@@ -119,6 +121,7 @@ export class MapFull extends Map25D {
       this.frame?.destroy();
       this.frame = undefined;
       for (const layer of this._layerInstances.values()) this.graph.removeLayer(layer.id);
+      this.terrainLayers.clear();
       this.last = [];
       this.pickSnapshot = [];
     };
@@ -253,7 +256,13 @@ export class MapFull extends Map25D {
     v[4] = this._pitch / RAD;
     const w = Math.max(1, this._canvas.clientWidth || this.getContainer().clientWidth);
     const h = Math.max(1, this._canvas.clientHeight || this.getContainer().clientHeight);
-    const state = this.world.snapshot(w, h);
+    // All image layers use the frontmost visible terrain service. Do not
+    // introduce a second depth-writing surface below negative elevations.
+    const terrain = this.activeTerrain();
+    const target = terrain?.sampleElevation(center[0], center[1], 'surface') ?? 0;
+    this.pose.terrain = terrain?.provider.ready && v[5] > 0 ? terrain : undefined;
+    this.pose.targetElevation = target * (terrain?.exaggeration ?? 1);
+    const state = this.world.snapshot(w, h, this.pose.targetElevation * v[5]);
     this.pose.width = w;
     this.pose.height = h;
     this.pose.perspective = v[5];
@@ -483,6 +492,84 @@ export class MapFull extends Map25D {
     return this._unprojectGround(point) ?? this.getCenter();
   }
 
+  /** Choose the highest visible DEM provider in the actual scene order.
+   * @returns Current elevation service, if enabled.
+   * @example this.activeTerrain()
+   */
+  private activeTerrain(): TerrainElevationLayer | undefined {
+    if (!this.terrainLayers.size) return undefined;
+    for (let i = this._layerOrder.length - 1; i >= 0; i--) {
+      const layer = this.terrainLayers.get(this._layerOrder[i]);
+      if (layer?.visible && layer.opacity > 0) return layer;
+    }
+    return undefined;
+  }
+
+  /**
+   * Bind a quantized-mesh source to the current ENU camera and service lifetime.
+   * @param spec Elevation-only layer, registered alongside its imagery.
+   * @param source Source key, including inline sources.
+   * @example this.addTerrain(spec, 'terrain')
+   */
+  private addTerrain(spec: LayerSpec, source: string): void {
+    const config = this.getSource(source);
+    const paint = spec.paint,
+      layout = spec.layout;
+    const exaggeration = Number(paint?.['terrain-exaggeration'] ?? this.terrainScale);
+    const opacity = Number(paint?.['terrain-opacity'] ?? 1);
+    const ambient = Number(paint?.['terrain-ambient'] ?? 0.3);
+    const sse = Number(layout?.['terrain-max-screen-space-error'] ?? 4);
+    const light = paint?.['terrain-light-direction'] ?? [-0.5, -0.7, 1];
+    const minZoom = spec.minzoom ?? 0,
+      maxZoom = spec.maxzoom ?? config?.maxzoom ?? 14;
+    if (
+      config?.type !== 'cesium-terrain' ||
+      !config.url?.trim() ||
+      ![exaggeration, opacity, ambient, sse, minZoom, maxZoom].every(Number.isFinite) ||
+      exaggeration < 0 ||
+      opacity < 0 ||
+      opacity > 1 ||
+      ambient < 0 ||
+      ambient > 1 ||
+      sse <= 0 ||
+      !Number.isInteger(minZoom) ||
+      !Number.isInteger(maxZoom) ||
+      minZoom < 0 ||
+      minZoom > maxZoom ||
+      maxZoom > 29 ||
+      !Array.isArray(light) ||
+      light.length !== 3 ||
+      !light.every(Number.isFinite) ||
+      Math.hypot(...light) === 0
+    ) {
+      throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid terrain source, light or extent.', {
+        source,
+      });
+    }
+    const terrain = createTerrainElevationLayer(
+      {
+        id: spec.id,
+        source,
+        url: config.url,
+        exaggeration,
+        opacity,
+        ambient,
+        maxScreenSpaceError: sse,
+        lightDirection: [light[0], light[1], light[2]],
+        minZoom,
+        maxZoom,
+        paint,
+        layout,
+      },
+      this.world.view,
+    );
+    this.graph.addLayer(terrain);
+    this._layerInstances.set(spec.id, terrain);
+    this.terrainLayers.set(spec.id, terrain);
+    if (this._depthManager) terrain.onAdd(this._buildLayerContext(spec.id));
+    this.reorder();
+  }
+
   /** @inheritdoc */
   protected override _createLayerInstance(spec: LayerSpec): void {
     const source = typeof spec.source === 'string' ? spec.source : spec.id;
@@ -490,6 +577,7 @@ export class MapFull extends Map25D {
       this.addSource(source, spec.source);
       this._inlineSources.add(source);
     }
+    if (spec.type === 'cesium-terrain') return this.addTerrain(spec, source);
     const config = this.getSource(source),
       kind = KINDS.find((k) => k === spec.type);
     if (!config || !kind)
@@ -566,6 +654,7 @@ export class MapFull extends Map25D {
   /** @inheritdoc */
   override removeLayer(id: string): this {
     if (this._layerInstances.has(id)) this.graph.removeLayer(id);
+    this.terrainLayers.delete(id);
     super.removeLayer(id);
     this.reorder();
     return this;
@@ -576,6 +665,14 @@ export class MapFull extends Map25D {
     this.reorder();
     return this;
   }
+  /** Wake the next scheduled frame after asynchronous content or style changes.
+   * @example map.triggerRepaint()
+   * @stability stable
+   */
+  override triggerRepaint(): void {
+    if (!this._destroyed) this.redraw = true;
+  }
+
   /** @inheritdoc */
   override setFilter(id: string, filter: FilterExpression): this {
     super.setFilter(id, filter);
@@ -622,6 +719,7 @@ export class MapFull extends Map25D {
       this.redraw = false;
       const camera = this.synchronize();
       this._cameraState = camera;
+      for (const terrain of this.terrainLayers.values()) terrain.onUpdate(dt, camera);
       vp.width = this.pose.width;
       vp.height = this.pose.height;
       vp.physicalWidth = this._canvas.width;
@@ -766,6 +864,8 @@ export class MapFull extends Map25D {
     if (!Number.isFinite(value) || value < 0)
       throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid terrain scale.');
     this.terrainScale = value;
+    for (const terrain of this.terrainLayers.values())
+      this.setPaintProperty(terrain.id, 'terrain-exaggeration', value);
     for (const layer of this._layerInstances.values())
       if (layer instanceof UnifiedLayer && layer.raster) {
         void layer.raster.invalidateTerrain().catch((error) => {
@@ -779,7 +879,11 @@ export class MapFull extends Map25D {
     this._ensureAlive();
     if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90)
       throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid position.');
-    return (this.sample?.(lon, lat) ?? 0) * this.terrainScale;
+    const terrain = this.activeTerrain();
+    const height = terrain?.sampleElevation(lon, lat);
+    return terrain && height != null
+      ? height * terrain.exaggeration
+      : (this.sample?.(lon, lat) ?? 0) * this.terrainScale;
   }
   /** Control the rim of the ellipsoid. @param value Visibility. @returns This map. @example map.setAtmosphereEnabled(true) @stability experimental */
   setAtmosphereEnabled(value: boolean): this {

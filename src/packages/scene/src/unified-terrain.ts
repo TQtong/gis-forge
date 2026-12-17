@@ -1,0 +1,259 @@
+import { Geographic } from '../../core/src/geo/geographic-tiling-scheme.ts';
+import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
+import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
+import type { DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
+import type { TileCoord } from '../../core/src/types/index.ts';
+import type { RenderResourceServices, WorkerPool } from '../../runtime/src/index.ts';
+import type { TerrainSurfaceSource } from './terrain-surface.ts';
+
+/** One visual relief tile. Its imagery belongs to the raster LRU, not the elevation cache. */
+export interface SurfacePatch {
+  /** XYZ imagery ancestor key in the raster cache. */ texture: string;
+  /** Mesh tile and projection-independent address. */ tile: TileCoord;
+  /** L1 vertex allocation, returned when the complete set is replaced. */
+  vertices: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
+  /** Size of the non-indexed triangle list. */ count: number;
+}
+
+/** At most 64 × 32² × 2 triangles (30 MiB) per complete detail set. */
+const DETAIL_STEPS = 32;
+/** Separate CPU sampling from large batches of completed async jobs. */
+const SAMPLE_BUDGET_MS = 3;
+/** Let immediate sibling DEM arrivals share one rebuild. */
+const COALESCE_MS = 80;
+/** Bounded recovery after a failed upload, without spinning the frame loop. */
+const RECOVERY_MS = 2000;
+let sequence = 0;
+
+/**
+ * Stage a complete terrain mesh over the current image set. The live patch
+ * remains drawable during DEM refreshes. Texture bytes never go through this path.
+ * @example const relief = new UnifiedTerrain(services, workers, true, dirty, report)
+ * @stability internal
+ */
+export class UnifiedTerrain {
+  private readonly services: RenderResourceServices;
+  private readonly workers: WorkerPool;
+  private readonly geographic: boolean;
+  private readonly dirty: () => void;
+  private readonly report: (cause: unknown) => void;
+  private live: SurfacePatch[] = [];
+  private pending?: AbortController;
+  private wake?: ReturnType<typeof setTimeout>;
+  private source?: TerrainSurfaceSource;
+  private revision = -1;
+  private activeKey = '';
+  private disposed = false;
+
+  /**
+   * Borrow the map services and its repaint callback.
+   * @param services L1 allocation and upload services.
+   * @param workers Shared worker queue.
+   * @param geographic Geographic image matrix, otherwise Web Mercator.
+   * @param dirty Request a frame after upload.
+   * @param report Report recoverable decode and device errors.
+   * @example new UnifiedTerrain(services, workers, false, dirty, report)
+   */
+  constructor(
+    services: RenderResourceServices,
+    workers: WorkerPool,
+    geographic: boolean,
+    dirty: () => void,
+    report: (cause: unknown) => void,
+  ) {
+    this.services = services;
+    this.workers = workers;
+    this.geographic = geographic;
+    this.dirty = dirty;
+    this.report = report;
+  }
+
+  /** Current complete mesh, empty while no matching coverage exists.
+   * @returns Borrowed vertex buffers. @example relief.patches @stability internal
+   */
+  get patches(): readonly SurfacePatch[] {
+    return this.live;
+  }
+
+  /**
+   * Change the working set only when the view crosses a tile or relevant DEM boundary.
+   * @param source Elevation service or undefined when the map returns to a plane.
+   * @param tiles Contiguous mesh cover at a single level.
+   * @param textureZoom Current complete imagery resolution.
+   * @example relief.update(source, cover, 2)
+   * @stability internal
+   */
+  update(source: TerrainSurfaceSource | undefined, tiles: readonly TileCoord[], textureZoom: number): void {
+    if (this.disposed) return;
+    const first = tiles[0],
+      last = tiles[tiles.length - 1];
+    // Uniform rectangular coverage is ordered north-to-south, including wrapped columns.
+    const key =
+      source && first ? [first.z, first.x, first.y, last.x, last.y, tiles.length, textureZoom].join('/') : '';
+    if (this.source !== source || key !== this.activeKey) {
+      this.reset();
+      this.source = source;
+      this.activeKey = key;
+    }
+    if (!source || !key || this.pending || this.wake || this.revision === source.revision) return;
+    if (
+      !this.geographic &&
+      this.live.length &&
+      source.affectsTileSince &&
+      !tiles.some((tile) => source.affectsTileSince!(tile, this.revision))
+    ) {
+      this.revision = source.revision;
+      return;
+    }
+    // Wait for a burst of sibling tiles, then capture the actual revision at upload time.
+    // A change during upload invalidates the whole generation to keep common edges identical.
+    this.wake = setTimeout(() => {
+      this.wake = undefined;
+      if (this.disposed || this.source !== source || key !== this.activeKey) return;
+      const controller = new AbortController();
+      this.pending = controller;
+      void this.stage(source, tiles, textureZoom, controller);
+    }, COALESCE_MS);
+  }
+
+  /**
+   * Compute the exact shared geodetic nodes for a worker. Read each height
+   * once per grid node, including both meridian copies and both polar fans.
+   * @param source Current elevation surface.
+   * @param tile XYZ mesh address.
+   * @param textureZoom Ancestor level.
+   * @returns Transferable worker input.
+   * @example this.grid(source, tile, 2)
+   */
+  private grid(source: TerrainSurfaceSource, tile: TileCoord, textureZoom: number): DualGridOptions {
+    const { x, y, z } = tile,
+      geographic = this.geographic;
+    const scheme = geographic ? Geographic : WebMercator;
+    const segments = Math.max(DETAIL_STEPS, (geographic ? 128 : 192) / 2 ** z);
+    // Include a one-sample apron so the hillshade normal of either tile
+    // at a common edge uses precisely the same pair of neighbouring heights.
+    const stride = segments + 3;
+    const heights = new Float32Array(stride ** 2);
+    for (let row = -1; row <= segments + 1; row++) {
+      const lat = scheme.yLat(Math.min(scheme.numY(z), Math.max(0, y + row / segments)), z);
+      for (let col = -1; col <= segments + 1; col++) {
+        const lon = scheme.xLng(x + col / segments, z);
+        const west = Math.abs(lat) === 90 ? 0 : lon === 180 ? -180 : lon;
+        const height = source.sampleElevation(west, lat, 'surface');
+        heights[(row + 1) * stride + col + 1] = (height ?? 0) * source.exaggeration;
+      }
+    }
+    return {
+      x,
+      y,
+      z,
+      geographic,
+      segments,
+      textureZoom,
+      heights,
+      padded: true,
+      light: source.lightDirection,
+      ambient: source.hillshade,
+    };
+  }
+
+  /**
+   * Yield between small bounded sampling batches. Only publish after every worker has finished.
+   * @param source Mounted terrain source.
+   * @param tiles Requested mesh cover.
+   * @param textureZoom Imagery level.
+   * @param controller Generation lifetime.
+   * @returns Completes after publish, cancellation or scheduled recovery.
+   * @example await this.stage(source, cover, 2, controller)
+   */
+  private async stage(
+    source: TerrainSurfaceSource,
+    tiles: readonly TileCoord[],
+    textureZoom: number,
+    controller: AbortController,
+  ): Promise<void> {
+    const revision = source.revision,
+      signal = controller.signal;
+    const staged: SurfacePatch[] = [];
+    let deadline = performance.now() + SAMPLE_BUDGET_MS;
+    try {
+      for (const tile of tiles) {
+        if (performance.now() >= deadline) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          deadline = performance.now() + SAMPLE_BUDGET_MS;
+        }
+        signal.throwIfAborted();
+        if (revision !== source.revision) return;
+        const options = this.grid(source, tile, textureZoom);
+        const { output } = await this.workers.submit<
+          { operation: 'dual-grid'; options: DualGridOptions },
+          Float32Array
+        >({
+          id: 'unified-dem-' + ++sequence,
+          type: 'custom',
+          priority: 3,
+          input: { operation: 'dual-grid', options },
+          abortSignal: signal,
+          transferables: [options.heights!.buffer],
+        });
+        signal.throwIfAborted();
+        if (revision !== source.revision) return;
+        const factor = 2 ** (tile.z - textureZoom);
+        const texture = textureZoom + '/' + Math.floor(tile.x / factor) + '/' + Math.floor(tile.y / factor);
+        const count = output.length / UNIFIED_VERTEX_FLOATS;
+        const vertices = this.services.uploader.uploadFromTransferable(
+          output.buffer as ArrayBuffer,
+          GPUBufferUsage.VERTEX,
+          'world-terrain',
+        );
+        staged.push({ tile, texture, vertices, count });
+      }
+      const old = this.live;
+      this.live = staged;
+      this.revision = revision;
+      this.release(old);
+    } catch (cause) {
+      if (!signal.aborted) {
+        this.wake = setTimeout(() => {
+          this.wake = undefined;
+          if (!this.disposed) this.dirty();
+        }, RECOVERY_MS);
+        this.report(cause);
+      }
+    } finally {
+      if (this.live !== staged) this.release(staged);
+      if (this.pending === controller) {
+        this.pending = undefined;
+        if (!this.disposed) this.dirty();
+      }
+    }
+  }
+
+  /**
+   * Release a complete or partially staged generation.
+   * @param patches Owned GPU buffers.
+   * @example this.release(old)
+   */
+  private release(patches: SurfacePatch[]): void {
+    for (const patch of patches) this.services.bufferPool.release(patch.vertices);
+    patches.length = 0;
+  }
+
+  /** Cancel pending work and forget the old coverage. @example this.reset() */
+  private reset(): void {
+    clearTimeout(this.wake);
+    this.wake = undefined;
+    this.pending?.abort();
+    this.pending = undefined;
+    this.release(this.live);
+    this.revision = -1;
+    this.source = undefined;
+    this.activeKey = '';
+  }
+
+  /** Release every live lease and cancel pending generations. @example relief.destroy() @stability internal */
+  destroy(): void {
+    this.disposed = true;
+    this.reset();
+  }
+}

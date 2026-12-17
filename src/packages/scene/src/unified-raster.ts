@@ -6,6 +6,7 @@ import type { DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
 import type { TileCoord } from '../../core/src/types/index.ts';
 import { createErrorRecovery, createRequestScheduler, type RenderResourceServices, type WorkerPool } from '../../runtime/src/index.ts';
 import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
+import { UnifiedTerrain } from './unified-terrain.ts';
 
 /** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
 export interface UnifiedRasterOptions {
@@ -76,6 +77,10 @@ export class UnifiedRaster {
   private disposed = false;
   private desired: Tile[] = [];
   private visible: Tile[] = [];
+  private relief?: UnifiedTerrain;
+  private meshTiles: Tile[] = [];
+  private meshImages?: Tile[];
+  private readonly meshView = new Float64Array(10).fill(NaN);
 
   /**
    * Choose a small complete world matrix. Bounded sources such as Natural Earth
@@ -241,13 +246,14 @@ export class UnifiedRaster {
    * @param lat Map anchor, degrees.
    * @param zoom Continuous map zoom.
    * @param style Per-frame metric camera.
+   * @param limit Highest level to consider. DEM geometry can exceed the source imagery level.
    * @returns Wrapped, non-overlapping target tiles.
    * @example this.cover(179.8, 52, 8, style)
    */
-  private cover(lon: number, lat: number, zoom: number, style: UnifiedStyle): Tile[] {
-    const { scheme, maxZoom } = this.source;
+  private cover(lon: number, lat: number, zoom: number, style: UnifiedStyle, limit = this.source.maxZoom): Tile[] {
+    const { scheme } = this.source;
     const base = this.roots[0].z;
-    let z = Math.min(maxZoom, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
+    let z = Math.min(limit, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
     if (z <= base) return this.roots;
     let west = lon, east = lon, south = lat, north = lat;
     let globe = style.curvature > 0 && style.curvature < 1 && zoom < 6;
@@ -276,6 +282,54 @@ export class UnifiedRaster {
     }
     return this.roots;
   }
+
+  /**
+   * Keep image and terrain detail independent. A local Natural Earth or
+   * cached ancestor texture can supply dozens of fine relief meshes.
+   * @param lon Current longitude, degrees.
+   * @param lat Current latitude, degrees.
+   * @param zoom Current zoom.
+   * @param style Projection and DEM service.
+   * @example raster.updateTerrain(121, 31, 13, style)
+   * @stability internal
+   */
+  updateTerrain(lon: number, lat: number, zoom: number, style: UnifiedStyle): void {
+    if (this.disposed || !this.ready || !this.visible.length) return;
+    const terrain = style.terrain;
+    if (!terrain || style.perspective === 0) {
+      this.relief?.destroy();
+      this.relief = undefined;
+      this.meshImages = undefined;
+      return;
+    }
+    const { services, workers, geographic, dirty, report } = this.options;
+    this.relief ??= new UnifiedTerrain(services, workers, geographic, dirty, report);
+    const p = this.meshView, vp = style.view.vp;
+    const level = this.visible[0].z;
+    if (this.visible !== this.meshImages || p[0] !== lon || p[1] !== lat || p[2] !== zoom ||
+        p[3] !== style.width || p[4] !== style.height || p[5] !== style.curvature ||
+        p[6] !== style.perspective || p[7] !== vp[0] || p[8] !== vp[4] || p[9] !== vp[9]) {
+      p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
+      p[5] = style.curvature; p[6] = style.perspective; p[7] = vp[0]; p[8] = vp[4]; p[9] = vp[9];
+      this.meshImages = this.visible;
+      // Preserve a full grid of detail over the currently visible images.
+      // Bound UV subdivision at the useful precision of a float32 texture coordinate.
+      const requested = this.cover(lon, lat, zoom, style, 24);
+      const factor = 2 ** (requested[0].z - level);
+      this.meshTiles = factor > 1 && requested.every(t =>
+        this.cache.has(level + '/' + Math.floor(t.x / factor) + '/' + Math.floor(t.y / factor)))
+        ? requested : this.visible;
+    }
+    this.relief.update(terrain, this.meshTiles, level);
+  }
+
+  /**
+   * Inspect live geometry without exposing its GPU buffers.
+   * @returns Number of current DEM drape draws.
+   * @example raster.terrainTileCount
+   * @stability internal
+   */
+  get terrainTileCount(): number { return this.relief?.patches.length ?? 0; }
 
   /**
    * Reuse the nearest complete cached ancestor patch when zooming in. No parent
@@ -397,6 +451,13 @@ export class UnifiedRaster {
    */
   encode(pass: GPURenderPassEncoder, style: UnifiedStyle, opacity: number): void {
     if (this.disposed || opacity <= 0) return;
+    const patches = this.relief?.patches;
+    if (patches?.length && patches.every(p => this.cache.has(p.texture))) {
+      for (const patch of patches) {
+        this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
+      }
+      return;
+    }
     for (const coord of this.visible) this.cache.get(coord.key)?.draw.encode(pass, style, 0, opacity, false);
   }
 
@@ -427,6 +488,8 @@ export class UnifiedRaster {
     if (this.disposed) return;
     this.disposed = true;
     this.generation?.abort();
+    this.relief?.destroy();
+    this.relief = undefined;
     this.cancelDetails();
     this.requests.cancelAll();
     for (const resident of this.cache.values()) resident.draw.destroy();

@@ -241,6 +241,7 @@ export class UnifiedLayer implements Layer {
     this.zoom = zoom;
     if (!this.inRange()) return;
     this.raster?.update(center[0], center[1], zoom, style);
+    this.raster?.updateTerrain(center[0], center[1], zoom, style);
     this.stream?.update(center[0], center[1], zoom, style.width, style.height);
   }
   /** Only dispatch visible layers in their declared zoom interval. @returns Drawable flag. @example this.inRange() */

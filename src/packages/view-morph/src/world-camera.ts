@@ -43,6 +43,7 @@ export class WorldCamera {
     roll: 0,
     fov: Math.PI / 4,
     altitude: 0,
+    targetElevation: 0,
     viewMatrix: new Float32Array(16),
     projectionMatrix: new Float32Array(16),
     vpMatrix: this.view.vp,
@@ -121,11 +122,12 @@ export class WorldCamera {
    * the scaled projection analytically to avoid a determinant epsilon in metres.
    * @param width CSS pixels.
    * @param height CSS pixels.
+   * @param elevation Target height above the ellipsoid in metres, represented by the local ENU origin.
    * @returns Borrowed, current-frame camera state.
    * @example camera.snapshot(1024,768)
    * @stability internal
    */
-  snapshot(width: number, height: number): CameraState {
+  snapshot(width: number, height: number, elevation = 0): CameraState {
     const v = this.values,
       s = this.state,
       view = this.view;
@@ -172,7 +174,8 @@ export class WorldCamera {
     }
     inv[11] = -p[11] / det;
     inv[15] = p[10] / det;
-    s.altitude = cp * view.distance;
+    s.targetElevation = Number.isFinite(elevation) ? elevation : 0;
+    s.altitude = cp * view.distance + s.targetElevation;
     return s;
   }
 }

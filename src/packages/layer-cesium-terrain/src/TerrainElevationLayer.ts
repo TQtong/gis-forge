@@ -3,7 +3,9 @@ import type { LayerContext } from '../../scene/src/layer-manager.ts';
 import type { TerrainSurfaceSource } from '../../scene/src/terrain-surface.ts';
 import { MAX_CONCURRENT_REQUESTS, type CesiumTerrainLayerOptions } from './types.ts';
 import { CesiumTerrainProvider } from './cesium-terrain-provider.ts';
-import { computeGeographicCoveringTiles, type GeographicScheduleOptions } from './geographic-tile-scheduler.ts';
+import { computeGeographicCoveringTiles, type AvailabilityChecker, type GeographicScheduleOptions } from './geographic-tile-scheduler.ts';
+import { computeUnifiedTerrainCover } from './unified-terrain-cover.ts';
+import type { UnifiedView } from '../../view-morph/src/index.ts';
 import { QuantizedMeshSampler } from './quantized-mesh-sampler.ts';
 import { TerrainCoverageChanges, TERRAIN_CACHE_LIMIT } from './terrain-coverage-changes.ts';
 import { DEFAULT_TERRAIN_ELEVATION_RANGE } from '../../core/src/geo/terrain-elevation-range.ts';
@@ -126,14 +128,15 @@ function tileKey(tile: TileCoord): string {
  * @param provider 已初始化的高程源
  * @param options 主细分的视口、层级和滞回条件
  * @param cache 仍可采样的量化三角网
+ * @param view 可选的 ENU 统一视图，与传入相机快照同步
  * @returns 保留显示列的叶块及按数据键去重的优先请求
  * @example const { tiles, jobs } = scheduleElevations(camera, provider, options, cache);
  */
 function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider,
-  options: GeographicScheduleOptions, cache: ReadonlyMap<string, QuantizedMeshSampler>) {
+  options: GeographicScheduleOptions, cache: ReadonlyMap<string, QuantizedMeshSampler>, view?: UnifiedView) {
   const sparseParents = new Map<string, TileCoord>();
   const sparse = provider.metadata!.available.length > 0;
-  const tiles = computeGeographicCoveringTiles(camera, {
+  const availability: AvailabilityChecker = {
     isTileAvailable(z, x, y) {
       const available = provider.isTileAvailable(z, x, y);
       // 子块不可用时，其他子块仍能取代父块。保留这条缺失分支的最近可用父级。
@@ -143,7 +146,10 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
       }
       return available;
     },
-  }, options);
+  };
+  // ENU 视图的矩阵输入为米，旧透视相机的输入为墨卡托像素；两条路径共用请求和采样。
+  const tiles = view ? computeUnifiedTerrainCover(camera, view, options, availability)
+    : computeGeographicCoveringTiles(camera, availability, options);
 
   const previews = new Map<string, TileCoord>();
   const details = new Map<string, TileCoord>();
@@ -173,11 +179,12 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
   if (needsCoverage) {
     // 首批用同一个透视视锥和并发上限粗分，避免最近的六个细节祖先占满带宽。
     // 粗分先不裁掉缺失子块，避免未覆盖区域在调度阶段消失。
-    const coarse = computePerspectiveTileCover(camera, {
-      scheme: 'geographic', wrapX: true, minZoom: options.minZoom, maxZoom: options.maxZoom,
-      viewportHeight: options.viewportHeight, maxTiles: MAX_CONCURRENT_REQUESTS,
-      minElevation: options.minElevation, maxElevation: options.maxElevation,
-    });
+    const coarse = view ? computeUnifiedTerrainCover(camera, view, options, undefined, MAX_CONCURRENT_REQUESTS)
+      : computePerspectiveTileCover(camera, {
+        scheme: 'geographic', wrapX: true, minZoom: options.minZoom, maxZoom: options.maxZoom,
+        viewportHeight: options.viewportHeight, maxTiles: MAX_CONCURRENT_REQUESTS,
+        minElevation: options.minElevation, maxElevation: options.maxElevation,
+      });
     for (const tile of coarse) {
       for (let z = tile.z; z >= options.minZoom; z--) {
         const candidate = sourceTile(tile, z);
@@ -198,13 +205,14 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
 }
 
 /**
- * 创建仅提供三角网高程的 2.5D 图层，实际绘制由统一影像地表负责。
+ * 创建仅提供三角网高程的图层，实际绘制由统一影像地表负责。
  * @param opts 数据源、层级及地形显示参数
+ * @param view 统一视图；省略时沿用 2.5D 墨卡托像素调度
  * @returns 可按经纬度同步采样的图层
  * @example createTerrainElevationLayer({ id: 'dem', source: 'dem', url: '/terrain/' })
  * @stability internal
  */
-export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): TerrainElevationLayer {
+export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, view?: UnifiedView): TerrainElevationLayer {
   const provider = new CesiumTerrainProvider(opts.url);
   const cache = new Map<string, QuantizedMeshSampler>();
   const requests = new Set<string>();
@@ -231,6 +239,9 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
   let hillshade = opts.ambient ?? 0.15;
   let lightDirection = opts.lightDirection ?? [-0.5, -0.7, 1] as const;
   let sse = opts.maxScreenSpaceError ?? 4;
+  let visible = opts.layout?.visibility !== 'none', opacity = opts.opacity ?? 1;
+  let flat = false;
+  let suspended = !!view && (!visible || !(opacity > 0));
 
   /**
    * 同一批异步结果合并为一次刷新，卸载后不再访问原宿主。
@@ -238,12 +249,12 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
    * @example requestRender();
    */
   const requestRender = (): void => {
-    if (!mounted || repaintPending) { return; }
+    if (!mounted || suspended || repaintPending) { return; }
     repaintPending = true;
     queueMicrotask(() => {
       repaintPending = false;
       const render = context?.services?.requestRender;
-      if (mounted && typeof render === 'function') { render(); }
+      if (mounted && !suspended && typeof render === 'function') { render(); }
     });
   };
 
@@ -286,19 +297,51 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
    * @example initialize();
    */
   const initialize = () => {
-    if (provider.ready || initPending) { return; }
+    if (suspended || provider.ready || initPending) { return; }
     if (performance.now() < initRetryAt) { wakeAt(initRetryAt); return; }
     initPending = true;
-    void provider.initialize().then(requestRender).catch(() => {
+    const mount = generation;
+    void provider.initialize().then(() => {
+      if (!view || generation === mount) requestRender();
+    }).catch(() => {
+      if (view && generation !== mount) return;
       initRetryAt = performance.now() + METADATA_RETRY_MS;
       wakeAt(initRetryAt);
-    }).finally(() => { initPending = false; });
+    }).finally(() => { if (!view || generation === mount) initPending = false; });
+  };
+
+  /**
+   * 隐藏时立即取消元数据和瓦片，保留已解码的高程供重新显示时复用。
+   * @returns 无返回值。原 2.5D 独立图层仍由其宿主决定何时更新。
+   * @example syncVisibility()
+   */
+  const syncVisibility = (): void => {
+    const inactive = flat || !visible || !(opacity > 0);
+    if (!view || suspended === inactive) return;
+    suspended = inactive;
+    changes.invalidateAll();
+    if (!mounted) return;
+    if (!suspended) { initialize(); requestRender(); return; }
+    // 代次先于 abort 更新，旧请求的拒绝或迟到结果不能加入新队列。
+    generation++; provider.abortAll(true);
+    initPending = false; initRetryAt = 0;
+    clearTimeout(wakeup); wakeup = undefined; due = Infinity;
+    wanted.clear(); pending.clear(); required.clear(); failures.clear();
+    missing = 0; previousTiles = []; coverageKey = '';
   };
   const layer: TerrainElevationLayer = {
     id: opts.id, type: 'cesium-terrain', source: opts.source, projection: 'mercator',
-    visible: opts.layout?.visibility !== 'none', opacity: opts.opacity ?? 1, zIndex: 0,
+    /** 当前图层是否显示。@returns 可见性。@example layer.visible @stability internal */
+    get visible() { return visible; },
+    /** 即时取消隐藏图层的请求。@param value 可见性。@example layer.visible = false @stability internal */
+    set visible(value) { visible = value; syncVisibility(); },
+    /** 读取地形不透明度。@returns [0,1] 的显示权重。@example layer.opacity @stability internal */
+    get opacity() { return opacity; },
+    /** 权重为零时停用统一地形源。@param value 显示权重。@example layer.opacity = 0 @stability internal */
+    set opacity(value) { opacity = value; syncVisibility(); },
+    zIndex: 0,
     isTransparent: false, renderOrder: 0, provider,
-    get isLoaded() { return provider.ready && requests.size === 0 && pending.size === 0; },
+    get isLoaded() { return suspended || (provider.ready && requests.size === 0 && pending.size === 0); },
     get revision() { return changes.revision; },
     affectsTileSince(tile, revision) { return changes.affects(tile, revision); },
     get elevationRange() { return elevationRange; },
@@ -307,14 +350,21 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
     get lightDirection() { return lightDirection; },
     onAdd(ctx) { context = ctx; mounted = true; initialize(); },
     onRemove() {
-      mounted = false; generation++; context = null; provider.abortAll();
+      mounted = false; generation++; context = null; provider.abortAll(!!view);
+      if (view) { initPending = false; initRetryAt = 0; }
       clearTimeout(wakeup); wakeup = undefined; due = Infinity;
       cache.clear(); failures.clear(); wanted.clear(); pending.clear();
       required.clear(); missing = 0;
       previousTiles = []; coverageKey = ''; bytes = 0; changes.invalidateAll();
     },
     onUpdate(_dt, camera) {
-      if (!mounted) { return; }
+      // A fully orthographic frame needs no new heights. Keep cached samples
+      // for the next button transition, while releasing pending downloads.
+      if (view && flat !== (camera.projectionMatrix[11] === 0)) {
+        flat = !flat;
+        syncVisibility();
+      }
+      if (!mounted || suspended) { return; }
       initialize();
       if (!provider.ready) { return; }
       const minZoom = Math.max(opts.minZoom ?? 0, provider.metadata!.minZoom);
@@ -325,7 +375,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
       const maxElevation = camera.terrainElevationRange?.[1] ?? elevationRange[1] * exaggeration;
 
       // 静止时复用覆盖与队列，仅在相机、裁剪条件或 SSE 变化时重新细分。
-      const viewKey = `${camera.center}/${camera.zoom}/${camera.fov}/${camera.targetElevation ?? 0}/${width}/${height}/${minElevation}/${maxElevation}/${minZoom}/${maxZoom}/${sse}`;
+      const viewKey = `${camera.center}/${camera.zoom}/${camera.fov}/${camera.targetElevation ?? 0}/${width}/${height}/${minElevation}/${maxElevation}/${minZoom}/${maxZoom}/${sse}/${view?.surfaceCurvature ?? 0}`;
       let changed = coverageKey !== viewKey;
       for (let i = 0; !changed && i < previousView.length; i++) {
         changed = previousView[i] !== camera.viewMatrix[i] || previousVP[i] !== camera.vpMatrix[i];
@@ -334,7 +384,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
         const { tiles, jobs, required: finalCoverage } = scheduleElevations(camera, provider, {
           viewportWidth: width, viewportHeight: height, minZoom, maxZoom, maxScreenSpaceError: sse,
           minElevation, maxElevation, previousTiles, wrapX: true,
-        }, cache);
+        }, cache, view);
         previousTiles = tiles; coverageKey = viewKey;
         previousView.set(camera.viewMatrix); previousVP.set(camera.vpMatrix);
         // 引用保护包含已缓存祖先，实际待请求队列仅保留尚未到达的块。
@@ -416,23 +466,31 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions): Te
     setPaintProperty(name, value) {
       paint.set(name, value);
       if (typeof value === 'number' && Number.isFinite(value)) {
-        if (name === 'terrain-exaggeration' && value > 0 && value !== exaggeration) {
+        if (name === 'terrain-exaggeration' && value >= 0 && value !== exaggeration) {
           exaggeration = value; changes.invalidateAll();
         }
-        if (name === 'terrain-ambient') { hillshade = Math.max(0, Math.min(1, value)); }
+        if (name === 'terrain-ambient') {
+          hillshade = Math.max(0, Math.min(1, value));
+          changes.invalidateAll();
+        }
         if (name === 'terrain-opacity') {
           const opacity = Math.max(0, Math.min(1, value));
-          if ((layer.opacity > 0) !== (opacity > 0)) { changes.invalidateAll(); }
+          if (!view && (layer.opacity > 0) !== (opacity > 0)) { changes.invalidateAll(); }
           layer.opacity = opacity;
         }
       }
-      if (name === 'terrain-light-direction' && Array.isArray(value) && value.length === 3 && value.every(Number.isFinite)) { lightDirection = value as [number, number, number]; }
+      if (name === 'terrain-light-direction' && Array.isArray(value) && value.length === 3 &&
+          value.every(Number.isFinite) && Math.hypot(...value) > 0) {
+        lightDirection = [value[0], value[1], value[2]];
+        changes.invalidateAll();
+      }
     },
     getPaintProperty(name) { return paint.get(name); },
     setLayoutProperty(name, value) {
       layout.set(name, value);
       if (name === 'visibility' && layer.visible !== (value === 'visible')) {
-        layer.visible = value === 'visible'; changes.invalidateAll();
+        layer.visible = value === 'visible';
+        if (!view) changes.invalidateAll();
       }
       if (name === 'terrain-max-screen-space-error' && typeof value === 'number' && value > 0 && Number.isFinite(value)) { sse = value; }
     },

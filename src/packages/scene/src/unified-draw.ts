@@ -1,5 +1,7 @@
 import type { RenderResourceServices } from '../../runtime/src/index.ts';
 import type { UnifiedView } from '../../view-morph/src/index.ts';
+import type { TerrainSurfaceSource } from './terrain-surface.ts';
+import type { SurfacePatch } from './unified-terrain.ts';
 import { WGS84_A, WGS84_E2 } from '../../core/src/geo/ellipsoid.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
@@ -81,6 +83,9 @@ fn processVertex(i:VertexInput)->VertexOutput {
   let flat=vec3f(xy*frame.hiScale.w,height);
   let globe=vec3f(dot(delta,frame.east.xyz),dot(delta,frame.north.xyz),dot(delta,frame.up.xyz));
   var local=mix(flat,globe,frame.loCurve.w);
+  // The relief mesh stores absolute elevations. Centre its ENU height on the
+  // viewed ground so a close camera cannot descend beneath a high plateau.
+  local.z-=frame.sun.w;
   // The shadow is projected onto the local tangent plane. It never writes picking IDs.
   if (frame.style.w>0.0) {
     local.x-=height*dot(frame.sun.xyz,frame.east.xyz)*0.85;
@@ -205,7 +210,7 @@ fn computeColor(i:FragmentInput)->vec4f {
   }
   if (i.extra.z>1.5) {
     let photo=textureSampleLevel(imagery,linearSampler,uv,0.0);
-    return vec4f(mix(photo.rgb*i.light.x,vec3f(0.52,0.82,1.0),i.light.y),photo.a*i.color.a);
+    return vec4f(mix(photo.rgb*i.color.rgb*i.light.x,vec3f(0.52,0.82,1.0),i.light.y),photo.a*i.color.a);
   }
   if (i.extra.z>0.5) {
     let d=length(uv);
@@ -231,6 +236,8 @@ export interface UnifiedStyle {
   /** Local atmosphere rim. */ atmosphere: boolean;
   /** Tangent-plane building shadows. */ shadows: boolean;
   /** Geocentric light direction. */ sun: Float32Array;
+  /** Live DEM service supplied by the map, if enabled. */ terrain?: TerrainSurfaceSource;
+  /** Exaggerated ground height at the optical centre, in metres. */ targetElevation?: number;
   /** CSS width. */ width: number;
   /** CSS height. */ height: number;
   /** Unified metric projection. */ view: UnifiedView;
@@ -436,6 +443,7 @@ export class UnifiedDraw {
    * @param shadow Project the mesh onto its receiving plane.
    * @param marker Draw only the selected feature markers.
    * @param cartography Separate flat thematic overlays at regional scales.
+   * @param relief Optional high-resolution geometry borrowing this draw's imagery texture.
    * @example batch.encode(pass,style,token,1,false)
    * @stability internal
    */
@@ -447,6 +455,7 @@ export class UnifiedDraw {
     shadow: boolean,
     marker = false,
     cartography = false,
+    relief?: SurfacePatch,
   ): void {
     const item = this.passes[shadow ? 1 : 0];
     if (!item || this.disposed || opacity <= 0) return;
@@ -483,13 +492,14 @@ export class UnifiedDraw {
     a[46] = Number(style.atmosphere);
     a[47] = Number(shadow);
     a.set(style.sun, 48);
+    a[51] = relief ? (style.targetElevation ?? 0) * style.perspective : 0;
     this.services.uploader.writeUniform(item.uniform, a);
     pass.setPipeline(item.pipeline);
     for (let i = 0; i < item.groups.length; i++) pass.setBindGroup(i, item.groups[i]);
-    pass.setVertexBuffer(0, this.vertices.buffer);
+    pass.setVertexBuffer(0, (relief?.vertices ?? this.vertices).buffer);
     if (marker) {
       for (const start of this.visibleMarkers) pass.draw(6, 1, start);
-    } else pass.draw(this.count);
+    } else pass.draw(relief?.count ?? this.count);
   }
 
   /** Return every lease, including a partially initialized pass. @example draw.destroy() @stability internal */

@@ -47,6 +47,8 @@ export class CesiumTerrainProvider {
   private _baseUrl: string;
   private _meta: CesiumTerrainMetadata | null = null;
   private _readyPromise: Promise<CesiumTerrainMetadata> | null = null;
+  /** 只持有尚未读完的 layer.json，已完成的元数据可跨显示状态复用。 */
+  private _initializing: AbortController | null = null;
   private _inflight = new Map<string, AbortController>();
   private _requests = new Map<string, Promise<QuantizedMeshRaw>>();
   private _concurrent = 0;
@@ -73,11 +75,13 @@ export class CesiumTerrainProvider {
     if (this._readyPromise !== null) {
       return this._readyPromise;
     }
-    this._readyPromise = (async () => {
+    const controller = new AbortController();
+    this._initializing = controller;
+    const request = (async () => {
       const url = this._baseUrl + 'layer.json';
       let resp: Response;
       try {
-        resp = await fetch(url, { credentials: 'omit' });
+        resp = await fetch(url, { credentials: 'omit', signal: controller.signal });
       } catch (e) {
         throw new Error(`[TERRAIN_LAYER_JSON_FETCH_FAILED] ${url}: ${(e as Error).message}`);
       }
@@ -87,6 +91,8 @@ export class CesiumTerrainProvider {
         );
       }
       const json = (await resp.json()) as LayerJson;
+      // 缓存响应或自定义 fetch 可能忽略 abort，禁止旧任务覆盖重挂后的元数据。
+      controller.signal.throwIfAborted();
 
       // 解析 available 矩阵以推断 maxZoom
       const available = Array.isArray(json.available) ? json.available : [];
@@ -117,11 +123,14 @@ export class CesiumTerrainProvider {
       this._meta = meta;
       return meta;
     })();
+    this._readyPromise = request;
     try {
-      return await this._readyPromise;
+      return await request;
     } catch (error) {
-      this._readyPromise = null;
+      if (this._readyPromise === request) { this._readyPromise = null; }
       throw error;
+    } finally {
+      if (this._initializing === controller) { this._initializing = null; }
     }
   }
 
@@ -170,7 +179,19 @@ export class CesiumTerrainProvider {
     return tracked;
   }
 
-  abortAll(): void {
+  /**
+   * 取消排队和在途地形任务，按需撤销冷启动元数据。
+   * @param includeMetadata 统一视域停用时传 true，原调用默认只取消瓦片。
+   * @returns 无返回值。下次 initialize 可立即重新请求。
+   * @example provider.abortAll(true)
+   * @stability internal
+   */
+  abortAll(includeMetadata = false): void {
+    if (includeMetadata && this._initializing && !this.ready) {
+      this._initializing.abort();
+      this._initializing = null;
+      this._readyPromise = null;
+    }
     for (const c of this._inflight.values()) {
       try { c.abort(); } catch { /* ignore */ }
     }

@@ -85,6 +85,40 @@ describe('Unified geographic and Mercator raster grid', () => {
     expect(Array.from(heights)).toEqual([10, 22, -3, 132.25]);
   });
 
+  it('maps a fine DEM mesh to its actual imagery ancestor without stretching the whole image', () => {
+    const image = { ...root, x: 10, y: 7, z: 4, geographic: false, textureZoom: 2 };
+    const vertices = buildDualGrid(image);
+    expect(Array.from(vertices.slice(16,18))).toEqual([0.5,0.75]);
+    const uv = Array.from({length: vertices.length / 20}, (_,i) => vertices.slice(i * 20 + 16, i * 20 + 18));
+    expect(Math.max(...uv.map(v => v[0]))).toBe(0.75);
+    expect(Math.max(...uv.map(v => v[1]))).toBe(1);
+    expect(buildDualGrid({...image, x:11})[16]).toBe(0.75);
+    expect(buildDualGrid({...image, textureZoom:4})[16]).toBe(0);
+  });
+
+  it('shades oriented slopes while preserving flat oceans and validating illumination', () => {
+    const mesh = { ...root, z:14, x:8000, y:8000, segments:1, geographic:false, ambient:0.15 };
+    const east = [1,0,1] as const, west = [-1,0,1] as const;
+    const heights = new Float32Array([0,800,0,800]);
+    expect(buildDualGrid({...mesh, heights, light:east})[11]).toBeLessThan(1);
+    expect(buildDualGrid({...mesh, heights, light:west})[11]).toBeGreaterThan(1);
+    expect(buildDualGrid({...mesh, heights:new Float32Array(4), light:west})[11]).toBe(1);
+    expect(() => buildDualGrid({...mesh, light:[0,0,0]})).toThrow();
+    expect(() => buildDualGrid({...mesh, light:west, ambient:Infinity})).toThrow();
+  });
+
+  it('matches boundary normals from a padded non-linear height field on both sides of a tile', () => {
+    const options = { ...root, z:12, x:3200, y:2010, segments:2, padded:true, light:[-1,0,1] as const };
+    const heights = (offset: number) => Float32Array.from({length:25}, (_,i) => ((i%5)+offset)**2 * 400);
+    const a = buildDualGrid({...options, heights:heights(0)});
+    const b = buildDualGrid({...options, x:options.x+1, heights:heights(2)});
+    const east = Array.from({length:a.length/20},(_,i)=>i*20).find(i=>a[i+16]===1 && a[i+17]===0.5)!;
+    const west = Array.from({length:b.length/20},(_,i)=>i*20).find(i=>b[i+16]===0 && b[i+17]===0.5)!;
+    expect(a[east+11]).toBeGreaterThan(0);
+    expect(a[east+11]).toBe(b[west+11]);
+    expect(() => buildDualGrid({...options, heights:new Float32Array(9)})).toThrow();
+  });
+
   it('preserves centimetre-scale samples across shared tile boundaries at high zoom', () => {
     const tile = { ...root, geographic: false, x: 2 ** 24 - 2, y: 2 ** 23, z: 24, segments: 32 };
     const a = buildDualGrid(tile), b = buildDualGrid({ ...tile, x: tile.x + 1 });
@@ -95,6 +129,7 @@ describe('Unified geographic and Mercator raster grid', () => {
   });
 
   it.each([{ z: -1 }, { z: 30 }, { x: 2 }, { y: 1 }, { x: 1, geographic: false },
+    { textureZoom:-1 }, { textureZoom:1 }, {textureZoom:NaN},
     { segments: 0 }, { segments: 1.5 }, { segments: 513 }, { y: NaN }, { x: Infinity }])(
     'rejects invalid tile or grid inputs %o before allocation', patch => {
       expect(() => buildDualGrid({ ...root, ...patch })).toThrow(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));
