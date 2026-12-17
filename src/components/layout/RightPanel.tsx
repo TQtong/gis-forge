@@ -1,7 +1,6 @@
 import { RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react';
 import * as React from 'react';
 import { Globe3D } from '@/packages/preset-3d/src/globe-3d.ts';
-import type { MapFull } from '@/packages/preset-full/src/index.ts';
 import type { GlobeEffectsOptions, GlobeEffectsQuality } from '@/packages/core/src/index.ts';
 import { GLOBE_PRESETS, resolveGlobePresetEffects } from './effects-presets.ts';
 
@@ -14,14 +13,12 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }): React.ReactElement { return <label className="flex cursor-pointer items-center justify-between gap-3 py-1 text-xs text-[var(--text-primary)]"><span>{label}</span><input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} className="size-4 accent-[var(--accent)]" /></label>; }
 function Slider({ label, value, min, max, step, unit, onChange }: { label: string; value: number; min: number; max: number; step: number; unit?: string; onChange: (value: number) => void }): React.ReactElement { return <label className="block py-1"><span className="mb-1 flex items-center justify-between text-xs text-[var(--text-secondary)]"><span>{label}</span><span className="font-mono text-[var(--text-primary)]">{value.toFixed(step < 0.1 ? 2 : 1)}{unit ?? ''}</span></span><input aria-label={label} type="range" value={value} min={min} max={max} step={step} onChange={(event) => onChange(Number(event.target.value))} className="w-full accent-[var(--accent)]" /></label>; }
 
-type EffectsHost = Globe3D | MapFull;
-function EffectsPanel({ globe }: { globe: EffectsHost }): React.ReactElement {
+function EffectsPanel({ globe }: { globe: Globe3D }): React.ReactElement {
     const initial = globe.getEffects();
     const [effects, setEffects] = React.useState<GlobeEffectsOptions | null>(initial);
     const [preset, setPreset] = React.useState('cloudy'); const [demoEnabled, setDemoEnabled] = React.useState(false); const [status, setStatus] = React.useState<string | null>(null);
-    React.useEffect(() => { setEffects(globe.getEffects()); setDemoEnabled(globe instanceof Globe3D ? false : globe.demoEnabled ?? false); setStatus(null); }, [globe]);
-    React.useEffect(() => { if (effects) return; const timer = window.setInterval(() => setEffects(globe.getEffects()), 250); return () => window.clearInterval(timer); }, [effects, globe]);
-    const update = React.useCallback((patch: Parameters<EffectsHost['setEffects']>[0]): void => { try { globe.setEffects(patch); setEffects(globe.getEffects()); setPreset('custom'); setStatus(null); } catch (error) { setStatus(error instanceof Error ? error.message : '参数更新失败'); } }, [globe]);
+    React.useEffect(() => { setEffects(globe.getEffects()); setDemoEnabled(false); setStatus(null); }, [globe]);
+    const update = React.useCallback((patch: Parameters<Globe3D['setEffects']>[0]): void => { try { globe.setEffects(patch); setEffects(globe.getEffects()); setPreset('custom'); setStatus(null); } catch (error) { setStatus(error instanceof Error ? error.message : '参数更新失败'); } }, [globe]);
     if (!effects) return <p className="p-3 text-xs text-[var(--text-secondary)]">三维特效正在准备。</p>;
     const applyPreset = (id: string): void => { const selected = GLOBE_PRESETS.find((item) => item.id === id); const current = globe.getEffects(); if (!selected || !current) return; globe.setEffects(resolveGlobePresetEffects(current.quality, selected.update)); globe.setDateTime(new Date(selected.date)); globe.setClockMultiplier(0); globe.setCameraPosition({ lon: 116.3974, lat: 39.9093, ...selected.camera }); const demo = selected.demo === true; globe.setDemoScene(demo); setDemoEnabled(demo); setEffects(globe.getEffects()); setPreset(id); setStatus(`${selected.label} · 已暂停`); };
     const reset = (): void => { const current = globe.getEffects(); if (!current) return; globe.setEffects(resolveGlobePresetEffects('medium', {})); globe.setDateTime(new Date('2026-06-21T04:00:00Z')); globe.setClockMultiplier(0); globe.setCameraPosition({ lon: 116.3974, lat: 39.9093, alt: 20_000_000, bearing: 0, pitch: -90 }); globe.setDemoScene(false); setDemoEnabled(false); setEffects(globe.getEffects()); setPreset('cloudy'); setStatus('已恢复默认'); };
@@ -34,8 +31,13 @@ function EffectsPanel({ globe }: { globe: EffectsHost }): React.ReactElement {
     </div>;
 }
 
+/** Explain the shared scene owner used by the unified workbench. */
+function UnifiedScenePanel(): React.ReactElement {
+    return <div className="text-xs"><Section title="统一场景"><p className="leading-relaxed text-[var(--text-secondary)]">2D、2.5D、3D 共用同一个 MapFull 场景、同一套图层缓存和同一个 WebGPU RenderGraph。顶部按钮只改变相机投影，图层不会被拆分或重新挂载。</p><div className="mt-3 space-y-1.5 text-[var(--text-secondary)]"><p><span className="text-[var(--text-primary)]">场景实例</span> MapFull</p><p><span className="text-[var(--text-primary)]">渲染表面</span> WebGPU Surface</p><p><span className="text-[var(--text-primary)]">维度切换</span> 相机投影与球面曲率</p></div></Section><Section title="操作提示"><p className="leading-relaxed text-[var(--text-secondary)]">请直接点击顶部的 2D、2.5D 或 3D 按钮切换。缩放只改变视距，不会触发维度切换。</p></Section></div>;
+}
+
 /** Right-side attributes, styles, legend and the live 3D effects controls. */
-export function RightPanel({ globe = null }: { globe?: EffectsHost | null }): React.ReactElement {
-    const [tab, setTab] = React.useState<TabId>(globe ? 'effects' : 'attributes'); React.useEffect(() => { setTab(globe ? 'effects' : 'attributes'); }, [globe]);
-    return <aside className="flex h-full flex-col overflow-y-auto bg-[var(--bg-panel)]" aria-label="属性与样式"><nav className="flex shrink-0 border-b border-[var(--border)] px-1" role="tablist" aria-label="右侧面板">{tabs.filter(({ id }) => id !== 'effects' || globe !== null).map(({ id, label }) => { const active = tab === id; return <button key={id} type="button" role="tab" aria-selected={active} onClick={() => setTab(id)} className={`flex-1 border-b-2 px-2 py-2 text-xs font-medium transition-colors ${active ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>{label}</button>; })}</nav>{tab === 'effects' && globe ? <div role="tabpanel"><div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2 text-[var(--text-primary)]"><Sparkles size={15} className="text-[var(--accent)]" /><span className="font-medium">三维特效</span><SlidersHorizontal size={14} className="ml-auto text-[var(--text-muted)]" /></div><EffectsPanel globe={globe} /></div> : <div className="flex min-h-0 flex-1 flex-col px-3 py-6 text-center text-sm leading-relaxed text-[var(--text-secondary)]" role="tabpanel"><p className="mx-auto max-w-[220px]">{emptyMessage(tab as Exclude<TabId, 'effects'>)}</p></div>}</aside>;
+export function RightPanel({ globe = null, unified = false }: { globe?: Globe3D | null; unified?: boolean }): React.ReactElement {
+    const [tab, setTab] = React.useState<TabId>(globe ? 'effects' : 'attributes'); React.useEffect(() => { setTab(globe ? 'effects' : 'attributes'); }, [globe, unified]);
+    return <aside className="flex h-full flex-col overflow-y-auto bg-[var(--bg-panel)]" aria-label="属性与样式"><nav className="flex shrink-0 border-b border-[var(--border)] px-1" role="tablist" aria-label="右侧面板">{tabs.filter(({ id }) => id !== 'effects' || globe !== null).map(({ id, label }) => { const active = tab === id; return <button key={id} type="button" role="tab" aria-selected={active} onClick={() => setTab(id)} className={`flex-1 border-b-2 px-2 py-2 text-xs font-medium transition-colors ${active ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}>{label}</button>; })}</nav>{tab === 'effects' && globe ? <div role="tabpanel"><div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2 text-[var(--text-primary)]"><Sparkles size={15} className="text-[var(--accent)]" /><span className="font-medium">三维特效</span><SlidersHorizontal size={14} className="ml-auto text-[var(--text-muted)]" /></div><EffectsPanel globe={globe} /></div> : unified && tab === 'attributes' ? <div role="tabpanel"><UnifiedScenePanel /></div> : <div className="flex min-h-0 flex-1 flex-col px-3 py-6 text-center text-sm leading-relaxed text-[var(--text-secondary)]" role="tabpanel"><p className="mx-auto max-w-[220px]">{emptyMessage(tab as Exclude<TabId, 'effects'>)}</p></div>}</aside>;
 }

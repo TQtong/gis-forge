@@ -27,7 +27,6 @@ import { UnifiedTileset } from '../../layer-3dtiles/src/index.ts';
 import { createTerrainElevationLayer, type TerrainElevationLayer } from '../../layer-cesium-terrain/src/index.ts';
 import { UnifiedVectorTiles } from '../../layer-tile-vector/src/index.ts';
 import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
-import { UnifiedEffects, type UnifiedEffectsOptions } from '../../preset-3d/src/index.ts';
 
 const RAD = Math.PI / 180;
 const MAX_TOKEN = 0xffffff;
@@ -87,8 +86,6 @@ export class MapFull extends Map25D {
   private terrainScale = 1;
   private readonly terrainLayers = new Map<string, TerrainElevationLayer>();
   private frame?: UnifiedFrame;
-  private effects?: UnifiedEffects;
-  private effectsPromise?: Promise<void>;
   private readonly orbit = new UnifiedOrbit();
 
   private serial = 0;
@@ -136,9 +133,6 @@ export class MapFull extends Map25D {
       this.world.stop();
       this.frame?.destroy();
       this.frame = undefined;
-      this.effects?.destroy();
-      this.effects = undefined;
-      this.effectsPromise = undefined;
       for (const layer of this._layerInstances.values()) this.graph.removeLayer(layer.id);
       this.terrainLayers.clear();
       this.last = [];
@@ -821,16 +815,6 @@ export class MapFull extends Map25D {
           },
         );
       }
-      if (this.mode === '3d' && !this.effects && !this.effectsPromise) {
-        const ctx = this._buildLayerContext('world-effects');
-        const options: UnifiedEffectsOptions = {
-          device: ctx.gpuDevice!, services: ctx.renderServices!, canvas: this._canvas,
-          format: this.renderer.format, requestRender: this.invalidate, onError: this.report,
-          adaptivePerformance: false,
-        };
-        this.effects = new UnifiedEffects(options);
-        this.effectsPromise = this.effects.warmup().catch(this.report).finally(() => { this.effectsPromise = undefined; });
-      }
       this.last = this.graph
         .getVisibleLayers()
         .filter((layer): layer is UnifiedLayer => layer instanceof UnifiedLayer);
@@ -847,15 +831,8 @@ export class MapFull extends Map25D {
       const frameIndex = ++this.index;
       const framePromise = this.frame.render(camera, vp, frameIndex);
       // A morphing frame still contains a partially unrolled Mercator camera.
-      // Globe effects consume a complete WGS84 orbit only after the shared clock settles.
-      const completeGlobeFrame = this.mode === '3d' && !this.world.running &&
-        this.pose.perspective === 1 && this.pose.curvature === 1;
-      if (completeGlobeFrame && this.effects && this.effects.ready) {
-        const orbit = this.orbit;
-        orbit.update(this.world.view, camera, vp);
-        const color = this.frame.colorTexture, depth = this.frame.depthTexture;
-        if (color && depth) void framePromise.then(() => this.effects?.render(camera, orbit, vp, frameIndex, dt, color, depth)).catch(this.report);
-      } else if (this.mode !== '3d') this.effects?.suspend();
+      // The unified frame is the sole scene presenter for every projection.
+      // No second globe graph may re-import these pixels after the layer draw.
       // Keep the source generation that produced these pixels, including when a
       // worker completes between two frames or an asynchronous read is in flight.
       this.pickZoom = camera.zoom;
@@ -992,7 +969,6 @@ export class MapFull extends Map25D {
   setAtmosphereEnabled(value: boolean): this {
     this._ensureAlive();
     this.pose.atmosphere = value;
-    this.effects?.setAtmosphereEnabled(value);
     this.redraw = true;
     return this;
   }
@@ -1000,7 +976,6 @@ export class MapFull extends Map25D {
   setShadowsEnabled(value: boolean): this {
     this._ensureAlive();
     this.pose.shadows = value;
-    this.effects?.setShadowsEnabled(value);
     this.redraw = true;
     return this;
   }
@@ -1010,27 +985,8 @@ export class MapFull extends Map25D {
     if (!(date instanceof Date) || !Number.isFinite(date.getTime()))
       throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid simulation date.');
     this.pose.sun.set(computeSunDirectionECEF(date));
-    this.effects?.setDateTime(date);
     this.redraw = true;
     return this;
   }
 
-  /** Return the shared physical effects state when the 3D endpoint is ready. @returns Effects or null. @example map.getEffects() @stability experimental */
-  getEffects(): ReturnType<UnifiedEffects['getEffects']> | null { return this.effects?.getEffects() ?? null; }
-  /** Whether the shared deterministic demo is enabled. @returns Demo flag. @example map.demoEnabled @stability experimental */
-  get demoEnabled(): boolean { return this.effects?.demoEnabled ?? false; }
-  /** Apply a physical effects patch to the shared 3D endpoint. @param patch Effects update. @returns This map. @example map.setEffects({ clouds: { coverage: 0.7 } }) @stability experimental */
-  setEffects(patch: Parameters<UnifiedEffects['setEffects']>[0]): this { this.effects?.setEffects(patch); this.redraw = true; return this; }
-  /** Control the deterministic demo geometry and its shared shadows. @param enabled Visibility. @returns This map. @example map.setDemoScene(true) @stability experimental */
-  setDemoScene(enabled: boolean): this { this.effects?.setDemoScene(enabled); this.redraw = true; return this; }
-  /** Set the simulation clock date. @param date UTC date. @returns This map. @example map.setDateTime(new Date()) @stability experimental */
-  setEffectsDateTime(date: Date): this { this.effects?.setDateTime(date); this.redraw = true; return this; }
-  /** Set simulated seconds per real second. @param multiplier Nonnegative multiplier. @returns This map. @example map.setClockMultiplier(0) @stability experimental */
-  setClockMultiplier(multiplier: number): this { this.effects?.setClockMultiplier(multiplier); this.redraw = true; return this; }
-  /** Toggle the shared skybox pass. @param enabled Visibility. @returns This map. @example map.setSkyboxEnabled(false) @stability experimental */
-  setSkyboxEnabled(enabled: boolean): this { this.effects?.setSkyboxEnabled(enabled); this.redraw = true; return this; }
-  /** Toggle the shared atmospheric fog pass. @param enabled Visibility. @returns This map. @example map.setFogEnabled(true) @stability experimental */
-  setFogEnabled(enabled: boolean): this { this.effects?.setFogEnabled(enabled); this.redraw = true; return this; }
-  /** Read the shared effects statistics. @returns Current physical pass statistics. @example map.getEffectsStats() @stability experimental */
-  getEffectsStats(): ReturnType<UnifiedEffects['getEffectsStats']> | null { return this.effects?.getEffectsStats() ?? null; }
 }

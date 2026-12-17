@@ -95,7 +95,7 @@ export function UnifiedWorkbench(): React.ReactElement {
           {credit && <div className="absolute bottom-4 left-4 right-4 flex justify-end text-xs text-white pointer-events-none"><span className="pointer-events-auto rounded bg-black/75 px-2 py-1">{credit.notice ? `${credit.notice} · ` : ''}{credit.attribution}{credit.retry && <button className="ml-2 underline" onClick={credit.retry}>重试</button>}</span></div>}
         </Panel>
         <PanelResizeHandle className="w-px shrink-0 bg-[var(--border)]" />
-        <Panel defaultSize={20} minSize={0} collapsible className="min-w-0"><RightPanel globe={activeMap} /></Panel>
+        <Panel defaultSize={20} minSize={0} collapsible className="min-w-0"><RightPanel unified={activeMap !== null} /></Panel>
       </PanelGroup>
       <StatusBar cursorLabel={cursor} zoomLabel={zoom} tileCountLabel={tiles} fpsLabel={fps} memLabel={memory} />
     </div>
