@@ -1,0 +1,103 @@
+<!doctype html><meta charset="utf-8" /><title>Explicit projection and WGS84 closure</title>
+<style>
+  body {
+    margin: 0;
+    background: #091923;
+    color: white;
+  }
+  #host {
+    width: 1040px;
+    height: 780px;
+  }
+</style>
+<div id="host"></div>
+<output>running</output>
+<script type="module">
+  import { MapFull } from '/src/packages/preset-full/src/index.ts';
+  const el = document.querySelector('#host'),
+    log = document.querySelector('output');
+  const next = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  const check = (ok, message) => {
+    if (!ok) throw Error(message);
+  };
+  const map = new MapFull({ container: el, mode: '3d', center: [92, 63], zoom: 2.25, pitch: 0, bearing: 0 });
+  const errors = [];
+  let samples = 0;
+  map.on('error', (event) => errors.push(event.error.message));
+  map.addSource('earth', {
+    type: 'raster',
+    tiles: ['/NaturalEarthII/{z}/{x}/{y}.jpg'],
+    scheme: 'geographic',
+    tmsFlipY: true,
+    maxzoom: 2,
+  });
+  map.addLayer({ id: 'earth', type: 'raster', source: 'earth' });
+  try {
+    await map.ready();
+    const canvas = map.getCanvas();
+    map.renderer.device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+    // Read the actual depth attachment. A dark ocean still has valid depth, sky has zero.
+    const checkCap = async (sign) => {
+      await next();
+      const north = map.cartographicToScreen(-118, 90 * sign),
+        east = map.cartographicToScreen(62, 90 * sign);
+      check(
+        north && east && Math.hypot(north[0] - east[0], north[1] - east[1]) < 0.001,
+        'pole depends on longitude',
+      );
+      check(map.currentMode === '3d' && map.getCanvas() === canvas, 'implicit switch');
+      for (const x of [506, 520, 534])
+        for (const y of [65, 90, 105, 130, 180]) {
+          const depth = await map.frame.depthAt(x, sign === 1 ? y : 780 - y);
+          check(depth > 0 && depth <= 1, 'open pole at ' + [x, y, sign]);
+          samples++;
+        }
+    };
+    map.setZoom(2.98);
+    await checkCap(1);
+    for (const [lon, sign] of [
+      [-177, 1],
+      [92, -1],
+      [179, -1],
+      [92, 1],
+    ]) {
+      map.jumpTo({ center: [lon, sign * 63], zoom: 2.25 });
+      canvas.dispatchEvent(
+        new WheelEvent('wheel', { clientX: 520, clientY: 390, deltaY: -730, bubbles: true, cancelable: true }),
+      );
+      check(Math.abs(map.getZoom() - 2.98) < 0.00001, 'wheel zoom ignored');
+      await checkCap(sign);
+    }
+    // Check the exposed rear meridian during the bend as well as the two endpoints.
+    const before = map.getCenter();
+    map.setMode('25d', { pitch: 0 });
+    await next();
+    map.setMode('3d', { duration: 1200 });
+    let transitionSamples = 0;
+    while (map.isMoving()) {
+      await next();
+      const c = map.world.values[6];
+      if (c < 0.76 || c >= 1) continue;
+      const depth = await map.frame.depthAt(520, 85);
+      check(depth > 0 && depth <= 1, 'open rear meridian during morph at ' + c);
+      transitionSamples++;
+    }
+    check(transitionSamples > 0, 'missing in-flight coverage');
+    map.setMode('2d', { duration: 0 });
+    await next();
+    map.setMode('3d', { duration: 650 });
+    await next();
+    await next();
+    map.stop();
+    await checkCap(1);
+    check(
+      map.getCenter().every((v, i) => Math.abs(v - before[i]) < 1e-6) && map.getZoom() === 2.98,
+      'camera reset',
+    );
+    check(!errors.length, JSON.stringify(errors));
+    log.textContent = JSON.stringify({ status: 'PASS', samples, transitionSamples, errors });
+  } catch (error) {
+    log.textContent = JSON.stringify({ status: 'FAILED', message: error.message, samples, errors });
+    throw error;
+  }
+</script>

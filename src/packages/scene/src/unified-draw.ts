@@ -45,11 +45,22 @@ fn projectPosition(worldPos:vec3f)->vec4f { return frame.vp * vec4f(worldPos, 1)
 `;
 const GEOMETRY = `
 fn processVertex(i:VertexInput)->VertexOutput {
-  // Keep the tile as a whole when crossing the back meridian. Per-vertex wrapping
-  // would stretch the final column over an entire world during the bend.
+  // A flat tile wraps as a unit. While bending, its shared edges must agree
+  // even when the neighbouring tile belongs to the other Mercator world copy.
+  let worldWidth=40075016.68557849;
   var xy=(i.merc.xy-frame.merc.xy)+(i.merc.zw-frame.merc.zw);
-  let anchor=select(xy.x,i.extra.w-frame.merc.x,i.extra.z==2.0);
-  xy.x-=round(anchor/40075016.68557849)*40075016.68557849;
+  if (frame.loCurve.w>0.0 && frame.loCurve.w<1.0) {
+    xy.x-=round(xy.x/worldWidth)*worldWidth;
+    let rear=1.0-smoothstep(0.375,0.5,abs(xy.x)/worldWidth);
+    // Recover geodetic cos(latitude) from the WGS84 surface normal.
+    // cos(atan(sinh(pi))) is the cosine at the Web Mercator cutoff.
+    let up=normalize(vec3f(i.hi.xy,i.hi.z/0.99330562001));
+    let cap=smoothstep(0.0,0.08626673833,length(up.xy));
+    xy.x*=rear*cap;
+  } else {
+    let anchor=select(xy.x,i.extra.w-frame.merc.x,i.extra.z==2.0);
+    xy.x-=round(anchor/worldWidth)*worldWidth;
+  }
   let delta=(i.hi-frame.hiScale.xyz)+(i.lo-frame.loCurve.xyz);
   let normal=normalize(i.hi);
   let height=i.elevation*frame.east.w;

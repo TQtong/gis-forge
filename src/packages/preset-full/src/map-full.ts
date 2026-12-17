@@ -53,7 +53,8 @@ export class MapFull extends Map25D {
   private readonly world = new WorldCamera();
   private readonly graph = createSceneGraph();
   private readonly sharedScene: Map25D['scene'] = { layers: this._layerInstances };
-  private manualPitch?: number;
+  /** Only explicit requests may produce a modechange event. */
+  private settledMode: WorldMode;
   private pickSnapshot: readonly { layer: UnifiedLayer; batch: UnifiedLayer['batch']; first: number }[] = [];
   private pickZoom = 0;
   private readonly pose: UnifiedStyle = {
@@ -102,7 +103,7 @@ export class MapFull extends Map25D {
       pitch: options.mode === '2d' ? 0 : (options.pitch ?? (options.mode === '25d' ? 45 : 0)),
       bearing: options.mode === '2d' ? 0 : options.bearing,
     });
-    this.mode = options.mode;
+    this.mode = this.settledMode = options.mode;
     this.sample = options.elevation;
     this.world.values[5] = Number(this.mode !== '2d');
     this.world.values[6] = Number(this.mode === '3d');
@@ -120,43 +121,11 @@ export class MapFull extends Map25D {
     this._pickLayerEvent = (event) => this.dispatchPick(event);
     for (const event of ['move', 'zoom', 'resize', 'data'] as const) this.on(event, this.invalidate);
     const interrupt = (): void => {
-      if (this.world.running) this.stop();
+      if (this.isMoving()) this.stop();
     };
     for (const type of ['pointerdown', 'wheel'])
       this._canvas.addEventListener(type, interrupt, { capture: true, signal: this.lifetime.signal });
-    this._onProjectionZoom = () => this.bendOnZoom();
-    // Keep stop() independent from zoom events so it can freeze a half-bent view.
-    this._canvas.addEventListener(
-      'mousedown',
-      (event) => {
-        if (event.button === 1 && this.mode === '2d') this.setMode('25d', { pitch: 0, bearing: 0 });
-      },
-      { capture: true, signal: this.lifetime.signal },
-    );
     this.installTouch();
-  }
-
-  /** Apply the same scale curve to wheel, pinch and programmatic zoom.
-   * An explicit orthographic view stays flat. A local globe stays spherical
-   * until the user zooms back through the automatic transition interval.
-   * @example this.bendOnZoom()
-   */
-  private bendOnZoom(): void {
-    if (this.mode === '2d' || this.world.running) return;
-    const zoom = this.getZoom();
-    const curvature = WorldCamera.curvatureAt(zoom);
-    if (curvature === 0 && this.manualPitch === undefined) return;
-    this.manualPitch ??= this._pitch;
-    this._pitch = this.manualPitch * (1 - curvature);
-    if (curvature === 0 && !this.isMoving()) this.manualPitch = undefined;
-    this.world.values[5] = 1;
-    this.world.values[6] = curvature;
-    const next = curvature >= 0.5 ? '3d' : '25d';
-    this.redraw = true;
-    if (this.mode !== next) {
-      this.mode = next;
-      this._emitBase('modechange', { type: 'modechange', target: this });
-    }
   }
 
   /** @inheritdoc */
@@ -260,8 +229,11 @@ export class MapFull extends Map25D {
 
   /** Notify observers after camera and mode agree. @example this.finishMove() */
   private finishMove(): void {
-    for (const type of ['modechange', 'morph-end', 'moveend'] as const)
-      this._emitBase(type, { type, target: this });
+    if (this.settledMode !== this.mode) {
+      this.settledMode = this.mode;
+      this._emitBase('modechange', { type: 'modechange', target: this });
+    }
+    for (const type of ['morph-end', 'moveend'] as const) this._emitBase(type, { type, target: this });
   }
 
   /** Current destination. @returns Mode name. @example map.currentMode @stability experimental */
@@ -272,10 +244,46 @@ export class MapFull extends Map25D {
   override isMoving(): boolean {
     return this.world.running || super.isMoving();
   }
-  /** Stop without replacing data or snapping the camera. @returns This map. @example map.stop() @stability experimental */
+  /**
+   * Stop camera travel at the current location, closing the requested projection.
+   * A partly unrolled ellipsoid must never become a persistent 3D surface.
+   * @returns This map.
+   * @example map.stop()
+   * @stability experimental
+   */
   override stop(): this {
-    this.world?.stop();
-    return super.stop();
+    this._ensureAlive();
+    if (!this.world?.running) return super.stop();
+    this.world.settle(this.mode);
+    if (this.mode === '2d') this._pitch = this._bearing = 0;
+    this.synchronize();
+    this.redraw = true;
+    this.finishMove();
+    return this;
+  }
+
+  /** @inheritdoc */
+  override setZoom(...args: Parameters<Map25D['setZoom']>): this {
+    if (this.world?.running) this.stop();
+    return super.setZoom(...args);
+  }
+
+  /** @inheritdoc */
+  override setCenter(...args: Parameters<Map25D['setCenter']>): this {
+    if (this.world?.running) this.stop();
+    return super.setCenter(...args);
+  }
+
+  /** @inheritdoc */
+  override fitBounds(...args: Parameters<Map25D['fitBounds']>): this {
+    if (this.world?.running) this.stop();
+    return super.fitBounds(...args);
+  }
+
+  /** @inheritdoc */
+  override flyTo(...args: Parameters<Map25D['flyTo']>): this {
+    if (this.world?.running) this.stop();
+    return super.flyTo(...args);
   }
 
   /**
@@ -302,9 +310,11 @@ export class MapFull extends Map25D {
       Math.abs(center[1]) > 90
     )
       throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid projection destination.');
-    this.stop();
+    // A replacement button request can reverse smoothly from the current pose.
+    // Only interruption by input or explicit stop() settles the previous endpoint.
+    this.world.stop();
+    if (super.isMoving()) super.stop();
     this.synchronize();
-    this.manualPitch = undefined;
     this.mode = mode;
     const to = {
       center,
@@ -327,9 +337,7 @@ export class MapFull extends Map25D {
   /** @inheritdoc */
   override jumpTo(options: Parameters<Map25D['jumpTo']>[0]): this {
     if (this.world?.running) this.stop();
-    super.jumpTo(options);
-    if (this.world && options.zoom !== undefined) this.bendOnZoom();
-    return this;
+    return super.jumpTo(options);
   }
 
   /** @inheritdoc */

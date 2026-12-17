@@ -1215,8 +1215,6 @@ export class Map2D {
         // 先保存真实交点。缩放前后任一射线落在天空时，只改变缩放级别。
         const before = this._unprojectGround(point);
         this._zoom = zoom;
-        // The second ray must use the projection that will actually be rendered.
-        this._onProjectionZoom?.();
         const after = this._unprojectGround(point);
         this._center = this._projection.align(this._center, zoom, before, after);
         this._emitZoomEvents();
@@ -1476,8 +1474,6 @@ export class Map2D {
     protected _releaseFrameOwner?: () => void;
     /** Forward layer events to a derived asynchronous feature picker. */
     protected _pickLayerEvent?: (event: MapMouseEvent) => void;
-    /** Recompute a continuous world projection before resolving a wheel anchor. */
-    protected _onProjectionZoom?: () => void;
 
     private _renderFrame(): void {
         if (this._device === null || this._gpuContext === null || this._depthManager === null || this._destroyed) {
@@ -1793,7 +1789,6 @@ export class Map2D {
         }
         if (duration === 0) {
             this._zoom = z;
-            this._onProjectionZoom?.();
             this._emitZoomEvents();
             return this;
         }
@@ -1990,7 +1985,6 @@ export class Map2D {
         if (duration === 0) {
             this._center = center;
             this._zoom = zoom;
-            this._onProjectionZoom?.();
             this._emitBase('move', { type: 'move', target: this });
             return this;
         }
@@ -2085,7 +2079,6 @@ export class Map2D {
             this._zoom = startZoom + (target.zoom - startZoom) * k;
             this._bearing = startBearing + (target.bearing - startBearing) * k;
             this._pitch = startPitch + (target.pitch - startPitch) * k;
-            if (zooming && t < 1) this._onProjectionZoom?.();
             this._emitBase('move', { type: 'move', target: this });
             if (zooming) {
                 this._emitBase('zoom', { type: 'zoom', target: this });
@@ -2100,7 +2093,6 @@ export class Map2D {
                 this._zoom = clampZoom(target.zoom, this._minZoom, this._maxZoom);
                 this._bearing = target.bearing;
                 this._pitch = target.pitch;
-                if (zooming) this._onProjectionZoom?.();
                 this._emitBase('moveend', { type: 'moveend', target: this });
                 if (zooming) {
                     this._emitBase('zoomend', { type: 'zoomend', target: this });

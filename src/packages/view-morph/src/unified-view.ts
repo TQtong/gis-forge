@@ -8,6 +8,18 @@ import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts
 
 /** Public angles use degrees. Ellipsoid trigonometry uses radians. */
 const RAD = Math.PI / 180;
+/** Taper the unused rear quarter of the projected world before its cut. */
+const REAR_INTERVAL = Math.PI / 4;
+/** The polar cap lies outside the planar map. Its longitudes converge at the pole. */
+const CAP_COSINE = Math.cos(MAX_LATITUDE * RAD);
+
+/**
+ * Smoothly join the two planar edges and the polar vertices while bending.
+ * @param t Normalized distance to the cut, clamped to [0,1].
+ * @returns Hermite interpolation weight.
+ * @example taper(0.5)
+ */
+function taper(t: number): number { return t * t * (3 - 2 * t); }
 /** Vertical field of view at the perspective endpoint, in radians. */
 const FOV = 45 * RAD;
 /** Global overviews retain a latitude-independent globe diameter. */
@@ -271,7 +283,15 @@ export class UnifiedView {
 
     // Rotate only after the Float64 subtraction, equivalent to the split GPU positions.
     const radial = dx * this.cosLon + dy * this.sinLon;
-    this.local[0] = flat * this.mercator[0] + c * (dy * this.cosLon - dx * this.sinLon);
+    // The entire meridian has the same ECEF coordinates at ±π. A residual
+    // Mercator X would still leave a strip of sky through a nearly closed globe.
+    let x = this.mercator[0];
+    if (c > 0 && c < 1) {
+      const rear = Math.min(1, Math.max(0, (Math.PI - Math.abs(delta * RAD)) / REAR_INTERVAL));
+      const cap = Math.min(1, Math.cos(latitude * RAD) / CAP_COSINE);
+      x *= taper(rear) * taper(cap);
+    }
+    this.local[0] = flat * x + c * (dy * this.cosLon - dx * this.sinLon);
     this.local[1] = flat * (this.mercator[1] - this.origin[1]) + c * (dz * this.cosLat - radial * this.sinLat);
     this.local[2] = (1 - c) * height + c * (dz * this.sinLat + radial * this.cosLat);
   }
@@ -415,8 +435,17 @@ export class UnifiedView {
       const sl = Math.sin(lat * RAD), cl = Math.cos(lat * RAD);
       const e = 1 - WGS84_E2 * sl * sl;
       const n = c * WGS84_A / Math.sqrt(e), m = n * (1 - WGS84_E2) / e;
-      const lx = flat + n * cl * cd, ly = n * cl * sd * this.sinLat, lz = -n * cl * sd * this.cosLat;
-      const px = -m * sl * sd, pz = m * (cl * this.sinLat - sl * cd * this.cosLat);
+      // Differentiate both factors in position() so that a pointer follows
+      // the same cap and rear meridian as the raster vertices in transit.
+      const angle = delta * RAD;
+      const rear = Math.min(1, Math.max(0, (Math.PI - Math.abs(angle)) / REAR_INTERVAL));
+      const cap = Math.min(1, cl / CAP_COSINE);
+      const rearSlope = -Math.sign(angle) * 6 * rear * (1 - rear) / REAR_INTERVAL;
+      const capSlope = -sl * 6 * cap * (1 - cap) / CAP_COSINE;
+      const lx = flat * taper(cap) * (taper(rear) + angle * rearSlope) + n * cl * cd;
+      const ly = n * cl * sd * this.sinLat, lz = -n * cl * sd * this.cosLat;
+      const px = flat * angle * taper(rear) * capSlope - m * sl * sd;
+      const pz = m * (cl * this.sinLat - sl * cd * this.cosLat);
       const py = m * (cl * this.cosLat + sl * cd * this.sinLat) + (Math.abs(lat) <= MAX_LATITUDE ? flat / cl : 0);
 
       // A singular Jacobian represents a tangent ray. Do not divide by its determinant.

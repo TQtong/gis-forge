@@ -120,6 +120,24 @@ describe('UnifiedView camera and the uploaded clip transform', () => {
     }
   });
 
+  it.each([0.8, 0.9487343207, 0.999, 1])('joins longitudes at the polar caps for curvature %f', c => {
+    const view = new UnifiedView();
+    for (const sign of [-1,1]) {
+      view.update(92, sign*63, 2.98, 0, 0, 1, c, 1040, 780);
+      const a=view.project(92,sign*90);
+      const b=view.project(-87,sign*90);
+      expect(a).not.toBeNull();
+      expect(b).not.toBeNull();
+      expect(a![0]).toBeCloseTo(b![0],5);
+      expect(a![1]).toBeCloseTo(b![1],5);
+      const point=view.unproject(520,sign===1?85:695);
+      expect(point).not.toBeNull();
+      const pixel=view.project(...point!);
+      expect(pixel?.[0]).toBeCloseTo(520,4);
+      expect(pixel?.[1]).toBeCloseTo(sign===1?85:695,4);
+    }
+  });
+
   it('matches an independently transformed dual-coordinate vertex throughout the morph', () => {
     const view = new UnifiedView();
     const longitude = 8, angle = longitude * Math.PI / 180;

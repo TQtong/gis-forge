@@ -168,33 +168,73 @@
     map.setLayerVisibility('buildings', true);
     await next();
     await landmark('shown');
-    map.setMode('25d', { pitch: 40 });
-    await next();
-    map.setZoom(2.25);
-    await next();
-    check(map.currentMode === '3d', 'manual overview did not bend');
-    map.setZoom(15.45);
-    await next();
-    check(map.currentMode === '25d', 'manual close-up did not unfold');
-    await landmark('wheel endpoints');
+    let modeChanges = 0;
+    map.on('modechange', () => modeChanges++);
     const wheel = (deltaY) =>
       canvas.dispatchEvent(
         new WheelEvent('wheel', { clientX: 340, clientY: 320, deltaY, bubbles: true, cancelable: true }),
       );
-    wheel(13200);
+    for (const mode of ['2d', '25d', '3d']) {
+      const pitch = mode === '2d' ? 0 : 40;
+      map.setMode(mode, { pitch, bearing: 0 });
+      await next();
+      const before = modeChanges;
+      const locked = (zoom) => {
+        surface();
+        check(map.currentMode === mode && modeChanges === before, mode + ' implicit mode change');
+        check(Math.abs(map.getZoom() - zoom) < 1e-5, mode + ' zoom did not change');
+        check(Math.abs(map.getPitch() - pitch) < 1e-5 && map.getBearing() === 0, mode + ' orientation drift');
+      };
+      if (mode === '2d') {
+        canvas.dispatchEvent(new MouseEvent('mousedown', { button: 1, bubbles: true }));
+        window.dispatchEvent(new MouseEvent('mousemove', { buttons: 4, clientX: 37, clientY: 25 }));
+        window.dispatchEvent(new MouseEvent('mouseup', { button: 1 }));
+        locked(15.45);
+      }
+      map.setZoom(2.25);
+      await next();
+      locked(2.25);
+      map.setZoom(15.45);
+      await next();
+      locked(15.45);
+      await landmark(mode + ' zoom return');
+      wheel(13200);
+      await next();
+      locked(2.25);
+      wheel(-13200);
+      await next();
+      locked(15.45);
+      await landmark(mode + ' wheel return');
+      map.jumpTo({ zoom: 2.98 });
+      await next();
+      locked(2.98);
+      map.jumpTo({ zoom: 15.45 });
+      await next();
+      locked(15.45);
+      await landmark(mode + ' jump return');
+    }
+    // Same local data, same screen centre. Never retarget a mode button to a globe bookmark.
+    map.setMode('2d', { duration: 350 });
     await next();
-    check(map.currentMode === '3d', 'wheel did not zoom out');
-    wheel(-13200);
+    map.stop();
+    check(map.getBearing() === 0 && map.getPitch() === 0 && map.currentMode === '2d', 'interrupted flat view');
+    const fixed = map.getCenter();
+    map.setMode('3d', { duration: 400, pitch: 50 });
     await next();
-    check(map.currentMode === '25d' && Math.abs(map.getPitch() - 40) < 0.01, 'wheel did not restore pitch');
-    await landmark('wheel return');
-    map.jumpTo({ zoom: 2.25 });
     await next();
-    check(map.currentMode === '3d', 'jump did not bend');
-    map.jumpTo({ zoom: 15.45 });
+    wheel(100);
+    check(
+      !map.isMoving() && map.currentMode === '3d' && Math.abs(map.getZoom() - 15.35) < 1e-5,
+      'input interruption',
+    );
+    map.setZoom(15.45);
     await next();
-    check(map.currentMode === '25d', 'jump did not flatten');
-    await landmark('jump return');
+    check(
+      map.getCenter().every((v, i) => Math.abs(v - fixed[i]) < 1e-6),
+      'centre lost during switch',
+    );
+    await landmark('cancelled button transition');
+
     for (let i = 0; i < 30; i++) {
       map.setMode(['2d', '25d', '3d'][i % 3], { zoom: 15.45, pitch: 40 });
       await next();

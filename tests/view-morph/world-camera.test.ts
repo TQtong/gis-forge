@@ -19,22 +19,39 @@ describe('persistent world camera', () => {
     expect(camera.values[6]).toBeCloseTo(0.6875);
   });
 
-  it('uses the gesture curve for city-to-world flights in both directions', () => {
+  it.each([2.25, 2.98, 4.25, 6, 15.45])('switches by elapsed time at a fixed zoom of %f', (zoom) => {
     const camera = new WorldCamera();
-    camera.values.set([121.495, 31.24, 15.45, 24, 53, 1, 0]);
+    const center: [number, number] = [92, 63];
+    camera.values.set([...center, zoom, 0, 0, 1, 0]);
+    camera.begin('3d', { ...target, center, zoom, bearing: 0 }, 0);
+    camera.step(500);
+    expect(camera.values[6]).toBeCloseTo(0.5);
+    camera.step(1000);
+    expect([...camera.values]).toEqual([...center, zoom, 0, 0, 1, 1]);
+    for (const scale of [15.45, 4.25, 2.98, 2.25]) {
+      camera.values[2] = scale;
+      camera.snapshot(1040, 780);
+      expect(camera.values[6]).toBe(1);
+      if (scale <= 2.98) {
+        expect(camera.view.project(0, 90)?.[0]).toBeCloseTo(camera.view.project(160, 90)?.[0] ?? NaN, 5);
+      }
+    }
+  });
+
+  it('settles a cancelled projection at the current location with a valid endpoint', () => {
+    const camera = new WorldCamera();
+    camera.values.set([92, 63, 2.98, 15, 32, 1, 0]);
     camera.begin('3d', target, 0);
-    for (const now of [500, 650, 720, 830, 1000]) {
-      camera.step(now);
-      const [, , zoom, , , , curve] = camera.values;
-      expect(curve).toBe(WorldCamera.curvatureAt(zoom));
-      if (zoom > 6) expect(curve).toBe(0);
-    }
-    camera.begin('25d', { ...target, zoom: 15.45, pitch: 53 }, 1000);
-    for (const now of [1100, 1280, 1450, 2000]) {
-      camera.step(now);
-      expect(camera.values[6]).toBe(WorldCamera.curvatureAt(camera.values[2]));
-    }
-    expect(WorldCamera.curvatureAt(4.25)).toBe(0.5);
+    camera.step(720);
+    const location = camera.values.slice(0, 3);
+    camera.settle('3d');
+    expect(camera.running).toBe(false);
+    expect(camera.values.slice(0, 3)).toEqual(location);
+    expect([...camera.values.slice(5)]).toEqual([1, 1]);
+    camera.begin('2d', target, 800);
+    camera.step(950);
+    camera.settle('2d');
+    expect([...camera.values.slice(3)]).toEqual([0, 0, 0, 0]);
   });
 
   it('reverses from the pose on screen and freezes on interruption', () => {
