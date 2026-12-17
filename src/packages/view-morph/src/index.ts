@@ -6,6 +6,7 @@
 
 export { createViewMorph } from './ViewMorph.ts';
 export { UnifiedView } from './unified-view.ts';
+export { UnifiedAnchorSolver } from './unified-anchor.ts';
 
 export type {
   ViewMorph,

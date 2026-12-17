@@ -114,6 +114,10 @@ export class UnifiedView {
 
   /** Centre scale converting Mercator deltas to local metres. @returns Scale. @example view.scale @stability experimental */
   get scale(): number { return this.flatScale; }
+  /** Current surface blend, including in-flight frames.
+   * @returns Zero on Mercator, one on WGS84. @example view.surfaceCurvature @stability internal
+   */
+  get surfaceCurvature(): number { return this.curvature; }
   /** Rear taper in fractions of one turn, shared with WGSL.
    * @returns Normalized angular width. @example view.rearWidth @stability internal
    */
@@ -228,11 +232,12 @@ export class UnifiedView {
    * @param lon Longitude in degrees.
    * @param lat Latitude in degrees.
    * @param height Ellipsoid height in metres, default zero.
+   * @param out Optional reusable CSS coordinates, untouched on a miss.
    * @returns CSS coordinates, including off-screen locations, or null when occluded or clipped in depth.
    * @example view.project(121.5, 31.2, 80)
    * @stability experimental
    */
-  project(lon: number, lat: number, height = 0): [number, number] | null {
+  project(lon: number, lat: number, height = 0, out?: [number, number]): [number, number] | null {
     if (!this.range || !Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(height) ||
         Math.abs(lat) > 90 || (this.curvature === 0 && Math.abs(lat) > MAX_LATITUDE)) return null;
     this.position(wrap(wrap(lon) - this.longitude), lat, height);
@@ -258,22 +263,30 @@ export class UnifiedView {
       // Elevated objects can still be visible above a limb that hides their base.
       return null;
     }
-    return [this.halfWidth + x / this.metresPerPixel, this.halfHeight - y / this.metresPerPixel];
+    const point: [number, number] = out ?? [0, 0];
+    point[0] = this.halfWidth + x / this.metresPerPixel;
+    point[1] = this.halfHeight - y / this.metresPerPixel;
+    return point;
   }
 
   /**
    * Find the first intersection with the active sea-level surface on the finite viewing ray.
    * @param x CSS pixels from the left.
    * @param y CSS pixels from the top.
+   * @param out Optional reusable geographic coordinates, untouched on a miss.
    * @returns Longitude and latitude in degrees, or null for sky or invalid input.
    * @example view.unproject(400, 300)
    * @stability experimental
    */
-  unproject(x: number, y: number): [number, number] | null {
+  unproject(x: number, y: number, out?: [number, number]): [number, number] | null {
     if (!this.range || !Number.isFinite(x) || !Number.isFinite(y)) return null;
     const u = (x - this.halfWidth) * this.metresPerPixel;
     const v = (this.halfHeight - y) * this.metresPerPixel;
-    return this.intersect(u, v) ? [this.hitLongitude, this.hitLatitude] : null;
+    if (!this.intersect(u, v)) return null;
+    const location: [number, number] = out ?? [0, 0];
+    location[0] = this.hitLongitude;
+    location[1] = this.hitLatitude;
+    return location;
   }
 
   /**

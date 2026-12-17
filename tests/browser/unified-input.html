@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Unified WGS84 input regression</title>
+<style>
+  body {
+    margin: 0;
+    background: #101f2b;
+    color: white;
+  }
+  #host {
+    width: 920px;
+    height: 760px;
+  }
+</style>
+<div id="host"></div>
+<output>running</output>
+<script type="module">
+  import { MapFull } from '/src/packages/preset-full/src/index.ts';
+  const el = document.querySelector('#host'),
+    log = document.querySelector('output');
+  const errors = [],
+    offsets = {};
+  const check = (ok, message) => {
+    if (!ok) throw Error(message);
+  };
+  const next = () => new Promise(requestAnimationFrame);
+  const map = new MapFull({ container: el, center: [116, 87], zoom: 2.25, mode: '3d' });
+  map.on('error', (event) => errors.push(event.error.message));
+  map.addSource('earth', {
+    type: 'raster',
+    tiles: ['/NaturalEarthII/{z}/{x}/{y}.jpg'],
+    scheme: 'geographic',
+    tmsFlipY: true,
+    maxzoom: 2,
+  });
+  map.addLayer({ id: 'earth', type: 'raster', source: 'earth' });
+  try {
+    await map.ready();
+    const canvas = map.getCanvas(),
+      device = map.renderer.device;
+    device.addEventListener('uncapturederror', (event) => errors.push(event.error.message));
+    await next();
+    check(
+      map.getCenter()[1] === 87 && map.screenToCartographic(460, 380)?.[1] > 86.99,
+      'clamped initial latitude',
+    );
+    check(map.screenToCartographic(0, 0) === null && !map.screenToCartographic(NaN, 7), 'sky or invalid location');
+    for (const latitude of [90, -90, 88, -88]) {
+      map.jumpTo({ center: [-176, latitude] });
+      await next();
+      check(map.getCenter()[1] === latitude && (await map.frame.depthAt(460, 380)) > 0, 'open polar centre');
+    }
+    const reset = () => map.jumpTo({ center: [116.3974, 39.9093], zoom: 2.25, bearing: 0, pitch: 0 });
+    const drag = (from, to) => {
+      canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: from[0], clientY: from[1] }));
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: to[0], clientY: to[1] }));
+      window.dispatchEvent(new MouseEvent('mouseup', { clientX: to[0], clientY: to[1] }));
+    };
+    // Assert reprojected coordinates after real handlers, never a second copy of the solver.
+    for (const mode of ['3d', '25d', '2d']) {
+      map.setMode(mode);
+      for (const action of ['wheel', 'dblclick', 'drag']) {
+        reset();
+        const start = [620, 210],
+          target = action === 'drag' ? [606, 220] : start;
+        const anchor = map.screenToCartographic(...start);
+        check(anchor, 'missing initial hit');
+        if (action === 'drag') drag(start, target);
+        else {
+          const EventType = action === 'wheel' ? WheelEvent : MouseEvent;
+          canvas.dispatchEvent(new EventType(action, { clientX: start[0], clientY: start[1], deltaY: -120 }));
+          check(Math.abs(map.getZoom() - (action === 'wheel' ? 2.37 : 3.25)) < 1e-6, 'zoom ignored');
+        }
+        const pixel = map.cartographicToScreen(...anchor);
+        const error = pixel && Math.hypot(pixel[0] - target[0], pixel[1] - target[1]);
+        offsets[mode + '-' + action] = error;
+        check(pixel && error < 0.05, 'anchor drift ' + mode + ' ' + action + ' ' + error);
+        check(
+          map.getCanvas() === canvas && map.renderer.device === device && map.currentMode === mode,
+          'implicit mode change',
+        );
+      }
+    }
+    map.setMode('3d');
+    for (const [from, to] of [
+      [
+        [620, 210],
+        [640, 200],
+      ],
+      [
+        [1, 1],
+        [27, 36],
+      ],
+    ]) {
+      reset();
+      drag(from, to);
+      const [lon, lat] = map.getCenter(),
+        shift = Math.hypot(lon - 116.3974, lat - 39.9093);
+      check(shift > 0 && shift < 20 && map.getBearing() === 0, 'unbounded pan ' + shift);
+    }
+    // Going back to a planar mode must clamp only the unsupported latitude.
+    map.setCenter([-177, 89]);
+    map.setMode('2d', { duration: 100 });
+    await next();
+    map.stop();
+    check(map.getCenter()[1] > 85 && map.getCenter()[1] < 85.052, 'invalid planar limit');
+    map.setMode('3d', { center: [116.3974, 39.9093], zoom: 2.25 });
+    await next();
+    await device.queue.onSubmittedWorkDone();
+    check(!errors.length, errors.join(', '));
+    log.value = JSON.stringify({ ok: true, offsets });
+  } catch (error) {
+    log.value = JSON.stringify({ ok: false, error: String(error), errors, offsets });
+  } finally {
+    map.remove();
+  }
+</script>

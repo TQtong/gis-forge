@@ -1191,6 +1191,17 @@ export class Map2D {
     }
 
     /**
+     * 控制平移、定位和动画终点的纬度范围。地球子类可放开墨卡托纬度限制。
+     * @param center - 已验证的经纬度，单位为度
+     * @returns 归一化后的新中心
+     * @example this._normalizeCenter([181, 52])
+     * @stability internal
+     */
+    protected _normalizeCenter(center: [number, number]): [number, number] {
+        return normalizedCenter(center);
+    }
+
+    /**
      * 返回真实地面命中，透视子类允许射线落在天空。
      * @param point - 画布 CSS 像素坐标
      * @returns 经纬度（度）或无交点
@@ -1202,22 +1213,42 @@ export class Map2D {
     }
 
     /**
-     * 用同一条地面校正路径处理双击和连续滚轮。
-     * @param point - 画布 CSS 像素坐标
-     * @param requestedZoom - 未钳制的目标缩放
-     * @example this._zoomAtPoint([100, 80], 4)
+     * 将地面交点对齐到移动后的指针。透视子类可按自己的地表模型求解。
+     * @param anchor - 手势开始前的经纬度，天空为 null
+     * @param point - 目标像素，单位 CSS px
+     * @param _previous - 上一帧指针位置，供球外拖动使用
+     * @returns 新中心，无法命中平面时不平移
+     * @example this._alignGround([121, 31], [120, 40], [115, 45])
+     * @stability internal
      */
-    private _zoomAtPoint(point: [number, number], requestedZoom: number): void {
-        if (this._destroyed || !Number.isFinite(requestedZoom) || !point.every(Number.isFinite)) return;
-        const zoom = clampZoom(requestedZoom, this._minZoom, this._maxZoom);
-        if (zoom === this._zoom) return;
-
-        // 先保存真实交点。缩放前后任一射线落在天空时，只改变缩放级别。
-        const before = this._unprojectGround(point);
-        this._zoom = zoom;
+    protected _alignGround(anchor: [number, number] | null, point: [number, number],
+        _previous: [number, number]): [number, number] | null {
         const after = this._unprojectGround(point);
-        this._center = this._projection.align(this._center, zoom, before, after);
-        this._emitZoomEvents();
+        return anchor && after ? this._projection.align(this._center, this._zoom, anchor, after) : null;
+    }
+
+    /**
+     * 将缩放及平移作为一次手势处理，避免双指中点和缩放分别触发两次相机更新。
+     * @param previous - 上一指针或触摸中点，单位 CSS px
+     * @param point - 目标位置，单位 CSS px
+     * @param requestedZoom - 未钳制的目标缩放，默认沿用当前级别
+     * @example this._applyGesture([100, 80], [120, 80], 4)
+     * @stability internal
+     */
+    protected _applyGesture(previous: [number, number], point: [number, number], requestedZoom = this._zoom): void {
+        if (this._destroyed || !Number.isFinite(requestedZoom) ||
+            !point.every(Number.isFinite) || !previous.every(Number.isFinite)) return;
+        const zoom = clampZoom(requestedZoom, this._minZoom, this._maxZoom);
+        const zoomed = zoom !== this._zoom;
+        if (!zoomed && previous[0] === point[0] && previous[1] === point[1]) return;
+
+        // 先从旧视图求交，再让投影实现按新缩放级别反求中心。只有最终姿态对外可见。
+        const anchor = this._unprojectGround(previous);
+        this._zoom = zoom;
+        const aligned = this._alignGround(anchor, point, previous);
+        if (aligned) this._center = aligned;
+        if (zoomed) this._emitZoomEvents();
+        else if (aligned) this._emitBase('move', { type: 'move', target: this });
     }
 
     /**
@@ -1245,14 +1276,9 @@ export class Map2D {
                 return;
             }
             const p = this._getPointerCanvasPoint(e);
-            const before = this._unprojectGround(this._lastDragPoint);
-            const after = this._unprojectGround(p);
-            // 每段拖动都更新屏幕起点，回到地面时丢弃经过天空的整段位移。
+            this._applyGesture(this._lastDragPoint, p);
+            // 即便射线移出地面，也让下一次移动从最新位置开始。
             this._lastDragPoint = p;
-            if (before && after) {
-                this._center = this._projection.align(this._center, this._zoom, before, after);
-                this._emitBase('move', { type: 'move', target: this });
-            }
             this._emitPointerEvent('mousemove', e);
         };
 
@@ -1322,7 +1348,7 @@ export class Map2D {
             }
             e.preventDefault();
             const p = this._getPointerCanvasPoint(e);
-            this._zoomAtPoint(p, this._zoom + 1);
+            this._applyGesture(p, p, this._zoom + 1);
         };
 
         const wheelOpts: AddEventListenerOptions = { passive: false };
@@ -1333,7 +1359,8 @@ export class Map2D {
             if (scrollZoom) {
                 e.preventDefault();
                 const levelsPerPixel = 0.001;
-                this._zoomAtPoint(this._getPointerCanvasPoint(e), this._zoom - e.deltaY * levelsPerPixel);
+                const point = this._getPointerCanvasPoint(e);
+                this._applyGesture(point, point, this._zoom - e.deltaY * levelsPerPixel);
             }
             this._emitPointerEvent('wheel', e);
         };
@@ -1746,12 +1773,12 @@ export class Map2D {
             );
         }
         if (duration === 0) {
-            this._center = normalizedCenter(center);
+            this._center = this._normalizeCenter(center);
             this._emitBase('move', { type: 'move', target: this });
             return this;
         }
         this._animateCameraTo(
-            { center: normalizedCenter(center), zoom: this._zoom, bearing: this._bearing, pitch: this._pitch },
+            { center: this._normalizeCenter(center), zoom: this._zoom, bearing: this._bearing, pitch: this._pitch },
             duration,
             options?.easing ?? DEFAULT_EASING_FN,
             false,
@@ -1903,7 +1930,7 @@ export class Map2D {
         }
         this._animateCameraTo(
             {
-                center: normalizedCenter(targetCenter),
+                center: this._normalizeCenter(targetCenter),
                 zoom: targetZoom,
                 bearing: this._maxPitchRadians > 0 ? targetBearing : 0,
                 pitch: Math.min(this._maxPitchRadians, Math.max(0, targetPitch)),
@@ -1948,7 +1975,7 @@ export class Map2D {
             throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, '相机方向必须为有限数', { bearing, pitch });
         }
         this._cancelAnimations();
-        this._center = normalizedCenter(c);
+        this._center = this._normalizeCenter(c);
         if (options.zoom !== undefined) {
             this._zoom = clampZoom(options.zoom, this._minZoom, this._maxZoom);
         }

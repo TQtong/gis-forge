@@ -14,7 +14,7 @@ import {
   type UnifiedStyle,
   type WorldLayerOptions,
 } from '../../scene/src/index.ts';
-import { WorldCamera, type WorldMode, type WorldTarget } from '../../view-morph/src/index.ts';
+import { UnifiedAnchorSolver, WorldCamera, type WorldMode, type WorldTarget } from '../../view-morph/src/index.ts';
 import { computeSunDirectionECEF } from '../../globe/src/index.ts';
 import { UnifiedTileset } from '../../layer-3dtiles/src/index.ts';
 import { UnifiedVectorTiles } from '../../layer-tile-vector/src/index.ts';
@@ -51,6 +51,7 @@ function checkMode(mode: WorldMode): void {
 export class MapFull extends Map25D {
   private mode: WorldMode;
   private readonly world = new WorldCamera();
+  private readonly anchorSolver = new UnifiedAnchorSolver();
   private readonly graph = createSceneGraph();
   private readonly sharedScene: Map25D['scene'] = { layers: this._layerInstances };
   /** Only explicit requests may produce a modechange event. */
@@ -107,6 +108,9 @@ export class MapFull extends Map25D {
     this.sample = options.elevation;
     this.world.values[5] = Number(this.mode !== '2d');
     this.world.values[6] = Number(this.mode === '3d');
+    // Map25D applies its Mercator limit before the derived camera exists. Restore
+    // a polar starting point only when the caller did not request bounds fitting.
+    if (this.mode === '3d' && options.center && !options.bounds) super.setCenter(options.center);
     this.synchronize();
     this._encodeScene = (dt, now) => this.renderWorld(dt, now);
     this._releaseFrameOwner = () => {
@@ -123,9 +127,11 @@ export class MapFull extends Map25D {
     const interrupt = (): void => {
       if (this.isMoving()) this.stop();
     };
-    for (const type of ['pointerdown', 'wheel'])
-      this._canvas.addEventListener(type, interrupt, { capture: true, signal: this.lifetime.signal });
-    this.installTouch();
+    if (options.interactive !== false) {
+      for (const type of ['pointerdown', 'wheel'])
+        this._canvas.addEventListener(type, interrupt, { capture: true, signal: this.lifetime.signal });
+      this.installTouch(options.dragPan !== false, options.scrollZoom !== false);
+    }
   }
 
   /** @inheritdoc */
@@ -142,8 +148,57 @@ export class MapFull extends Map25D {
     return { ...super.camera, getPitch: () => this._pitch };
   }
 
-  /** Bridge touch drags and pinches to the same inverse projection as mouse input. @example this.installTouch() */
-  private installTouch(): void {
+  /**
+   * Retain the full WGS84 latitude range while the surface is curved.
+   * @param center Validated longitude and latitude in degrees.
+   * @returns A canonical centre in the active projection.
+   * @example this._normalizeCenter([185, 88])
+   * @stability internal
+   */
+  protected override _normalizeCenter(center: [number, number]): [number, number] {
+    const canonical = super._normalizeCenter(center);
+    if (this.mode === '3d' || this.world?.values[6] > 0) canonical[1] = center[1];
+    return canonical;
+  }
+
+  /**
+   * Keep the same visible ellipsoid point below the pointer. Rays beyond the
+   * horizon and unreachable positions use a bounded, orientation-preserving pan.
+   * @param anchor Geodetic location before the gesture, or null for sky.
+   * @param point New pointer, in CSS pixels.
+   * @param previous Previous pointer, in CSS pixels.
+   * @returns The solved centre, or null if only the zoom should change.
+   * @example this._alignGround([121, 31], [450, 380], [453, 372])
+   * @stability internal
+   */
+  protected override _alignGround(
+    anchor: [number, number] | null,
+    point: [number, number],
+    previous: [number, number],
+  ): [number, number] | null {
+    if (this.mode !== '3d') return super._alignGround(anchor, point, previous);
+    const center = this.getCenter(),
+      zoom = this.getZoom();
+    const bearing = this.getBearing(),
+      pitch = this.getPitch();
+    const { width, height } = this.pose;
+    if (anchor && this.anchorSolver.solve(center, anchor, point, center, zoom, bearing, pitch, width, height)) {
+      return center;
+    }
+    // A wheel event over sky must not invent lateral motion.
+    const dx = point[0] - previous[0],
+      dy = point[1] - previous[1];
+    if (dx === 0 && dy === 0) return null;
+    return this.anchorSolver.pan(center, dx, dy, center, zoom, bearing, pitch, width, height) ? center : null;
+  }
+
+  /**
+   * Bridge touch drags and pinches to the same inverse projection as mouse input.
+   * @param pan Allow drag and translation of the pinch midpoint.
+   * @param zoom Allow two-finger scaling.
+   * @example this.installTouch(true, true)
+   */
+  private installTouch(pan: boolean, zoom: boolean): void {
     const fingers = new Map<number, [number, number]>();
     const canvas = this._canvas,
       signal = this.lifetime.signal;
@@ -171,17 +226,14 @@ export class MapFull extends Map25D {
         if (others) {
           const d = Math.hypot(others[0] - previous[0], others[1] - previous[1]);
           const n = Math.hypot(others[0] - current[0], others[1] - current[1]);
-          if (d > 1 && n > 1) this.setZoom(this.getZoom() + Math.log2(n / d));
-        } else {
-          const a = this._unprojectGround(previous),
-            b = this._unprojectGround(current),
-            center = this.getCenter();
-          if (a && b)
-            this.setCenter([
-              ((center[0] + a[0] - b[0] + 540) % 360) - 180,
-              Math.max(-85, Math.min(85, center[1] + a[1] - b[1])),
-            ]);
-        }
+          if (d <= 1 || n <= 1) return;
+          // Include both midpoint translation and scale in one anchor solve.
+          const midpoint: [number, number] = [(others[0] + previous[0]) / 2, (others[1] + previous[1]) / 2];
+          const destination: [number, number] = pan
+            ? [(others[0] + current[0]) / 2, (others[1] + current[1]) / 2]
+            : midpoint;
+          this._applyGesture(midpoint, destination, this.getZoom() + (zoom ? Math.log2(n / d) : 0));
+        } else if (pan) this._applyGesture(previous, current);
       },
       { signal },
     );
@@ -256,6 +308,7 @@ export class MapFull extends Map25D {
     if (!this.world?.running) return super.stop();
     this.world.settle(this.mode);
     if (this.mode === '2d') this._pitch = this._bearing = 0;
+    if (this.mode !== '3d') super.setCenter(this.getCenter());
     this.synchronize();
     this.redraw = true;
     this.finishMove();
@@ -317,7 +370,7 @@ export class MapFull extends Map25D {
     this.synchronize();
     this.mode = mode;
     const to = {
-      center,
+      center: mode === '3d' ? center : super._normalizeCenter(center),
       duration,
       zoom: Math.min(this._maxZoom, Math.max(this._minZoom, zoom)),
       pitch: mode === '2d' ? 0 : Math.min(85, this._maxPitchRadians / RAD, Math.max(0, pitch)),
@@ -326,7 +379,7 @@ export class MapFull extends Map25D {
     this.world.begin(mode, to, performance.now());
     this._emitBase('morph-start', { type: 'morph-start', target: this });
     if (duration === 0) {
-      super.jumpTo({ center, zoom: to.zoom, bearing: to.bearing * RAD, pitch: to.pitch * RAD });
+      super.jumpTo({ center: to.center, zoom: to.zoom, bearing: to.bearing * RAD, pitch: to.pitch * RAD });
       this.synchronize();
       this.finishMove();
     }
@@ -411,6 +464,19 @@ export class MapFull extends Map25D {
   protected override _unprojectGround(point: [number, number]): [number, number] | null {
     this.synchronize();
     return this.world.view.unproject(...point);
+  }
+  /**
+   * Report empty space explicitly for coordinate readouts and click navigation.
+   * @param x Canvas-relative horizontal coordinate in CSS pixels.
+   * @param y Canvas-relative vertical coordinate in CSS pixels.
+   * @returns WGS84 longitude and latitude in degrees, or null for a miss.
+   * @example map.screenToCartographic(320, 180)
+   * @stability experimental
+   */
+  screenToCartographic(x: number, y: number): [number, number] | null {
+    this._ensureAlive();
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return this._unprojectGround([x, y]);
   }
   /** @inheritdoc */
   override unproject(point: [number, number]): [number, number] {
