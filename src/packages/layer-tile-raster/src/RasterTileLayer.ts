@@ -3596,11 +3596,18 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       }
 
       const hasCompleteCoverage = resolved.length > 0 && newVisible.length > 0 && gapCount === 0;
-      if ((terrainSource === null && gapCount === 0) || hasCompleteCoverage || retainedVisibleTiles.length === 0) {
-        currentVisibleTiles = newVisible;
-        if (newVisible.length > 0 || retainedVisibleTiles.length === 0) {
+      if (terrainSource !== null) {
+        // The unified surface must keep one draw per display position. Retain the
+        // previous frame only while the moved-to coverage is completely empty.
+        currentVisibleTiles = newVisible.length === 0 && retainedVisibleTiles.length > 0
+          ? retainedVisibleTiles
+          : newVisible;
+        if (hasCompleteCoverage || retainedVisibleTiles.length === 0 || newVisible.length > 0) {
           retainedVisibleTiles = newVisible.slice();
         }
+      } else if (gapCount === 0 || retainedVisibleTiles.length === 0) {
+        currentVisibleTiles = newVisible;
+        retainedVisibleTiles = newVisible.slice();
       } else {
         currentVisibleTiles = mergeRetainedVisibleTiles(retainedVisibleTiles, newVisible);
       }

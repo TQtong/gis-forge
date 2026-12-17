@@ -36,7 +36,7 @@
 
 ## 5. 修复过程
 
-保留已有新覆盖完整时的原子替换策略。当地形源存在且新覆盖不完整或为空时，继续使用上一帧已渲染集合，并把新覆盖中已就绪的瓦片合并进去。这样旧地表承担等待期间的可见内容，新瓦片完成后在单帧替换，地形网格和边界约束保持原有生命周期。
+保留已有新覆盖完整时的原子替换策略。当地形源存在且新覆盖完全为空时，继续使用上一帧已渲染集合。当前帧已有任何新覆盖时直接使用当前集合，避免统一地表在旋转合并时重复绘制离屏旧块。新瓦片完成后在单帧替换，地形网格和边界约束保持原有生命周期。
 
 本修复不新增固定裙边几何。当前统一地表使用共享边界约束和跨级边缘融合，相关裙边与 T 接缝测试继续作为回归依据。
 
@@ -45,9 +45,10 @@
 已执行：
 
 - `npx vitest run tests/camera/raster-world-copies.test.ts`，34 项通过
-- `npx vitest run tests/camera/raster-world-copies.test.ts tests/camera/terrain-loading-gaps.test.ts tests/camera/terrain-loading-seams.test.ts tests/camera/terrain-stale-coverage.test.ts tests/camera/terrain-scheduler.test.ts tests/camera/terrain-drape-atlas.test.ts`，84 项通过
+- 18 个地形、覆盖、旋转和统一地形回归文件，146 项通过
 - `git diff --check`，通过
 - `npm run build`，通过。构建只有既有的大 chunk 警告
+- 初次全量地形回归发现旋转合并的重复绘制，已收紧为“新覆盖完全为空才保留旧面”，随后重新执行相关回归。
 
 真实浏览器 WebGPU 回归在缺少 Playwright 的环境中标记为未验证。
 
