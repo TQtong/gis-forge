@@ -2113,6 +2113,37 @@ function resolveVisibleTilesFromResolved(
   return result;
 }
 
+/**
+ * 合并当前覆盖与上一帧的可渲染瓦片，并按显示坐标去重。
+ *
+ * 相机移动期间新请求可能尚未返回。此时保留上一帧的真实纹理可以让统一地表
+ * 继续编码，等新覆盖完整后由调用方原子替换。按目标坐标去重可避免旧覆盖和
+ * 新覆盖同时包含同一显示位置时重复绘制同一片地表，当前覆盖优先使用新瓦片。
+ *
+ * @param retained - 上一帧已经用于渲染的瓦片集合。
+ * @param next - 当前相机覆盖中已经可用的瓦片集合。
+ * @returns 去重后的可渲染瓦片集合，保留顺序以稳定绘制和地形预算分配。
+ * @example mergeRetainedVisibleTiles(previous, current)
+ * @stability internal
+ */
+function mergeRetainedVisibleTiles(
+  retained: readonly VisibleTile[],
+  next: readonly VisibleTile[],
+): VisibleTile[] {
+  const merged: VisibleTile[] = [];
+  const seen = new Set<string>();
+  const append = (tile: VisibleTile): void => {
+    const c = tile.targetCoord;
+    const key = `${c.z}/${c.x}/${c.y}`;
+    if (seen.has(key)) { return; }
+    seen.add(key);
+    merged.push(tile);
+  };
+  for (const tile of next) { append(tile); }
+  for (const tile of retained) { append(tile); }
+  return merged;
+}
+
 // ---------------------------------------------------------------------------
 // 矢量瓦片 Overzoom 几何裁剪
 // ---------------------------------------------------------------------------
@@ -3564,12 +3595,18 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
         gapCount++;
       }
 
-      if (terrainSource !== null || gapCount === 0 || retainedVisibleTiles.length === 0) {
+      const hasCompleteCoverage = resolved.length > 0 && newVisible.length > 0 && gapCount === 0;
+      if ((terrainSource === null && gapCount === 0) || hasCompleteCoverage || retainedVisibleTiles.length === 0) {
         currentVisibleTiles = newVisible;
-        retainedVisibleTiles = newVisible.slice();
+        if (newVisible.length > 0 || retainedVisibleTiles.length === 0) {
+          retainedVisibleTiles = newVisible.slice();
+        }
       } else {
-        currentVisibleTiles = [...retainedVisibleTiles, ...newVisible];
+        currentVisibleTiles = mergeRetainedVisibleTiles(retainedVisibleTiles, newVisible);
       }
+      // A retained terrain surface is still drawable while the moved-to coverage is
+      // pending. Keep classic raster diagnostics tied to the current coverage.
+      hasVisibleImagery = terrainSource !== null ? currentVisibleTiles.length > 0 : newVisible.length > 0;
 
       // ════════════════════════════════════════════════════
       // Pin 当前帧 + retained + 预加载祖先（防 LRU 淘汰）

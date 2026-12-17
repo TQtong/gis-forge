@@ -71,7 +71,8 @@ describe('continuous raster display coordinates', () => {
  * @returns 图层、请求、上传和销毁记录。
  * @example rasterFixture(0)
  */
-function rasterFixture(maxNativeZoom: number, template?: string, inject = false, serves?: (url: string) => boolean) {
+function rasterFixture(maxNativeZoom: number, template?: string, inject = false, serves?: (url: string) => boolean,
+  waitForUrl?: (url: string) => Promise<void> | undefined) {
   const urls: string[] = [];
   const writes: Float32Array[] = [];
   const destroy = vi.fn();
@@ -81,6 +82,8 @@ function rasterFixture(maxNativeZoom: number, template?: string, inject = false,
   vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
   vi.stubGlobal('fetch', async (url: string) => {
     urls.push(url);
+    const wait = waitForUrl?.(url);
+    if (wait) await wait;
     if (serves && !serves(url)) return new Response(null, { status: 200, headers: { 'Content-Type': 'text/plain' } });
     return serves || url === '0/0/0' || /^q[0-3]$/.test(url)
       ? new Response('image', { headers: { 'Content-Type': 'image/jpeg' } })
@@ -106,6 +109,55 @@ function rasterFixture(maxNativeZoom: number, template?: string, inject = false,
 }
 
 describe('WebMercator quadkey imagery', () => {
+  it('retains the last renderable terrain while a moved-to coverage is loading, then replaces it', async () => {
+    const gate = Promise.withResolvers<void>();
+    let holdDestination = true;
+    let allowDestination = false;
+    const waitForDestination = (url: string): Promise<void> => {
+      if (holdDestination && (url === 'q' || url.startsWith('q3'))) return gate.promise;
+      return Promise.resolve();
+    };
+    const { layer, pass, urls } = rasterFixture(21, 'q{quadkey}', false,
+      url => url.startsWith('q0') || (allowDestination && url.startsWith('q3')), waitForDestination);
+    const source = {
+      revision: 0,
+      elevationRange: [0, 100] as const,
+      exaggeration: 1,
+      hillshade: 0,
+      lightDirection: [0, 0, 1] as const,
+      sampleElevation: () => 50,
+    };
+    const west: CameraState = { ...planar(-95, 10), center: [-95, 40] };
+    const east: CameraState = { ...planar(100, 10), center: [100, -40] };
+    layer.setTerrainSource(() => source);
+    try {
+      layer.onUpdate(0, west);
+      await vi.waitFor(() => expect(layer.getTextureForTile(1, 0, 0)).not.toBeNull());
+      layer.onUpdate(0, west);
+      const readyCount = layer.visibleTiles;
+      expect(readyCount).toBeGreaterThan(0);
+      expect(layer.hasVisibleImagery).toBe(true);
+
+      layer.onUpdate(0, east);
+      // Destination q3 is intentionally held. The old q0 surface must remain drawable.
+      expect(layer.visibleTiles).toBeGreaterThan(0);
+      expect(layer.hasVisibleImagery).toBe(true);
+      expect(layer.getTextureForTile(1, 1, 1)).toBeNull();
+
+      holdDestination = false;
+      allowDestination = true;
+      gate.resolve();
+      await layer.waitForIdle();
+      layer.onUpdate(0, east);
+      expect(layer.visibleTiles).toBeGreaterThan(0);
+      expect(layer.hasVisibleImagery).toBe(true);
+      expect(urls.some(url => url.startsWith('q3') && url.length > 1)).toBe(true);
+      layer.encode(pass, east);
+    } finally {
+      layer.onRemove();
+    }
+  });
+
   it('excludes retained offscreen textures from current coverage after moving into an empty region', async () => {
     const { layer } = rasterFixture(21, 'q{quadkey}', false, url => url.startsWith('q0'));
     const west: CameraState = { ...planar(-95, 10), center: [-95, 40] };
