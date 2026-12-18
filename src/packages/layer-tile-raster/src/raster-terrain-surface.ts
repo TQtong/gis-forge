@@ -149,7 +149,7 @@ function meshKey(c: TileCoord): string {
   return `${c.z}/${wrapTileColumn(c.x, 2 ** c.z)}/${c.y}`;
 }
 
-/** 统一地表。每个显示位置只有一次绘制，等待高程时复用已有几何或共享的零高程网格。 */
+/** 统一地表。每个显示位置只有一次绘制，等待高程时复用已有几何或受控祖先回退。 */
 export class RasterTerrainSurface {
   private pipeline: GPURenderPipeline | null = null;
   private readonly localShaders: ReturnType<typeof createLayerShaderServices> | null;
@@ -751,7 +751,7 @@ export class RasterTerrainSurface {
     this.lastCombined = this.combined;
     this.combined = spare;
     spare.clear();
-    // 保留子块自己的影像与 UV，只借用祖先的高度。冷启动没有任何可用网格时才使用目标面。
+    // 保留子块自己的影像与 UV，只借用祖先的高度。高程源存在时不把影像降级到平面。
     for (const tile of tiles) {
       if (!tile.entry.bindGroup) { continue; }
       const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
@@ -786,12 +786,14 @@ export class RasterTerrainSurface {
           this.edges.add(key, c, parent, parent.version, 0);
           this.preparedTiles.push(tile);
           this.frameRenderableTiles.push(tile);
-        } else if (!this.committedTerrain || (!positionChanged && !this.holdingPreviousCoverage)) {
-          // 冷启动没有可复用的高程时保留平地占位。提交过真实网格后，
-          // 缺 DEM 的移动目标直接等待父级或自身网格，避免旧地形被压成平面。
+        } else if (source === null) {
+          // 无高程源时这是普通栅格图层的合法平面路径。地形图层必须等待
+          // 自身、子网格或祖先网格，避免新影像先绘制到共享零高程平面。
           this.edges.add(key, c, undefined, 0, base);
           this.preparedTiles.push(tile);
-        } else if (this.committedTerrain) {
+        } else {
+          // 影像已经就绪而 DEM 尚未准备好。该瓦片留在待处理集合，
+          // 移动期间由上一完整覆盖或祖先网格接管，冷启动则保持空白。
           hasMissingMesh = true;
         }
       }
@@ -822,7 +824,7 @@ export class RasterTerrainSurface {
         this.preparedTiles.push(tile);
         this.pinned.add(canonical);
       }
-    } else if (!this.holdingPreviousCoverage && hasRealMesh) {
+    } else if (!this.holdingPreviousCoverage && hasRealMesh && !hasMissingMesh) {
       this.lastRenderableTiles.length = 0;
       this.lastRenderableTiles.push(...this.frameRenderableTiles);
     }
@@ -894,6 +896,11 @@ export class RasterTerrainSurface {
       if (!tile.entry.bindGroup) { continue; }
       const c = tile.targetCoord, key = meshKey(c);
       const mesh = this.meshes.get(key);
+      const parent = this.inherited.get(key);
+      const combined = this.combined.get(key);
+      // TerrainSurface 的可见集合必须与几何资源成对提交。普通栅格可以使用
+      // flat 网格，但地形图层在资源未就绪时必须跳过该影像而不是先画平面。
+      if (source !== null && (!mesh || mesh.empty) && !parent && !combined) { continue; }
       if (mesh) { this.meshes.delete(key); this.meshes.set(key, mesh); }
       const patch = this.edges.visible.get(`${c.z}/${c.x}/${c.y}`);
       if (!patch) {
@@ -914,9 +921,8 @@ export class RasterTerrainSurface {
       }
       this.dynamicOffset[0] = offset;
       pass.setBindGroup(2, tile.terrainImage?.group ?? tile.entry.bindGroup);
-      const parent = this.inherited.get(key);
       const group = parent ? parent.parentGroup ??= this.bindGrid(parent.vertex)
-        : this.combined.get(key)?.group ?? this.tileGroup;
+        : combined?.group ?? this.tileGroup;
       pass.setBindGroup(3, group, this.dynamicOffset, 0, 1);
       pass.setVertexBuffer(0, (mesh && !mesh.empty ? mesh.vertex : this.flat).buffer);
       pass.drawIndexed(SURFACE_INDICES);

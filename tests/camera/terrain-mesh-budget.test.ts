@@ -197,29 +197,32 @@ describe('terrain mesh budget', () => {
     f.surface.destroy();
   });
 
+  it('冷启动 DEM 未就绪时不把影像绘制到共享平面', () => {
+    const f = fixture();
+    const source = { ...f.source, sampleElevation: () => null };
+    const visible = tiles(1);
+    expect(f.frame(visible, source).draws).toBe(0);
+    expect(f.drawsByTile).toHaveLength(0);
+
+    source.sampleElevation = () => 240;
+    source.revision++;
+    expect(f.frame(visible, source).draws).toBe(1);
+    expect(f.drawsByTile).toHaveLength(1);
+    f.surface.destroy();
+  });
+
   it('joins the complete negative DEM boundary during loading, animation and source removal without skirts', () => {
     const f = fixture();
     const visible = tiles(7);
     const source = { ...f.source, elevationRange: [-100, 0] as const, sampleElevation: () => -100 };
-    // 第六块已到 −100 米，第七块暂用平地。共边两侧初始应同为 −50 米。
-    f.frame(visible, source);
-    const placeholder = f.geometry(6);
-    expect(placeholder[2]).toBe(0);
-    expect(placeholder[3]).toBe(0);
-    checkBoundary(f, -50);
+    // DEM 未准备的第七块不能先绑定影像到共享平面，只提交前六块真实网格。
+    expect(f.frame(visible, source).draws).toBe(6);
+    expect(f.drawsByTile).toHaveLength(6);
     f.advance(16);
     f.frame(visible, source);
-    const transition = f.geometry(6);
-    expect(transition[2]).toBe(0);
-    expect(transition[3]).toBe(-100);
-    checkBoundary(f, -50);
-    f.advance(125);
-    f.frame(visible, source);
-    expect(f.height(306)).toBeCloseTo(-50);
-    checkBoundary(f, -75);
-    f.advance(125);
-    f.frame(visible, source);
-    expect(f.height(306)).toBeCloseTo(-100);
+    expect(f.drawsByTile).toHaveLength(7);
+    expect(f.geometry(6)[2]).toBe(-100);
+    expect(f.geometry(6)[3]).toBe(-100);
     checkBoundary(f, -100);
     f.frame(visible, null);
     checkBoundary(f, 0);
@@ -231,26 +234,26 @@ describe('terrain mesh budget', () => {
     const f = fixture();
     const visible = tiles(200);
     const first = f.frame(visible);
-    expect(first).toMatchObject({ samples: 25350, draws: 200, allocations: 9 });
-    expect(f.vertices.size).toBe(7); // 六块新网格加一份共享平地。
-    expect(f.offsets.size).toBe(200);
+    expect(first).toMatchObject({ samples: 25350, draws: 6, allocations: 9 });
+    expect(f.vertices.size).toBe(6); // 首帧只提交六块真实网格，不提交共享平地。
+    expect(f.offsets.size).toBe(6);
     expect([...f.offsets].every(v => v % 256 === 0)).toBe(true);
     expect(f.height(300)).toBe(10);
-    expect(f.height(499)).toBe(0);
+    expect(f.height(499)).toBeNull();
     let total = first.samples;
     for (let i = 2; i <= 34; i++) {
       f.advance(16);
       const frame = f.frame(visible);
       total += frame.samples;
       expect(frame.samples).toBeLessThanOrEqual(25350);
-      expect(frame.draws).toBe(200);
+      expect(frame.draws).toBe(Math.min(i * 6, 200));
     }
     expect(total).toBe(845000);
-    expect(f.surface.needsRedraw).toBe(true);
+    expect(f.surface.needsRedraw).toBe(false);
     f.advance(125);
-    expect(f.height(499)).toBe(0);
+    expect(f.height(499)).toBe(10);
     expect(f.frame(visible).samples).toBe(0);
-    expect(f.height(499)).toBeCloseTo(5);
+    expect(f.height(499)).toBeCloseTo(10);
     f.advance(125);
     expect(f.frame(visible).samples).toBe(0);
     expect(f.height(499)).toBe(10);
