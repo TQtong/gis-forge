@@ -196,8 +196,6 @@ export class RasterTerrainSurface {
   private readonly lastCoverageTiles: SurfaceTile[] = [];
   /** 当前帧已有真实网格的影像子集，用于更新移动期间的旧地形快照。 */
   private readonly frameRenderableTiles: SurfaceTile[] = [];
-  /** 上一次准备地形的相机关键字段，用于区分扩展覆盖与相机移动。 */
-  private lastCameraKey = '';
   /** 仅中心或缩放变化才算视口移动，旋转允许立即合并影像覆盖。 */
   private lastPositionKey = '';
   /** 相机移动后目标 DEM 未就绪时，持续锁定上一帧真实地形。 */
@@ -743,8 +741,6 @@ export class RasterTerrainSurface {
     this.borrowed.clear();
     this.sparseImages.clear();
     const coverageChanged = !this.sameCoverage(tiles);
-    const cameraKey = `${camera.center[0]},${camera.center[1]},${camera.zoom},${camera.bearing},${camera.pitch},${camera.roll}`;
-    const cameraChanged = this.lastCameraKey !== '' && this.lastCameraKey !== cameraKey;
     const positionKey = `${camera.center[0]},${camera.center[1]},${camera.zoom}`;
     const positionChanged = this.lastPositionKey !== '' && this.lastPositionKey !== positionKey;
     this.preparedTiles.length = 0;
@@ -826,13 +822,12 @@ export class RasterTerrainSurface {
         this.preparedTiles.push(tile);
         this.pinned.add(canonical);
       }
-    } else if (!hasMissingMesh && hasRealMesh) {
+    } else if (!this.holdingPreviousCoverage && hasRealMesh) {
       this.lastRenderableTiles.length = 0;
       this.lastRenderableTiles.push(...this.frameRenderableTiles);
     }
     this.lastCoverageTiles.length = 0;
     this.lastCoverageTiles.push(...tiles);
-    this.lastCameraKey = cameraKey;
     this.lastPositionKey = positionKey;
     this.committedTerrain ||= hasRealMesh;
     this.lastCombined.clear();
@@ -951,7 +946,6 @@ export class RasterTerrainSurface {
     this.lastRenderableTiles.length = 0;
     this.lastCoverageTiles.length = 0;
     this.frameRenderableTiles.length = 0;
-    this.lastCameraKey = '';
     this.lastPositionKey = '';
     this.holdingPreviousCoverage = false;
     this.committedTerrain = false;
