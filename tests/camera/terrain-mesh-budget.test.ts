@@ -211,6 +211,24 @@ describe('terrain mesh budget', () => {
     f.surface.destroy();
   });
 
+  it('同一相机覆盖变更时也保留上一完整地形', () => {
+    const f = fixture();
+    let demReady = true;
+    f.source.sampleElevation = () => demReady ? 360 : null;
+    const west = tiles(1, 300);
+    const east = tiles(1, 700);
+    f.frame(west);
+    f.advance(300);
+    f.frame(west);
+    const previousTerrain = f.drawsByTile[0];
+
+    demReady = false;
+    f.frame(east, f.source);
+    expect(f.drawsByTile).toHaveLength(1);
+    expect(f.drawsByTile[0]).toBe(previousTerrain);
+    f.surface.destroy();
+  });
+
   it('joins the complete negative DEM boundary during loading, animation and source removal without skirts', () => {
     const f = fixture();
     const visible = tiles(7);

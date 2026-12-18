@@ -500,10 +500,10 @@ describe('raster geometry and texture ownership', () => {
     const now = performance.now();
     const time = vi.spyOn(performance, 'now');
     try {
-      // 完成剩余网格时仍有高度插值，待最后一帧提交后才允许触发 idle。
+      // 缺失 DEM 的影像不会先绘制平面，因此剩余网格提交后即可进入 idle。
       time.mockReturnValue(now + 16);
       layer.encode(pass, camera);
-      expect(layer.isIdle()).toBe(false);
+      expect(layer.isIdle()).toBe(true);
       await Promise.resolve();
       expect(settled).not.toHaveBeenCalled();
       time.mockReturnValue(now + 300);

@@ -800,7 +800,10 @@ export class RasterTerrainSurface {
     }
     // 目标影像可能已经到达，而目标 DEM 仍在队列中。此时保留上一帧完整地形，
     // 让新覆盖继续留在 pending 队列，避免 surface 退回共享零高程网格。
-    this.holdingPreviousCoverage ||= positionChanged && coverageChanged && this.committedTerrain;
+    // 影像覆盖变化本身也可能发生在相机停留时。只要目标覆盖缺少地形且
+    // 上一完整覆盖存在，就继续使用旧地形，防止局部影像先落到平面或留下洞。
+    this.holdingPreviousCoverage ||= hasMissingMesh && this.lastRenderableTiles.length > 0 &&
+      (positionChanged || coverageChanged) && this.committedTerrain;
     if (this.holdingPreviousCoverage && !hasMissingMesh) {
       this.holdingPreviousCoverage = false;
     }
