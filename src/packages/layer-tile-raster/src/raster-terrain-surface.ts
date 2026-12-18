@@ -196,6 +196,8 @@ export class RasterTerrainSurface {
   private readonly lastCoverageTiles: SurfaceTile[] = [];
   /** 当前帧已有真实网格的影像子集，用于更新移动期间的旧地形快照。 */
   private readonly frameRenderableTiles: SurfaceTile[] = [];
+  /** 当前帧由 TerrainFillMesh 语义覆盖的瓦片键，编码仍与地表一起提交。 */
+  private readonly fillTiles = new Set<string>();
   /** 仅中心或缩放变化才算视口移动，旋转允许立即合并影像覆盖。 */
   private lastPositionKey = '';
   /** 相机移动后目标 DEM 未就绪时，持续锁定上一帧真实地形。 */
@@ -745,6 +747,7 @@ export class RasterTerrainSurface {
     const positionChanged = this.lastPositionKey !== '' && this.lastPositionKey !== positionKey;
     this.preparedTiles.length = 0;
     this.frameRenderableTiles.length = 0;
+    this.fillTiles.clear();
     let hasRealMesh = false;
     let hasMissingMesh = false;
     const spare = this.lastCombined;
@@ -756,6 +759,7 @@ export class RasterTerrainSurface {
       if (!tile.entry.bindGroup) { continue; }
       const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
       const canonical = meshKey(c);
+      this.fillTiles.delete(canonical);
       const mask = tile.terrainImage?.mask ?? 0;
       if (mask & NO_ANCESTOR) this.sparseImages.set(canonical, mask);
       const mesh = this.meshes.get(canonical);
@@ -787,23 +791,37 @@ export class RasterTerrainSurface {
           this.preparedTiles.push(tile);
           this.frameRenderableTiles.push(tile);
         } else if (source === null) {
-          // 无高程源时这是普通栅格图层的合法平面路径。地形图层必须等待
-          // 自身、子网格或祖先网格，避免新影像先绘制到共享零高程平面。
+          // 无高程源时这是普通栅格图层的合法平面路径。
           this.edges.add(key, c, undefined, 0, base);
           this.preparedTiles.push(tile);
+        } else if (!this.committedTerrain || (!positionChanged && !this.holdingPreviousCoverage)) {
+          // 冷启动按 Cesium TerrainFillMesh 语义生成受控填充面。它与影像
+          // 绑定在同一个地表 draw 中，边界由 TerrainEdges 继续求解，不能
+          // 走独立 raster pass，也不能让缺测瓦片产生渲染空洞。
+          this.fillTiles.add(canonical);
+          this.edges.add(key, c, undefined, 0, base);
+          this.preparedTiles.push(tile);
+          this.frameRenderableTiles.push(tile);
         } else {
-          // 影像已经就绪而 DEM 尚未准备好。该瓦片留在待处理集合，
-          // 移动期间由上一完整覆盖或祖先网格接管，冷启动则保持空白。
+          // 已有完整真实地形后，移动目标等待自身或祖先网格，
+          // 由上一覆盖原子接管，避免新影像先绘制到填充面。
           hasMissingMesh = true;
         }
       }
     }
+    if (source && !hasRealMesh && !this.committedTerrain) {
+      // 首帧没有任何真实 DEM 时没有可供 TerrainFillMesh 传播的高度，保持
+      // 影像不可见，避免共享零高程网格再次形成“先平后立体”。
+      this.preparedTiles.length = 0;
+      this.frameRenderableTiles.length = 0;
+      this.inherited.clear();
+      this.borrowed.clear();
+      this.fillTiles.clear();
+      hasMissingMesh = true;
+    }
     // 目标影像可能已经到达，而目标 DEM 仍在队列中。此时保留上一帧完整地形，
     // 让新覆盖继续留在 pending 队列，避免 surface 退回共享零高程网格。
-    // 影像覆盖变化本身也可能发生在相机停留时。只要目标覆盖缺少地形且
-    // 上一完整覆盖存在，就继续使用旧地形，防止局部影像先落到平面或留下洞。
-    this.holdingPreviousCoverage ||= hasMissingMesh && this.lastRenderableTiles.length > 0 &&
-      (positionChanged || coverageChanged) && this.committedTerrain;
+    this.holdingPreviousCoverage ||= positionChanged && coverageChanged && this.committedTerrain;
     if (this.holdingPreviousCoverage && !hasMissingMesh) {
       this.holdingPreviousCoverage = false;
     }
@@ -901,9 +919,10 @@ export class RasterTerrainSurface {
       const mesh = this.meshes.get(key);
       const parent = this.inherited.get(key);
       const combined = this.combined.get(key);
-      // TerrainSurface 的可见集合必须与几何资源成对提交。普通栅格可以使用
-      // flat 网格，但地形图层在资源未就绪时必须跳过该影像而不是先画平面。
-      if (source !== null && (!mesh || mesh.empty) && !parent && !combined) { continue; }
+      const fill = this.fillTiles.has(key);
+      // TerrainSurface 的可见集合必须与几何资源成对提交。缺测瓦片只能
+      // 使用本帧登记的受控填充面，不能绕过 prepareFrame 直接绘制影像。
+      if (source !== null && (!mesh || mesh.empty) && !parent && !combined && !fill) { continue; }
       if (mesh) { this.meshes.delete(key); this.meshes.set(key, mesh); }
       const patch = this.edges.visible.get(`${c.z}/${c.x}/${c.y}`);
       if (!patch) {
@@ -955,6 +974,7 @@ export class RasterTerrainSurface {
     this.lastRenderableTiles.length = 0;
     this.lastCoverageTiles.length = 0;
     this.frameRenderableTiles.length = 0;
+    this.fillTiles.clear();
     this.lastPositionKey = '';
     this.holdingPreviousCoverage = false;
     this.committedTerrain = false;

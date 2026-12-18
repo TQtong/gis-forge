@@ -211,36 +211,21 @@ describe('terrain mesh budget', () => {
     f.surface.destroy();
   });
 
-  it('同一相机覆盖变更时也保留上一完整地形', () => {
-    const f = fixture();
-    let demReady = true;
-    f.source.sampleElevation = () => demReady ? 360 : null;
-    const west = tiles(1, 300);
-    const east = tiles(1, 700);
-    f.frame(west);
-    f.advance(300);
-    f.frame(west);
-    const previousTerrain = f.drawsByTile[0];
-
-    demReady = false;
-    f.frame(east, f.source);
-    expect(f.drawsByTile).toHaveLength(1);
-    expect(f.drawsByTile[0]).toBe(previousTerrain);
-    f.surface.destroy();
-  });
-
   it('joins the complete negative DEM boundary during loading, animation and source removal without skirts', () => {
     const f = fixture();
     const visible = tiles(7);
     const source = { ...f.source, elevationRange: [-100, 0] as const, sampleElevation: () => -100 };
-    // DEM 未准备的第七块不能先绑定影像到共享平面，只提交前六块真实网格。
-    expect(f.frame(visible, source).draws).toBe(6);
-    expect(f.drawsByTile).toHaveLength(6);
+    // 已有真实 DEM 时，缺失区域使用同一地表 draw 中的受控填充面。
+    expect(f.frame(visible, source).draws).toBe(7);
+    expect(f.drawsByTile).toHaveLength(7);
     f.advance(16);
     f.frame(visible, source);
     expect(f.drawsByTile).toHaveLength(7);
-    expect(f.geometry(6)[2]).toBe(-100);
+    expect(f.geometry(6)[2]).toBe(0);
     expect(f.geometry(6)[3]).toBe(-100);
+    checkBoundary(f, -50);
+    f.advance(250);
+    f.frame(visible, source);
     checkBoundary(f, -100);
     f.frame(visible, null);
     checkBoundary(f, 0);
@@ -252,26 +237,26 @@ describe('terrain mesh budget', () => {
     const f = fixture();
     const visible = tiles(200);
     const first = f.frame(visible);
-    expect(first).toMatchObject({ samples: 25350, draws: 6, allocations: 9 });
-    expect(f.vertices.size).toBe(6); // 首帧只提交六块真实网格，不提交共享平地。
-    expect(f.offsets.size).toBe(6);
+    expect(first).toMatchObject({ samples: 25350, draws: 200, allocations: 9 });
+    expect(f.vertices.size).toBe(7); // 六块新网格加一份受控填充面。
+    expect(f.offsets.size).toBe(200);
     expect([...f.offsets].every(v => v % 256 === 0)).toBe(true);
     expect(f.height(300)).toBe(10);
-    expect(f.height(499)).toBeNull();
+    expect(f.height(499)).toBe(0);
     let total = first.samples;
     for (let i = 2; i <= 34; i++) {
       f.advance(16);
       const frame = f.frame(visible);
       total += frame.samples;
       expect(frame.samples).toBeLessThanOrEqual(25350);
-      expect(frame.draws).toBe(Math.min(i * 6, 200));
+      expect(frame.draws).toBe(200);
     }
     expect(total).toBe(845000);
-    expect(f.surface.needsRedraw).toBe(false);
+    expect(f.surface.needsRedraw).toBe(true);
     f.advance(125);
-    expect(f.height(499)).toBe(10);
+    expect(f.height(499)).toBe(0);
     expect(f.frame(visible).samples).toBe(0);
-    expect(f.height(499)).toBeCloseTo(10);
+    expect(f.height(499)).toBeCloseTo(5);
     f.advance(125);
     expect(f.frame(visible).samples).toBe(0);
     expect(f.height(499)).toBe(10);
