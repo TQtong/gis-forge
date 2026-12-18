@@ -186,6 +186,22 @@ export class RasterTerrainSurface {
   /** Map 保留入队次序。版本持续变化也不会反复优先更新同一批近景。 */
   private readonly pending = new Map<string, TileCoord>();
   private readonly pinned = new Set<string>();
+  /** 本实例已经提交过真实高程网格。移动视口时禁止回退到共享平地。 */
+  private committedTerrain = false;
+  /** prepareFrame 选出的可绘制影像集合，避免无高程瓦片触发平地绘制。 */
+  private readonly preparedTiles: SurfaceTile[] = [];
+  /** 上一帧已经使用真实高程的影像集合，目标 DEM 未就绪时继续绘制它。 */
+  private readonly lastRenderableTiles: SurfaceTile[] = [];
+  /** 上一帧收到的影像覆盖，用于区分同视口缺测与相机移动。 */
+  private readonly lastCoverageTiles: SurfaceTile[] = [];
+  /** 当前帧已有真实网格的影像子集，用于更新移动期间的旧地形快照。 */
+  private readonly frameRenderableTiles: SurfaceTile[] = [];
+  /** 上一次准备地形的相机关键字段，用于区分扩展覆盖与相机移动。 */
+  private lastCameraKey = '';
+  /** 仅中心或缩放变化才算视口移动，旋转允许立即合并影像覆盖。 */
+  private lastPositionKey = '';
+  /** 相机移动后目标 DEM 未就绪时，持续锁定上一帧真实地形。 */
+  private holdingPreviousCoverage = false;
   private source: TerrainSurfaceSource | null = null;
   /** 同一套边界约束供顶点着色、拾取及相机使用。 */
   private readonly edges = new TerrainEdges(MAX_SURFACE_TILES);
@@ -608,6 +624,22 @@ export class RasterTerrainSurface {
   }
 
   /**
+   * 判断当前影像覆盖是否与上一帧相同。
+   * @param tiles 当前影像覆盖。
+   * @returns 坐标集合和顺序均未改变时为 true。
+   * @example surface.sameCoverage(tiles)
+   * @stability internal
+   */
+  private sameCoverage(tiles: readonly SurfaceTile[]): boolean {
+    if (tiles.length !== this.lastCoverageTiles.length) { return false; }
+    for (let i = 0; i < tiles.length; i++) {
+      const a = tiles[i].targetCoord, b = this.lastCoverageTiles[i].targetCoord;
+      if (a.z !== b.z || a.x !== b.x || a.y !== b.y) { return false; }
+    }
+    return this.lastCoverageTiles.length > 0;
+  }
+
+  /**
    * 同一片近景连续细分时，新键可能反复排到队尾。优先修正仍在被多个排队子块
    * 共同使用的过期父网格，不挤占只剩一个额度时的正常队列。
    * @param source 与当前影像层关联的高程源。
@@ -710,6 +742,15 @@ export class RasterTerrainSurface {
     this.inherited.clear();
     this.borrowed.clear();
     this.sparseImages.clear();
+    const coverageChanged = !this.sameCoverage(tiles);
+    const cameraKey = `${camera.center[0]},${camera.center[1]},${camera.zoom},${camera.bearing},${camera.pitch},${camera.roll}`;
+    const cameraChanged = this.lastCameraKey !== '' && this.lastCameraKey !== cameraKey;
+    const positionKey = `${camera.center[0]},${camera.center[1]},${camera.zoom}`;
+    const positionChanged = this.lastPositionKey !== '' && this.lastPositionKey !== positionKey;
+    this.preparedTiles.length = 0;
+    this.frameRenderableTiles.length = 0;
+    let hasRealMesh = false;
+    let hasMissingMesh = false;
     const spare = this.lastCombined;
     this.lastCombined = this.combined;
     this.combined = spare;
@@ -724,25 +765,76 @@ export class RasterTerrainSurface {
       const mesh = this.meshes.get(canonical);
       this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
       if (mesh && !mesh.empty) {
+        hasRealMesh = true;
         mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / mesh.duration)));
         this.animating ||= mesh.drawnProgress < 1;
         this.edges.add(key, c, mesh, mesh.version, 0);
+        this.preparedTiles.push(tile);
+        this.frameRenderableTiles.push(tile);
       } else {
         const children = source && this.borrowChildren(canonical, c, source, now);
         if (children) {
+          hasRealMesh = true;
           this.edges.add(key, c, undefined, 0, 0, children.grids);
+          this.preparedTiles.push(tile);
+          this.frameRenderableTiles.push(tile);
           continue;
         }
         const parent = source ? this.ancestorOf(c) : undefined;
         if (parent && source) {
+          hasRealMesh = true;
           // 借用仍在过渡的祖先也需要后续帧。已失效的父目标由排队子块接替。
           if (this.advanceParent(parent, source, now)) { this.animating = true; }
           this.inherited.set(canonical, parent);
           this.borrowed.add(parent);
           this.edges.add(key, c, parent, parent.version, 0);
-        } else { this.edges.add(key, c, undefined, 0, base); }
+          this.preparedTiles.push(tile);
+          this.frameRenderableTiles.push(tile);
+        } else if (!this.committedTerrain || (!positionChanged && !this.holdingPreviousCoverage)) {
+          // 冷启动没有可复用的高程时保留平地占位。提交过真实网格后，
+          // 缺 DEM 的移动目标直接等待父级或自身网格，避免旧地形被压成平面。
+          this.edges.add(key, c, undefined, 0, base);
+          this.preparedTiles.push(tile);
+        } else if (this.committedTerrain) {
+          hasMissingMesh = true;
+        }
       }
     }
+    // 目标影像可能已经到达，而目标 DEM 仍在队列中。此时保留上一帧完整地形，
+    // 让新覆盖继续留在 pending 队列，避免 surface 退回共享零高程网格。
+    this.holdingPreviousCoverage ||= positionChanged && coverageChanged && this.committedTerrain;
+    if (this.holdingPreviousCoverage && !hasMissingMesh) {
+      this.holdingPreviousCoverage = false;
+    }
+    if (this.holdingPreviousCoverage && hasMissingMesh && this.lastRenderableTiles.length > 0) {
+      this.preparedTiles.length = 0;
+      this.edges.clear();
+      this.inherited.clear();
+      this.borrowed.clear();
+      this.sparseImages.clear();
+      this.maxVisibleZoom = 0;
+      for (const tile of this.lastRenderableTiles) {
+        if (!tile.entry.bindGroup) { continue; }
+        const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
+        const canonical = meshKey(c);
+        const mesh = this.meshes.get(canonical);
+        if (!mesh || mesh.empty) { continue; }
+        this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
+        mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / mesh.duration)));
+        this.animating ||= mesh.drawnProgress < 1;
+        this.edges.add(key, c, mesh, mesh.version, 0);
+        this.preparedTiles.push(tile);
+        this.pinned.add(canonical);
+      }
+    } else if (!hasMissingMesh && hasRealMesh) {
+      this.lastRenderableTiles.length = 0;
+      this.lastRenderableTiles.push(...this.frameRenderableTiles);
+    }
+    this.lastCoverageTiles.length = 0;
+    this.lastCoverageTiles.push(...tiles);
+    this.lastCameraKey = cameraKey;
+    this.lastPositionKey = positionKey;
+    this.committedTerrain ||= hasRealMesh;
     this.lastCombined.clear();
     this.edges.solve();
     this.preparedPass = pass;
@@ -802,7 +894,8 @@ export class RasterTerrainSurface {
     }
     pass.setPipeline(this.pipeline); pass.setBindGroup(0, cameraGroup); pass.setBindGroup(1, styleGroup); pass.setIndexBuffer(this.index.buffer, 'uint16');
     let offset = 0;
-    for (const tile of tiles) {
+    const renderTiles = this.preparedTiles;
+    for (const tile of renderTiles) {
       if (!tile.entry.bindGroup) { continue; }
       const c = tile.targetCoord, key = meshKey(c);
       const mesh = this.meshes.get(key);
@@ -854,6 +947,14 @@ export class RasterTerrainSurface {
     this.preparedPass = null;
     this.inherited.clear(); this.borrowed.clear(); this.sparseImages.clear();
     this.combined.clear(); this.lastCombined.clear();
+    this.preparedTiles.length = 0;
+    this.lastRenderableTiles.length = 0;
+    this.lastCoverageTiles.length = 0;
+    this.frameRenderableTiles.length = 0;
+    this.lastCameraKey = '';
+    this.lastPositionKey = '';
+    this.holdingPreviousCoverage = false;
+    this.committedTerrain = false;
     this.animating = false;
   }
 

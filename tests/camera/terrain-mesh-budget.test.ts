@@ -101,12 +101,12 @@ function fixture() {
   const surface = new RasterTerrainSurface(device, []);
   return {
     surface, source, write, offsets, vertices, uniformsByTile, indicesByTile, sampledGrids, drawsByTile,
-    frame(visible: SurfaceTile[], dem: TerrainSurfaceSource | null = source) {
+    frame(visible: SurfaceTile[], dem: TerrainSurfaceSource | null = source, nextCamera = camera) {
       samples = draws = 0;
       offsets.clear(); vertices.clear(); drawsByTile.length = 0;
       uniformsByTile.length = indicesByTile.length = 0;
       sampledGrids.length = 0;
-      surface.encode(pass, camera, visible, dem, group, group, 1);
+      surface.encode(pass, nextCamera, visible, dem, group, group, 1);
       return { samples, draws, allocations, releases };
     },
     height(column: number) { return surface.sampleElevation((column + 0.5) / 1024 * 360 - 180, -0.1); },
@@ -167,6 +167,33 @@ describe('terrain mesh budget', () => {
     f.frame(pending, null);
     expect(f.uniformsByTile[6][15]).toBe(0);
     expect(f.sampledGrids[6].buffer).not.toBe(cached);
+    f.surface.destroy();
+  });
+
+  it('相机移动后影像先到而 DEM 未到时继续绑定上一帧真实地形', () => {
+    const f = fixture();
+    let demReady = true;
+    f.source.sampleElevation = () => demReady ? 1200 : null;
+    const west = tiles(1, 300);
+    const east = tiles(1, 700);
+    f.frame(west);
+    f.advance(300);
+    f.frame(west);
+    const previousTerrain = f.drawsByTile[0];
+    expect(previousTerrain).toBeDefined();
+
+    demReady = false;
+    const moved = createCamera25D({ center: [100, 0], zoom: 10, pitch: Math.PI / 4 }).update(0, viewport);
+    f.frame(east, f.source, moved);
+    expect(f.drawsByTile).toHaveLength(1);
+    expect(f.drawsByTile[0]).toBe(previousTerrain);
+
+    demReady = true;
+    f.source.revision++;
+    f.advance(16);
+    f.frame(east, f.source, moved);
+    expect(f.drawsByTile).toHaveLength(1);
+    expect(f.drawsByTile[0]).not.toBe(previousTerrain);
     f.surface.destroy();
   });
 
