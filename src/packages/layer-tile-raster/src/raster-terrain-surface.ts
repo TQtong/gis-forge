@@ -801,7 +801,6 @@ export class RasterTerrainSurface {
           this.fillTiles.add(canonical);
           this.edges.add(key, c, undefined, 0, base);
           this.preparedTiles.push(tile);
-          this.frameRenderableTiles.push(tile);
         } else {
           // 已有完整真实地形后，移动目标等待自身或祖先网格，
           // 由上一覆盖原子接管，避免新影像先绘制到填充面。
