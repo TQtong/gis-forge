@@ -310,6 +310,11 @@ describe('terrain ancestor coverage', () => {
   it('does not publish a stale same-key result when the same source is reattached immediately', async () => {
     const { layer, load } = await coldTerrain({ maxzoom: 0, bounds: [0, 0, 180, 85] });
     const camera = coldView();
+    let resolveFirst!: (value: QuantizedMeshRaw) => void;
+    let resolveSecond!: (value: QuantizedMeshRaw) => void;
+    load.mockReset();
+    load.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+    load.mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
     layer.onUpdate(0, camera);
     layer.onRemove();
     layer.onAdd({ canvasSize: [viewport.width, viewport.height] });
@@ -317,8 +322,10 @@ describe('terrain ancestor coverage', () => {
     await settleBatch();
     expect(layer.sampleElevation(...camera.center)).toBeNull();
 
-    load.mockResolvedValue(plateau(-25));
-    layer.onUpdate(0, camera);
+    resolveFirst(plateau(1200));
+    await settleBatch();
+    expect(layer.sampleElevation(...camera.center)).toBeNull();
+    resolveSecond(plateau(-25));
     await settleBatch();
     expect(layer.sampleElevation(...camera.center)).toBe(-25);
     expect(load.mock.calls).toEqual([[0, 1, 0], [0, 1, 0]]);

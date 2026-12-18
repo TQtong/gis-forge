@@ -229,7 +229,7 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
 export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, view?: UnifiedView): TerrainElevationLayer {
   const provider = new CesiumTerrainProvider(opts.url);
   const cache = new Map<string, QuantizedMeshSampler>();
-  const requests = new Set<string>();
+  const requests = new Map<string, object>();
   const failures = new Map<string, { count: number; retryAt: number }>();
   let wanted = new Set<string>();
   let pending = new Map<string, TileCoord>();
@@ -301,7 +301,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       failures.delete(key);
     }
     pending.clear();
-    provider.retainRequests(wanted);
+    for (const key of provider.retainRequests(wanted)) { requests.delete(key); }
     clearTimeout(wakeup); wakeup = undefined; due = Infinity;
   };
 
@@ -337,7 +337,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
     if (!mounted) return;
     if (!suspended) { initialize(); requestRender(); return; }
     // 代次先于 abort 更新，旧请求的拒绝或迟到结果不能加入新队列。
-    generation++; provider.abortAll(true);
+    generation++; provider.abortAll(true); requests.clear();
     initPending = false; initRetryAt = 0;
     clearTimeout(wakeup); wakeup = undefined; due = Infinity;
     wanted.clear(); pending.clear(); required.clear(); failures.clear();
@@ -364,7 +364,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
     get lightDirection() { return lightDirection; },
     onAdd(ctx) { context = ctx; mounted = true; initialize(); },
     onRemove() {
-      mounted = false; generation++; context = null; provider.abortAll(!!view);
+      mounted = false; generation++; context = null; provider.abortAll(!!view); requests.clear();
       if (view) { initPending = false; initRetryAt = 0; }
       clearTimeout(wakeup); wakeup = undefined; due = Infinity;
       cache.clear(); failures.clear(); wanted.clear(); pending.clear();
@@ -403,7 +403,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
         previousView.set(camera.viewMatrix); previousVP.set(camera.vpMatrix);
         // 引用保护包含已缓存祖先，实际待请求队列仅保留尚未到达的块。
         wanted = new Set(jobs.keys());
-        provider.retainRequests(wanted);
+        for (const key of provider.retainRequests(wanted)) { requests.delete(key); }
         pending = jobs;
         required = finalCoverage;
         missing = 0;
@@ -421,7 +421,8 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
         if (failure && failure.retryAt > performance.now()) { wakeAt(failure.retryAt); continue; }
         // 同一实例卸载后可能立即重挂，旧请求的成功或取消都不能污染新一代同名任务。
         const mount = generation;
-        requests.add(key);
+        const requestToken = {};
+        requests.set(key, requestToken);
         void provider.loadTile(tile.z, tile.x, tile.y).then(raw => {
           if (mount !== generation || !wanted.has(key)) { return; }
           const sampler = new QuantizedMeshSampler(raw);
@@ -454,7 +455,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
             wakeAt(retryAt);
           }
         }).finally(() => {
-          requests.delete(key);
+          if (requests.get(key) === requestToken) { requests.delete(key); }
           // 已取消的旧请求也会释放并发名额，新视口的队列需要继续前进。
           if (wanted.has(key) || pending.size > 0) { requestRender(); }
         });

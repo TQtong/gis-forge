@@ -199,19 +199,38 @@ export class CesiumTerrainProvider {
     const aborted = new Error('[TERRAIN_TILE_ABORTED]');
     for (const job of this._pending) { job.reject(aborted); }
     this._pending.length = 0;
+    // Remove dedupe entries immediately. A remounted or newly visible tile
+    // must be able to enqueue a fresh request before the old fetch settles.
+    this._requests.clear();
     this._ensuring.clear();
   }
 
-  /** Drop obsolete work during a pan/zoom instead of draining a stale FIFO first. */
-  retainRequests(keys: ReadonlySet<string>): void {
+  /**
+   * Drop obsolete work during a pan/zoom instead of draining a stale FIFO first.
+   * @param keys Tile keys that remain relevant to the current coverage.
+   * @returns Keys cancelled by this retention pass so the owning layer can release local request guards.
+   * @example provider.retainRequests(new Set(['8/120/90']))
+   * @stability internal
+   */
+  retainRequests(keys: ReadonlySet<string>): ReadonlySet<string> {
     const aborted = new Error('[TERRAIN_TILE_ABORTED]');
+    const obsolete = new Set<string>();
     this._pending = this._pending.filter(job => {
-      if (keys.has(`${job.z}/${job.x}/${job.y}`)) { return true; }
+      const key = `${job.z}/${job.x}/${job.y}`;
+      if (keys.has(key)) { return true; }
+      obsolete.add(key);
       job.reject(aborted); return false;
     });
     for (const [key, controller] of this._inflight) {
-      if (!keys.has(key)) { controller.abort(); }
+      if (!keys.has(key)) {
+        obsolete.add(key);
+        controller.abort();
+      }
     }
+    // Delete only obsolete keys. The tracked promise's identity guard still
+    // protects a replacement request when the aborted fetch settles later.
+    for (const key of obsolete) { this._requests.delete(key); }
+    return obsolete;
   }
 
   // ═════════════════════════════════════════════════════════════════

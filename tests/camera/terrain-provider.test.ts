@@ -36,6 +36,44 @@ describe('CesiumTerrainProvider metadata and requests', () => {
     expect(requested.at(-1)).toContain('/3/7/0.terrain');
   });
 
+  it('allows the same tile to be requeued while an aborted fetch is still settling', async () => {
+    const requested: string[] = [];
+    const aborts: Array<() => void> = [];
+    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+      if (input.endsWith('layer.json')) {
+        return Promise.resolve(new Response(JSON.stringify({ maxzoom: 4, tiles: ['{z}/{x}/{y}.terrain'] })));
+      }
+      requested.push(input);
+      return new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        const rejectAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+        if (signal?.aborted) rejectAbort();
+        else signal?.addEventListener('abort', rejectAbort, { once: true });
+        aborts.push(rejectAbort);
+      });
+    }));
+    const provider = new CesiumTerrainProvider('https://terrain.example/');
+    await provider.initialize();
+    const first = provider.loadTile(3, 7, 0);
+    const cancelled = provider.retainRequests(new Set());
+    expect(cancelled).toEqual(new Set(['3/7/0']));
+    const second = provider.loadTile(3, 7, 0);
+    expect(second).not.toBe(first);
+    const settled = Promise.allSettled([first, second]);
+    expect(requested).toEqual([
+      'https://terrain.example/3/7/0.terrain',
+      'https://terrain.example/3/7/0.terrain',
+    ]);
+
+    await vi.waitFor(() => expect(requested).toHaveLength(2));
+    for (const rejectAbort of aborts) rejectAbort();
+    await settled;
+    expect(requested).toEqual([
+      'https://terrain.example/3/7/0.terrain',
+      'https://terrain.example/3/7/0.terrain',
+    ]);
+  });
+
   it('treats missing available metadata as continuous coverage inside bounds', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       bounds: [0, 0, 10, 10],

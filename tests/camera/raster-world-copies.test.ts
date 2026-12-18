@@ -158,6 +158,56 @@ describe('WebMercator quadkey imagery', () => {
     }
   });
 
+  it('retains a complete terrain coverage when only part of the moved-to coverage is ready', async () => {
+    const gate = Promise.withResolvers<void>();
+    let blockDestination = false;
+    let blockedUrl: string | null = null;
+    const waitForDestination = (url: string): Promise<void> | undefined => {
+      if (blockDestination && blockedUrl === null && url.startsWith('q3')) {
+        blockedUrl = url;
+        return gate.promise;
+      }
+      return undefined;
+    };
+    const { layer } = rasterFixture(21, 'q{quadkey}', false,
+      url => url.startsWith('q0') || url.startsWith('q3'), waitForDestination);
+    const source = {
+      revision: 0,
+      elevationRange: [0, 100] as const,
+      exaggeration: 1,
+      hillshade: 0,
+      lightDirection: [0, 0, 1] as const,
+      sampleElevation: () => 50,
+    };
+    const west: CameraState = { ...planar(-95, 10), center: [-95, 40] };
+    const east: CameraState = { ...planar(100, 10), center: [100, -40] };
+    layer.setTerrainSource(() => source);
+    try {
+      layer.onUpdate(0, west);
+      await layer.waitForIdle();
+      layer.onUpdate(0, west);
+      const completeCount = layer.visibleTiles;
+      expect(completeCount).toBeGreaterThan(0);
+
+      blockDestination = true;
+      layer.onUpdate(0, east);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(blockedUrl).not.toBeNull();
+      // A partially ready destination must not replace the previous complete frame.
+      expect(layer.visibleTiles).toBe(completeCount);
+      expect(layer.hasVisibleImagery).toBe(true);
+
+      gate.resolve();
+      await layer.waitForIdle();
+      layer.onUpdate(0, east);
+      expect(layer.visibleTiles).toBeGreaterThan(0);
+      expect(layer.hasVisibleImagery).toBe(true);
+    } finally {
+      layer.onRemove();
+    }
+  });
+
   it('excludes retained offscreen textures from current coverage after moving into an empty region', async () => {
     const { layer } = rasterFixture(21, 'q{quadkey}', false, url => url.startsWith('q0'));
     const west: CameraState = { ...planar(-95, 10), center: [-95, 40] };
