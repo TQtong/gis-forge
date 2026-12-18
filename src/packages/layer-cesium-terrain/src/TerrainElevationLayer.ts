@@ -30,6 +30,20 @@ const METADATA_RETRY_MS = 3000;
 const DEM_BLEND_SPAN = 1 / 8;
 
 /**
+ * 判断一次地形请求是否因为视口变化而被主动取消。
+ * @param error 异步请求捕获到的异常值。
+ * @returns 主动取消时返回 true，网络或解码失败时返回 false。
+ * @example isTerrainTileAbortError(new Error('[TERRAIN_TILE_ABORTED]'))
+ * @stability internal
+ */
+function isTerrainTileAbortError(error: unknown): boolean {
+  if (error === null || error === undefined) { return false; }
+  const candidate = error as { name?: unknown; message?: unknown };
+  return candidate.name === 'AbortError'
+    || (typeof candidate.message === 'string' && candidate.message.includes('[TERRAIN_TILE_ABORTED]'));
+}
+
+/**
  * 邻块尚无同级数据时，沿其可用祖先的真实边界采样。
  * @param cache 已加载的地理三角网。
  * @param z 细块级别。
@@ -425,7 +439,13 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
             const [z, x, y] = oldKey.split('/').map(Number);
             changes.record(z, x, y, DEM_BLEND_SPAN);
           }
-        }).catch(() => {
+        }).catch(error => {
+          // 视口切换产生的取消不属于网络故障，不能写入指数退避。
+          // 否则 A→B→A 往返时，旧 Promise 会把 A 标成失败，新的 A 请求要等一秒才重入队。
+          if (isTerrainTileAbortError(error)) {
+            failures.delete(key);
+            return;
+          }
           if (mount === generation && wanted.has(key)) {
             const count = (failures.get(key)?.count ?? 0) + 1;
             const backoff = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (count - 1));

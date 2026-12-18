@@ -274,6 +274,39 @@ describe('terrain ancestor coverage', () => {
     expect(layer.getData()).toMatchObject({ scheduledTiles: 0, loadingCount: 0, cachedTiles: 0 });
   });
 
+  it('does not back off a tile after an A-to-B-to-A viewport cancellation', async () => {
+    const { layer, load } = await coldTerrain();
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+    const deferred = new Map<string, { reject: (error: Error) => void }>();
+    load.mockImplementation((z, x, y) => new Promise((_resolve, reject) => {
+      deferred.set(`${z}/${x}/${y}`, { reject });
+    }));
+    const first = coldView();
+    const second = coldView([-116, -20], 10, 45);
+
+    try {
+      layer.onUpdate(0, first);
+      expect(load).toHaveBeenCalledTimes(6);
+      layer.onUpdate(0, second);
+      // Returning before the first abort settles must not create a duplicate request.
+      layer.onUpdate(0, first);
+      expect(load).toHaveBeenCalledTimes(6);
+
+      for (const request of deferred.values()) {
+        request.reject(new Error('[TERRAIN_TILE_ABORTED]'));
+      }
+      await settleBatch();
+
+      // The cancelled batch is not a network failure, so the same viewport can
+      // refill immediately instead of waiting for RETRY_BASE_MS.
+      layer.onUpdate(0, first);
+      expect(load).toHaveBeenCalledTimes(12);
+    } finally {
+      clock.mockRestore();
+      layer.onRemove();
+    }
+  });
+
   it('does not publish a stale same-key result when the same source is reattached immediately', async () => {
     const { layer, load } = await coldTerrain({ maxzoom: 0, bounds: [0, 0, 180, 85] });
     const camera = coldView();

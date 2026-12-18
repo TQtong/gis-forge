@@ -550,7 +550,10 @@ export class CesiumTerrainProvider {
         reject(new Error(`[TERRAIN_TILE_FETCH_FAILED] ${key}: ${(e as Error).message}`));
       }
     } finally {
-      this._inflight.delete(key);
+      // Only the request that owns this controller may clear the entry. A
+      // future retry for the same key must remain cancellable if an old fetch
+      // ignores AbortSignal and settles after the replacement has started.
+      if (this._inflight.get(key) === controller) { this._inflight.delete(key); }
       this._concurrent--;
       this._drain();
     }
