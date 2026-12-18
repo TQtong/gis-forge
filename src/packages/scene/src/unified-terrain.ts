@@ -91,7 +91,9 @@ export class UnifiedTerrain {
     const key =
       source && first ? [first.z, first.x, first.y, last.x, last.y, tiles.length, textureZoom].join('/') : '';
     if (this.source !== source || key !== this.activeKey) {
-      this.reset();
+      // 保留同一高程源的上一代完整网格，直到新一代全部完成。统一栅格
+      // 会继续绘制旧 patch，避免视图变化时退回平面影像。
+      this.reset(this.source === source && this.live.length > 0);
       this.source = source;
       this.activeKey = key;
     }
@@ -239,13 +241,17 @@ export class UnifiedTerrain {
     patches.length = 0;
   }
 
-  /** Cancel pending work and forget the old coverage. @example this.reset() */
-  private reset(): void {
+  /**
+   * Cancel pending work and optionally retain the last complete coverage.
+   * @param preserveLive Keep the previous patch set for atomic view replacement.
+   * @example this.reset(true)
+   */
+  private reset(preserveLive = false): void {
     clearTimeout(this.wake);
     this.wake = undefined;
     this.pending?.abort();
     this.pending = undefined;
-    this.release(this.live);
+    if (!preserveLive) this.release(this.live);
     this.revision = -1;
     this.source = undefined;
     this.activeKey = '';

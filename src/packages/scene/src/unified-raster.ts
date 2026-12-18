@@ -432,6 +432,10 @@ export class UnifiedRaster {
       const cached = this.cache.get(coord.key);
       if (cached) { this.cache.delete(coord.key); this.cache.set(coord.key, cached); }
     }
+    // A terrain generation may still be drawing the previous complete patch set
+    // while the moved-to DEM is staged. Keep its imagery resident until the
+    // atomic replacement is published.
+    for (const patch of this.relief?.patches ?? []) this.pinned.add(patch.texture);
     this.cancelDetails(this.pinned);
     // Never draw the parent underneath a depressed terrain patch; the parent
     // could win Reversed-Z and cover otherwise valid pixels in a valley.
@@ -512,8 +516,13 @@ export class UnifiedRaster {
       }
       return;
     }
-    const patches = this.relief?.patches;
-    if (patches?.length && patches.every(p => this.cache.has(p.texture))) {
+    const relief = this.relief;
+    const patches = relief?.patches;
+    if (relief) {
+      // A terrain source owns the visible geometry. While its first generation
+      // or a moved-to generation is incomplete, do not submit the same imagery
+      // through the flat raster path.
+      if (!patches?.length || !patches.every(p => this.cache.has(p.texture))) return;
       this.drawn = patches.length;
       for (const patch of patches) {
         this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);

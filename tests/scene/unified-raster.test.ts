@@ -47,8 +47,12 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
     if (!result.ok) throw new TypeError(result.error);
     return { output: result.result };
   });
+  const services = {
+    uploader: { uploadFromTransferable: vi.fn((buffer: ArrayBuffer) => ({ buffer } as unknown)) },
+    bufferPool: { release: vi.fn() },
+  } as unknown as UnifiedRasterOptions['services'];
   const raster = new UnifiedRaster({
-    device: {} as GPUDevice, services: {} as UnifiedRasterOptions['services'],
+    device: {} as GPUDevice, services,
     workers: { submit } as unknown as UnifiedRasterOptions['workers'], pipeline: {} as GPURenderPipeline,
     url: '/earth/{z}/{x}/{y}.jpg', geographic: true, maxzoom: 2, tms: true, report, dirty, ...overrides,
   });
@@ -60,11 +64,12 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
     style.perspective = curve;
     style.view.update(lon, lat, zoom, 0, 0, curve, curve, style.width, style.height);
     raster.update(lon, lat, zoom, style);
+    raster.updateTerrain(lon, lat, zoom, style);
     gpu.draws.length = 0;
     raster.encode({} as GPURenderPassEncoder, style, 1);
     return [...gpu.draws];
   };
-  return { raster, fetch, bitmap, requests, closed, report, dirty, draw };
+  return { raster, fetch, bitmap, requests, closed, report, dirty, draw, style };
 }
 
 describe('unified raster lifetime', () => {
@@ -113,6 +118,20 @@ describe('unified raster lifetime', () => {
     const previous = draw(179.99, 0, 9);
     expect(previous.length).toBeGreaterThan(0);
     expect(previous.every(url => children.includes(url))).toBe(true);
+  });
+
+  it('does not draw imagery on a flat plane while unified terrain is staging', async () => {
+    const { raster, draw, style } = setup({ geographic: false, tms: false, maxzoom: 2 });
+    const terrain = {
+      revision: 0, elevationRange: [0, 1000] as const, exaggeration: 1,
+      lightDirection: [0, 0, 1] as const, hillshade: 0,
+      sampleElevation: () => 80,
+    };
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    style.terrain = terrain;
+    await raster.initialize();
+    expect(draw(0, 0, 1, 1)).toEqual([]);
+    await vi.waitFor(() => expect(draw(0, 0, 1, 1).length).toBeGreaterThan(0), { timeout: 2000 });
   });
 
   it('rejects failed elevation refresh atomically, and refreshes from encoded imagery without another request', async () => {
