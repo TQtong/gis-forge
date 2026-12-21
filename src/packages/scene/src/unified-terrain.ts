@@ -32,6 +32,47 @@ const RECOVERY_MS = 2000;
 let sequence = 0;
 
 /**
+ * Match a finer tile's boundary to the straight triangle edges of its coarser
+ * neighbour. Both grids include a one-cell apron for hillshade normals.
+ * @param fine Higher resolution XYZ tile.
+ * @param coarse Lower resolution XYZ tile in the same matrix.
+ * @returns Updates only samples on a shared edge.
+ * @example alignBoundary(child, neighbour)
+ */
+function alignBoundary(fine: DualGridOptions, coarse: DualGridOptions): void {
+  const span = 2 ** (fine.z - coarse.z);
+  const columns = (fine.geographic ? Geographic : WebMercator).numX(fine.z);
+  const dx = (fine.x - coarse.x * span + columns) % columns;
+  const dy = fine.y - coarse.y * span;
+  const vertical = dy >= 0 && dy < span && (dx === span || dx === columns - 1);
+  const horizontal = dx < span && (dy === span || dy === -1);
+  if (!vertical && !horizontal) return;
+
+  const n = fine.segments, m = coarse.segments;
+  const side = vertical ? dx === span : dy === span;
+  const from = side ? m : 0, to = side ? 0 : n;
+  // Translate cell indices into the padded row-major arrays on each side.
+  const a = vertical ? (m + 3) + 1 + from : (from + 1) * (m + 3) + 1;
+  const b = vertical ? (n + 3) + 1 + to : (to + 1) * (n + 3) + 1;
+  const step = vertical ? m + 3 : 1, stride = vertical ? n + 3 : 1;
+  for (let i = 0; i <= n; i++) {
+    const t = ((vertical ? dy : dx) + i / n) * m / span;
+    const cell = Math.min(m - 1, Math.floor(t));
+    let fraction = t - cell;
+    // Geographic XYZ is linear in latitude but the rendered edge is linear
+    // in Mercator northing. Interpolate in that space at an oblique view.
+    if (vertical && fine.geographic && fraction > 0 && fraction < 1) {
+      const north = WebMercator.latY(Geographic.yLat(coarse.y + cell / m, coarse.z), 0);
+      const south = WebMercator.latY(Geographic.yLat(coarse.y + (cell + 1) / m, coarse.z), 0);
+      const row = WebMercator.latY(Geographic.yLat(fine.y + i / n, fine.z), 0);
+      if (south > north) fraction = (row - north) / (south - north);
+    }
+    const start = a + cell * step;
+    fine.heights![b + i * stride] = coarse.heights![start] * (1 - fraction) + coarse.heights![start + step] * fraction;
+  }
+}
+
+/**
  * Stage a complete terrain mesh over the current image set. The live patch
  * remains drawable during DEM refreshes. Texture bytes never go through this path.
  * @example const relief = new UnifiedTerrain(services, workers, true, dirty, report)
@@ -48,7 +89,7 @@ export class UnifiedTerrain {
   private wake?: ReturnType<typeof setTimeout>;
   private source?: TerrainSurfaceSource;
   private revision = -1;
-  private activeKey = '';
+  private cover: readonly TileCoord[] = [];
   private disposed = false;
 
   /**
@@ -84,28 +125,25 @@ export class UnifiedTerrain {
   /**
    * Change the working set only when the view crosses a tile or relevant DEM boundary.
    * @param source Elevation service or undefined when the map returns to a plane.
-   * @param tiles Contiguous mesh cover at a single level.
+   * @param tiles Non-overlapping XYZ leaves, potentially at different levels.
    * @example relief.update(source, cover)
    * @stability internal
    */
   update(source: TerrainSurfaceSource | undefined, tiles: readonly TileCoord[]): void {
     if (this.disposed) return;
-    const first = tiles[0],
-      last = tiles[tiles.length - 1];
-    // Uniform rectangular coverage is ordered north-to-south, including wrapped columns.
-    const key =
-      source && first ? [first.z, first.x, first.y, last.x, last.y, tiles.length].join('/') : '';
-    if (this.source !== source || key !== this.activeKey) {
+    // Two quadtrees can share endpoints and size while differing in the middle.
+    if (this.source !== source || (tiles !== this.cover && (tiles.length !== this.cover.length ||
+      tiles.some((t, i) => t.z !== this.cover[i].z || t.x !== this.cover[i].x || t.y !== this.cover[i].y)))) {
       // 保留同一高程源的上一代完整网格，直到新一代全部完成。统一栅格
       // 会继续绘制旧 patch，避免视图变化时退回平面影像。
       this.reset(this.source === source && this.live.length > 0);
       this.source = source;
-      this.activeKey = key;
+      this.cover = tiles;
     }
-    if (!source || !key || this.pending || this.wake || this.revision === source.revision) return;
+    if (!source || !tiles.length || this.pending || this.wake || this.revision === source.revision) return;
     if (
       !this.geographic &&
-      this.live.length &&
+      this.revision >= 0 && this.live.length &&
       source.affectsTileSince &&
       !tiles.some((tile) => source.affectsTileSince!(tile, this.revision))
     ) {
@@ -116,7 +154,7 @@ export class UnifiedTerrain {
     // A change during upload invalidates the whole generation to keep common edges identical.
     this.wake = setTimeout(() => {
       this.wake = undefined;
-      if (this.disposed || this.source !== source || key !== this.activeKey) return;
+      if (this.disposed || this.source !== source) return;
       const controller = new AbortController();
       this.pending = controller;
       void this.stage(source, tiles, controller);
@@ -135,7 +173,8 @@ export class UnifiedTerrain {
     const { x, y, z } = tile,
       geographic = this.geographic;
     const scheme = geographic ? Geographic : WebMercator;
-    const segments = Math.max(DETAIL_STEPS, (geographic ? 128 : 192) / 2 ** z);
+    // Dyadic steps put every coarse node on a fine node at LOD boundaries.
+    const segments = Math.max(DETAIL_STEPS, (geographic ? 128 : 256) / 2 ** z);
     // Include a one-sample apron so the hillshade normal of either tile
     // at a common edge uses precisely the same pair of neighbouring heights.
     const stride = segments + 3;
@@ -180,6 +219,7 @@ export class UnifiedTerrain {
     const staged: SurfacePatch[] = [];
     let deadline = performance.now() + SAMPLE_BUDGET_MS;
     try {
+      const grids: DualGridOptions[] = [];
       for (const tile of tiles) {
         if (performance.now() >= deadline) {
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -187,7 +227,19 @@ export class UnifiedTerrain {
         }
         signal.throwIfAborted();
         if (revision !== source.revision) return;
-        const options = this.grid(source, tile);
+        grids.push(this.grid(source, tile));
+      }
+      // Finish all edge constraints before transferring any height buffers.
+      // Coarse edges can themselves depend on a coarser neighbour.
+      grids.sort((a, b) => a.z - b.z);
+      for (const fine of grids) {
+        for (const coarse of grids) {
+          if (coarse.z >= fine.z) break;
+          alignBoundary(fine, coarse);
+        }
+      }
+      for (const options of grids) {
+        const tile = { x: options.x, y: options.y, z: options.z };
         const { output } = await this.workers.submit<
           { operation: 'dual-grid'; options: DualGridOptions },
           Float32Array
@@ -258,7 +310,7 @@ export class UnifiedTerrain {
     if (!preserveLive) this.release(this.live);
     this.revision = -1;
     this.source = undefined;
-    this.activeKey = '';
+    this.cover = [];
   }
 
   /** Release every live lease and cancel pending generations. @example relief.destroy() @stability internal */

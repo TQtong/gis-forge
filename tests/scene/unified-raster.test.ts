@@ -5,6 +5,8 @@ import type { WorkerTask } from '../../src/packages/runtime/src/worker-pool.ts';
 import { UnifiedRaster, type UnifiedRasterOptions } from '../../src/packages/scene/src/unified-raster.ts';
 import type { UnifiedStyle } from '../../src/packages/scene/src/unified-draw.ts';
 import { UnifiedView } from '../../src/packages/view-morph/src/unified-view.ts';
+import { WebMercator } from '../../src/packages/core/src/geo/web-mercator-tiling-scheme.ts';
+import { planarCover } from '../../src/packages/scene/src/unified-planar-cover.ts';
 
 /** Use actual worker and projection code; observe the final GPU allocation/encoding boundary. */
 const gpu = vi.hoisted(() => ({ uploads: 0, releases: 0, draws: [] as string[], elevations: [] as number[] }));
@@ -73,6 +75,72 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
 }
 
 describe('unified raster lifetime', () => {
+  it('keeps near imagery and joins coarse terrain edges when the top ray sees sky', async () => {
+    const { raster, style, requests } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    style.terrain = {
+      revision: 1, elevationRange: [-12000, 9000], exaggeration: 1.8,
+      lightDirection: [0, 0, 1], hillshade: 0,
+      sampleElevation: (lon, lat) => 500 + 50 * Math.cos(100 * lon) * Math.cos(200 * lat),
+    };
+    style.width = 1400;
+    style.height = 900;
+    style.perspective = 1;
+    await raster.initialize();
+    style.view.update(115.96, 40.46, 13, 0, 80, 1, 0, 1400, 900);
+    expect(style.view.unproject(700, 0)).toBeNull();
+    raster.updateTerrain(115.96, 40.46, 13, style);
+    await vi.waitFor(() => {
+      expect(raster.terrainTileCount).toBeGreaterThan(0);
+      expect(raster.pendingTiles).toBe(0);
+    }, { timeout: 5000 });
+    raster.encode({} as GPURenderPassEncoder, style, 1);
+    const grids = requests.filter(t => t.heights);
+    expect(grids.length).toBeLessThanOrEqual(64);
+    expect(gpu.draws.length).toBe(grids.length);
+    const center = grids.findIndex(t => t.x === Math.floor(WebMercator.lngX(115.96, t.z))
+      && t.y === Math.floor(WebMercator.latY(40.46, t.z)));
+    expect(center).toBeGreaterThanOrEqual(0);
+    expect(grids[center].z).toBeGreaterThanOrEqual(12);
+    expect(gpu.draws[center]).toBe(`/earth/${grids[center].z}/${grids[center].x}/${grids[center].y}.jpg`);
+    // Compare the actual uploaded odd nodes against the adjacent coarse line.
+    let checked = 0;
+    for (const t of grids) {
+      const n = t.segments;
+      const right = grids.find(a => a.z === t.z - 1 && a.segments === n &&
+        a.x * 2 === t.x + 1 && a.y === Math.floor(t.y / 2));
+      if (!right) continue;
+      const stride = n + 3;
+      for (let row = 1; row < n; row += 2) {
+        const k = (1 + (t.y % 2 * n + row - 1) / 2) * stride + 1;
+        const midpoint = (right.heights![k] + right.heights![k + stride]) / 2;
+        expect(t.heights![(row + 1) * stride + n + 1]).toBeCloseTo(midpoint, 3);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+  });
+
+  it.each([0, 80, 195])('covers ground rays exactly once across the date line at bearing %i', bearing => {
+    const { style } = setup();
+    style.width = 2200;
+    style.height = 1200;
+    style.perspective = 1;
+    style.view.update(179.998, 41, 13, bearing, 85, 1, 0, style.width, style.height);
+    const tiles = planarCover(style, WebMercator, 1, 14, 64);
+    expect(tiles.length).toBeLessThanOrEqual(64);
+    let hits = 0;
+    for (let y = 0; y <= style.height; y += 50) for (let x = 0; x <= style.width; x += 100) {
+      const point = style.view.unproject(x, y);
+      if (!point) continue;
+      const covering = tiles.filter(t => t.x === Math.floor(WebMercator.lngX(point[0], t.z)) &&
+        t.y === Math.floor(WebMercator.latY(point[1], t.z)));
+      expect(covering, String(point)).toHaveLength(1);
+      hits++;
+    }
+    expect(hits).toBeGreaterThan(200);
+  });
+
   it('retains sharp overlapping imagery and upgrades one late texture without rebuilding terrain', async () => {
     const { raster, bitmap, style, requests } = setup({ geographic: false, tms: false, maxzoom: 18 });
     vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });

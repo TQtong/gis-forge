@@ -7,6 +7,7 @@ import type { TileCoord } from '../../core/src/types/index.ts';
 import { createErrorRecovery, createRequestScheduler, type RenderResourceServices, type WorkerPool } from '../../runtime/src/index.ts';
 import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
 import { UnifiedTerrain, type SurfacePatch } from './unified-terrain.ts';
+import { planarCover } from './unified-planar-cover.ts';
 
 /** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
 export interface UnifiedRasterOptions {
@@ -69,7 +70,7 @@ export class UnifiedRaster {
   private readonly active = new Map<string, AbortController>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pinned = new Set<string>();
-  private readonly previous = new Float64Array(11).fill(NaN);
+  private readonly previous = new Float64Array(12).fill(NaN);
   private bytes = 0;
   private generation?: AbortController;
   private startup?: Promise<void>;
@@ -81,7 +82,6 @@ export class UnifiedRaster {
   private visible: Tile[] = [];
   private relief?: UnifiedTerrain;
   private meshTiles: Tile[] = [];
-  private readonly meshView = new Float64Array(11).fill(NaN);
   private readonly draped = new Set<string>();
   private bound?: readonly SurfacePatch[];
 
@@ -303,6 +303,7 @@ export class UnifiedRaster {
     const base = this.roots[0].z;
     let z = Math.min(limit, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
     if (z <= base) return this.roots;
+    const ideal = z;
     let west = lon, east = lon, south = lat, north = lat;
     let globe = style.curvature > 0 && style.curvature < 1 && zoom < 6;
     // The centre meridian defines the unwrapped interval. Opposite sides of
@@ -316,6 +317,12 @@ export class UnifiedRaster {
     }
     // If the far edge covers too many tiles, back off one level at a time.
     for (; z > base; z--) {
+      // A single far corner may see sky or kilometres of horizon. Once a
+      // uniform grid costs more than one level of detail, refine locally.
+      if (style.terrain && style.curvature === 0 && style.perspective > 0 && (globe || z < ideal - 1)) {
+        const leaves = planarCover(style, scheme, base, ideal, DETAIL_LIMIT);
+        if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
+      }
       const nx = scheme.numX(z), ny = scheme.numY(z);
       const x0 = globe ? 0 : Math.floor(scheme.lngX(west, z)) - 1;
       const x1 = globe ? nx - 1 : Math.min(x0 + nx - 1, Math.floor(scheme.lngX(east, z)) + 1);
@@ -353,16 +360,9 @@ export class UnifiedRaster {
     }
     const { services, workers, geographic, dirty, report } = this.options;
     this.relief ??= new UnifiedTerrain(services, workers, geographic, dirty, report);
-    const p = this.meshView, vp = style.view.vp;
-    if (!this.meshTiles.length || p[0] !== lon || p[1] !== lat || p[2] !== zoom ||
-        p[3] !== style.width || p[4] !== style.height || p[5] !== style.curvature ||
-        p[6] !== style.perspective || p[7] !== vp[0] || p[8] !== vp[4] || p[9] !== vp[9] || p[10] !== vp[5]) {
-      p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
-      p[5] = style.curvature; p[6] = style.perspective; p[7] = vp[0]; p[8] = vp[4]; p[9] = vp[9];
-      p[10] = vp[5];
-      // Mesh resolution is independent of online imagery progress and source limits.
-      this.meshTiles = this.cover(lon, lat, zoom, style, 24);
-    }
+    // Derive the geometry and the requested image addresses from one traversal,
+    // even for a fully resident local matrix or a source with limited zoom.
+    this.update(lon, lat, zoom, style);
     this.relief.update(terrain, this.meshTiles);
   }
 
@@ -413,6 +413,9 @@ export class UnifiedRaster {
    */
   private ancestors(target: Tile[]): Tile[] {
     const first = target[0].z;
+    // Mixed levels use per-patch imagery lookup. A whole-matrix fallback
+    // could otherwise compute a parent address at the wrong scale.
+    if (target.some(t => t.z !== first)) return this.roots;
     for (let z = first - 1; z > this.roots[0].z; z--) {
       const factor = 2 ** (first - z);
       const parents = new Map<string, Tile>();
@@ -437,7 +440,7 @@ export class UnifiedRaster {
    * @stability internal
    */
   update(lon: number, lat: number, zoom: number, style: UnifiedStyle): void {
-    if (this.disposed || !this.ready || this.generation || this.source.maxZoom === this.roots[0].z) return;
+    if (this.disposed || !this.ready || this.generation) return;
     const p = this.previous, matrix = style.view.vp;
     if (style.width <= 0 || style.height <= 0) return;
     if (!Number.isFinite(lon + lat + zoom + style.width + style.height) || Math.abs(lat) > 90 || Math.abs(lon) > 540) {
@@ -445,12 +448,28 @@ export class UnifiedRaster {
     }
     if (p[0] === lon && p[1] === lat && p[2] === zoom && p[3] === style.width && p[4] === style.height &&
       p[5] === style.curvature && p[6] === style.perspective && p[7] === matrix[0] && p[8] === matrix[4] &&
-      p[9] === matrix[9] && p[10] === matrix[5]) return;
+      p[9] === matrix[9] && p[10] === matrix[5] && p[11] === Number(!!style.terrain)) return;
     p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
     p[5] = style.curvature; p[6] = style.perspective;
     p[7] = matrix[0]; p[8] = matrix[4]; p[9] = matrix[9]; p[10] = matrix[5];
+    p[11] = Number(!!style.terrain);
 
-    const target = this.cover(lon, lat, zoom, style);
+    // Even when imagery stops at z2, a pitched view still needs fine terrain.
+    // Cap the requested images only after deciding the non-overlapping mesh set.
+    const relief = style.terrain && style.perspective > 0;
+    const cover = this.cover(lon, lat, zoom, style, relief ? 24 : this.source.maxZoom);
+    this.meshTiles = cover;
+    if (this.source.maxZoom === this.roots[0].z) return;
+    let target = cover;
+    if (cover.some(t => t.z > this.source.maxZoom)) {
+      const images = new Map<string, Tile>();
+      for (const t of cover) {
+        const level = Math.min(t.z, this.source.maxZoom), span = 2 ** (t.z - level);
+        const image = tile(level, Math.floor(t.x / span), Math.floor(t.y / span));
+        images.set(image.key, image);
+      }
+      target = [...images.values()];
+    }
     if (target.length === this.desired.length && target.every((t, i) => this.desired[i].key === t.key)) return;
     this.desired = target;
     this.pinned.clear();
