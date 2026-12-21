@@ -1,4 +1,5 @@
 import { Geographic } from '../../core/src/geo/geographic-tiling-scheme.ts';
+import { EARTH_CIRCUMFERENCE } from '../../core/src/geo/mercator.ts';
 import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
 import { createTileSource, tileUrl, type TileSource } from '../../core/src/geo/tile-source.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
@@ -43,6 +44,8 @@ const DETAIL_LIMIT = 64;
 const CACHE_BYTES = 96 * 1024 * 1024;
 /** Retry a failed detail group after RequestScheduler's own jittered backoff. */
 const RETRY_MS = 30_000;
+/** D3D 光栅边界用 8 位亚像素。边界落在样本中心时，采样点属于右侧或下侧。 */
+const SUBPIXEL_SCALE = 256;
 /** Worker task IDs must remain unique even across layers sharing a pool. */
 let nextJob = 0;
 
@@ -56,6 +59,16 @@ let nextJob = 0;
  */
 function tile(z: number, x: number, y: number): Tile {
   return { z, x, y, key: z + '/' + x + '/' + y };
+}
+
+/**
+ * 按光栅化的亚像素精度应用左上填充规则，避免小数 DPR 时裁剪与相邻三角形差一个像素。
+ * @param edge 连续物理像素边界。
+ * @returns 第一个被右侧或下侧矩形覆盖的像素索引。
+ * @example rasterEdge(749.5003) // 749
+ */
+function rasterEdge(edge: number): number {
+  return Math.ceil(Math.round(edge * SUBPIXEL_SCALE) / SUBPIXEL_SCALE - 0.5);
 }
 
 /**
@@ -81,6 +94,8 @@ export class UnifiedRaster {
   private disposed = false;
   private desired: Tile[] = [];
   private visible: Tile[] = [];
+  /** 同级平移尚未载入的子瓦片与借用的祖先，资源仍由 cache 统一管理。 */
+  private readonly panParents = new Map<string, Resident>();
   private relief?: UnifiedTerrain;
   private meshTiles: Tile[] = [];
   private readonly draped = new Set<string>();
@@ -152,11 +167,13 @@ export class UnifiedRaster {
    */
   get failedTiles(): number { return this.retries.size; }
 
-  /** Level of the most recent complete texture set.
+  /** Level of the active imagery grid, including locally filled gaps during a pan.
    * @returns XYZ level, or null if the layer has not loaded yet.
    * @example raster.imageryLevel @stability internal
    */
-  get imageryLevel(): number | null { return this.visible[0]?.z ?? null; }
+  get imageryLevel(): number | null {
+    return (this.panParents.size ? this.desired : this.visible)[0]?.z ?? null;
+  }
 
   /**
    * Await complete fallback imagery before allowing a map load event.
@@ -291,6 +308,7 @@ export class UnifiedRaster {
         this.bytes += entry.bytes;
       }
       staged.clear();
+      this.panParents.clear();
       this.visible = visible;
       this.desired = visible;
       this.ready = true;
@@ -347,10 +365,24 @@ export class UnifiedRaster {
       }
       const nx = scheme.numX(z), ny = scheme.numY(z);
       const fullWidth = globe || east - west >= 360;
-      const x0 = fullWidth ? 0 : Math.floor(scheme.lngX(west, z)) - 1;
-      const x1 = fullWidth ? nx - 1 : Math.min(x0 + nx - 1, Math.floor(scheme.lngX(east, z)) + 1);
-      const y0 = globe ? 0 : Math.max(0, Math.floor(scheme.latY(north, z)) - 1);
-      const y1 = globe ? ny - 1 : Math.min(ny - 1, Math.floor(scheme.latY(south, z)) + 1);
+      let x0 = fullWidth ? 0 : Math.floor(scheme.lngX(west, z)) - 1;
+      let x1 = fullWidth ? nx - 1 : Math.min(x0 + nx - 1, Math.floor(scheme.lngX(east, z)) + 1);
+      let y0 = globe ? 0 : Math.max(0, Math.floor(scheme.latY(north, z)) - 1);
+      let y1 = globe ? ny - 1 : Math.min(ny - 1, Math.floor(scheme.latY(south, z)) + 1);
+      if (planar) {
+        // 固定缩放下横拖最多多露一列。按最宽情形预留可见列，避免跨过一条
+        // 瓦片边界时仅因预取超预算就反复改变整幅图的级别。
+        const columns = Math.min(nx, Math.ceil(style.view.planarWorldSpan * nx) + 1);
+        if (columns * (y1 - y0 + 1) > DETAIL_LIMIT) {
+          y0 = Math.max(0, Math.floor(scheme.latY(north, z)));
+          y1 = Math.min(ny - 1, Math.ceil(scheme.latY(south, z)) - 1);
+        }
+        if (columns * (y1 - y0 + 1) > DETAIL_LIMIT) continue;
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > DETAIL_LIMIT) {
+          x0 = Math.floor(scheme.lngX(west, z));
+          x1 = Math.min(x0 + nx - 1, Math.ceil(scheme.lngX(east, z)) - 1);
+        }
+      }
       if ((x1 - x0 + 1) * (y1 - y0 + 1) > DETAIL_LIMIT) continue;
       const tiles: Tile[] = [];
       for (let y = y0; y <= y1; y++) {
@@ -548,6 +580,7 @@ export class UnifiedRaster {
     if (p[0] === lon && p[1] === lat && p[2] === zoom && p[3] === style.width && p[4] === style.height &&
       p[5] === style.curvature && p[6] === style.perspective && p[7] === matrix[0] && p[8] === matrix[4] &&
       p[9] === matrix[9] && p[10] === matrix[5] && p[11] === Number(!!style.terrain)) return;
+    const planarPan = p[5] === 0 && p[6] === 0 && style.view.planarWorldSpan > 0;
     p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
     p[5] = style.curvature; p[6] = style.perspective;
     p[7] = matrix[0]; p[8] = matrix[4]; p[9] = matrix[9]; p[10] = matrix[5];
@@ -581,7 +614,11 @@ export class UnifiedRaster {
         target.unshift(...target.splice(index, 1));
       }
     }
-    if (target.length === this.desired.length && target.every((t, i) => this.desired[i].key === t.key)) return;
+    if ((!this.panParents.size || planarPan) && target.length === this.desired.length &&
+        target.every((t, i) => this.desired[i].key === t.key)) return;
+    // 快速平移可能短暂离开全部缓存。保持已就绪的层级，折返时可立即复用细图。
+    const keepDetail = planarPan && target[0].z === this.imageryLevel;
+    this.panParents.clear();
     this.desired = target;
     this.pinned.clear();
     for (const coord of this.roots) this.pinned.add(coord.key);
@@ -589,6 +626,18 @@ export class UnifiedRaster {
       this.pinned.add(coord.key);
       const cached = this.cache.get(coord.key);
       if (cached) { this.cache.delete(coord.key); this.cache.set(coord.key, cached); }
+      else if (keepDetail) {
+        // 只有同级平移可以分区更新。冷启动和更换层级仍原子地替换完整覆盖。
+        for (let z = coord.z - 1; z >= this.roots[0].z; z--) {
+          const factor = 2 ** (coord.z - z);
+          const key = z + '/' + Math.floor(coord.x / factor) + '/' + Math.floor(coord.y / factor);
+          const parent = this.cache.get(key);
+          if (!parent) continue;
+          this.panParents.set(coord.key, parent);
+          this.pinned.add(key);
+          break;
+        }
+      }
     }
     this.cancelDetails(this.pinned);
     // Never draw the parent underneath a depressed terrain patch; the parent
@@ -617,7 +666,7 @@ export class UnifiedRaster {
         if (this.active.get(key) !== controller) { entry.draw.destroy(); return; }
         this.cache.set(key, entry);
         this.bytes += entry.bytes;
-        if (this.relief) {
+        if (this.relief || this.panParents.size) {
           // A single completed bitmap improves its own patch immediately.
           this.bound = undefined;
           this.options.dirty();
@@ -645,6 +694,7 @@ export class UnifiedRaster {
       resident.draw.destroy();
     }
     if (complete && this.visible !== this.desired) {
+      this.panParents.clear();
       this.visible = this.desired;
       this.options.dirty();
     }
@@ -691,10 +741,58 @@ export class UnifiedRaster {
       return;
     }
     if (preload) return;
-    for (const coord of this.visible) {
+    for (const coord of this.panParents.size ? this.desired : this.visible) {
       const entry = this.cache.get(coord.key);
-      if (!entry) continue;
-      if (entry.draw.encode(pass, style, 0, opacity, false)) this.drawn++;
+      if (entry) {
+        if (entry.draw.encode(pass, style, 0, opacity, false)) this.drawn++;
+      } else {
+        const parent = this.panParents.get(coord.key);
+        if (parent) this.drawGap(pass, style, opacity, coord, parent);
+      }
+    }
+  }
+
+  /**
+   * 将祖先限制在缺失子瓦片的屏幕矩形，防止覆盖已就绪的同层邻块或重复混合透明影像。
+   * @param pass 共享的场景几何通道。
+   * @param style 当前正交视口及相机。
+   * @param opacity 图层不透明度。
+   * @param child 尚未加载的规范瓦片。
+   * @param parent 缓存中的最近祖先。
+   * @example this.drawGap(pass, style, 1, child, parent)
+   */
+  private drawGap(pass: GPURenderPassEncoder, style: UnifiedStyle, opacity: number, child: Tile, parent: Resident): void {
+    const { view, viewport } = style;
+    const width = viewport?.physicalWidth ?? style.width, height = viewport?.physicalHeight ?? style.height;
+    const span = view.planarWorldSpan;
+    if (!span || !width || !height) return;
+
+    // 地理 TMS 的行高按纬度等分，必须先转墨卡托。屏幕边界按物理像素中心取整。
+    const { x, y, z } = child, scheme = this.source.scheme;
+    const top = this.options.geographic ? WebMercator.latY(scheme.yLat(y, z), 0) : y / scheme.numY(z);
+    const bottom = this.options.geographic ? WebMercator.latY(scheme.yLat(y + 1, z), 0) : (y + 1) / scheme.numY(z);
+    const cy = 0.5 - view.origin[1] / EARTH_CIRCUMFERENCE;
+    const scaleY = height / style.height * style.width / span;
+    const y0 = Math.max(0, rasterEdge(height / 2 + (top - cy) * scaleY));
+    const y1 = Math.min(height, rasterEdge(height / 2 + (bottom - cy) * scaleY));
+    if (y1 <= y0) return;
+
+    // 同一个规范列可能位于日期线对侧，或同时出现在多个世界副本中。
+    const n = scheme.numX(z);
+    const left = 0.5 + view.origin[0] / EARTH_CIRCUMFERENCE - span / 2;
+    const first = Math.floor(left - (x + 1) / n) + 1;
+    const end = Math.ceil(left + span - x / n);
+    for (let k = first; k < end; k++) {
+      const x0 = Math.max(0, rasterEdge((x / n + k - left) * width / span));
+      const x1 = Math.min(width, rasterEdge(((x + 1) / n + k - left) * width / span));
+      if (x1 <= x0) continue;
+      pass.setScissorRect(x0, y0, x1 - x0, y1 - y0);
+      try {
+        if (parent.draw.encode(pass, style, 0, opacity, false)) this.drawn++;
+      } finally {
+        // 后续瓦片和要素共用同一个 RenderPass，异常时也必须解除裁剪。
+        pass.setScissorRect(0, 0, width, height);
+      }
     }
   }
 
@@ -723,6 +821,7 @@ export class UnifiedRaster {
    */
   suspend(): void {
     this.cancelDetails();
+    this.panParents.clear();
     this.focus = undefined;
     this.previous.fill(NaN);
     this.desired = [];
@@ -743,6 +842,7 @@ export class UnifiedRaster {
     this.requests.cancelAll();
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();
+    this.panParents.clear();
     this.pinned.clear();
     this.draped.clear();
     this.bound = undefined;

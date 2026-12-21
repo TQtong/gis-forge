@@ -62,6 +62,7 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
   fixtures.push(raster);
   const style: UnifiedStyle = { width: 500, height: 300, sun: new Float32Array(3), curvature: 0, perspective: 0,
     atmosphere: false, shadows: false, view: new UnifiedView() };
+  const scissor = vi.fn();
   const draw = (lon = 0, lat = 0, zoom = 8, curve = 0): string[] => {
     style.curvature = curve;
     style.perspective = curve;
@@ -69,13 +70,108 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
     raster.update(lon, lat, zoom, style);
     raster.updateTerrain(lon, lat, zoom, style);
     gpu.draws.length = 0;
-    raster.encode({} as GPURenderPassEncoder, style, 1);
+    scissor.mockClear();
+    raster.encode({ setScissorRect: scissor } as unknown as GPURenderPassEncoder, style, 1);
     return [...gpu.draws];
   };
-  return { raster, fetch, bitmap, requests, closed, report, dirty, draw, style, services, submit };
+  return { raster, fetch, bitmap, requests, closed, report, dirty, draw, style, services, submit, scissor };
 }
 
 describe('unified raster lifetime', () => {
+  it('spends spare 2D slots on prefetch without changing zoom when a column appears', async () => {
+    const { raster, style, draw, dirty } = setup({ geographic: false, tms: false, maxzoom: 10 });
+    style.width = 1500;
+    style.height = 1300;
+    await raster.initialize();
+    draw(0, 0, 6);
+    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    expect(raster.imageryLevel).toBe(7);
+    draw(1, 0, 6);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(raster.imageryLevel).toBe(7);
+    expect(draw(1, 0, 6).length).toBeLessThanOrEqual(64);
+  });
+
+  it.each([1, 2])('retains loaded detail and clips ancestors to the missing strip at DPR %i', async ratio => {
+    const { raster, style, draw, bitmap, dirty, scissor } = setup({ geographic: false, tms: false, maxzoom: 10 });
+    style.width = 800;
+    style.height = 500;
+    // 在高 DPI 场景从日期线起步，向东平移会切换到西经的规范列。
+    style.viewport = { width: 800, height: 500, pixelRatio: ratio, physicalWidth: 800 * ratio, physicalHeight: 500 * ratio };
+    const lon = ratio === 1 ? 0 : 180;
+    await raster.initialize();
+    draw(lon, 0, 6);
+    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    const initial = draw(lon, 0, 6);
+    const gate = Promise.withResolvers<void>();
+    const decode = bitmap.getMockImplementation()!;
+    bitmap.mockImplementation(async blob => { await gate.promise; return decode(blob); });
+    // z6 的世界宽 32768 px，z7 列宽 256 px。初始缓存从中心向东延伸 768 px。
+    const pan = (pixels: number) => draw((lon + pixels * 360 / 32768 + 540) % 360 - 180, 0, 6);
+    try {
+      const prefetch = pan(114);
+      expect(prefetch.length).toBeGreaterThan(0);
+      expect(prefetch.every(key => initial.includes(key))).toBe(true);
+      expect(scissor).not.toHaveBeenCalled();
+      // 先越过整个缓存范围再折返，之前的可见列仍能直接复用。
+      expect(pan(1800).some(key => key.startsWith('/earth/1/'))).toBe(true);
+      expect(pan(114)).toEqual(prefetch);
+      expect(scissor).not.toHaveBeenCalled();
+      const shifted = pan(500);
+      expect(shifted.some(key => key.startsWith('/earth/7/'))).toBe(true);
+      expect(shifted.some(key => key.startsWith('/earth/1/'))).toBe(true);
+      expect(scissor.mock.calls).toContainEqual([668 * ratio, 0, 132 * ratio, 250 * ratio]);
+      expect(scissor.mock.calls).toContainEqual([668 * ratio, 250 * ratio, 132 * ratio, 250 * ratio]);
+      expect(scissor).toHaveBeenLastCalledWith(0, 0, 800 * ratio, 500 * ratio);
+      pan(-500);
+      expect(scissor.mock.calls).toContainEqual([0, 0, 132 * ratio, 250 * ratio]);
+      expect(scissor).toHaveBeenLastCalledWith(0, 0, 800 * ratio, 500 * ratio);
+      expect(pan(0)).toEqual(initial);
+      expect(scissor).not.toHaveBeenCalled();
+      pan(500);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(pan(500).every(key => key.startsWith('/earth/7/'))).toBe(true);
+    expect(scissor).not.toHaveBeenCalled();
+  });
+
+  it('aligns the fallback edge with rasterized detail at fractional DPR', async () => {
+    const { raster, style, draw, scissor, dirty } = setup({ geographic: false, tms: false, maxzoom: 10 });
+    style.width = 801;
+    style.height = 500;
+    style.viewport = { width: 801, height: 500, pixelRatio: 1.25, physicalWidth: 1001, physicalHeight: 625 };
+    await raster.initialize();
+    draw(116.3974, 0, 6);
+    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    draw(116.3974 + 470 * 360 / 32768, 0, 6);
+    // WebGPU 回读确认最后一个细图像素为 748，749 必须落入祖先裁剪区。
+    expect(scissor.mock.calls).toContainEqual([749, 0, 252, 312]);
+    expect(scissor.mock.calls).toContainEqual([749, 312, 252, 313]);
+  });
+
+  it('keeps clear neighbours on decode failure and stops filling strips outside 2D', async () => {
+    const { raster, bitmap, style, dirty, report, scissor, draw } = setup({ maxzoom: 10 });
+    style.width = 800;
+    style.height = 500;
+    await raster.initialize();
+    draw(0, 0, 6);
+    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    bitmap.mockRejectedValue(new TypeError('Image format error'));
+    draw(5, 0, 6);
+    await vi.waitFor(() => expect(report).toHaveBeenCalled());
+    const partial = draw(5, 0, 6);
+    expect(partial.some(key => key.startsWith('/earth/6/'))).toBe(true);
+    expect(partial.some(key => key.startsWith('/earth/1/'))).toBe(true);
+    expect(scissor).toHaveBeenCalled();
+    draw(5, 0, 6, 1);
+    expect(scissor).not.toHaveBeenCalled();
+    raster.destroy();
+    expect(raster.pendingTiles).toBe(0);
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
   it('loads every canonical column exactly once when a 2D viewport spans multiple worlds', async () => {
     const { raster, style, draw, fetch, dirty } = setup({ geographic: false, tms: false, maxzoom: 10 });
     await raster.initialize();

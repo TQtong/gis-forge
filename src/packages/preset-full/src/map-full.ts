@@ -70,6 +70,7 @@ export class MapFull extends Map25D {
   private settledMode: WorldMode;
   private pickSnapshot: readonly { layer: UnifiedLayer; batch: UnifiedLayer['batch']; first: number }[] = [];
   private pickZoom = 0;
+  private readonly viewport = { width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 };
   private readonly pose: UnifiedStyle = {
     perspective: 0,
     curvature: 0,
@@ -78,9 +79,9 @@ export class MapFull extends Map25D {
     sun: new Float32Array([0.6, 0.78, 0.2]),
     width: 1,
     height: 1,
+    viewport: this.viewport,
     view: this.world.view,
   };
-  private readonly viewport = { width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 };
   private readonly clips = { near: 1, far: 1e7, orthographic: true };
   private readonly lifetime = new AbortController();
   private readonly sample?: MapFullOptions['elevation'];

@@ -4,6 +4,7 @@ import type { TerrainSurfaceSource } from './terrain-surface.ts';
 import type { SurfacePatch } from './unified-terrain.ts';
 import { WGS84_A, WGS84_E2 } from '../../core/src/geo/ellipsoid.ts';
 import { EARTH_CIRCUMFERENCE } from '../../core/src/geo/mercator.ts';
+import type { Viewport } from '../../core/src/types/index.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
@@ -261,6 +262,7 @@ export interface UnifiedStyle {
   /** Exaggerated ground height at the optical centre, in metres. */ targetElevation?: number;
   /** CSS width. */ width: number;
   /** CSS height. */ height: number;
+  /** 帧附件的实际尺寸，未指定时按 DPR 1 计算裁剪区。 */ viewport?: Viewport;
   /** Unified metric projection. */ view: UnifiedView;
 }
 
