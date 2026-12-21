@@ -8,7 +8,13 @@ import type { TerrainSurfaceSource } from './terrain-surface.ts';
 
 /** One visual relief tile. Its imagery belongs to the raster LRU, not the elevation cache. */
 export interface SurfacePatch {
-  /** XYZ imagery ancestor key in the raster cache. */ texture: string;
+  /** Current imagery lease in the raster cache. */ texture: string;
+  /** Texture coordinates are local UV times scale plus the two offsets. */ uv: Float32Array;
+  /** A separate frame binding per patch keeps sibling offsets distinct until submission. */
+  frame?: {
+    /** L1 uniform allocation owned by this patch. */ uniform: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
+    /** Group zero of the surface pipeline. */ group: GPUBindGroup;
+  };
   /** Mesh tile and projection-independent address. */ tile: TileCoord;
   /** L1 vertex allocation, returned when the complete set is replaced. */
   vertices: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
@@ -79,17 +85,16 @@ export class UnifiedTerrain {
    * Change the working set only when the view crosses a tile or relevant DEM boundary.
    * @param source Elevation service or undefined when the map returns to a plane.
    * @param tiles Contiguous mesh cover at a single level.
-   * @param textureZoom Current complete imagery resolution.
-   * @example relief.update(source, cover, 2)
+   * @example relief.update(source, cover)
    * @stability internal
    */
-  update(source: TerrainSurfaceSource | undefined, tiles: readonly TileCoord[], textureZoom: number): void {
+  update(source: TerrainSurfaceSource | undefined, tiles: readonly TileCoord[]): void {
     if (this.disposed) return;
     const first = tiles[0],
       last = tiles[tiles.length - 1];
     // Uniform rectangular coverage is ordered north-to-south, including wrapped columns.
     const key =
-      source && first ? [first.z, first.x, first.y, last.x, last.y, tiles.length, textureZoom].join('/') : '';
+      source && first ? [first.z, first.x, first.y, last.x, last.y, tiles.length].join('/') : '';
     if (this.source !== source || key !== this.activeKey) {
       // 保留同一高程源的上一代完整网格，直到新一代全部完成。统一栅格
       // 会继续绘制旧 patch，避免视图变化时退回平面影像。
@@ -114,7 +119,7 @@ export class UnifiedTerrain {
       if (this.disposed || this.source !== source || key !== this.activeKey) return;
       const controller = new AbortController();
       this.pending = controller;
-      void this.stage(source, tiles, textureZoom, controller);
+      void this.stage(source, tiles, controller);
     }, COALESCE_MS);
   }
 
@@ -123,11 +128,10 @@ export class UnifiedTerrain {
    * once per grid node, including both meridian copies and both polar fans.
    * @param source Current elevation surface.
    * @param tile XYZ mesh address.
-   * @param textureZoom Ancestor level.
    * @returns Transferable worker input.
-   * @example this.grid(source, tile, 2)
+   * @example this.grid(source, tile)
    */
-  private grid(source: TerrainSurfaceSource, tile: TileCoord, textureZoom: number): DualGridOptions {
+  private grid(source: TerrainSurfaceSource, tile: TileCoord): DualGridOptions {
     const { x, y, z } = tile,
       geographic = this.geographic;
     const scheme = geographic ? Geographic : WebMercator;
@@ -151,7 +155,6 @@ export class UnifiedTerrain {
       z,
       geographic,
       segments,
-      textureZoom,
       heights,
       padded: true,
       light: source.lightDirection,
@@ -163,15 +166,13 @@ export class UnifiedTerrain {
    * Yield between small bounded sampling batches. Only publish after every worker has finished.
    * @param source Mounted terrain source.
    * @param tiles Requested mesh cover.
-   * @param textureZoom Imagery level.
    * @param controller Generation lifetime.
    * @returns Completes after publish, cancellation or scheduled recovery.
-   * @example await this.stage(source, cover, 2, controller)
+   * @example await this.stage(source, cover, controller)
    */
   private async stage(
     source: TerrainSurfaceSource,
     tiles: readonly TileCoord[],
-    textureZoom: number,
     controller: AbortController,
   ): Promise<void> {
     const revision = source.revision,
@@ -186,7 +187,7 @@ export class UnifiedTerrain {
         }
         signal.throwIfAborted();
         if (revision !== source.revision) return;
-        const options = this.grid(source, tile, textureZoom);
+        const options = this.grid(source, tile);
         const { output } = await this.workers.submit<
           { operation: 'dual-grid'; options: DualGridOptions },
           Float32Array
@@ -200,15 +201,15 @@ export class UnifiedTerrain {
         });
         signal.throwIfAborted();
         if (revision !== source.revision) return;
-        const factor = 2 ** (tile.z - textureZoom);
-        const texture = textureZoom + '/' + Math.floor(tile.x / factor) + '/' + Math.floor(tile.y / factor);
         const count = output.length / UNIFIED_VERTEX_FLOATS;
         const vertices = this.services.uploader.uploadFromTransferable(
           output.buffer as ArrayBuffer,
           GPUBufferUsage.VERTEX,
           'world-terrain',
         );
-        staged.push({ tile, texture, vertices, count });
+        // Geometry always spans [0,1]². The raster owner resolves the latest
+        // texture and its affine transform together before submitting the set.
+        staged.push({ tile, texture: '', uv: new Float32Array(3), vertices, count });
       }
       const old = this.live;
       this.live = staged;
@@ -237,7 +238,10 @@ export class UnifiedTerrain {
    * @example this.release(old)
    */
   private release(patches: SurfacePatch[]): void {
-    for (const patch of patches) this.services.bufferPool.release(patch.vertices);
+    for (const patch of patches) {
+      if (patch.frame) this.services.bufferPool.release(patch.frame.uniform);
+      this.services.bufferPool.release(patch.vertices);
+    }
     patches.length = 0;
   }
 

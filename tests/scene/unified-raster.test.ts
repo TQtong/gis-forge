@@ -73,6 +73,50 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
 }
 
 describe('unified raster lifetime', () => {
+  it('retains sharp overlapping imagery and upgrades one late texture without rebuilding terrain', async () => {
+    const { raster, bitmap, style, requests } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    style.terrain = {
+      revision: 1, elevationRange: [0, 2000], exaggeration: 1,
+      lightDirection: [0, 0, 1], hillshade: 0, sampleElevation: (lon, lat) => lon + lat,
+    };
+    style.width = 980;
+    style.height = 668;
+    style.perspective = 1;
+    await raster.initialize();
+    /** Run the same two update steps as UnifiedLayer. @param lon Centre longitude. @returns Encoded URLs. @example render(110.08) */
+    function render(lon: number): string[] {
+      style.view.update(lon, 34.485, 12, 0, 45, 1, 0, 980, 668);
+      raster.update(lon, 34.485, 12, style);
+      raster.updateTerrain(lon, 34.485, 12, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return [...gpu.draws];
+    }
+    const overlap = '/earth/12/3301/1629.jpg';
+    const late = '/earth/12/3304/1631.jpg';
+    await vi.waitFor(() => expect(render(110.08)).toContain(overlap), { timeout: 3000 });
+    const gate = Promise.withResolvers<void>();
+    bitmap.mockImplementation(async blob => {
+      const url = await blob.text();
+      if (url === late) await gate.promise;
+      return { width: 256, height: 256, url, close: vi.fn() };
+    });
+    try {
+      await vi.waitFor(() => {
+        const images = render(110.17);
+        expect(raster.pendingTiles).toBe(1);
+        expect(images).toHaveLength(42);
+        expect(images.filter(url => url.startsWith('/earth/12/'))).toHaveLength(41);
+        expect(images).toContain(overlap);
+        expect(images).not.toContain(late);
+      }, { timeout: 2000 });
+    } finally { gate.resolve(); }
+    const grids = requests.filter(r => r.heights).length;
+    await vi.waitFor(() => expect(render(110.17)).toContain(late));
+    expect(requests.filter(r => r.heights)).toHaveLength(grids);
+  });
+
   it('shares one complete TMS matrix through a pole, the date line and all projection endpoints', async () => {
     const { raster, fetch, requests, draw, closed } = setup();
     await Promise.all([raster.initialize(), raster.initialize()]);

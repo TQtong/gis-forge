@@ -6,7 +6,7 @@ import { WGS84_A, WGS84_E2 } from '../../core/src/geo/ellipsoid.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
-const FLOATS = 52; // mat4 + nine aligned vec4s
+const FLOATS = 56; // mat4 + ten aligned vec4s
 const KEY = 'unified-geodetic-v1';
 const DRAPED_KEY = 'unified-cartography-v1';
 const VERTEX = `
@@ -42,6 +42,7 @@ struct Frame {
   screen: vec4f,
   style: vec4f,
   sun: vec4f,
+  textureUV: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame:Frame;
 `;
@@ -118,6 +119,8 @@ fn processVertex(i:VertexInput)->VertexOutput {
   output.token=select(0u,token+u32(frame.style.x),token>0u);
   output.extra=${draped ? 'vec4f(local,i.elevation)' : 'i.extra'};
   if (i.extra.z==2.0) {
+    output.extra.x=i.extra.x*frame.textureUV.x+frame.textureUV.y;
+    output.extra.y=i.extra.y*frame.textureUV.x+frame.textureUV.z;
     // The longitude wrap anchor is consumed above. Reuse this channel to
     // interpolate cos(geodetic latitude) for a geographic polar underlay.
     let up=normalize(vec3f(i.hi.xy,i.hi.z/0.99330562001));
@@ -334,6 +337,7 @@ export function unifiedPipeline(
 
 /** Cached, projection-independent GPU data. The owner may swap the entire batch atomically. */
 export class UnifiedDraw {
+  private readonly device: GPUDevice;
   private readonly vertices: BufferLease;
   private readonly count: number;
   private readonly texture: TextureLease;
@@ -365,6 +369,7 @@ export class UnifiedDraw {
     bitmap?: ImageBitmap,
     features = 0,
   ) {
+    this.device = device;
     if (!mesh.length || mesh.length % (3 * UNIFIED_VERTEX_FLOATS) || !pipelines.length)
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Expected a non-empty triangle batch.');
     this.services = services;
@@ -504,9 +509,30 @@ export class UnifiedDraw {
     a[47] = Number(shadow);
     a.set(style.sun, 48);
     a[51] = relief ? (style.targetElevation ?? 0) * style.perspective : 0;
-    this.services.uploader.writeUniform(item.uniform, a);
+    // The same ancestor texture can be sampled by several siblings in one
+    // command buffer. Queue writes to a shared uniform would keep only the last UV.
+    a[52] = relief?.uv[0] ?? 1;
+    a[53] = relief?.uv[1] ?? 0;
+    a[54] = relief?.uv[2] ?? 0;
+    if (relief && !relief.frame) {
+      const uniform = this.services.bufferPool.acquire(FLOATS * 4,
+        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'world-terrain-frame');
+      try {
+        const group = this.device.createBindGroup({
+          layout: item.pipeline.getBindGroupLayout(0),
+          entries: [{ binding: 0, resource: { buffer: uniform.buffer, size: FLOATS * 4 } }],
+        });
+        relief.frame = { uniform, group };
+      } catch (cause) {
+        this.services.bufferPool.release(uniform);
+        throw new GeoForgeError(GeoForgeErrorCode.RESOURCE_CREATE_FAILED, 'Terrain frame binding failed.',
+          { tile: relief.tile }, cause instanceof Error ? cause : undefined);
+      }
+    }
+    this.services.uploader.writeUniform(relief?.frame?.uniform ?? item.uniform, a);
     pass.setPipeline(item.pipeline);
-    for (let i = 0; i < item.groups.length; i++) pass.setBindGroup(i, item.groups[i]);
+    pass.setBindGroup(0, relief?.frame?.group ?? item.groups[0]);
+    for (let i = 1; i < item.groups.length; i++) pass.setBindGroup(i, item.groups[i]);
     pass.setVertexBuffer(0, (relief?.vertices ?? this.vertices).buffer);
     if (marker) {
       for (const start of this.visibleMarkers) pass.draw(6, 1, start);

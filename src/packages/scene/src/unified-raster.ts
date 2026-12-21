@@ -6,7 +6,7 @@ import type { DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
 import type { TileCoord } from '../../core/src/types/index.ts';
 import { createErrorRecovery, createRequestScheduler, type RenderResourceServices, type WorkerPool } from '../../runtime/src/index.ts';
 import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
-import { UnifiedTerrain } from './unified-terrain.ts';
+import { UnifiedTerrain, type SurfacePatch } from './unified-terrain.ts';
 
 /** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
 export interface UnifiedRasterOptions {
@@ -81,8 +81,9 @@ export class UnifiedRaster {
   private visible: Tile[] = [];
   private relief?: UnifiedTerrain;
   private meshTiles: Tile[] = [];
-  private meshImages?: Tile[];
-  private readonly meshView = new Float64Array(10).fill(NaN);
+  private readonly meshView = new Float64Array(11).fill(NaN);
+  private readonly draped = new Set<string>();
+  private bound?: readonly SurfacePatch[];
 
   /**
    * Choose a small complete world matrix. Bounded sources such as Natural Earth
@@ -262,6 +263,8 @@ export class UnifiedRaster {
       controller.signal.throwIfAborted();
       for (const entry of this.cache.values()) entry.draw.destroy();
       this.cache.clear();
+      this.draped.clear();
+      this.bound = undefined;
       this.bytes = 0;
       for (const [key, entry] of staged) {
         this.cache.set(key, entry);
@@ -344,28 +347,53 @@ export class UnifiedRaster {
     if (!terrain || style.perspective === 0 || this.caps) {
       this.relief?.destroy();
       this.relief = undefined;
-      this.meshImages = undefined;
+      this.draped.clear();
+      this.bound = undefined;
       return;
     }
     const { services, workers, geographic, dirty, report } = this.options;
     this.relief ??= new UnifiedTerrain(services, workers, geographic, dirty, report);
     const p = this.meshView, vp = style.view.vp;
-    const level = this.visible[0].z;
-    if (this.visible !== this.meshImages || p[0] !== lon || p[1] !== lat || p[2] !== zoom ||
+    if (!this.meshTiles.length || p[0] !== lon || p[1] !== lat || p[2] !== zoom ||
         p[3] !== style.width || p[4] !== style.height || p[5] !== style.curvature ||
-        p[6] !== style.perspective || p[7] !== vp[0] || p[8] !== vp[4] || p[9] !== vp[9]) {
+        p[6] !== style.perspective || p[7] !== vp[0] || p[8] !== vp[4] || p[9] !== vp[9] || p[10] !== vp[5]) {
       p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
       p[5] = style.curvature; p[6] = style.perspective; p[7] = vp[0]; p[8] = vp[4]; p[9] = vp[9];
-      this.meshImages = this.visible;
-      // Preserve a full grid of detail over the currently visible images.
-      // Bound UV subdivision at the useful precision of a float32 texture coordinate.
-      const requested = this.cover(lon, lat, zoom, style, 24);
-      const factor = 2 ** (requested[0].z - level);
-      this.meshTiles = factor > 1 && requested.every(t =>
-        this.cache.has(level + '/' + Math.floor(t.x / factor) + '/' + Math.floor(t.y / factor)))
-        ? requested : this.visible;
+      p[10] = vp[5];
+      // Mesh resolution is independent of online imagery progress and source limits.
+      this.meshTiles = this.cover(lon, lat, zoom, style, 24);
     }
-    this.relief.update(terrain, this.meshTiles, level);
+    this.relief.update(terrain, this.meshTiles);
+  }
+
+  /**
+   * Bind the closest resident image per mesh, preserving each sibling's UV rectangle.
+   * @param patches Complete live geometry, possibly retained from the preceding view.
+   * @returns False if even the resident base matrix is unavailable.
+   * @example this.bindImagery(relief.patches)
+   */
+  private bindImagery(patches: readonly SurfacePatch[]): boolean {
+    if (this.bound === patches) return true;
+    this.draped.clear();
+    for (const patch of patches) {
+      const { z, x, y } = patch.tile;
+      let level = Math.min(z, this.source.maxZoom);
+      for (; level >= this.roots[0].z; level--) {
+        const span = 2 ** (z - level);
+        const key = level + '/' + Math.floor(x / span) + '/' + Math.floor(y / span);
+        if (!this.cache.has(key)) continue;
+        // XYZ rows run north to south even when the network URL uses flipped TMS rows.
+        patch.texture = key;
+        patch.uv[0] = 1 / span;
+        patch.uv[1] = (x % span) / span;
+        patch.uv[2] = (y % span) / span;
+        this.draped.add(key);
+        break;
+      }
+      if (level < this.roots[0].z) return false;
+    }
+    this.bound = patches;
+    return true;
   }
 
   /**
@@ -432,10 +460,6 @@ export class UnifiedRaster {
       const cached = this.cache.get(coord.key);
       if (cached) { this.cache.delete(coord.key); this.cache.set(coord.key, cached); }
     }
-    // A terrain generation may still be drawing the previous complete patch set
-    // while the moved-to DEM is staged. Keep its imagery resident until the
-    // atomic replacement is published.
-    for (const patch of this.relief?.patches ?? []) this.pinned.add(patch.texture);
     this.cancelDetails(this.pinned);
     // Never draw the parent underneath a depressed terrain patch; the parent
     // could win Reversed-Z and cover otherwise valid pixels in a valley.
@@ -463,6 +487,11 @@ export class UnifiedRaster {
         if (this.active.get(key) !== controller) { entry.draw.destroy(); return; }
         this.cache.set(key, entry);
         this.bytes += entry.bytes;
+        if (this.relief) {
+          // A single completed bitmap improves its own patch immediately.
+          this.bound = undefined;
+          this.options.dirty();
+        }
       }).catch(cause => {
         if (this.active.get(key) !== controller || controller.signal.aborted) return;
         this.retries.set(key, setTimeout(() => {
@@ -479,7 +508,7 @@ export class UnifiedRaster {
     }
     for (const [key, resident] of this.cache) {
       if (this.bytes <= CACHE_BYTES) break;
-      if (this.pinned.has(key)) continue;
+      if (this.pinned.has(key) || this.draped.has(key)) continue;
       this.cache.delete(key);
       this.bytes -= resident.bytes;
       resident.draw.destroy();
@@ -522,7 +551,7 @@ export class UnifiedRaster {
       // A terrain source owns the visible geometry. While its first generation
       // or a moved-to generation is incomplete, do not submit the same imagery
       // through the flat raster path.
-      if (!patches?.length || !patches.every(p => this.cache.has(p.texture))) return;
+      if (!patches?.length || !this.bindImagery(patches)) return;
       this.drawn = patches.length;
       for (const patch of patches) {
         this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
@@ -571,6 +600,8 @@ export class UnifiedRaster {
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();
     this.pinned.clear();
+    this.draped.clear();
+    this.bound = undefined;
     this.visible = this.desired = [];
     this.drawn = this.bytes = 0;
   }
