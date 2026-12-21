@@ -9,6 +9,7 @@ import type { UnifiedView } from '../../view-morph/src/index.ts';
 import { QuantizedMeshSampler } from './quantized-mesh-sampler.ts';
 import { TerrainCoverageChanges, TERRAIN_CACHE_LIMIT } from './terrain-coverage-changes.ts';
 import { DEFAULT_TERRAIN_ELEVATION_RANGE } from '../../core/src/geo/terrain-elevation-range.ts';
+import { EARTH_CIRCUMFERENCE } from '../../core/src/geo/mercator.ts';
 import { computePerspectiveTileCover, wrapTileColumn } from '../../core/src/geo/perspective-tile-cover.ts';
 import type { TileCoord } from '../../core/src/types/tile.ts';
 import type { CameraState } from '../../core/src/types/viewport.ts';
@@ -190,10 +191,32 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
   }
 
   const jobs = new Map<string, TileCoord>();
+  let foregroundLevel = -1;
+  if (view && view.surfaceCurvature === 0 && view.distance > 0 && tiles.length) {
+    // A horizon can extend over the whole world. Reserve up to four local
+    // TMS tiles around the focus and two slots for the world hemispheres.
+    // At this level half a tile spans at least one camera-to-target distance.
+    const level = Math.min(options.maxZoom,
+      Math.floor(Math.log2(EARTH_CIRCUMFERENCE * view.scale / (4 * view.distance))));
+    if (level > options.minZoom) {
+      const n = 2 ** level;
+      const fx = (camera.center[0] + 180) / 180 * n, fy = (camera.center[1] + 90) / 180 * n;
+      const x0 = Math.floor(fx), y0 = Math.floor(fy);
+      // The centre request leads its three closest neighbours.
+      for (const y of [y0, y0 + (fy - y0 < 0.5 ? -1 : 1)]) for (const x of [x0, x0 + (fx - x0 < 0.5 ? -1 : 1)]) {
+        if (y < 0 || y >= n) continue;
+        const local = sourceTile({ x, y, z: level });
+        if (!provider.isTileAvailable(level, local.x, y)) continue;
+        const key = tileKey(local);
+        foregroundLevel = level;
+        jobs.set(key, local);
+      }
+    }
+  }
   if (needsCoverage) {
     // 首批用同一个透视视锥和并发上限粗分，避免最近的六个细节祖先占满带宽。
     // 粗分先不裁掉缺失子块，避免未覆盖区域在调度阶段消失。
-    const coarse = view ? computeUnifiedTerrainCover(camera, view, options, undefined, MAX_CONCURRENT_REQUESTS)
+    const coarse = view ? computeUnifiedTerrainCover(camera, view, options, undefined, MAX_CONCURRENT_REQUESTS - jobs.size)
       : computePerspectiveTileCover(camera, {
         scheme: 'geographic', wrapX: true, minZoom: options.minZoom, maxZoom: options.maxZoom,
         viewportHeight: options.viewportHeight, maxTiles: MAX_CONCURRENT_REQUESTS,
@@ -215,7 +238,7 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
   // 稀疏分支在最终覆盖中仍须保留父块，普通粗预览只用于等待期间。
   const required = new Set(details.keys());
   for (const key of sparseParents.keys()) { required.add(key); }
-  return { tiles, jobs, required };
+  return { tiles, jobs, required, foregroundLevel };
 }
 
 /**
@@ -234,6 +257,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
   let wanted = new Set<string>();
   let pending = new Map<string, TileCoord>();
   let required = new Set<string>();
+  let foregroundLevel = -1;
   let missing = 0;
   let previousTiles: readonly TileCoord[] = [];
   // 帧快照会复用矩阵对象。保存实际矩阵值，避免原地变化时命中旧覆盖。
@@ -340,9 +364,42 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
     generation++; provider.abortAll(true); requests.clear();
     initPending = false; initRetryAt = 0;
     clearTimeout(wakeup); wakeup = undefined; due = Infinity;
-    wanted.clear(); pending.clear(); required.clear(); failures.clear();
+    wanted.clear(); pending.clear(); required.clear(); foregroundLevel = -1; failures.clear();
     missing = 0; previousTiles = []; coverageKey = '';
   };
+  /**
+   * Use the same quantized triangle and neighbour sampling for live and captured grids.
+   * @param grids Immutable samplers indexed by geographic TMS address.
+   * @param lng Longitude in degrees, possibly wrapped.
+   * @param lat Latitude in degrees.
+   * @param mode Apply common-edge blending on display meshes.
+   * @returns Metres before exaggeration, or null outside the loaded region.
+   * @example sample(cache, 110, 34, 'surface')
+   */
+  function sample(grids: ReadonlyMap<string, QuantizedMeshSampler>, lng: number, lat: number,
+    mode?: 'surface'): number | null {
+    if (!mounted || !layer.visible || layer.opacity <= 0 || !provider.metadata ||
+        !Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
+    // 统一相机、网格边界和鼠标反投影传入的等价经度，避免把下一世界误判为越界。
+    if (lng < -180 || lng >= 180) { lng -= 360 * Math.floor((lng + 180) / 360); }
+    const bounds = provider.metadata.bounds;
+    if (lng < bounds[0] || lng > bounds[2] || lat < bounds[1] || lat > bounds[3]) { return null; }
+    for (let z = Math.min(opts.maxZoom ?? 14, provider.metadata.maxZoom); z >= provider.metadata.minZoom; z--) {
+      const n = 2 ** z, fx = (lng + 180) / 360 * n * 2, fy = (lat + 90) / 180 * n;
+      const x = Math.max(0, Math.min(n * 2 - 1, Math.floor(fx))), y = Math.max(0, Math.min(n - 1, Math.floor(fy)));
+      const cached = grids.get(`${z}/${x}/${y}`);
+      if (cached) {
+        const value = cached.sample(fx - x, fy - y);
+        if (value !== null) {
+          return mode === 'surface'
+            ? surfaceHeight(grids, z, x, y, fx - x, fy - y, provider.metadata.minZoom, value)
+            : value;
+        }
+      }
+    }
+    return null;
+  }
+
   const layer: TerrainElevationLayer = {
     id: opts.id, type: 'cesium-terrain', source: opts.source, projection: 'mercator',
     /** 当前图层是否显示。@returns 可见性。@example layer.visible @stability internal */
@@ -368,7 +425,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       if (view) { initPending = false; initRetryAt = 0; }
       clearTimeout(wakeup); wakeup = undefined; due = Infinity;
       cache.clear(); failures.clear(); wanted.clear(); pending.clear();
-      required.clear(); missing = 0;
+      required.clear(); foregroundLevel = -1; missing = 0;
       previousTiles = []; coverageKey = ''; bytes = 0; changes.invalidateAll();
     },
     onUpdate(_dt, camera) {
@@ -395,7 +452,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
         changed = previousView[i] !== camera.viewMatrix[i] || previousVP[i] !== camera.vpMatrix[i];
       }
       if (changed) {
-        const { tiles, jobs, required: finalCoverage } = scheduleElevations(camera, provider, {
+        const { tiles, jobs, required: finalCoverage, foregroundLevel: preview } = scheduleElevations(camera, provider, {
           viewportWidth: width, viewportHeight: height, minZoom, maxZoom, maxScreenSpaceError: sse,
           minElevation, maxElevation, previousTiles, wrapX: true,
         }, cache, view);
@@ -406,6 +463,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
         for (const key of provider.retainRequests(wanted)) { requests.delete(key); }
         pending = jobs;
         required = finalCoverage;
+        foregroundLevel = preview;
         missing = 0;
         for (const key of wanted) {
           const cached = cache.get(key);
@@ -462,27 +520,40 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       }
     },
     encode() { /* Elevations only: the raster surface owns every ground draw call. */ },
-    sampleElevation(lng, lat, mode) {
-      if (!mounted || !layer.visible || layer.opacity <= 0 || !provider.metadata ||
-          !Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
-      // 统一相机、网格边界和鼠标反投影传入的等价经度，避免把下一世界误判为越界。
-      if (lng < -180 || lng >= 180) { lng -= 360 * Math.floor((lng + 180) / 360); }
-      const bounds = provider.metadata.bounds;
-      if (lng < bounds[0] || lng > bounds[2] || lat < bounds[1] || lat > bounds[3]) { return null; }
-      for (let z = Math.min(opts.maxZoom ?? 14, provider.metadata.maxZoom); z >= provider.metadata.minZoom; z--) {
-        const n = 2 ** z, fx = (lng + 180) / 360 * n * 2, fy = (lat + 90) / 180 * n;
-        const x = Math.max(0, Math.min(n * 2 - 1, Math.floor(fx))), y = Math.max(0, Math.min(n - 1, Math.floor(fy)));
-        const cached = cache.get(`${z}/${x}/${y}`);
-        if (cached) {
-          const value = cached.sample(fx - x, fy - y);
-          if (value !== null) {
-            return mode === 'surface'
-              ? surfaceHeight(cache, z, x, y, fx - x, fy - y, provider.metadata.minZoom, value)
-              : value;
-          }
-        }
+    sampleElevation(lng, lat, mode) { return sample(cache, lng, lat, mode); },
+    pendingAt(lon, lat) {
+      if (!mounted || suspended || !Number.isFinite(lon + lat)) return false;
+      const meta = provider.metadata;
+      if (!meta) return true;
+      lon -= 360 * Math.floor((lon + 180) / 360);
+      const [west, south, east, north] = meta.bounds;
+      if (lon < west || lon > east || lat < south || lat > north) return false;
+      // A world-level ancestor can be effectively level over a close-up.
+      // Only wait for the focus itself. A cached child supersedes that preview.
+      let outstanding = false;
+      // Pending also contains requests in flight. A missing branch with no
+      // pending ancestor is a real coverage gap, even if other tiles are busy.
+      for (let z = Math.min(opts.maxZoom ?? 14, meta.maxZoom); z >= meta.minZoom; z--) {
+        const n = 2 ** z, fx = (lon + 180) / 180 * n, fy = (lat + 90) / 180 * n;
+        const x = Math.floor(fx), y = Math.min(n - 1, Math.floor(fy));
+        const key = `${z}/${x}/${y}`;
+        if (cache.get(key)?.sample(fx - x, fy - y) != null) return false;
+        if (!pending.has(key)) continue;
+        if (z === foregroundLevel && !failures.has(key)) return true;
+        outstanding = true;
       }
-      return null;
+      return outstanding;
+    },
+    captureSurface() {
+      // QuantizedMeshSampler is immutable. Copy the bounded key index only,
+      // retaining the original triangle arrays until this generation finishes.
+      const grids = new Map(cache), mount = generation;
+      return {
+        revision: changes.revision, elevationRange, exaggeration, hillshade, lightDirection,
+        sampleElevation(lng, lat, mode) {
+          return mount === generation ? sample(grids, lng, lat, mode) : null;
+        },
+      };
     },
     setPaintProperty(name, value) {
       paint.set(name, value);

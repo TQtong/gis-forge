@@ -277,7 +277,9 @@ export class MapFull extends Map25D {
     // introduce a second depth-writing surface below negative elevations.
     const terrain = this.activeTerrain();
     const target = terrain?.sampleElevation(center[0], center[1], 'surface') ?? 0;
-    this.pose.terrain = terrain?.provider.ready && v[5] > 0 ? terrain : undefined;
+    // In 2.5D, a mounted DEM owns the surface even while its metadata loads.
+    // Otherwise the first frames bypass terrain and submit a flat raster pass.
+    this.pose.terrain = v[5] > 0 && (v[6] === 0 || terrain?.provider.ready) ? terrain : undefined;
     this.pose.targetElevation = target * (terrain?.exaggeration ?? 1);
     const state = this.world.snapshot(w, h, this.pose.targetElevation * v[5]);
     this.pose.width = w;

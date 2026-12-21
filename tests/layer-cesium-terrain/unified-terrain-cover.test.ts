@@ -46,6 +46,46 @@ async function fixture(pose: number[], metadata: Record<string, unknown> = {}) {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('unified elevation scheduling', () => {
+  it('does not wait for a diagonal preview after the focal DEM arrives', async () => {
+    const { layer, state, load } = await fixture([115.96, 40.46, 13, 0, 80, 1, 0]);
+    const delayed = Promise.withResolvers<QuantizedMeshRaw>();
+    load.mockImplementation(async (z, x, y) => z === 10 && x === 1684 && y === 741 ? delayed.promise : plateau);
+    try {
+      layer.onUpdate(0, state);
+      await settle();
+      expect(load).toHaveBeenCalledWith(10, 1684, 741);
+      expect(layer.sampleElevation(...state.center)).toBe(250);
+      expect(layer.pendingAt?.(...state.center)).toBe(false);
+      expect(layer.isLoaded).toBe(false);
+    } finally {
+      delayed.resolve(plateau);
+      layer.onRemove();
+    }
+  });
+
+  it('reserves a local preview on the first horizon batch and isolates its samples from later DEMs', async () => {
+    const { layer, state, load } = await fixture([115.96, 40.46, 13, 0, 80, 1, 0]);
+    const local = Promise.withResolvers<QuantizedMeshRaw>();
+    load.mockImplementation(async z => z >= 9 ? local.promise : plateau);
+    layer.onUpdate(0, state);
+    await settle();
+    // A world tile is a valid source height but not enough detail for this close-up.
+    expect(load.mock.calls.length).toBeLessThanOrEqual(6);
+    expect(load.mock.calls.filter(([z]) => z >= 9)).toHaveLength(4);
+    expect(layer.sampleElevation(...state.center)).toBe(250);
+    expect(layer.pendingAt?.(...state.center)).toBe(true);
+    const before = layer.captureSurface!();
+    local.resolve({ ...plateau, header: { ...plateau.header, minimumHeight: 800, maximumHeight: 800 } });
+    await settle();
+    expect(layer.isLoaded).toBe(false);
+    expect(layer.pendingAt?.(...state.center)).toBe(false);
+    expect(layer.sampleElevation(...state.center)).toBe(800);
+    expect(before.sampleElevation(...state.center)).toBe(250);
+    expect(before.revision).toBeLessThan(layer.revision);
+    layer.onRemove();
+    expect(before.sampleElevation(...state.center)).toBeNull();
+  });
+
   it.each([
     { mode: 'pitched plane', pose: [116.3974, 39.9093, 10, 0, 80, 1, 0] },
     { mode: 'date line', pose: [179.999, -31, 11, 25, 55, 1, 1] },

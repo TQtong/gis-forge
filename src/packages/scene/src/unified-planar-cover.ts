@@ -35,6 +35,9 @@ export function planarCover(style: UnifiedStyle, scheme: TilingScheme, base: num
   const vp = view.vp, width = EARTH_CIRCUMFERENCE * view.scale;
   if (!(view.resolution > 0 && width > 0) || budget < 1 || maximum < base) return [];
   const centerX = view.origin[0] * view.scale, centerY = view.origin[1] * view.scale;
+  // Retain a screen of coarse siblings for panning while the next generation
+  // is in flight. The same 64-leaf budget covers the view and its margin.
+  const margin = Math.max(style.width, style.height) * view.resolution;
   const target = style.targetElevation ?? 0;
   const low = terrain ? (terrain.elevationRange[0] * terrain.exaggeration - target) * style.perspective : 0;
   const high = terrain ? (terrain.elevationRange[1] * terrain.exaggeration - target) * style.perspective : 0;
@@ -68,13 +71,18 @@ export function planarCover(style: UnifiedStyle, scheme: TilingScheme, base: num
     const top = north(y, z), bottom = north(y + 1, z);
     const cy = (top + bottom) / 2, hx = size / 2, hy = (top - bottom) / 2;
     if (hy <= 0) return null;
+    let visible = true;
     for (let axis = 0; axis < 3; axis++) for (let sign = -1; sign <= 1; sign += 2) {
       // Reversed-Z: the far plane is Z >= 0, all other constraints use W.
       const w = axis === 2 && sign > 0 ? 0 : 1;
       const a = w * vp[3] + sign * vp[axis], b = w * vp[7] + sign * vp[4 + axis];
       const c = w * vp[11] + sign * vp[8 + axis], d = w * vp[15] + sign * vp[12 + axis];
-      if (a * cx + b * cy + c * zMid + d + Math.abs(a) * hx + Math.abs(b) * hy + Math.abs(c) * zHalf < 0)
-        return null;
+      const support = a * cx + b * cy + c * zMid + d + Math.abs(a) * hx + Math.abs(b) * hy + Math.abs(c) * zHalf;
+      if (support >= 0) continue;
+      // Expand only in the two horizontal axes. Offscreen siblings cover
+      // motion but never split further at the expense of visible terrain.
+      if (support + margin * (Math.abs(a) + Math.abs(b)) < 0) return null;
+      visible = false;
     }
     // Prioritize the closest target-plane point. Clipping uses the full height
     // range, but a tall bounding box must not monopolize foreground detail.
@@ -82,7 +90,9 @@ export function planarCover(style: UnifiedStyle, scheme: TilingScheme, base: num
     const distance = dx * dx + dy * dy;
     const ratio = Math.max(MIN_DEPTH_RATIO, 1 + vp[3] * Math.sign(cx) * dx + vp[7] * Math.sign(cy) * dy,
       Math.sqrt(distance) / view.distance);
-    const error = Math.max(size, 2 * hy) / (TILE_PIXELS * view.resolution * ratio);
+    // Ground spacing along the viewing direction foreshortens with inverse
+    // depth squared. A linear falloff would spend the near budget on the horizon.
+    const error = visible ? Math.max(size, 2 * hy) / (TILE_PIXELS * view.resolution * ratio * ratio) : 0;
     return { z, x, y, distance, error };
   }
 

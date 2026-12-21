@@ -86,9 +86,14 @@ export class UnifiedTerrain {
   private readonly report: (cause: unknown) => void;
   private live: SurfacePatch[] = [];
   private pending?: AbortController;
+  /** The actual in-flight geometry, independent of subsequent requested covers. */
+  private building?: readonly TileCoord[];
+  /** Tile containing the latest optical target, independent of traversal order. */
+  private focus?: TileCoord;
   private wake?: ReturnType<typeof setTimeout>;
   private source?: TerrainSurfaceSource;
   private revision = -1;
+  private ready = false;
   private cover: readonly TileCoord[] = [];
   private disposed = false;
 
@@ -126,21 +131,33 @@ export class UnifiedTerrain {
    * Change the working set only when the view crosses a tile or relevant DEM boundary.
    * @param source Elevation service or undefined when the map returns to a plane.
    * @param tiles Non-overlapping XYZ leaves, potentially at different levels.
+   * @param ready The focus has real data or is outside the source's coverage.
+   * @param focus Current XYZ optical target, defaulting to the first leaf.
    * @example relief.update(source, cover)
    * @stability internal
    */
-  update(source: TerrainSurfaceSource | undefined, tiles: readonly TileCoord[]): void {
+  update(source: TerrainSurfaceSource | undefined, tiles: readonly TileCoord[], ready = true, focus = tiles[0]): void {
     if (this.disposed) return;
-    // Two quadtrees can share endpoints and size while differing in the middle.
-    if (this.source !== source || (tiles !== this.cover && (tiles.length !== this.cover.length ||
-      tiles.some((t, i) => t.z !== this.cover[i].z || t.x !== this.cover[i].x || t.y !== this.cover[i].y)))) {
-      // 保留同一高程源的上一代完整网格，直到新一代全部完成。统一栅格
-      // 会继续绘制旧 patch，避免视图变化时退回平面影像。
-      this.reset(this.source === source && this.live.length > 0);
+    if (source !== this.source) {
+      this.reset();
       this.source = source;
-      this.cover = tiles;
     }
-    if (!source || !tiles.length || this.pending || this.wake || this.revision === source.revision) return;
+    this.ready = ready;
+    this.focus = focus;
+    // Compare against the in-flight snapshot, never just the preceding view.
+    // Several one-column pans can together leave the entire staging area.
+    if (this.pending && this.building && !this.containsFocus(this.building)) {
+      this.pending.abort();
+      this.pending = undefined;
+      this.building = undefined;
+    }
+    // Two quadtrees can share endpoints and size while differing in the middle.
+    if (tiles !== this.cover && (tiles.length !== this.cover.length ||
+      tiles.some((t, i) => t.z !== this.cover[i].z || t.x !== this.cover[i].x || t.y !== this.cover[i].y))) {
+      this.cover = tiles;
+      this.revision = -1;
+    }
+    if (!source || !ready || !tiles.length || this.pending || this.wake || this.revision === source.revision) return;
     if (
       !this.geographic &&
       this.revision >= 0 && this.live.length &&
@@ -150,15 +167,26 @@ export class UnifiedTerrain {
       this.revision = source.revision;
       return;
     }
-    // Wait for a burst of sibling tiles, then capture the actual revision at upload time.
-    // A change during upload invalidates the whole generation to keep common edges identical.
+    // Start a new view immediately. Only coalesce refinements of the same view.
     this.wake = setTimeout(() => {
       this.wake = undefined;
-      if (this.disposed || this.source !== source) return;
+      if (this.disposed || this.source !== source || !this.ready || !this.cover.length) return;
       const controller = new AbortController();
       this.pending = controller;
-      void this.stage(source, tiles, controller);
-    }, COALESCE_MS);
+      this.building = this.cover;
+      void this.stage(source, this.cover, controller);
+    }, this.revision < 0 ? 0 : COALESCE_MS);
+  }
+
+  /**
+   * Confirm that a generation can supply the latest focal mesh at its requested LOD.
+   * @param tiles Candidate geometry set.
+   * @returns Whether the centre remains covered.
+   * @example this.containsFocus(this.cover)
+   */
+  private containsFocus(tiles: readonly TileCoord[]): boolean {
+    const focus = this.focus;
+    return !!focus && tiles.some(t => t.z === focus.z && t.x === focus.x && t.y === focus.y);
   }
 
   /**
@@ -214,11 +242,14 @@ export class UnifiedTerrain {
     tiles: readonly TileCoord[],
     controller: AbortController,
   ): Promise<void> {
-    const revision = source.revision,
-      signal = controller.signal;
+    const signal = controller.signal;
     const staged: SurfacePatch[] = [];
     let deadline = performance.now() + SAMPLE_BUDGET_MS;
     try {
+      // A new tile arriving during sampling must not invalidate every previous
+      // worker result. This read-only snapshot holds a single set of shared edges.
+      const snapshot = source.captureSurface?.() ?? source;
+      const revision = snapshot.revision;
       const grids: DualGridOptions[] = [];
       for (const tile of tiles) {
         if (performance.now() >= deadline) {
@@ -226,8 +257,8 @@ export class UnifiedTerrain {
           deadline = performance.now() + SAMPLE_BUDGET_MS;
         }
         signal.throwIfAborted();
-        if (revision !== source.revision) return;
-        grids.push(this.grid(source, tile));
+        if (revision !== snapshot.revision) return;
+        grids.push(this.grid(snapshot, tile));
       }
       // Finish all edge constraints before transferring any height buffers.
       // Coarse edges can themselves depend on a coarser neighbour.
@@ -252,7 +283,7 @@ export class UnifiedTerrain {
           transferables: [options.heights!.buffer],
         });
         signal.throwIfAborted();
-        if (revision !== source.revision) return;
+        if (revision !== snapshot.revision) return;
         const count = output.length / UNIFIED_VERTEX_FLOATS;
         const vertices = this.services.uploader.uploadFromTransferable(
           output.buffer as ArrayBuffer,
@@ -263,9 +294,12 @@ export class UnifiedTerrain {
         // texture and its affine transform together before submitting the set.
         staged.push({ tile, texture: '', uv: new Float32Array(3), vertices, count });
       }
+      // A canceled view or changed vertical scale must not publish stale
+      // positions. A newer data revision will immediately schedule refinement.
+      if (!this.ready || !this.containsFocus(tiles) || source.exaggeration !== snapshot.exaggeration) return;
       const old = this.live;
       this.live = staged;
-      this.revision = revision;
+      this.revision = this.cover === tiles ? revision : -1;
       this.release(old);
     } catch (cause) {
       if (!signal.aborted) {
@@ -279,6 +313,7 @@ export class UnifiedTerrain {
       if (this.live !== staged) this.release(staged);
       if (this.pending === controller) {
         this.pending = undefined;
+        this.building = undefined;
         if (!this.disposed) this.dirty();
       }
     }
@@ -298,16 +333,17 @@ export class UnifiedTerrain {
   }
 
   /**
-   * Cancel pending work and optionally retain the last complete coverage.
-   * @param preserveLive Keep the previous patch set for atomic view replacement.
-   * @example this.reset(true)
+   * Cancel pending work when the layer leaves this source.
+   * @example this.reset()
    */
-  private reset(preserveLive = false): void {
+  private reset(): void {
     clearTimeout(this.wake);
     this.wake = undefined;
     this.pending?.abort();
     this.pending = undefined;
-    if (!preserveLive) this.release(this.live);
+    this.building = undefined;
+    this.focus = undefined;
+    this.release(this.live);
     this.revision = -1;
     this.source = undefined;
     this.cover = [];

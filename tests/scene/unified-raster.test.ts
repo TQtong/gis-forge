@@ -7,6 +7,7 @@ import type { UnifiedStyle } from '../../src/packages/scene/src/unified-draw.ts'
 import { UnifiedView } from '../../src/packages/view-morph/src/unified-view.ts';
 import { WebMercator } from '../../src/packages/core/src/geo/web-mercator-tiling-scheme.ts';
 import { planarCover } from '../../src/packages/scene/src/unified-planar-cover.ts';
+import { UnifiedTerrain } from '../../src/packages/scene/src/unified-terrain.ts';
 
 /** Use actual worker and projection code; observe the final GPU allocation/encoding boundary. */
 const gpu = vi.hoisted(() => ({ uploads: 0, releases: 0, draws: [] as string[], elevations: [] as number[] }));
@@ -71,10 +72,121 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
     raster.encode({} as GPURenderPassEncoder, style, 1);
     return [...gpu.draws];
   };
-  return { raster, fetch, bitmap, requests, closed, report, dirty, draw, style };
+  return { raster, fetch, bitmap, requests, closed, report, dirty, draw, style, services, submit };
 }
 
 describe('unified raster lifetime', () => {
+  it('keeps a missing near row from creating a cliff while ignoring offscreen neighbours', async () => {
+    const { raster, style, requests } = setup({ geographic: false, maxzoom: 2 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    // At 80° the lower edge looks through a different TMS row from the target.
+    const boundary = 40.4296875;
+    let nearReady = false;
+    const terrain = {
+      revision: 1, elevationRange: [0, 1000] as const, exaggeration: 1, isLoaded: false,
+      lightDirection: [0, 0, 1] as const, hillshade: 0,
+      pendingAt: (lon: number, lat: number) => lat < boundary && (!nearReady || lon > 116.1),
+      sampleElevation: (_lon: number, lat: number) => lat >= boundary || nearReady ? 490 : null,
+    };
+    style.terrain = terrain;
+    style.width = 1400; style.height = 900; style.perspective = 1;
+    style.view.update(115.96, 40.46, 13, 0, 80, 1, 0, style.width, style.height);
+    await raster.initialize();
+    expect(style.view.unproject(700, 900)![1]).toBeLessThan(boundary);
+    raster.updateTerrain(115.96, 40.46, 13, style);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(requests.some(t => t.heights)).toBe(false);
+    nearReady = true;
+    terrain.revision++;
+    raster.updateTerrain(115.96, 40.46, 13, style);
+    await vi.waitFor(() => expect(raster.terrainTileCount).toBeGreaterThan(0), { timeout: 3000 });
+    expect(terrain.pendingAt(116.2, 40.40)).toBe(true);
+    expect(requests.filter(t => t.heights).every(t => t.heights!.every(h => h === 490))).toBe(true);
+  });
+
+  it('cancels a slow mesh generation when successive one-column pans leave its actual footprint', async () => {
+    const { services, submit, dirty, report } = setup();
+    const workers = { submit } as unknown as UnifiedRasterOptions['workers'];
+    const relief = new UnifiedTerrain(services, workers, false, dirty, report);
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const slow = Promise.withResolvers<void>();
+    const worker = submit.getMockImplementation()!;
+    submit.mockImplementationOnce(async task => {
+      await slow.promise;
+      return worker(task);
+    });
+    const terrain = {
+      revision: 0, elevationRange: [0, 1000] as const, exaggeration: 1,
+      lightDirection: [0, 0, 1] as const, hillshade: 0, sampleElevation: () => 600,
+    };
+    /** Request three columns focused on the middle one. @param x Left column. @example pan(100) */
+    function pan(x: number): void {
+      const tiles = [x, x + 1, x + 2].map(column => ({ x: column, y: 1536, z: 12 }));
+      relief.update(terrain, tiles, true, tiles[1]);
+    }
+    try {
+      pan(100);
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      const signal = submit.mock.calls[0][0].abortSignal!;
+      pan(99);
+      expect(signal.aborted).toBe(false);
+      for (let x = 100; x <= 105; x++) pan(x);
+      expect(signal.aborted).toBe(true);
+      slow.resolve();
+      await vi.waitFor(() => expect(relief.patches.map(p => p.tile.x)).toEqual([105, 106, 107]));
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      slow.resolve();
+      relief.destroy();
+    }
+  });
+
+  it('keeps pending DEMs off the plane and publishes one consistent surface during streaming', async () => {
+    const { raster, style, requests } = setup({ geographic: false, maxzoom: 2 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    let height: number | null = null;
+    const terrain = {
+      revision: 0, elevationRange: [0, 1000] as const, exaggeration: 1,
+      lightDirection: [0, 0, 1] as const, hillshade: 0, isLoaded: false,
+      sampleElevation: () => height,
+      captureSurface() {
+        const captured = height;
+        // A later network response arrives while the snapshot is in use.
+        const revision = this.revision++;
+        return { ...this, revision, sampleElevation: () => captured };
+      },
+    };
+    style.terrain = terrain;
+    style.perspective = 1;
+    await raster.initialize();
+    /** Observe actual encoded patches. @param lon Target degrees. @returns Draw count. @example frame(110) */
+    function frame(lon: number): number {
+      style.view.update(lon, 34, 11, 0, 35, 1, 0, style.width, style.height);
+      raster.updateTerrain(lon, 34, 11, style);
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return raster.visibleTiles;
+    }
+    expect(frame(110)).toBe(0);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(frame(110)).toBe(0);
+    expect(requests.some(t => t.heights)).toBe(false);
+    height = 780;
+    terrain.revision++;
+    frame(110);
+    await vi.waitFor(() => expect(raster.terrainTileCount).toBeGreaterThan(0), { timeout: 3000 });
+    expect(requests.filter(t => t.heights).every(t => t.heights!.every(v => v === 780))).toBe(true);
+    height = null;
+    const count = requests.length;
+    expect(frame(112)).toBeGreaterThan(0);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(requests).toHaveLength(count);
+    // A real sea-level sample must not be treated as a missing tile.
+    height = 0;
+    frame(112);
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(count));
+    expect(requests.at(-1)?.heights?.[0]).toBe(0);
+  });
+
   it('keeps near imagery and joins coarse terrain edges when the top ray sees sky', async () => {
     const { raster, style, requests } = setup({ geographic: false, tms: false, maxzoom: 18 });
     vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
@@ -91,6 +203,8 @@ describe('unified raster lifetime', () => {
     expect(style.view.unproject(700, 0)).toBeNull();
     raster.updateTerrain(115.96, 40.46, 13, style);
     await vi.waitFor(() => {
+      // A bitmap arrival requests a new frame before staging can begin.
+      raster.updateTerrain(115.96, 40.46, 13, style);
       expect(raster.terrainTileCount).toBeGreaterThan(0);
       expect(raster.pendingTiles).toBe(0);
     }, { timeout: 5000 });
@@ -139,6 +253,28 @@ describe('unified raster lifetime', () => {
       hits++;
     }
     expect(hits).toBeGreaterThan(200);
+  });
+
+  it('keeps the previous relief over the newly exposed ground during a one-screen pan', () => {
+    const { style } = setup();
+    style.width = 1400; style.height = 900; style.perspective = 1;
+    style.terrain = {
+      revision: 1, elevationRange: [-12000, 9000], exaggeration: 1.8,
+      lightDirection: [0, 0, 1], hillshade: 0, sampleElevation: () => 490,
+    };
+    style.view.update(115.96, 40.46, 13, 0, 80, 1, 0, style.width, style.height);
+    const previous = planarCover(style, WebMercator, 1, 14, 64);
+    expect(previous.length).toBeLessThanOrEqual(64);
+    for (const lon of [115.84, 116.08]) {
+      style.view.update(lon, 40.46, 13, 0, 80, 1, 0, style.width, style.height);
+      for (let y = 0; y <= style.height; y += 50) for (let x = 0; x <= style.width; x += 100) {
+        const point = style.view.unproject(x, y);
+        if (!point) continue;
+        const cover = previous.filter(t => t.x === Math.floor(WebMercator.lngX(point[0], t.z)) &&
+          t.y === Math.floor(WebMercator.latY(point[1], t.z)));
+        expect(cover, String(point)).toHaveLength(1);
+      }
+    }
   });
 
   it('retains sharp overlapping imagery and upgrades one late texture without rebuilding terrain', async () => {

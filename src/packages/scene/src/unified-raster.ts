@@ -84,6 +84,8 @@ export class UnifiedRaster {
   private meshTiles: Tile[] = [];
   private readonly draped = new Set<string>();
   private bound?: readonly SurfacePatch[];
+  /** Scratch longitude and latitude for checking the ground immediately in front of the camera. */
+  private readonly nearPoint: [number, number] = [0, 0];
 
   /**
    * Choose a small complete world matrix. Bounded sources such as Natural Earth
@@ -363,7 +365,53 @@ export class UnifiedRaster {
     // Derive the geometry and the requested image addresses from one traversal,
     // even for a fully resident local matrix or a source with limited zoom.
     this.update(lon, lat, zoom, style);
-    this.relief.update(terrain, this.meshTiles);
+    // An empty cache during metadata/DEM loading is different from a real
+    // zero elevation. Keep the last pair until the target has usable data.
+    const planar = style.curvature === 0;
+    let waiting = planar && (terrain.pendingAt?.(lon, lat) ??
+      (terrain.sampleElevation(lon, lat, 'surface') == null && terrain.isLoaded !== true));
+    if (planar && terrain.pendingAt && !waiting) {
+      // At grazing angles the foreground can be a different DEM row. A
+      // missing row sampled as sea level creates a vertical wall of imagery.
+      // Check only the projected near edge, not every queued neighbour.
+      for (let i = 0; i <= 2; i++) {
+        const point = style.view.unproject(i * style.width / 2, style.height, this.nearPoint);
+        if (point && terrain.pendingAt(point[0], point[1])) {
+          waiting = true;
+          break;
+        }
+      }
+    }
+    const center = lon - 360 * Math.floor((lon + 180) / 360);
+    const { scheme } = this.source;
+    const focus = this.meshTiles.find(t => t.x === Math.floor(scheme.lngX(center, t.z)) &&
+      t.y === Math.floor(scheme.latY(lat, t.z)));
+    this.relief.update(terrain, this.meshTiles, !waiting && (!planar || this.focusReady(lon, lat)), focus);
+  }
+
+  /**
+   * Avoid stretching the world overview across the target while its first
+   * photograph is on the way. A failed tile can still use the resident fallback.
+   * @param lon Centre longitude in degrees.
+   * @param lat Centre latitude in degrees.
+   * @returns True for local imagery, a nearby ancestor, or a settled request.
+   * @example this.focusReady(116, 40)
+   */
+  private focusReady(lon: number, lat: number): boolean {
+    if (!this.active.size) return true;
+    const { scheme } = this.source;
+    lon -= 360 * Math.floor((lon + 180) / 360);
+    for (const t of this.desired) {
+      if (t.x !== Math.floor(scheme.lngX(lon, t.z)) || t.y !== Math.floor(scheme.latY(lat, t.z))) continue;
+      if (this.retries.has(t.key) || this.cache.has(t.key)) return true;
+      // Up to 4x magnification preserves a useful preview while zooming.
+      for (let span = 2; span <= 4; span *= 2) {
+        if (this.cache.has((t.z - Math.log2(span)) + '/' + Math.floor(t.x / span) + '/' + Math.floor(t.y / span)))
+          return true;
+      }
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -470,6 +518,18 @@ export class UnifiedRaster {
       }
       target = [...images.values()];
     }
+    if (relief && style.curvature === 0 && target !== this.roots) {
+      // Rectangular covers are scanned north-to-south. Start the focal request
+      // first, without reordering the mesh array that defines shared edges.
+      const { scheme } = this.source;
+      const center = lon - 360 * Math.floor((lon + 180) / 360);
+      const index = target.findIndex(t => t.x === Math.floor(scheme.lngX(center, t.z)) &&
+        t.y === Math.floor(scheme.latY(lat, t.z)));
+      if (index > 0) {
+        target = target.slice();
+        target.unshift(...target.splice(index, 1));
+      }
+    }
     if (target.length === this.desired.length && target.every((t, i) => this.desired[i].key === t.key)) return;
     this.desired = target;
     this.pinned.clear();
@@ -517,6 +577,7 @@ export class UnifiedRaster {
           this.retries.delete(key);
           this.pump();
         }, RETRY_MS));
+        if (this.relief) this.options.dirty();
         this.options.report(cause instanceof GeoForgeError ? cause : new GeoForgeError(
           GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster detail failed.', { key }, cause instanceof Error ? cause : undefined));
       }).finally(() => {

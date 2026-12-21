@@ -4,6 +4,22 @@ import type { TileCoord } from '../../core/src/types/tile.ts';
 export interface TerrainSurfaceSource {
   /** True when metadata and required tiles have settled. A null sample can then denote uncovered ground. */
   readonly isLoaded?: boolean;
+  /**
+   * Keep one immutable set of decoded grids for a multi-frame terrain build.
+   * @returns Sampling state for the current revision, released with the build.
+   * @example const snapshot = terrain.captureSurface?.()
+   * @stability internal
+   */
+  captureSurface?(): TerrainSurfaceSource;
+  /**
+   * Is a local preview or an initial elevation sample still outstanding?
+   * @param lon Longitude in degrees.
+   * @param lat Latitude in degrees.
+   * @returns False for known gaps outside the available coverage.
+   * @example terrain.pendingAt?.(110, 34)
+   * @stability internal
+   */
+  pendingAt?(lon: number, lat: number): boolean;
   /** Conservative source elevation bounds in metres, before exaggeration. */
   readonly elevationRange: readonly [number, number];
   /** 每次数据覆盖或全局高程参数改变后递增。 */
