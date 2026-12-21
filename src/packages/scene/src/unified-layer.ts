@@ -268,7 +268,7 @@ export class UnifiedLayer implements Layer {
       return;
     }
     const style = this.opts.style;
-    this.raster?.encode(pass, style, this.opacity);
+    this.raster?.encode(pass, style, this.opacity, this.paint['raster-preload'] === true);
     const draw = this.batch?.draw;
     if (draw && style.shadows && style.perspective > 0 && this.type === 'fill-extrusion')
       draw.encode(pass, style, 0, this.opacity, true);
@@ -288,7 +288,10 @@ export class UnifiedLayer implements Layer {
   /** @inheritdoc */
   setLayoutProperty(name: string, value: unknown): void {
     this.layout[name] = value;
-    if (name === 'visibility') this.visible = value !== 'none';
+    if (name === 'visibility') {
+      this.visible = value !== 'none';
+      if (!this.visible) this.raster?.suspend();
+    }
     this.opts.dirty();
   }
   /** @inheritdoc */
@@ -308,6 +311,8 @@ export class UnifiedLayer implements Layer {
       visibleTiles: this.inRange() ? raster.visibleTiles : 0,
       level: raster.imageryLevel, cacheBytes: raster.cacheBytes, pendingTiles: raster.pendingTiles,
       failedTiles: raster.failedTiles, terrainTiles: raster.terrainTileCount,
+      hasTerrainImagery: raster.hasTerrainImagery,
+      surfaceReady: this.isLoaded && (!this.opts.style.terrain || raster.focalTerrainReady),
     };
   }
 

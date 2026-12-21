@@ -11,6 +11,7 @@ import { planarCover } from './unified-planar-cover.ts';
 
 /** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
 export interface UnifiedRasterOptions {
+  /** Owning map layer, attached only to recoverable imagery failures. */ layerId?: string;
   /** Device bound to the map surface. */ device: GPUDevice;
   /** L1 allocation and transfer services. */ services: RenderResourceServices;
   /** Already initialized shared pool. */ workers: WorkerPool;
@@ -84,6 +85,11 @@ export class UnifiedRaster {
   private meshTiles: Tile[] = [];
   private readonly draped = new Set<string>();
   private bound?: readonly SurfacePatch[];
+  /** Highest bound photograph and requested level in the current mesh generation. */
+  private bestPhoto = -1;
+  private bestTarget = -1;
+  /** Current focal mesh, independent of the last complete coverage. */
+  private focus?: Tile;
   /** Scratch longitude and latitude for checking the ground immediately in front of the camera. */
   private readonly nearPoint: [number, number] = [0, 0];
 
@@ -219,6 +225,10 @@ export class UnifiedRaster {
     const blob = cached ?? await this.requests.schedule<Blob>({
       id, priority: this.ready ? 'normal' : 'high', url: tileUrl(this.source, coord.z, coord.x, coord.y),
       responseType: 'blob', abortController: controller,
+    }).catch((cause: unknown) => {
+      signal.throwIfAborted();
+      throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image request failed.',
+        { layerId: this.options.layerId, key: coord.key }, cause instanceof Error ? cause : undefined);
     });
     signal.throwIfAborted();
     const options = this.grid(coord);
@@ -227,7 +237,13 @@ export class UnifiedRaster {
       abortSignal: signal, transferables: options.heights ? [options.heights.buffer] : undefined,
     });
     signal.throwIfAborted();
-    const bitmap = await createImageBitmap(blob);
+    // Keep decoding errors separate from worker and GPU failures. Only the
+    // network and image decoder can be recovered by changing the basemap.
+    const bitmap = await createImageBitmap(blob).catch((cause: unknown) => {
+      signal.throwIfAborted();
+      throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image decoding failed.',
+        { layerId: this.options.layerId, key: coord.key, stage: 'decode' }, cause instanceof Error ? cause : undefined);
+    });
     try {
       signal.throwIfAborted();
       const bytes = result.output.byteLength + bitmap.width * bitmap.height * 4 + blob.size;
@@ -386,7 +402,8 @@ export class UnifiedRaster {
     const { scheme } = this.source;
     const focus = this.meshTiles.find(t => t.x === Math.floor(scheme.lngX(center, t.z)) &&
       t.y === Math.floor(scheme.latY(lat, t.z)));
-    this.relief.update(terrain, this.meshTiles, !waiting && (!planar || this.focusReady(lon, lat)), focus);
+    this.focus = focus ?? this.meshTiles[0];
+    this.relief.update(terrain, this.meshTiles, !waiting && (!planar || this.focusReady(lon, lat)), this.focus);
   }
 
   /**
@@ -423,9 +440,11 @@ export class UnifiedRaster {
   private bindImagery(patches: readonly SurfacePatch[]): boolean {
     if (this.bound === patches) return true;
     this.draped.clear();
+    this.bestPhoto = this.bestTarget = -1;
     for (const patch of patches) {
       const { z, x, y } = patch.tile;
       let level = Math.min(z, this.source.maxZoom);
+      this.bestTarget = Math.max(this.bestTarget, level);
       for (; level >= this.roots[0].z; level--) {
         const span = 2 ** (z - level);
         const key = level + '/' + Math.floor(x / span) + '/' + Math.floor(y / span);
@@ -436,6 +455,7 @@ export class UnifiedRaster {
         patch.uv[1] = (x % span) / span;
         patch.uv[2] = (y % span) / span;
         this.draped.add(key);
+        this.bestPhoto = Math.max(this.bestPhoto, level);
         break;
       }
       if (level < this.roots[0].z) return false;
@@ -451,6 +471,32 @@ export class UnifiedRaster {
    * @stability internal
    */
   get terrainTileCount(): number { return this.relief?.patches.length ?? 0; }
+
+  /**
+   * Distinguish a usable terrain photograph from a world root stretched into a close-up.
+   * @returns True for the requested level or a preview magnified by at most four.
+   * @example raster.hasTerrainImagery
+   * @stability internal
+   */
+  get hasTerrainImagery(): boolean {
+    return !!this.relief?.patches.length && this.bound === this.relief.patches &&
+      this.bestPhoto >= 0 && this.bestPhoto >= this.bestTarget - 2;
+  }
+
+  /**
+   * Verify the current focal mesh and its actual bound photograph before a source handoff.
+   * @returns False for retained tiles in a previously visited region.
+   * @example raster.focalTerrainReady
+   * @stability internal
+   */
+  get focalTerrainReady(): boolean {
+    const focus = this.focus;
+    if (!focus || !this.hasTerrainImagery) return false;
+    const patch = this.bound?.find(({ tile }) => tile.z === focus.z && tile.x === focus.x && tile.y === focus.y);
+    // UV scale is the reciprocal parent span. Allow a two-level preview
+    // relative to the source limit, even for overzoomed geometric meshes.
+    return !!patch && patch.uv[0] >= 2 ** (Math.min(focus.z, this.source.maxZoom) - focus.z - 2);
+  }
 
   /**
    * Reuse the nearest complete cached ancestor patch when zooming in. No parent
@@ -604,16 +650,17 @@ export class UnifiedRaster {
    * @param pass Shared geometry pass.
    * @param style Current frame projection.
    * @param opacity Whole-layer opacity.
+   * @param preload Prepare the terrain texture bindings without submitting a second ground surface.
    * @example raster.encode(pass, style, 1)
    * @stability internal
    */
-  encode(pass: GPURenderPassEncoder, style: UnifiedStyle, opacity: number): void {
+  encode(pass: GPURenderPassEncoder, style: UnifiedStyle, opacity: number, preload = false): void {
     this.drawn = 0;
     if (this.disposed || opacity <= 0) return;
     if (this.caps) {
       // Mercator has no polar area. Do not submit any background tile in
       // orthographic or pitched planar views, even if terrain is enabled.
-      if (style.curvature === 0) return;
+      if (style.curvature === 0 || preload) return;
       for (const coord of this.roots) {
         const { y, z } = coord;
         const scheme = this.source.scheme;
@@ -631,13 +678,14 @@ export class UnifiedRaster {
       // A terrain source owns the visible geometry. While its first generation
       // or a moved-to generation is incomplete, do not submit the same imagery
       // through the flat raster path.
-      if (!patches?.length || !this.bindImagery(patches)) return;
+      if (!patches?.length || !this.bindImagery(patches) || preload) return;
       this.drawn = patches.length;
       for (const patch of patches) {
         this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
       }
       return;
     }
+    if (preload) return;
     for (const coord of this.visible) {
       const entry = this.cache.get(coord.key);
       if (!entry) continue;
@@ -662,6 +710,18 @@ export class UnifiedRaster {
       this.retries.delete(key);
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Pause a hidden layer without discarding reusable imagery or its world roots.
+   * @example raster.suspend()
+   * @stability internal
+   */
+  suspend(): void {
+    this.cancelDetails();
+    this.focus = undefined;
+    this.previous.fill(NaN);
+    this.desired = [];
   }
 
   /**

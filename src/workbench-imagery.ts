@@ -1,4 +1,4 @@
-import type { MapFull } from './packages/preset-full/src/index.ts';
+import { GeoForgeError, GeoForgeErrorCode, type MapFull } from './packages/preset-full/src/index.ts';
 import {
   OSM_BASEMAP,
   readOnlineSource,
@@ -18,12 +18,24 @@ const ROOT_TIMEOUT = 30_000;
 /** A transient detail failure keeps its parent and gets a chance to retry. */
 const DETAIL_TIMEOUT = 45_000;
 
+/**
+ * Decide whether the online imagery controller owns retry and user feedback.
+ * @param cause Map error payload.
+ * @returns False for GPU failures, worker failures and errors in other sources.
+ * @example isRecoverableImageryError(event.error)
+ * @stability internal
+ */
+export function isRecoverableImageryError(cause: unknown): boolean {
+  return cause instanceof GeoForgeError && cause.code === GeoForgeErrorCode.SOURCE_LOAD_FAILED &&
+    cause.context?.layerId === AERIAL_LAYER;
+}
+
 /** Active source and user preference are distinct while offline or connecting. */
 export interface WorkbenchCredit extends BasemapCredit {
   /** Online imagery is actually drawing. */ readonly online: boolean;
   /** The user has requested online imagery. */ readonly requested: boolean;
   /** The deployed configuration permits network imagery. */ readonly available: boolean;
-  /** Initial metadata or root tiles are still loading. */ readonly loading: boolean;
+  /** Metadata, world roots or the first draped photograph are still loading. */ readonly loading: boolean;
 }
 
 /** Lifecycle of a single controller attached after local imagery is ready. */
@@ -80,6 +92,8 @@ export function connectWorkbenchImagery(
   const available = !!url && url.toLowerCase() !== 'off';
   let requested = available,
     disposed = false,
+    warming = false,
+    partial = false,
     active = false;
   let request: AbortController | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -98,7 +112,7 @@ export function connectWorkbenchImagery(
     clearTimeout(timeout);
     clearTimeout(monitor);
     timeout = monitor = undefined;
-    active = false;
+    active = warming = partial = false;
     map.setPaintProperty(EARTH_LAYER, 'raster-polar-only', false);
     if (!map.getLayer(AERIAL_LAYER)) return;
     if (release || !source) {
@@ -127,7 +141,7 @@ export function connectWorkbenchImagery(
     });
   }
 
-  /** A complete world is ready. Change both visibility flags before the next frame.
+  /** Change both visibility flags before the next frame.
    * @param next Loaded imagery metadata.
    * @example reveal(metadata)
    */
@@ -135,10 +149,34 @@ export function connectWorkbenchImagery(
     clearTimeout(timeout);
     timeout = undefined;
     source = next;
+    warming = false;
+    map.setPaintProperty(AERIAL_LAYER, 'raster-preload', false);
     map.setPaintProperty(EARTH_LAYER, 'raster-polar-only', true);
     map.setLayoutProperty(AERIAL_LAYER, 'visibility', 'visible');
     active = true;
     publish({ ...next.credit, requested, available, online: true, loading: false });
+  }
+
+  /**
+   * Keep the local surface while the pitched camera requests real detail.
+   * A visible preloading layer participates in scheduling but writes no depth.
+   * @param next Source with a complete root matrix.
+   * @example prepare(metadata)
+   */
+  function prepare(next: OnlineSource): void {
+    if (map.currentMode !== '25d') {
+      reveal(next);
+      return;
+    }
+    clearTimeout(timeout);
+    source = next;
+    warming = true;
+    map.setPaintProperty(AERIAL_LAYER, 'raster-preload', true);
+    map.setLayoutProperty(AERIAL_LAYER, 'visibility', 'visible');
+    timeout = setTimeout(() => {
+      if (warming && !disposed && source === next) fallback('在线地形影像加载超时');
+    }, DETAIL_TIMEOUT);
+    publish({ ...LOCAL, requested, available, online: false, loading: true, notice: '正在加载近景影像' });
   }
 
   /**
@@ -183,7 +221,7 @@ export function connectWorkbenchImagery(
         fallback('在线底图不可用');
         return;
       }
-      reveal(next);
+      prepare(next);
     } catch (error) {
       if (signal.aborted || disposed) return;
       const notice =
@@ -194,13 +232,13 @@ export function connectWorkbenchImagery(
 
   /** Start or resume only on an explicit request or a network transition. @example start() */
   function start(): void {
-    if (!requested || disposed || !available || active) return;
+    if (!requested || disposed || !available || active || warming) return;
     if (!navigator.onLine) {
       fallback('当前离线', false);
       return;
     }
     if (source && map.getLayer(AERIAL_LAYER)) {
-      reveal(source);
+      prepare(source);
       return;
     }
     cancel(true);
@@ -209,11 +247,25 @@ export function connectWorkbenchImagery(
     void load(request.signal);
   }
 
-  /** Hold the nearest complete parent while the scheduler retries missing details. @example check() */
+  /** Hold usable photographs during partial failures and retire the preview atomically. @example check() */
   function check(): void {
-    if (!active || disposed) return;
+    if (disposed || (!active && !warming)) return;
     const status: unknown = map.scene.layers.get(AERIAL_LAYER)?.getData?.();
-    if (status && typeof status === 'object' && 'failedTiles' in status && Number(status.failedTiles) > 0) {
+    if (!status || typeof status !== 'object') return;
+    if (warming) {
+      if (source && 'surfaceReady' in status && status.surfaceReady === true) reveal(source);
+      return;
+    }
+    // A single failed edge tile must not drop dozens of usable photographs
+    // and replace them all with the local z2 world after the retry deadline.
+    const usable = 'hasTerrainImagery' in status && status.hasTerrainImagery === true;
+    const failed = 'failedTiles' in status && Number(status.failedTiles) > 0;
+    if (partial !== failed && source) {
+      partial = failed;
+      publish({ ...source.credit, requested, available, online: true, loading: false,
+        notice: failed ? '部分影像加载失败，正在重试' : source.credit.notice });
+    }
+    if (!usable && failed) {
       monitor ??= setTimeout(() => {
         if (!disposed && active) fallback('在线影像缺失');
       }, DETAIL_TIMEOUT);

@@ -100,6 +100,13 @@ describe('unified raster lifetime', () => {
     terrain.revision++;
     raster.updateTerrain(115.96, 40.46, 13, style);
     await vi.waitFor(() => expect(raster.terrainTileCount).toBeGreaterThan(0), { timeout: 3000 });
+    // Preloading establishes a usable texture set without covering the active basemap.
+    raster.encode({} as GPURenderPassEncoder, style, 1, true);
+    expect(raster.hasTerrainImagery).toBe(true);
+    expect(raster.visibleTiles).toBe(0);
+    expect(gpu.draws).toHaveLength(0);
+    raster.encode({} as GPURenderPassEncoder, style, 1);
+    expect(gpu.draws).toHaveLength(raster.terrainTileCount);
     expect(terrain.pendingAt(116.2, 40.40)).toBe(true);
     expect(requests.filter(t => t.heights).every(t => t.heights!.every(h => h === 490))).toBe(true);
   });
@@ -319,6 +326,20 @@ describe('unified raster lifetime', () => {
     const grids = requests.filter(r => r.heights).length;
     await vi.waitFor(() => expect(render(110.17)).toContain(late));
     expect(requests.filter(r => r.heights)).toHaveLength(grids);
+    expect(raster.focalTerrainReady).toBe(true);
+    // Re-enabling after a distant offline pan must not hand off to the old meshes.
+    raster.suspend();
+    style.view.update(120.08, 34.485, 12, 0, 45, 1, 0, 980, 668);
+    raster.updateTerrain(120.08, 34.485, 12, style);
+    raster.encode({} as GPURenderPassEncoder, style, 1, true);
+    expect(raster.pendingTiles).toBeGreaterThan(0);
+    expect(raster.hasTerrainImagery).toBe(true);
+    expect(raster.focalTerrainReady).toBe(false);
+    expect(raster.visibleTiles).toBe(0);
+    await vi.waitFor(() => {
+      render(120.08);
+      expect(raster.focalTerrainReady).toBe(true);
+    }, { timeout: 3000 });
   });
 
   it('shares one complete TMS matrix through a pole, the date line and all projection endpoints', async () => {
@@ -419,12 +440,13 @@ describe('unified raster lifetime', () => {
   });
 
   it('keeps parent areas visible on decode failure and cancels pending retries on removal', async () => {
-    const { bitmap, raster, draw, report } = setup({ maxzoom: 8, geographic: false, tms: false });
+    const { bitmap, raster, draw, report } = setup({ layerId: 'online', maxzoom: 8, geographic: false, tms: false });
     await raster.initialize();
     bitmap.mockRejectedValueOnce(new TypeError('Image format error'));
     const parents = draw();
     await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
     expect(report.mock.calls[0][0]).toMatchObject({ code: 'DATA_TILE_LOAD' });
+    expect(report.mock.calls[0][0].context).toMatchObject({ layerId: 'online', stage: 'decode' });
     expect(draw()).toEqual(parents);
     raster.destroy();
     expect(gpu.releases).toEqual(gpu.uploads);

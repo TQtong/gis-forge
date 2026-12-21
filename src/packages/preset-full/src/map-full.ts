@@ -5,6 +5,7 @@ import {
   type MapMouseEvent,
 } from '../../preset-2d/src/index.ts';
 import { Map25D, type Map25DOptions } from '../../preset-25d/src/index.ts';
+import { GeoForgeError as CoreError } from '../../core/src/index.ts';
 import type { Feature, FilterExpression, CameraState } from '../../core/src/types/index.ts';
 import { UnifiedFrame } from '../../gpu/src/index.ts';
 import {
@@ -97,6 +98,11 @@ export class MapFull extends Map25D {
   };
   private readonly report = (cause: unknown): void => {
     if (this._destroyed || this.lifetime.signal.aborted || !this.loaded()) return;
+    // Core and the public preset have different error constructors. Preserve
+    // tile context so a recoverable request is not reported as device failure.
+    if (cause instanceof CoreError && cause.code === GeoForgeErrorCode.SOURCE_LOAD_FAILED) {
+      cause = new GeoForgeError(GeoForgeErrorCode.SOURCE_LOAD_FAILED, cause.message, cause.context, cause);
+    }
     const error =
       cause instanceof GeoForgeError
         ? cause
@@ -682,6 +688,7 @@ export class MapFull extends Map25D {
     if (kind === 'raster' && url && config.type === 'raster') {
       opts.raster = (device, services, pipeline) =>
         new UnifiedRaster({
+          layerId: spec.id,
           device,
           services,
           pipeline,

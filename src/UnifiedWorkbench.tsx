@@ -9,7 +9,7 @@ import { MapViewport } from './components/layout/MapViewport';
 import { StatusBar } from './components/layout/StatusBar';
 import type { MapViewMode } from './components/toolbar/ViewModeSwitch';
 import { createSearchNavigation, type SearchNavigation } from './search-navigation.ts';
-import { addLocalEarth, connectWorkbenchImagery, type WorkbenchCredit } from './workbench-imagery.ts';
+import { addLocalEarth, connectWorkbenchImagery, isRecoverableImageryError, type WorkbenchCredit } from './workbench-imagery.ts';
 
 /** One persistent scene behind the three explicit projection buttons. */
 export function UnifiedWorkbench(): React.ReactElement {
@@ -41,7 +41,13 @@ export function UnifiedWorkbench(): React.ReactElement {
     map.addLayer({ id: 'terrain-3d', type: 'cesium-terrain', source: 'ugis-terrain',
       paint: { 'terrain-exaggeration': 1.8, 'terrain-ambient': 0.3, 'terrain-light-direction': [-0.5, -0.7, 1] },
       layout: { 'terrain-max-screen-space-error': 4 } });
-    const onError = (event: { error?: unknown }): void => { if (!disposed) { setError(event.error); setStatus('error'); } };
+    // The imagery controller reports retry and fallback in the attribution strip.
+    // A single unavailable photograph must not block navigation or hide terrain.
+    const onError = (event: { error?: unknown }): void => {
+      if (disposed || isRecoverableImageryError(event.error)) return;
+      setError(event.error);
+      setStatus('error');
+    };
     const onMove = (): void => {
       const current = map.currentMode;
       setMode(current === '25d' ? '2.5d' : current);
