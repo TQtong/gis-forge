@@ -46,6 +46,8 @@ export interface SurfaceTile {
   targetCoord: TileCoord;
   /** 由纹理缓存持有的绑定和渐变状态。 */
   entry: {
+    /** 栅格缓存的纹理键，独立提供绑定的调用方可以省略。 */
+    readonly key?: string;
     /** 尚未加载完成时为 null。 */
     bindGroup: GPUBindGroup | null;
     /** 渐变完成度，范围 [0, 1]。 */
@@ -186,22 +188,18 @@ export class RasterTerrainSurface {
   /** Map 保留入队次序。版本持续变化也不会反复优先更新同一批近景。 */
   private readonly pending = new Map<string, TileCoord>();
   private readonly pinned = new Set<string>();
-  /** 本实例已经提交过真实高程网格。移动视口时禁止回退到共享平地。 */
-  private committedTerrain = false;
   /** prepareFrame 选出的可绘制影像集合，避免无高程瓦片触发平地绘制。 */
   private readonly preparedTiles: SurfaceTile[] = [];
   /** 上一帧已经使用真实高程的影像集合，目标 DEM 未就绪时继续绘制它。 */
   private readonly lastRenderableTiles: SurfaceTile[] = [];
-  /** 上一帧收到的影像覆盖，用于区分同视口缺测与相机移动。 */
+  /** 最近一次接管地表的影像覆盖。等待中的目标影像不能提前替换它。 */
   private readonly lastCoverageTiles: SurfaceTile[] = [];
   /** 当前帧已有真实网格的影像子集，用于更新移动期间的旧地形快照。 */
   private readonly frameRenderableTiles: SurfaceTile[] = [];
-  /** 当前帧由 TerrainFillMesh 语义覆盖的瓦片键，编码仍与地表一起提交。 */
-  private readonly fillTiles = new Set<string>();
-  /** 仅中心或缩放变化才算视口移动，旋转允许立即合并影像覆盖。 */
+  /** 填充面先登记为 false，只有 drawIndexed 成功后才允许下一帧从该面过渡。 */
+  private readonly fillTiles = new Map<string, boolean>();
+  /** 影像覆盖上次切换时的中心和缩放。仅旋转相机时允许立即合并影像覆盖。 */
   private lastPositionKey = '';
-  /** 相机移动后目标 DEM 未就绪时，持续锁定上一帧真实地形。 */
-  private holdingPreviousCoverage = false;
   private source: TerrainSurfaceSource | null = null;
   /** 同一套边界约束供顶点着色、拾取及相机使用。 */
   private readonly edges = new TerrainEdges(MAX_SURFACE_TILES);
@@ -513,7 +511,9 @@ export class RasterTerrainSurface {
         // 平面在不同子格上独立取样可能相差一个 f32 舍入单位。真实细节变化保留完整过渡时间。
         sameTarget &&= Math.abs(target - elevation) <= Math.max(1, Math.abs(elevation)) * F32_EPSILON;
       } else {
-        previous = fromFlat ?? (mesh ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation);
+        // 空网格只缓存采样未命中的事实。首次接管且没有可见前身时直接使用实测高程。
+        previous = fromFlat ?? (mesh && !mesh.empty
+          ? mesh.previousHeights[i] * (1 - transition) + mesh.heights[i] * transition : elevation);
       }
       morph ||= previous !== elevation;
       data[i * VERTEX_FLOATS + 2] = previous;
@@ -624,7 +624,7 @@ export class RasterTerrainSurface {
   }
 
   /**
-   * 判断当前影像覆盖是否与上一帧相同。
+   * 判断当前影像覆盖是否与最近一次接管地表的覆盖相同。
    * @param tiles 当前影像覆盖。
    * @returns 坐标集合和顺序均未改变时为 true。
    * @example surface.sameCoverage(tiles)
@@ -637,6 +637,40 @@ export class RasterTerrainSurface {
       if (a.z !== b.z || a.x !== b.x || a.y !== b.y) { return false; }
     }
     return this.lastCoverageTiles.length > 0;
+  }
+
+  /**
+   * 在改写边界和借用关系前选择完整覆盖。只有源已空闲且当前版本整块采样为空时，
+   * 才能把缺测判作有效数据范围外的位置，排队中的网格仍须等待。
+   * @param tiles 目标影像覆盖。
+   * @param source 本次采样的高程源。
+   * @returns 是否仍有位置缺少可用地形。
+   * @example this.waitingForTerrain(tiles, source)
+   */
+  private waitingForTerrain(tiles: readonly SurfaceTile[], source: TerrainSurfaceSource): boolean {
+    for (const tile of tiles) {
+      if (!tile.entry.bindGroup) { return true; }
+      const c = tile.targetCoord, key = meshKey(c);
+      const mesh = this.meshes.get(key);
+      if (mesh && (!mesh.empty || (source.isLoaded && mesh.revision === source.revision))) { continue; }
+      // 完整祖先或四子网格与自有网格一样可见，不要求目标级别的所有请求都结束。
+      if (!this.ancestorOf(c) && !this.cachedChildren(c, this.combined.get(key))) { return true; }
+    }
+    return false;
+  }
+
+  /**
+   * 在目标影像先于 DEM 到达时，继续保护上一批真实地形使用的纹理。
+   * @param keys 本次栅格缓存需要固定的纹理键。
+   * @returns 将祖先影像和拼合子图键追加到调用方集合。
+   * @example surface.appendRetainedImageKeys(pinKeys)
+   * @stability internal
+   */
+  appendRetainedImageKeys(keys: string[]): void {
+    for (const tile of this.lastRenderableTiles) {
+      if (tile.entry.key !== undefined) { keys.push(tile.entry.key); }
+      if (tile.terrainImage) { keys.push(...tile.terrainImage.keys); }
+    }
   }
 
   /**
@@ -688,11 +722,9 @@ export class RasterTerrainSurface {
     }
     for (const [key, coord] of this.pending) {
       if (!(budget > 0)) { break; }
-      const previous = this.edges.canonical.get(key);
       const cached = this.meshes.get(key);
-      // 相机目标点首次收到 DEM 时，先前整块缺测和仍排队的影像同时跟随目标面。
-      // 从旧的海平面单独抬升已采样的六块，会在高 zoom 下再次形成近乎垂直的坡。
-      const start = cached?.empty || (previous && !previous.mesh) ? base : undefined;
+      // 只为实际画过的填充面保留过渡，沿用同一帧的目标面以免与排队区形成竖墙。
+      const start = this.fillTiles.get(key) ? base : undefined;
       // 只在屏幕上已有粗网格时从它接续。首帧直接绘制已就绪的最高精度。
       const ancestor = !cached || cached.empty ? this.inherited.get(key) ?? this.ancestorOf(coord, true) : undefined;
       // 直接获得额度和上一帧排队的父格均能复用子格。可见祖先的过渡优先于离屏子格。
@@ -745,27 +777,29 @@ export class RasterTerrainSurface {
     const coverageChanged = !this.sameCoverage(tiles);
     const positionKey = `${camera.center[0]},${camera.center[1]},${camera.zoom}`;
     const positionChanged = this.lastPositionKey !== '' && this.lastPositionKey !== positionKey;
+    // 先决定本帧显示哪一批瓦片。两条路径共用同一个借用、稀疏影像和共边求解流程，
+    // 等待时目标集合仍在 prepare / refresh 中按预算采样。
+    const retained = source !== null && this.lastRenderableTiles.length > 0 && positionChanged
+      && this.waitingForTerrain(tiles, source);
+    const visible = retained ? this.lastRenderableTiles : tiles;
     this.preparedTiles.length = 0;
     this.frameRenderableTiles.length = 0;
     this.fillTiles.clear();
-    let hasRealMesh = false;
-    let hasMissingMesh = false;
     const spare = this.lastCombined;
     this.lastCombined = this.combined;
     this.combined = spare;
     spare.clear();
     // 保留子块自己的影像与 UV，只借用祖先的高度。高程源存在时不把影像降级到平面。
-    for (const tile of tiles) {
+    for (const tile of visible) {
       if (!tile.entry.bindGroup) { continue; }
       const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
       const canonical = meshKey(c);
-      this.fillTiles.delete(canonical);
+      if (retained) { this.pinned.add(canonical); }
       const mask = tile.terrainImage?.mask ?? 0;
       if (mask & NO_ANCESTOR) this.sparseImages.set(canonical, mask);
       const mesh = this.meshes.get(canonical);
       this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
       if (mesh && !mesh.empty) {
-        hasRealMesh = true;
         mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / mesh.duration)));
         this.animating ||= mesh.drawnProgress < 1;
         this.edges.add(key, c, mesh, mesh.version, 0);
@@ -774,7 +808,6 @@ export class RasterTerrainSurface {
       } else {
         const children = source && this.borrowChildren(canonical, c, source, now);
         if (children) {
-          hasRealMesh = true;
           this.edges.add(key, c, undefined, 0, 0, children.grids);
           this.preparedTiles.push(tile);
           this.frameRenderableTiles.push(tile);
@@ -782,7 +815,6 @@ export class RasterTerrainSurface {
         }
         const parent = source ? this.ancestorOf(c) : undefined;
         if (parent && source) {
-          hasRealMesh = true;
           // 借用仍在过渡的祖先也需要后续帧。已失效的父目标由排队子块接替。
           if (this.advanceParent(parent, source, now)) { this.animating = true; }
           this.inherited.set(canonical, parent);
@@ -794,64 +826,32 @@ export class RasterTerrainSurface {
           // 无高程源时这是普通栅格图层的合法平面路径。
           this.edges.add(key, c, undefined, 0, base);
           this.preparedTiles.push(tile);
-        } else if (!this.committedTerrain || (!positionChanged && !this.holdingPreviousCoverage)) {
+        } else if (!retained) {
           // 冷启动按 Cesium TerrainFillMesh 语义生成受控填充面。它与影像
           // 绑定在同一个地表 draw 中，边界由 TerrainEdges 继续求解，不能
           // 走独立 raster pass，也不能让缺测瓦片产生渲染空洞。
-          this.fillTiles.add(canonical);
+          this.fillTiles.set(canonical, false);
           this.edges.add(key, c, undefined, 0, base);
           this.preparedTiles.push(tile);
-        } else {
-          // 已有完整真实地形后，移动目标等待自身或祖先网格，
-          // 由上一覆盖原子接管，避免新影像先绘制到填充面。
-          hasMissingMesh = true;
         }
       }
     }
-    if (source && !hasRealMesh && !this.committedTerrain) {
-      // 首帧没有任何真实 DEM 时没有可供 TerrainFillMesh 传播的高度，保持
-      // 影像不可见，避免共享零高程网格再次形成“先平后立体”。
+    if (source && !this.frameRenderableTiles.length && (!source.isLoaded || this.pending.size > 0)) {
+      // 冷启动没有任何可传播的真实高程时先不提交影像。源已空闲且所有网格都
+      // 完成采样后，整片处于数据范围外的影像也可以正常显示。
       this.preparedTiles.length = 0;
-      this.frameRenderableTiles.length = 0;
-      this.inherited.clear();
-      this.borrowed.clear();
       this.fillTiles.clear();
-      hasMissingMesh = true;
-    }
-    // 目标影像可能已经到达，而目标 DEM 仍在队列中。此时保留上一帧完整地形，
-    // 让新覆盖继续留在 pending 队列，避免 surface 退回共享零高程网格。
-    this.holdingPreviousCoverage ||= positionChanged && coverageChanged && this.committedTerrain;
-    if (this.holdingPreviousCoverage && !hasMissingMesh) {
-      this.holdingPreviousCoverage = false;
-    }
-    if (this.holdingPreviousCoverage && hasMissingMesh && this.lastRenderableTiles.length > 0) {
-      this.preparedTiles.length = 0;
-      this.edges.clear();
-      this.inherited.clear();
-      this.borrowed.clear();
-      this.sparseImages.clear();
-      this.maxVisibleZoom = 0;
-      for (const tile of this.lastRenderableTiles) {
-        if (!tile.entry.bindGroup) { continue; }
-        const c = tile.targetCoord, key = `${c.z}/${c.x}/${c.y}`;
-        const canonical = meshKey(c);
-        const mesh = this.meshes.get(canonical);
-        if (!mesh || mesh.empty) { continue; }
-        this.maxVisibleZoom = Math.max(this.maxVisibleZoom, c.z);
-        mesh.drawnProgress = Math.fround(Math.max(0, Math.min(1, (now - mesh.updatedAt) / mesh.duration)));
-        this.animating ||= mesh.drawnProgress < 1;
-        this.edges.add(key, c, mesh, mesh.version, 0);
-        this.preparedTiles.push(tile);
-        this.pinned.add(canonical);
-      }
-    } else if (!this.holdingPreviousCoverage && hasRealMesh && !hasMissingMesh) {
+    } else if (!retained) {
       this.lastRenderableTiles.length = 0;
       this.lastRenderableTiles.push(...this.frameRenderableTiles);
+      // RasterTileLayer 在新影像尚不完整时继续传入旧瓦片。只有切换覆盖后才同步
+      // 相机位置，否则影像晚到一帧就会被误判成静止视口的局部缺测。
+      if (coverageChanged) {
+        this.lastCoverageTiles.length = 0;
+        this.lastCoverageTiles.push(...tiles);
+        this.lastPositionKey = positionKey;
+      }
     }
-    this.lastCoverageTiles.length = 0;
-    this.lastCoverageTiles.push(...tiles);
-    this.lastPositionKey = positionKey;
-    this.committedTerrain ||= hasRealMesh;
     this.lastCombined.clear();
     this.edges.solve();
     this.preparedPass = pass;
@@ -947,6 +947,7 @@ export class RasterTerrainSurface {
       pass.setBindGroup(3, group, this.dynamicOffset, 0, 1);
       pass.setVertexBuffer(0, (mesh && !mesh.empty ? mesh.vertex : this.flat).buffer);
       pass.drawIndexed(SURFACE_INDICES);
+      if (fill) { this.fillTiles.set(key, true); }
       offset += this.tileStride;
     }
     // 只释放非可见几何，Uniform 与平地网格在整个图层生命周期内复用。
@@ -975,8 +976,6 @@ export class RasterTerrainSurface {
     this.frameRenderableTiles.length = 0;
     this.fillTiles.clear();
     this.lastPositionKey = '';
-    this.holdingPreviousCoverage = false;
-    this.committedTerrain = false;
     this.animating = false;
   }
 

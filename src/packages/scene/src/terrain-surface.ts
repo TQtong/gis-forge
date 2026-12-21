@@ -2,6 +2,8 @@ import type { TileCoord } from '../../core/src/types/tile.ts';
 
 /** A terrain source supplies elevations to the single raster surface; it never draws a second map. */
 export interface TerrainSurfaceSource {
+  /** True when metadata and required tiles have settled. A null sample can then denote uncovered ground. */
+  readonly isLoaded?: boolean;
   /** Conservative source elevation bounds in metres, before exaggeration. */
   readonly elevationRange: readonly [number, number];
   /** 每次数据覆盖或全局高程参数改变后递增。 */

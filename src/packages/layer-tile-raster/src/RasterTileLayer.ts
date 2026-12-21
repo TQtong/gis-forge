@@ -3627,6 +3627,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
           for (const key of vt.terrainImage.keys) pinKeys.push(key);
         }
       }
+      // 目标影像已经齐全时，地形仍可能在等待 DEM。保留这段时间实际绘制的旧纹理。
+      terrainSurface?.appendRetainedImageKeys(pinKeys);
       // 永久 pin z=0~2 预加载瓦片——它们是全局兜底祖先
       const maxPreZ = Math.min(PRELOAD_ANCESTOR_MAX_ZOOM, sourceZoomRange.maxNativeZoom);
       for (let pz = sourceZoomRange.minNativeZoom; pz <= maxPreZ; pz++) {

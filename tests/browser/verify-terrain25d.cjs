@@ -70,7 +70,7 @@ const fs = require('node:fs/promises');
           targetElevation: camera.targetElevation, altitude: camera.altitude,
           farMetres: camera.projectionMatrix[14] / camera.projectionMatrix[10]
             * 40075016.68557849 * Math.cos(camera.center[1] * Math.PI / 180) / world,
-          clearance: camera.altitude - (map._collisionTerrain(lng, lat) ?? 0),
+          clearance: camera.altitude - (map._sampleTerrain(lng, lat) ?? 0),
           draws: drawCounts, frames: frameCount, gpuErrors,
           imagery: map._layerInstances.get('imagery').getData(),
           terrain: map._layerInstances.get('terrain').getData(),

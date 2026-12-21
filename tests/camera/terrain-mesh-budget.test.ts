@@ -197,9 +197,137 @@ describe('terrain mesh budget', () => {
     f.surface.destroy();
   });
 
+  it.each([0, 3])('相机移动后影像延迟 %i 帧，等待 DEM 时保留旧网格，切换首帧即有坡度', delay => {
+    const f = fixture();
+    const west = tiles(1, 300), east = tiles(1, 700);
+    const moved = { ...createCamera25D({ center: [100, 0], zoom: 10, pitch: Math.PI / 4 }).update(0, viewport),
+      targetElevation: 500 };
+    let ready = false;
+    const source = {
+      ...f.source, isLoaded: false,
+      // 东侧瓦片由西向东线性升高 800 米。相机目标为中点，单测中点无法识别平面误绘。
+      sampleElevation: (lng: number) => lng < 0 ? 120 : ready ? 100 + 800 * ((lng + 180) / 360 * 1024 - 700) : null,
+    };
+    f.frame(west, source);
+    const previous = f.drawsByTile[0];
+    // 模拟 RasterTileLayer 在影像覆盖不完整时沿用旧瓦片，但相机已停止移动。
+    for (let i = 0; i < delay; i++) {
+      f.advance(16);
+      f.frame(west, source, moved);
+      expect(f.drawsByTile).toHaveLength(1);
+      expect(f.drawsByTile[0]).toBe(previous);
+    }
+    for (let i = 0; i < 2; i++) {
+      f.advance(16);
+      f.frame(east, source, moved);
+      expect(f.drawsByTile[0]).toBe(previous);
+      expect(f.height(300)).toBe(120);
+      expect(f.height(700)).toBeNull();
+    }
+
+    // 其他 DEM 请求仍在进行，此处已有真实样本，不应继续等待全局空闲。
+    ready = true;
+    source.revision++;
+    f.advance(16);
+    expect(f.frame(east, source, moved).draws).toBe(1);
+    expect(f.height(300)).toBeNull();
+    expect(f.surface.sampleElevation(700.25 / 1024 * 360 - 180, -0.1)).toBeCloseTo(300);
+    expect(f.surface.sampleElevation(700.75 / 1024 * 360 - 180, -0.1)).toBeCloseTo(700);
+    expect(f.geometry(0)[2]).toBe(100);
+    expect(f.geometry(0)[(side - 1) * floatsPerVertex + 2]).toBe(900);
+    expect(f.uniformsByTile[0][9]).toBe(1);
+    f.surface.destroy();
+  });
+
+  it.each(['ancestor', 'children'])('目标 DEM 未到时保留前帧借用的 %s 网格', kind => {
+    const f = fixture();
+    const moved = createCamera25D({ center: [100, 0], zoom: 10, pitch: Math.PI / 4 }).update(0, viewport);
+    const west = tiles(1, 300);
+    const source = { ...f.source, sampleElevation: (lng: number) => lng < 0 ? 120 : null };
+    const initial = tiles(kind === 'ancestor' ? 1 : 4);
+    for (const [q, tile] of initial.entries()) {
+      tile.targetCoord = kind === 'ancestor' ? { z: 9, x: 150, y: 256 }
+        : { z: 11, x: 600 + q % 2, y: 1024 + Math.floor(q / 2) };
+    }
+    f.frame(initial, source);
+    const borrowed = f.drawsByTile[0];
+    // 六个远处网格先用完预算，西侧位置在上一帧直接借用已上传的祖先或四子块。
+    f.frame([...tiles(6, 400), ...west], source);
+    expect(f.sampledGrids[6].buffer).toBe(borrowed);
+    for (let i = 0; i < 2; i++) {
+      f.advance(16);
+      expect(f.frame(tiles(1, 700), source, moved).draws).toBe(7);
+      expect(f.sampledGrids[6].buffer).toBe(borrowed);
+      expect(f.height(300)).toBe(120);
+    }
+    f.surface.destroy();
+  });
+
+  it('移动回退只保留真实地形的影像和拼合子图，目标接管后释放旧键', () => {
+    const f = fixture();
+    const moved = createCamera25D({ center: [100, 0], zoom: 10, pitch: Math.PI / 4 }).update(0, viewport);
+    const [west, missing, east] = [300, 400, 700].map(column => tiles(1, column)[0]);
+    west.entry = { ...west.entry, key: '9/150/256' };
+    west.terrainImage = { group, keys: ['11/600/1024'], mask: 1 };
+    missing.entry = { ...missing.entry, key: '10/400/512' };
+    east.entry = { ...east.entry, key: '10/700/512' };
+    let ready = false;
+    const source = { ...f.source, sampleElevation: (lng: number) => lng < -60 || ready ? 120 : null };
+    expect(f.frame([west, missing], source).draws).toBe(2);
+    expect(f.frame([east], source, moved).draws).toBe(1);
+    const pins: string[] = [];
+    f.surface.appendRetainedImageKeys(pins);
+    expect(pins).toEqual(['9/150/256', '11/600/1024']);
+    expect(f.height(400)).toBeNull();
+
+    ready = true;
+    source.revision++;
+    f.frame([east], source, moved);
+    pins.length = 0;
+    f.surface.appendRetainedImageKeys(pins);
+    expect(pins).toEqual(['10/700/512']);
+    f.surface.destroy();
+  });
+
+  it('请求结束后允许已确认整块缺测的影像使用填充面，恢复时从已绘制平面过渡', () => {
+    const f = fixture();
+    const moved = createCamera25D({ center: [100, 0], zoom: 10, pitch: Math.PI / 4 }).update(0, viewport);
+    let ready = false;
+    const source = { ...f.source, isLoaded: false, sampleElevation: (lng: number) => lng < 0 || ready ? 120 : null };
+    const east = tiles(1, 700);
+    f.frame(tiles(1, 300), source);
+    f.frame(east, source, moved);
+    expect(f.height(700)).toBeNull();
+    // isLoaded 变化本身不增加 DEM 版本，不能把合法空块无限期留在旧视口。
+    source.isLoaded = true;
+    expect(f.frame(east, source, moved).draws).toBe(1);
+    expect(f.height(700)).toBe(0);
+    expect(f.height(300)).toBeNull();
+    ready = true;
+    source.revision++;
+    f.frame(east, source, moved);
+    expect(f.height(700)).toBe(0);
+    f.advance(125);
+    f.frame(east, source, moved);
+    expect(f.height(700)).toBeCloseTo(60);
+    f.surface.destroy();
+  });
+
+  it('冷启动处于 DEM 范围外，等待所有位置完成采样后正常显示影像', () => {
+    const f = fixture();
+    const source = { ...f.source, isLoaded: true, sampleElevation: () => null };
+    const visible = tiles(7);
+    // 即使源已空闲，第七块还没有拿到预算，不能提前断言整个视口都在数据范围外。
+    expect(f.frame(visible, source).draws).toBe(0);
+    expect(f.surface.needsRedraw).toBe(true);
+    expect(f.frame(visible, source).draws).toBe(7);
+    expect(f.surface.needsRedraw).toBe(false);
+    f.surface.destroy();
+  });
+
   it('冷启动 DEM 未就绪时不把影像绘制到共享平面', () => {
     const f = fixture();
-    const source = { ...f.source, sampleElevation: () => null };
+    const source = { ...f.source, sampleElevation: (): number | null => null };
     const visible = tiles(1);
     expect(f.frame(visible, source).draws).toBe(0);
     expect(f.drawsByTile).toHaveLength(0);
@@ -208,6 +336,7 @@ describe('terrain mesh budget', () => {
     source.revision++;
     expect(f.frame(visible, source).draws).toBe(1);
     expect(f.drawsByTile).toHaveLength(1);
+    expect(f.height(300)).toBe(240);
     f.surface.destroy();
   });
 
