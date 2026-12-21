@@ -500,6 +500,8 @@ export class MapFull extends Map25D {
   override getBounds(): ReturnType<Map25D['getBounds']> {
     const { center } = this.synchronize();
     const { width, height, view } = this.pose;
+    const planar = view.planarBounds();
+    if (planar) return planar;
     const cx = width / 2,
       cy = height / 2;
     let west = center[0],

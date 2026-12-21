@@ -3,6 +3,7 @@ import type { UnifiedView } from '../../view-morph/src/index.ts';
 import type { TerrainSurfaceSource } from './terrain-surface.ts';
 import type { SurfacePatch } from './unified-terrain.ts';
 import { WGS84_A, WGS84_E2 } from '../../core/src/geo/ellipsoid.ts';
+import { EARTH_CIRCUMFERENCE } from '../../core/src/geo/mercator.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
@@ -11,6 +12,7 @@ const KEY = 'unified-geodetic-v1';
 const DRAPED_KEY = 'unified-cartography-v1';
 const VERTEX = `
 struct VertexInput {
+  @builtin(instance_index) world: u32,
   @location(0) merc: vec4f,
   @location(1) hi: vec3f,
   @location(2) lo: vec3f,
@@ -63,7 +65,7 @@ function geometryModule(draped: boolean): string {
 fn processVertex(i:VertexInput)->VertexOutput {
   // A flat tile wraps as a unit. While bending, its shared edges must agree
   // even when the neighbouring tile belongs to the other Mercator world copy.
-  let worldWidth=40075016.68557849;
+  let worldWidth=${EARTH_CIRCUMFERENCE};
   var xy=(i.merc.xy-frame.merc.xy)+(i.merc.zw-frame.merc.zw);
   if (frame.loCurve.w>0.0 && frame.loCurve.w<1.0) {
     xy.x-=round(xy.x/worldWidth)*worldWidth;
@@ -74,6 +76,13 @@ fn processVertex(i:VertexInput)->VertexOutput {
     let up=normalize(vec3f(i.hi.xy,i.hi.z/0.99330562001));
     let cap=smoothstep(0.0,0.08626673833,length(up.xy));
     xy.x*=rear*cap;
+  } else if (frame.loCurve.w==0.0 && frame.up.w>0.0) {
+    // 栅格实例对应规范瓦片的整周偏移。要素以最近副本为基准，保留同一个拾取 ID。
+    var shift=frame.textureUV.w+f32(i.world);
+    if (i.extra.z!=2.0) { shift-=round(xy.x/worldWidth); }
+    // 分别平移高低位再减中心，避免日期线两侧在大缩放级别先相减丢掉米级尾数。
+    let widthLow=${EARTH_CIRCUMFERENCE - Math.fround(EARTH_CIRCUMFERENCE)};
+    xy.x=(i.merc.x+(shift*worldWidth-frame.merc.x))+(i.merc.z+(shift*widthLow-frame.merc.z));
   } else {
     let anchor=select(xy.x,i.extra.w-frame.merc.x,i.extra.z==2.0);
     xy.x-=round(anchor/worldWidth)*worldWidth;
@@ -337,6 +346,9 @@ export function unifiedPipeline(
 
 /** Cached, projection-independent GPU data. The owner may swap the entire batch atomically. */
 export class UnifiedDraw {
+  /** 相对本初子午线的瓦片西界和东界，以一周为单位。矢量批次不使用瓦片边界。 */
+  private readonly west: number;
+  private readonly east: number;
   private readonly device: GPUDevice;
   private readonly vertices: BufferLease;
   private readonly count: number;
@@ -358,6 +370,8 @@ export class UnifiedDraw {
    * @param pipelines Normal pass followed by optional shadow pass.
    * @param bitmap Optional decoded raster tile.
    * @param features Local ID capacity, excluding background token zero.
+   * @param column 规范 XYZ 列号，矢量批次不使用。
+   * @param columns 瓦片矩阵横向列数，矢量批次为零。
    * @example new UnifiedDraw(device,services,mesh,[pipeline])
    * @stability internal
    */
@@ -368,8 +382,12 @@ export class UnifiedDraw {
     pipelines: GPURenderPipeline[],
     bitmap?: ImageBitmap,
     features = 0,
+    column = 0,
+    columns = 0,
   ) {
     this.device = device;
+    this.west = columns ? column / columns - 0.5 : 0;
+    this.east = columns ? (column + 1) / columns - 0.5 : 0;
     if (!mesh.length || mesh.length % (3 * UNIFIED_VERTEX_FLOATS) || !pipelines.length)
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Expected a non-empty triangle batch.');
     this.services = services;
@@ -459,6 +477,7 @@ export class UnifiedDraw {
    * @param cartography Separate flat thematic overlays at regional scales.
    * @param relief Optional high-resolution geometry borrowing this draw's imagery texture.
    * @param polarOnly Restrict a geographic fallback to the two polar caps.
+   * @returns Whether the batch submitted any draw commands.
    * @example batch.encode(pass,style,token,1,false)
    * @stability internal
    */
@@ -472,12 +491,26 @@ export class UnifiedDraw {
     cartography = false,
     relief?: SurfacePatch,
     polarOnly = false,
-  ): void {
+  ): boolean {
     const item = this.passes[shadow ? 1 : 0];
-    if (!item || this.disposed || opacity <= 0) return;
+    if (!item || this.disposed || opacity <= 0 || (marker && !this.visibleMarkers.length)) return false;
     const a = this.data,
       view = style.view,
       org = view.origin;
+    let first = 0, instances = 1;
+    const half = view.planarWorldSpan / 2;
+    if (half && this.east > this.west) {
+      // 求使 [west+k, east+k) 与视口相交的全部整数 k。每份纹理只提交一次，
+      // 首个偏移放入帧参数的空槽，后续副本由实例索引递增。
+      const center = org[0] / EARTH_CIRCUMFERENCE;
+      first = Math.floor(center - half - this.east) + 1;
+      instances = Math.ceil(center + half - this.west) - first;
+      if (instances <= 0) return false;
+    } else if (half) {
+      // 要素批次可跨任意列，左右各补齐与视口相交的相邻世界。
+      first = -Math.floor(half + 0.5);
+      instances = 1 - 2 * first;
+    }
     a.set(view.vp);
     a[16] = org[0];
     a[17] = org[1];
@@ -495,7 +528,8 @@ export class UnifiedDraw {
     // Prime vertical radius at the ENU origin. Use the padding slot beside north.
     a[35] = cartography ? WGS84_A / Math.sqrt(1 - WGS84_E2 * view.up[2] * view.up[2]) : 0;
     a.set(view.up, 36);
-    a[39] = view.rearWidth;
+    // 弯曲帧使用背面接合区宽度，平面帧用同一槽指示是否横向平铺。
+    a[39] = style.curvature ? view.rearWidth : view.planarWorldSpan;
     a[40] = 2 / style.width;
     a[41] = 2 / style.height;
     a[42] = polarOnly ? -1 : Number(marker);
@@ -514,6 +548,7 @@ export class UnifiedDraw {
     a[52] = relief?.uv[0] ?? 1;
     a[53] = relief?.uv[1] ?? 0;
     a[54] = relief?.uv[2] ?? 0;
+    a[55] = first;
     if (relief && !relief.frame) {
       const uniform = this.services.bufferPool.acquire(FLOATS * 4,
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'world-terrain-frame');
@@ -535,8 +570,9 @@ export class UnifiedDraw {
     for (let i = 1; i < item.groups.length; i++) pass.setBindGroup(i, item.groups[i]);
     pass.setVertexBuffer(0, (relief?.vertices ?? this.vertices).buffer);
     if (marker) {
-      for (const start of this.visibleMarkers) pass.draw(6, 1, start);
-    } else pass.draw(relief?.count ?? this.count);
+      for (const start of this.visibleMarkers) pass.draw(6, instances, start);
+    } else pass.draw(relief?.count ?? this.count, instances);
+    return true;
   }
 
   /** Return every lease, including a partially initialized pass. @example draw.destroy() @stability internal */

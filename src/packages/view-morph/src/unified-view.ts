@@ -2,8 +2,9 @@
 import { WGS84_A, WGS84_E2, geodeticToECEF, ecefToGeodetic } from '../../core/src/geo/ellipsoid.ts';
 import { intersectWGS84Segment } from '../../core/src/geo/ellipsoid-segment.ts';
 import {
-  EARTH_CIRCUMFERENCE, MAX_LATITUDE, clampLatitude, groundResolution, lngLatToMercator, mercatorToLngLat,
+  EARTH_CIRCUMFERENCE, MAX_LATITUDE, TILE_SIZE, clampLatitude, groundResolution, lngLatToMercator, mercatorToLngLat,
 } from '../../core/src/geo/mercator.ts';
+import type { BBox2D } from '../../core/src/math/bbox.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 /** Public angles use degrees. Ellipsoid trigonometry uses radians. */
@@ -105,6 +106,8 @@ export class UnifiedView {
   private farLimit = 0;
   private halfWidth = 0;
   private halfHeight = 0;
+  /** 正北向正交视口的宽度，以完整世界为单位。透视和弯曲帧为零。 */
+  private span = 0;
   private curvature = 0;
   private rearInterval = MIN_REAR_INTERVAL;
   private inverseFocalDistance = 0;
@@ -114,6 +117,30 @@ export class UnifiedView {
 
   /** Centre scale converting Mercator deltas to local metres. @returns Scale. @example view.scale @stability experimental */
   get scale(): number { return this.flatScale; }
+  /**
+   * 获取可横向平铺的视口跨度，供栅格和要素共用同一实例范围。
+   * @returns 视口覆盖的世界数，非正交地图返回零。
+   * @example view.planarWorldSpan
+   * @stability internal
+   */
+  get planarWorldSpan(): number { return this.span; }
+
+  /**
+   * 直接由正交视口求地理范围，避免把宽视口两端折回中心后遗漏中间的列。
+   * @returns 连续经度范围，达到一周时返回全球经度。其他投影仍需以射线求交。
+   * @example view.planarBounds()
+   * @stability internal
+   */
+  planarBounds(): BBox2D | null {
+    if (!this.span) return null;
+    const half = this.span * 180;
+    const dy = this.halfHeight * this.metresPerPixel / this.flatScale;
+    // 墨卡托仅在东西方向周期延拓，上下超出正方形的部分不参与瓦片调度。
+    const north = clampLatitude(mercatorToLngLat(this.geographic, 0, this.origin[1] + dy)[1]);
+    const south = clampLatitude(mercatorToLngLat(this.geographic, 0, this.origin[1] - dy)[1]);
+    return { west: half >= 180 ? -180 : this.longitude - half,
+      east: half >= 180 ? 180 : this.longitude + half, north, south };
+  }
   /** Current surface blend, including in-flight frames.
    * @returns Zero on Mercator, one on WGS84. @example view.surfaceCurvature @stability internal
    */
@@ -168,6 +195,7 @@ export class UnifiedView {
     this.rearInterval = Math.max(MIN_REAR_INTERVAL, curvature * REAR_INTERVAL);
     this.halfWidth = width / 2;
     this.halfHeight = height / 2;
+    this.span = !perspective && !curvature && !wrap(bearing) && !pitch ? width / (TILE_SIZE * 2 ** zoom) : 0;
     lngLatToMercator(this.origin, this.longitude, this.latitude);
     geodeticToECEF(this.centreECEF, this.longitude * RAD, this.latitude * RAD, 0);
 
@@ -369,7 +397,7 @@ export class UnifiedView {
     }
 
     if (c < 1) {
-      // Restrict the plane to the same one-world patch that is drawn by the shader.
+      // The orthographic map repeats horizontally. Tilted views retain their finite patch.
       const z = y * this.vertical[2];
       const slope = this.forward[2] + this.inverseFocalDistance * z;
       const along = -z / slope;
@@ -380,7 +408,8 @@ export class UnifiedView {
         const half = EARTH_CIRCUMFERENCE / 2;
         mercatorToLngLat(this.geographic, mx, my);
         if (c === 0) {
-          if (Math.abs(mx) > half + HIT_EPSILON || Math.abs(my) > half + HIT_EPSILON) return false;
+          const horizontalLimit = half * Math.max(1, this.span);
+          if (Math.abs(mx) > horizontalLimit + HIT_EPSILON || Math.abs(my) > half + HIT_EPSILON) return false;
           this.hitLongitude = wrap(this.longitude + this.geographic[0]);
           this.hitLatitude = clampLatitude(this.geographic[1]);
           this.hitDepth = this.range + along;

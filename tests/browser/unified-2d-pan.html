@@ -1,0 +1,94 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>统一场景二维横拖回归</title>
+<style>
+  body { margin: 0 }
+  #host { width: 1640px; height: 800px }
+</style>
+<div id="host"></div>
+<output>running</output>
+<script type="module">
+  import { MapFull } from '/src/packages/preset-full/src/index.ts';
+  const host = document.querySelector('#host'), log = document.querySelector('output');
+  const map = new MapFull({ container: host, mode: '2d', center: [22, 0], zoom: 1 });
+  const errors = [];
+  map.on('error', event => errors.push(event.error.message));
+  map.addSource('earth', { type: 'raster', tiles: ['/NaturalEarthII/{z}/{x}/{y}.jpg'],
+    scheme: 'geographic', tmsFlipY: true, maxzoom: 2 });
+  map.addLayer({ id: 'earth', type: 'raster', source: 'earth' });
+  const next = () => new Promise(requestAnimationFrame);
+  let samples = 0;
+
+  /**
+   * 读取和颜色共用光栅化的拾取附件，清屏 alpha 为零，地表为 255。
+   * @example await checkCoverage()
+   */
+  async function checkCoverage() {
+    await next();
+    const frame = map.frame, ids = frame.current.ids;
+    const row = new Uint8Array(await frame.services.uploader.readbackTexture(
+      ids, 0, Math.floor(ids.height / 2), ids.width, 1, frame.lifetime.signal));
+    for (let x = 0; x < ids.width; x++) {
+      if (row[4 * x + 3] !== 255) throw Error('地表空洞 ' + [samples, x, map.getCenter()]);
+    }
+    samples++;
+  }
+
+  /**
+   * 保持按下状态逐帧左右拖动，按地面锚点核验方向和距离。
+   * @param {number[]} path 横坐标序列，CSS 像素。
+   * @example await drag([820, 818, 820])
+   */
+  async function drag(path) {
+    const y = host.clientHeight / 2;
+    const anchor = map.screenToCartographic(path[0], y);
+    if (!anchor) throw Error('拖动起点未命中地面 ' + path[0]);
+    map.getCanvas().dispatchEvent(new MouseEvent('mousedown', { clientX: path[0], clientY: y }));
+    for (const x of path.slice(1)) {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y }));
+      await checkCoverage();
+      const hit = map.screenToCartographic(x, y);
+      if (!hit || Math.hypot(hit[0] - anchor[0], hit[1] - anchor[1]) > 1e-7)
+        throw Error('地理锚点漂移 ' + [x, hit, anchor]);
+    }
+    window.dispatchEvent(new MouseEvent('mouseup', { clientX: path.at(-1), clientY: y }));
+  }
+
+  try {
+    await map.ready();
+    map.renderer.device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+    await checkCoverage();
+    const memory = map.scene.layers.get('earth').getData().cacheBytes;
+    await drag([820, 818, 820, 818, 820]);
+    await drag([12, 44, 12]);
+    const bounds = map.getBounds();
+    if (bounds.east - bounds.west !== 360) throw Error('经度范围未覆盖全球');
+
+    // 多世界缩放、屏幕边缘和 ±180° 两侧都使用同一套资源。
+    map.jumpTo({ center: [179, 0], zoom: 0 });
+    map.addLayer({ id: 'point', type: 'circle', source: { type: 'geojson', data: {
+      type: 'FeatureCollection', features: [{ type: 'Feature', id: 'anchor', properties: {},
+        geometry: { type: 'Point', coordinates: [179, 0] } }],
+    } } });
+    await map.scene.layers.get('point').whenReady();
+    await next();
+    for (const x of [308, 820, 1332]) {
+      const hits = await map.queryRenderedFeatures([x, 400]);
+      if (hits.length !== 1 || hits[0].id !== 'anchor') throw Error('副本拾取不一致 ' + x);
+    }
+    await drag([1600, 1590, 1600, 1610, 1600]);
+    host.style.width = '880px';
+    host.style.height = '480px';
+    await next();
+    map.jumpTo({ center: [-179, 0], zoom: 1.25 });
+    await drag([440, 472, 440, 420, 440]);
+    if (map.currentMode !== '2d' || map.scene.layers.get('earth').getData().cacheBytes !== memory)
+      throw Error('拖动更换了投影或重新分配了底图');
+    if (errors.length) throw Error(errors.join(', '));
+    log.value = JSON.stringify({ ok: true, samples, memory });
+  } catch (error) {
+    log.value = JSON.stringify({ ok: false, samples, error: String(error), errors });
+  } finally {
+    map.remove();
+  }
+</script>

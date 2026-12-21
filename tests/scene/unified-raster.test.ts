@@ -18,7 +18,7 @@ vi.mock('../../src/packages/scene/src/unified-draw.ts', () => ({
       gpu.uploads++; gpu.elevations.push(vertices[10]);
       this.url = image.url;
     }
-    encode(): void { gpu.draws.push(this.url); }
+    encode(): boolean { gpu.draws.push(this.url); return true; }
     destroy(): void { gpu.releases++; }
   },
 }));
@@ -76,6 +76,21 @@ function setup(overrides: Partial<UnifiedRasterOptions> = {}) {
 }
 
 describe('unified raster lifetime', () => {
+  it('loads every canonical column exactly once when a 2D viewport spans multiple worlds', async () => {
+    const { raster, style, draw, fetch, dirty } = setup({ geographic: false, tms: false, maxzoom: 10 });
+    await raster.initialize();
+    style.width = 4096;
+    // 在 z2 视口中左右边缘的经度与中心相同，仍然需要 z3 全部 8 列。
+    draw(179, 0, 2);
+    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    const tiles = draw(179, 0, 2);
+    expect(tiles).toHaveLength(32);
+    expect(new Set(tiles.map(url => url.split('/')[3]))).toEqual(new Set('01234567'));
+    expect(draw(-179, 0, 2)).toEqual(tiles);
+    expect(fetch).toHaveBeenCalledTimes(4 + tiles.length);
+    expect(gpu.uploads).toBe(4 + tiles.length);
+  });
+
   it('keeps a missing near row from creating a cliff while ignoring offscreen neighbours', async () => {
     const { raster, style, requests } = setup({ geographic: false, maxzoom: 2 });
     vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });

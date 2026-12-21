@@ -17,6 +17,24 @@ function clip(m: Float32Array, x: number, y: number, z: number): number[] {
 }
 
 describe('UnifiedView camera and the uploaded clip transform', () => {
+  it('hits every visible horizontal copy and clips only at the Mercator latitude limits', () => {
+    const view = new UnifiedView();
+    view.update(179, 0, 0, 0, 0, 0, 0, 2048, 800);
+    expect(view.planarBounds()).toEqual({ west: -180, east: 180, north: MAX_LATITUDE, south: -MAX_LATITUDE });
+    for (const x of [0, 512, 1024, 1536, 2048]) {
+      expect(view.unproject(x, 400)?.[0]).toBeCloseTo(179, 10);
+      expect(view.unproject(x, 143)).toBeNull();
+      expect(view.unproject(x, 657)).toBeNull();
+    }
+    view.update(-179, 60, 2, 0, 0, 0, 0, 1024, 800);
+    expect(view.planarBounds()).toMatchObject({ west: -269, east: -89 });
+    expect(view.unproject(0, 400)?.[0]).toBeCloseTo(91, 10);
+    expect(view.planarBounds()?.south).toBeCloseTo(view.unproject(512, 800)![1], 10);
+    view.update(0, 0, 0, 0, 0, 1, 0, 2048, 800);
+    expect(view.planarBounds()).toBeNull();
+    expect(view.unproject(0, 400)).toBeNull();
+  });
+
   it('uses the orthographic world width, positive north and the nearest world copy', () => {
     const view = new UnifiedView();
     view.update(179.5, 0, 2, 0, 0, 0, 0, 1200, 800);

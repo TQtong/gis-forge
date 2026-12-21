@@ -247,7 +247,9 @@ export class UnifiedRaster {
     try {
       signal.throwIfAborted();
       const bytes = result.output.byteLength + bitmap.width * bitmap.height * 4 + blob.size;
-      return { draw: new UnifiedDraw(device, services, result.output, [pipeline], bitmap), bytes, blob };
+      const columns = this.source.scheme.numX(coord.z);
+      const draw = new UnifiedDraw(device, services, result.output, [pipeline], bitmap, 0, coord.x, columns);
+      return { draw, bytes, blob };
     } finally {
       bitmap.close();
     }
@@ -323,10 +325,12 @@ export class UnifiedRaster {
     if (z <= base) return this.roots;
     const ideal = z;
     let west = lon, east = lon, south = lat, north = lat;
+    const planar = style.view.planarBounds();
+    if (planar) ({ west, east, south, north } = planar);
     let globe = style.curvature > 0 && style.curvature < 1 && zoom < 6;
     // The centre meridian defines the unwrapped interval. Opposite sides of
     // ±180° thus remain neighbouring columns, including while flying across it.
-    for (let i = 0; i < 9 && !globe; i++) {
+    for (let i = 0; !planar && i < 9 && !globe; i++) {
       const point = style.view.unproject((i % 3) * style.width / 2, Math.floor(i / 3) * style.height / 2);
       if (!point) { globe = true; break; }
       const x = point[0] + Math.round((lon - point[0]) / 360) * 360;
@@ -342,8 +346,9 @@ export class UnifiedRaster {
         if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
       }
       const nx = scheme.numX(z), ny = scheme.numY(z);
-      const x0 = globe ? 0 : Math.floor(scheme.lngX(west, z)) - 1;
-      const x1 = globe ? nx - 1 : Math.min(x0 + nx - 1, Math.floor(scheme.lngX(east, z)) + 1);
+      const fullWidth = globe || east - west >= 360;
+      const x0 = fullWidth ? 0 : Math.floor(scheme.lngX(west, z)) - 1;
+      const x1 = fullWidth ? nx - 1 : Math.min(x0 + nx - 1, Math.floor(scheme.lngX(east, z)) + 1);
       const y0 = globe ? 0 : Math.max(0, Math.floor(scheme.latY(north, z)) - 1);
       const y1 = globe ? ny - 1 : Math.min(ny - 1, Math.floor(scheme.latY(south, z)) + 1);
       if ((x1 - x0 + 1) * (y1 - y0 + 1) > DETAIL_LIMIT) continue;
@@ -689,8 +694,7 @@ export class UnifiedRaster {
     for (const coord of this.visible) {
       const entry = this.cache.get(coord.key);
       if (!entry) continue;
-      entry.draw.encode(pass, style, 0, opacity, false);
-      this.drawn++;
+      if (entry.draw.encode(pass, style, 0, opacity, false)) this.drawn++;
     }
   }
 
