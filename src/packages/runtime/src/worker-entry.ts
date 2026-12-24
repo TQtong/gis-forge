@@ -25,6 +25,10 @@ import {
 import { parseGeoJSON } from './geojson-parser.ts';
 import { decodeTiledGeometry } from './tiled-geometry.ts';
 import { buildDualGrid, type DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
+import {
+  collectQuantizedMeshTransferables,
+  decodeQuantizedMeshWithIndex,
+} from '../../core/src/algorithm/quantized-mesh.ts';
 import { buildUnifiedMesh, type UnifiedMeshOptions } from '../../core/src/algorithm/unified-geometry.ts';
 import type { BBox2D, RTreeItem } from '../../core/src/index.ts';
 
@@ -635,6 +639,19 @@ export function handleWorkerMessage(raw: unknown): WorkerOutboundMessage {
     // Keep expensive double-precision tessellation in the existing pool. The render
     // thread receives exclusive ownership of the packed vertex buffer.
     const task = inbound.payload;
+    if (inbound.type === 'custom' && task && typeof task === 'object' && 'operation' in task &&
+        task.operation === 'quantized-mesh-decode') {
+      if (!('buffer' in task) || !(task.buffer instanceof ArrayBuffer)) {
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED, 'Missing quantized-mesh ArrayBuffer.');
+      }
+      const result = decodeQuantizedMeshWithIndex(task.buffer);
+      return {
+        id: inbound.id,
+        ok: true,
+        result,
+        transferables: collectQuantizedMeshTransferables(result),
+      };
+    }
     if (inbound.type === 'custom' && task && typeof task === 'object' && 'operation' in task &&
         (task.operation === 'dual-grid' || task.operation === 'unified-mesh')) {
       if (!('options' in task) || !task.options || typeof task.options !== 'object') {

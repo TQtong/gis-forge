@@ -41,3 +41,18 @@ export {
     type ClusterFeature,
     type KMeansResult,
 } from './cluster.ts';
+export {
+    QM_COORD_RANGE,
+    QM_BIN_COUNT,
+    QM_EXT_OCT_VERTEX_NORMALS,
+    QM_EXT_WATER_MASK,
+    QM_EXT_METADATA,
+    decodeQuantizedMesh,
+    buildQuantizedMeshSpatialIndex,
+    decodeQuantizedMeshWithIndex,
+    collectQuantizedMeshTransferables,
+    octDecodeNormal,
+    type QuantizedMeshHeader,
+    type QuantizedMeshSpatialIndex,
+    type QuantizedMeshRaw,
+} from './quantized-mesh.ts';

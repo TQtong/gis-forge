@@ -12,6 +12,19 @@ import {
   decodeQuantizedMesh,
   type QuantizedMeshRaw,
 } from './quantized-mesh-decoder.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import type { WorkerPool } from '../../runtime/src/index.ts';
+
+/** CesiumTerrainProvider 可选配置，控制请求并发度与后台线程解码。 */
+export interface CesiumTerrainProviderOptions {
+  /** 最大并发 `.terrain` 请求数，默认 6。 */
+  readonly maxConcurrentRequests?: number;
+  /** 可选 L3 WorkerPool，用于后台解码 quantized-mesh 与预构建 CSR 空间索引。 */
+  readonly workers?: WorkerPool;
+}
+
+/** 后台 quantized-mesh 解码任务的调度优先级（高于普通后台整理、低于交互拾取）。 */
+const WORKER_DECODE_PRIORITY = 4;
 
 /** Heightfield 光栅化目标分辨率（65×65，与 Cesium HeightmapTerrainData 对齐） */
 const HEIGHTFIELD_SIZE = 65;
@@ -45,6 +58,9 @@ interface HeightfieldEntry {
 
 export class CesiumTerrainProvider {
   private _baseUrl: string;
+  private readonly _maxConcurrent: number;
+  private readonly _workers: WorkerPool | undefined;
+  private _decodeSerial = 0;
   private _meta: CesiumTerrainMetadata | null = null;
   private _readyPromise: Promise<CesiumTerrainMetadata> | null = null;
   /** 只持有尚未读完的 layer.json，已完成的元数据可跨显示状态复用。 */
@@ -61,9 +77,15 @@ export class CesiumTerrainProvider {
   /** heightfield 就绪回调（layer 订阅后可重建 mesh） */
   private _onHeightfieldReadyCallbacks: Array<(e: HeightfieldEntry) => void> = [];
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, options?: CesiumTerrainProviderOptions) {
     // 确保 baseUrl 末尾有斜杠
     this._baseUrl = baseUrl.endsWith('/') ? baseUrl : baseUrl + '/';
+    const requested = options?.maxConcurrentRequests;
+    this._maxConcurrent =
+      typeof requested === 'number' && Number.isFinite(requested) && requested >= 1
+        ? Math.floor(requested)
+        : MAX_CONCURRENT_REQUESTS;
+    this._workers = options?.workers;
   }
 
   get baseUrl(): string { return this._baseUrl; }
@@ -525,7 +547,7 @@ export class CesiumTerrainProvider {
   // ═════ 内部 ═════
 
   private _drain(): void {
-    while (this._concurrent < MAX_CONCURRENT_REQUESTS && this._pending.length > 0) {
+    while (this._concurrent < this._maxConcurrent && this._pending.length > 0) {
       const job = this._pending.shift()!;
       this._concurrent++;
       void this._executeJob(job);
@@ -560,10 +582,42 @@ export class CesiumTerrainProvider {
         throw new Error(`HTTP ${resp.status}`);
       }
       const ab = await resp.arrayBuffer();
-      const decoded = decodeQuantizedMesh(ab);
+      controller.signal.throwIfAborted();
+      let decoded: QuantizedMeshRaw;
+      if (this._workers?.isInitialized) {
+        try {
+          // 将二进制解码与 32×32 CSR 空间索引构建全部卸载至 Worker，并通过 Transferable 零拷贝移交缓冲。
+          const result = await this._workers.submit<
+            { readonly operation: 'quantized-mesh-decode'; readonly buffer: ArrayBuffer },
+            QuantizedMeshRaw
+          >({
+            id: `qm:${key}:${++this._decodeSerial}`,
+            type: 'custom',
+            priority: WORKER_DECODE_PRIORITY,
+            input: { operation: 'quantized-mesh-decode', buffer: ab },
+            abortSignal: controller.signal,
+            transferables: [ab],
+          });
+          decoded = result.output;
+        } catch (workerError) {
+          // 仅当任务池临时满载且缓冲区尚未移交时回退主线程解码，取消与真实解码错误继续传播。
+          if (
+            workerError instanceof GeoForgeError &&
+            workerError.code === GeoForgeErrorCode.WORKER_QUEUE_FULL &&
+            ab.byteLength > 0 &&
+            !controller.signal.aborted
+          ) {
+            decoded = decodeQuantizedMesh(ab);
+          } else {
+            throw workerError;
+          }
+        }
+      } else {
+        decoded = decodeQuantizedMesh(ab);
+      }
       resolve(decoded);
     } catch (e) {
-      if ((e as Error).name === 'AbortError') {
+      if ((e as Error).name === 'AbortError' || controller.signal.aborted) {
         reject(new Error('[TERRAIN_TILE_ABORTED]'));
       } else {
         reject(new Error(`[TERRAIN_TILE_FETCH_FAILED] ${key}: ${(e as Error).message}`));

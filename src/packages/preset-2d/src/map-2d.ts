@@ -710,8 +710,8 @@ export class Map2D {
     private readonly _sources: Map<string, SourceSpec> = new Map();
     /** 由当前地图共享并销毁，工作线程延迟到第一项计算时创建。 */
     protected readonly _workers = createWorkerPool();
-    /** 与 L3 默认配置一致，初始化仅分配槽位，首次计算才会创建原生线程。 */
-    private readonly _workerReady = this._workers.initialize({ workerCount: 2, maxQueueSize: 100, taskTimeout: 30000 });
+    /** 自动按硬件核心数裁剪并发槽位（最高 8 核），初始化仅分配槽位，首次计算才会创建原生线程。 */
+    private readonly _workerReady = this._workers.initialize({ workerCount: 'auto', maxQueueSize: 256, taskTimeout: 30000 });
     /** 下载并发及取消均由 L3 处理。 */
     private readonly _requests = createRequestScheduler({}, createErrorRecovery());
     /** 本地图共享的缓冲、上传、纹理、着色器和管线服务。 */

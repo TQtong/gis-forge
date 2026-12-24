@@ -198,10 +198,13 @@ export interface WorkerPool {
 /** `'auto'` 时使用的默认并发数（无法读取硬件信息时） */
 const AUTO_WORKER_FALLBACK = 4;
 
+/** `'auto'` 模式的并发上限，兼顾多核并行与内存占用（避免 32 核机器拉起 31 条线程）。 */
+const AUTO_MAX_WORKERS = 8;
+
 /** 并发槽位下限，避免 0 导致死锁 */
 const MIN_WORKER_SLOTS = 1;
 
-/** 并发槽位上限，避免在超大机器上创建过多并发任务 */
+/** 显式数值配置的并发槽位上限，避免创建过多并发任务 */
 const MAX_WORKER_SLOTS = 32;
 
 /** 连续同类型任务在同槽位完成达到该次数后锁定亲和（O4） */
@@ -314,8 +317,8 @@ function resolveWorkerCount(workerCount: number | 'auto'): number {
   if (typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number') {
     const hc = navigator.hardwareConcurrency;
     if (Number.isFinite(hc) && hc >= 1) {
-      // 留一核给主线程与 GPU 提交，经验值且 capped
-      const suggested = Math.max(MIN_WORKER_SLOTS, Math.min(MAX_WORKER_SLOTS, hc - 1));
+      // 留一核给主线程与 GPU 提交，自动模式封顶 AUTO_MAX_WORKERS 避免过多线程开销
+      const suggested = Math.max(MIN_WORKER_SLOTS, Math.min(AUTO_MAX_WORKERS, hc - 1));
       return suggested;
     }
   }

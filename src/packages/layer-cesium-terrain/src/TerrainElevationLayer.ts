@@ -29,6 +29,38 @@ const RETRY_JITTER = 0.2;
 const METADATA_RETRY_MS = 3000;
 /** 仅在细级地理块外侧八分之一接入粗级，相当于标准网格的八个间隔。 */
 const DEM_BLEND_SPAN = 1 / 8;
+/** 数字键 `y * (2^(z+1)) + x` 保持精确安全整数的最大地理层级（2^25 * 2^26 < 2^53）。 */
+const MAX_NUMERIC_TILE_ZOOM = 25;
+
+/** 按层级分桶的数字键瓦片采样索引，保证高频采样热路径零字符串分配并跳过空层级。 */
+interface TerrainTileIndex {
+  /** 字符串键缓存引用，用于 z > 25 的极端层级回退。 */
+  readonly byKey: ReadonlyMap<string, QuantizedMeshSampler>;
+  /** 按层级分桶的数字键索引（key = y * (2^(z+1)) + x）。 */
+  readonly byZoom: ReadonlyMap<number, ReadonlyMap<number, QuantizedMeshSampler>>;
+  /** 当前已缓存的最细层级，空缓存为 -1。 */
+  readonly maxLoadedZoom: number;
+  /** 当前已缓存的最粗层级，空缓存为 Infinity。 */
+  readonly minLoadedZoom: number;
+}
+
+/**
+ * 零字符串分配按 (z, x, y) 查询已加载的量化网格采样器。
+ * @param index 层级分桶索引。
+ * @param z 地理 TMS 层级。
+ * @param x 规范化列号。
+ * @param y TMS 行号。
+ * @returns 命中的采样器，缺失时返回 undefined。
+ * @example getIndexedSampler(index, 12, 6746, 2942)
+ */
+function getIndexedSampler(index: TerrainTileIndex, z: number, x: number, y: number): QuantizedMeshSampler | undefined {
+  if (z <= MAX_NUMERIC_TILE_ZOOM) {
+    const level = index.byZoom.get(z);
+    if (!level || level.size === 0) { return undefined; }
+    return level.get(y * (2 ** (z + 1)) + x);
+  }
+  return index.byKey.get(`${z}/${x}/${y}`);
+}
 
 /**
  * 判断一次地形请求是否因为视口变化而被主动取消。
@@ -46,7 +78,7 @@ function isTerrainTileAbortError(error: unknown): boolean {
 
 /**
  * 邻块尚无同级数据时，沿其可用祖先的真实边界采样。
- * @param cache 已加载的地理三角网。
+ * @param index 已加载的地理三角网数字键索引。
  * @param z 细块级别。
  * @param x 相邻地理块的连续列。
  * @param y 相邻地理块的 TMS 行。
@@ -54,20 +86,20 @@ function isTerrainTileAbortError(error: unknown): boolean {
  * @param v 投影到共边后的相邻块纵坐标，范围 [0, 1]。
  * @param minZoom 提供者最低有效级别。
  * @returns 相邻粗级在共边处的高度；同级已到达或无粗数据则无需混合。
- * @example neighbourHeight(cache, 10, 401, 210, 0, 0.5, 0)
+ * @example neighbourHeight(index, 10, 401, 210, 0, 0.5, 0)
  */
-function neighbourHeight(cache: ReadonlyMap<string, QuantizedMeshSampler>, z: number,
+function neighbourHeight(index: TerrainTileIndex, z: number,
   x: number, y: number, u: number, v: number, minZoom: number): number | null {
   const n = 2 ** z;
   if (y < 0 || y >= n) { return null; }
   x = wrapTileColumn(x, n * 2);
-  if (cache.has(`${z}/${x}/${y}`)) { return null; }
+  if (getIndexedSampler(index, z, x, y) !== undefined) { return null; }
   // 保留边界属于哪一个半块的信息。直接 floor 共边坐标可能会查回细块自己。
   while (z > minZoom) {
     u = ((x % 2) + u) * 0.5;
     v = ((y % 2) + v) * 0.5;
     x = Math.floor(x / 2); y = Math.floor(y / 2); z--;
-    const sample = cache.get(`${z}/${x}/${y}`)?.sample(u, v);
+    const sample = getIndexedSampler(index, z, x, y)?.sample(u, v);
     if (sample != null) { return sample; }
   }
   return null;
@@ -86,7 +118,7 @@ function edgeWeight(distance: number): number {
 
 /**
  * 细块内点向不同精度的邻边过渡，保留同级相接处的原始起伏。
- * @param cache 已就绪的量化网格。
+ * @param index 已就绪的量化网格数字键索引。
  * @param z 当前采样层级。
  * @param x 当前规范化列。
  * @param y 当前 TMS 行。
@@ -95,16 +127,16 @@ function edgeWeight(distance: number): number {
  * @param minZoom 最低可采样级别。
  * @param height 当前最细原始高度，米。
  * @returns 仅用于显示的米制高度。
- * @example surfaceHeight(cache, 10, 400, 210, 0.96, 0.4, 0, 600)
+ * @example surfaceHeight(index, 10, 400, 210, 0.96, 0.4, 0, 600)
  */
-function surfaceHeight(cache: ReadonlyMap<string, QuantizedMeshSampler>, z: number, x: number, y: number,
+function surfaceHeight(index: TerrainTileIndex, z: number, x: number, y: number,
   u: number, v: number, minZoom: number, height: number): number {
   const dx = Math.min(u, 1 - u), dy = Math.min(v, 1 - v);
   if (z <= minZoom || Math.min(dx, dy) >= DEM_BLEND_SPAN) { return height; }
   const horizontal = dx < DEM_BLEND_SPAN
-    ? neighbourHeight(cache, z, x + (u < 0.5 ? -1 : 1), y, u < 0.5 ? 1 : 0, v, minZoom) : null;
+    ? neighbourHeight(index, z, x + (u < 0.5 ? -1 : 1), y, u < 0.5 ? 1 : 0, v, minZoom) : null;
   const vertical = dy < DEM_BLEND_SPAN
-    ? neighbourHeight(cache, z, x, y + (v < 0.5 ? -1 : 1), u, v < 0.5 ? 1 : 0, minZoom) : null;
+    ? neighbourHeight(index, z, x, y + (v < 0.5 ? -1 : 1), u, v < 0.5 ? 1 : 0, minZoom) : null;
   if (horizontal === null && vertical === null) { return height; }
   // 两条边均为粗级时，归一化角区权重，确保叠加后不会超出三者的高度范围。
   const a = horizontal === null ? 0 : edgeWeight(dx);
@@ -250,8 +282,27 @@ function scheduleElevations(camera: CameraState, provider: CesiumTerrainProvider
  * @stability internal
  */
 export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, view?: UnifiedView): TerrainElevationLayer {
-  const provider = new CesiumTerrainProvider(opts.url);
+  const maxConcurrent =
+    typeof opts.maxConcurrentRequests === 'number' &&
+    Number.isFinite(opts.maxConcurrentRequests) &&
+    opts.maxConcurrentRequests >= 1
+      ? Math.floor(opts.maxConcurrentRequests)
+      : MAX_CONCURRENT_REQUESTS;
+  const provider = new CesiumTerrainProvider(opts.url, {
+    maxConcurrentRequests: maxConcurrent,
+    workers: opts.workers,
+  });
   const cache = new Map<string, QuantizedMeshSampler>();
+  /** 按层级分桶的数字键索引，与 LRU `cache` 同步增删，消除采样热路径字符串分配。 */
+  const byZoom = new Map<number, Map<number, QuantizedMeshSampler>>();
+  let maxLoadedZoom = -1;
+  let minLoadedZoom = Infinity;
+  const liveIndex: TerrainTileIndex = {
+    byKey: cache,
+    byZoom,
+    get maxLoadedZoom() { return maxLoadedZoom; },
+    get minLoadedZoom() { return minLoadedZoom; },
+  };
   const requests = new Map<string, object>();
   const failures = new Map<string, { count: number; retryAt: number }>();
   let wanted = new Set<string>();
@@ -263,7 +314,10 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
   // 帧快照会复用矩阵对象。保存实际矩阵值，避免原地变化时命中旧覆盖。
   const previousView = new Float64Array(16), previousVP = new Float64Array(16);
   let coverageKey = '';
+  /** 全量变更历史（含夸张/光照），供 CPU 烘焙网格路径判断失效。 */
   const changes = new TerrainCoverageChanges();
+  /** 纯原始高程覆盖变更历史（忽略夸张/光照），供 GPU 实时位移管线判断高度缓冲失效。 */
+  const geometryChanges = new TerrainCoverageChanges();
   let mounted = false, generation = 0, bytes = 0;
   let elevationRange: readonly [number, number] = DEFAULT_TERRAIN_ELEVATION_RANGE;
   let context: LayerContext | null = null;
@@ -349,6 +403,67 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
   };
 
   /**
+   * 同步向 LRU 缓存与层级数字键索引写入一块采样器，维护已加载层级上下界。
+   * @param key 规范化 z/x/y 键。
+   * @param z 地理 TMS 层级。
+   * @param x 列号。
+   * @param y TMS 行号。
+   * @param sampler 不可变量化网格采样器。
+   * @example putCachedTile('12/6746/2942', 12, 6746, 2942, sampler)
+   */
+  const putCachedTile = (key: string, z: number, x: number, y: number, sampler: QuantizedMeshSampler): void => {
+    const previous = cache.get(key);
+    if (previous) { bytes -= previous.byteSize; }
+    cache.set(key, sampler);
+    bytes += sampler.byteSize;
+    if (z <= MAX_NUMERIC_TILE_ZOOM) {
+      let level = byZoom.get(z);
+      if (!level) { level = new Map(); byZoom.set(z, level); }
+      level.set(y * (2 ** (z + 1)) + x, sampler);
+    }
+    if (z > maxLoadedZoom) { maxLoadedZoom = z; }
+    if (z < minLoadedZoom) { minLoadedZoom = z; }
+  };
+
+  /**
+   * 同步从 LRU 缓存与层级数字键索引移除一块淘汰的采样器，必要时刷新层级上下界。
+   * @param key 规范化 z/x/y 键。
+   * @param z 地理 TMS 层级。
+   * @param x 列号。
+   * @param y TMS 行号。
+   * @param old 被淘汰的采样器。
+   * @example deleteCachedTile('12/6746/2942', 12, 6746, 2942, old)
+   */
+  const deleteCachedTile = (key: string, z: number, x: number, y: number, old: QuantizedMeshSampler): void => {
+    cache.delete(key);
+    bytes -= old.byteSize;
+    if (z <= MAX_NUMERIC_TILE_ZOOM) {
+      const level = byZoom.get(z);
+      if (level) {
+        level.delete(y * (2 ** (z + 1)) + x);
+        if (level.size === 0) { byZoom.delete(z); }
+      }
+    }
+    if (z === maxLoadedZoom || z === minLoadedZoom) {
+      let nextMax = -1;
+      let nextMin = Infinity;
+      for (const loadedZoom of byZoom.keys()) {
+        if (loadedZoom > nextMax) { nextMax = loadedZoom; }
+        if (loadedZoom < nextMin) { nextMin = loadedZoom; }
+      }
+      if (cache.size > 0 && nextMax < 0) {
+        for (const cachedKey of cache.keys()) {
+          const parsedZoom = Number(cachedKey.slice(0, cachedKey.indexOf('/')));
+          if (parsedZoom > nextMax) { nextMax = parsedZoom; }
+          if (parsedZoom < nextMin) { nextMin = parsedZoom; }
+        }
+      }
+      maxLoadedZoom = nextMax;
+      minLoadedZoom = nextMin;
+    }
+  };
+
+  /**
    * 隐藏时立即取消元数据和瓦片，保留已解码的高程供重新显示时复用。
    * @returns 无返回值。原 2.5D 独立图层仍由其宿主决定何时更新。
    * @example syncVisibility()
@@ -358,6 +473,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
     if (!view || suspended === inactive) return;
     suspended = inactive;
     changes.invalidateAll();
+    geometryChanges.invalidateAll();
     if (!mounted) return;
     if (!suspended) { initialize(); requestRender(); return; }
     // 代次先于 abort 更新，旧请求的拒绝或迟到结果不能加入新队列。
@@ -369,30 +485,37 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
   };
   /**
    * Use the same quantized triangle and neighbour sampling for live and captured grids.
-   * @param grids Immutable samplers indexed by geographic TMS address.
+   * @param index Immutable numeric-key samplers grouped by geographic TMS zoom.
    * @param lng Longitude in degrees, possibly wrapped.
    * @param lat Latitude in degrees.
    * @param mode Apply common-edge blending on display meshes.
    * @returns Metres before exaggeration, or null outside the loaded region.
-   * @example sample(cache, 110, 34, 'surface')
+   * @example sample(liveIndex, 110, 34, 'surface')
    */
-  function sample(grids: ReadonlyMap<string, QuantizedMeshSampler>, lng: number, lat: number,
+  function sample(index: TerrainTileIndex, lng: number, lat: number,
     mode?: 'surface'): number | null {
     if (!mounted || !layer.visible || layer.opacity <= 0 || !provider.metadata ||
-        !Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
+        index.maxLoadedZoom < 0 || !Number.isFinite(lng) || !Number.isFinite(lat)) { return null; }
     // 统一相机、网格边界和鼠标反投影传入的等价经度，避免把下一世界误判为越界。
     if (lng < -180 || lng >= 180) { lng -= 360 * Math.floor((lng + 180) / 360); }
     const bounds = provider.metadata.bounds;
     if (lng < bounds[0] || lng > bounds[2] || lat < bounds[1] || lat > bounds[3]) { return null; }
-    for (let z = Math.min(opts.maxZoom ?? 14, provider.metadata.maxZoom); z >= provider.metadata.minZoom; z--) {
-      const n = 2 ** z, fx = (lng + 180) / 360 * n * 2, fy = (lat + 90) / 180 * n;
-      const x = Math.max(0, Math.min(n * 2 - 1, Math.floor(fx))), y = Math.max(0, Math.min(n - 1, Math.floor(fy)));
-      const cached = grids.get(`${z}/${x}/${y}`);
+    const topZoom = Math.min(opts.maxZoom ?? 14, provider.metadata.maxZoom, index.maxLoadedZoom);
+    const bottomZoom = Math.max(provider.metadata.minZoom, index.minLoadedZoom);
+    // 仅扫描实际存在已加载瓦片的层级，跳过未加载的高层并避免构造字符串键。
+    for (let z = topZoom; z >= bottomZoom; z--) {
+      const level = z <= MAX_NUMERIC_TILE_ZOOM ? index.byZoom.get(z) : undefined;
+      if (z <= MAX_NUMERIC_TILE_ZOOM && (!level || level.size === 0)) { continue; }
+      const n = 2 ** z, cols = n * 2;
+      const fx = ((lng + 180) / 360) * cols, fy = ((lat + 90) / 180) * n;
+      const x = Math.max(0, Math.min(cols - 1, Math.floor(fx)));
+      const y = Math.max(0, Math.min(n - 1, Math.floor(fy)));
+      const cached = level ? level.get(y * cols + x) : index.byKey.get(`${z}/${x}/${y}`);
       if (cached) {
         const value = cached.sample(fx - x, fy - y);
         if (value !== null) {
           return mode === 'surface'
-            ? surfaceHeight(grids, z, x, y, fx - x, fy - y, provider.metadata.minZoom, value)
+            ? surfaceHeight(index, z, x, y, fx - x, fy - y, bottomZoom, value)
             : value;
         }
       }
@@ -414,7 +537,9 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
     isTransparent: false, renderOrder: 0, provider,
     get isLoaded() { return suspended || (provider.ready && requests.size === 0 && pending.size === 0); },
     get revision() { return changes.revision; },
+    get geometryRevision() { return geometryChanges.revision; },
     affectsTileSince(tile, revision) { return changes.affects(tile, revision); },
+    affectsGeometrySince(tile, geometryRevision) { return geometryChanges.affects(tile, geometryRevision); },
     get elevationRange() { return elevationRange; },
     get exaggeration() { return exaggeration; },
     get hillshade() { return hillshade; },
@@ -424,9 +549,11 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       mounted = false; generation++; context = null; provider.abortAll(!!view); requests.clear();
       if (view) { initPending = false; initRetryAt = 0; }
       clearTimeout(wakeup); wakeup = undefined; due = Infinity;
-      cache.clear(); failures.clear(); wanted.clear(); pending.clear();
+      cache.clear(); byZoom.clear(); maxLoadedZoom = -1; minLoadedZoom = Infinity;
+      failures.clear(); wanted.clear(); pending.clear();
       required.clear(); foregroundLevel = -1; missing = 0;
-      previousTiles = []; coverageKey = ''; bytes = 0; changes.invalidateAll();
+      previousTiles = []; coverageKey = ''; bytes = 0;
+      changes.invalidateAll(); geometryChanges.invalidateAll();
     },
     onUpdate(_dt, camera) {
       // A fully orthographic frame needs no new heights. Keep cached samples
@@ -473,7 +600,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
         retirePreviews();
       }
       for (const [key, tile] of pending) {
-        if (requests.size >= MAX_CONCURRENT_REQUESTS) { break; }
+        if (requests.size >= maxConcurrent) { break; }
         if (requests.has(key)) { continue; }
         const failure = failures.get(key);
         if (failure && failure.retryAt > performance.now()) { wakeAt(failure.retryAt); continue; }
@@ -485,18 +612,20 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
           if (mount !== generation || !wanted.has(key)) { return; }
           const sampler = new QuantizedMeshSampler(raw);
           elevationRange = [Math.min(elevationRange[0], raw.header.minimumHeight), Math.max(elevationRange[1], raw.header.maximumHeight)];
-          cache.set(key, sampler); bytes += sampler.byteSize;
+          putCachedTile(key, tile.z, tile.x, tile.y, sampler);
           changes.record(tile.z, tile.x, tile.y, DEM_BLEND_SPAN);
+          geometryChanges.record(tile.z, tile.x, tile.y, DEM_BLEND_SPAN);
           failures.delete(key); pending.delete(key);
           if (required.has(key)) { missing--; }
           retirePreviews();
           for (const [oldKey, old] of cache) {
             if (bytes <= 128 * 1024 * 1024 && cache.size <= TERRAIN_CACHE_LIMIT) { break; }
             if (wanted.has(oldKey)) { continue; }
-            cache.delete(oldKey); bytes -= old.byteSize;
             // 退回祖先也会改变采样结果，离屏网格再次进入视口时必须能发现这次淘汰。
             const [z, x, y] = oldKey.split('/').map(Number);
+            deleteCachedTile(oldKey, z, x, y, old);
             changes.record(z, x, y, DEM_BLEND_SPAN);
+            geometryChanges.record(z, x, y, DEM_BLEND_SPAN);
           }
         }).catch(error => {
           // 视口切换产生的取消不属于网络故障，不能写入指数退避。
@@ -520,7 +649,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       }
     },
     encode() { /* Elevations only: the raster surface owns every ground draw call. */ },
-    sampleElevation(lng, lat, mode) { return sample(cache, lng, lat, mode); },
+    sampleElevation(lng, lat, mode) { return sample(liveIndex, lng, lat, mode); },
     pendingAt(lon, lat) {
       if (!mounted || suspended || !Number.isFinite(lon + lat)) return false;
       const meta = provider.metadata;
@@ -536,8 +665,9 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       for (let z = Math.min(opts.maxZoom ?? 14, meta.maxZoom); z >= meta.minZoom; z--) {
         const n = 2 ** z, fx = (lon + 180) / 180 * n, fy = (lat + 90) / 180 * n;
         const x = Math.floor(fx), y = Math.min(n - 1, Math.floor(fy));
+        if (getIndexedSampler(liveIndex, z, x, y)?.sample(fx - x, fy - y) != null) return false;
+        if (pending.size === 0) continue;
         const key = `${z}/${x}/${y}`;
-        if (cache.get(key)?.sample(fx - x, fy - y) != null) return false;
         if (!pending.has(key)) continue;
         if (z === foregroundLevel && !failures.has(key)) return true;
         outstanding = true;
@@ -545,13 +675,25 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       return outstanding;
     },
     captureSurface() {
-      // QuantizedMeshSampler is immutable. Copy the bounded key index only,
-      // retaining the original triangle arrays until this generation finishes.
-      const grids = new Map(cache), mount = generation;
+      // QuantizedMeshSampler is immutable. Copy only the bounded per-zoom maps,
+      // retaining the original typed arrays until this generation finishes.
+      const snapshotByZoom = new Map<number, Map<number, QuantizedMeshSampler>>();
+      for (const [z, level] of byZoom) {
+        if (level.size > 0) { snapshotByZoom.set(z, new Map(level)); }
+      }
+      const snapshotIndex: TerrainTileIndex = {
+        byKey: new Map(cache),
+        byZoom: snapshotByZoom,
+        maxLoadedZoom,
+        minLoadedZoom,
+      };
+      const mount = generation;
       return {
-        revision: changes.revision, elevationRange, exaggeration, hillshade, lightDirection,
+        revision: changes.revision,
+        geometryRevision: geometryChanges.revision,
+        elevationRange, exaggeration, hillshade, lightDirection,
         sampleElevation(lng, lat, mode) {
-          return mount === generation ? sample(grids, lng, lat, mode) : null;
+          return mount === generation ? sample(snapshotIndex, lng, lat, mode) : null;
         },
       };
     },
@@ -567,7 +709,10 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
         }
         if (name === 'terrain-opacity') {
           const opacity = Math.max(0, Math.min(1, value));
-          if (!view && (layer.opacity > 0) !== (opacity > 0)) { changes.invalidateAll(); }
+          if (!view && (layer.opacity > 0) !== (opacity > 0)) {
+            changes.invalidateAll();
+            geometryChanges.invalidateAll();
+          }
           layer.opacity = opacity;
         }
       }
@@ -582,7 +727,10 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
       layout.set(name, value);
       if (name === 'visibility' && layer.visible !== (value === 'visible')) {
         layer.visible = value === 'visible';
-        if (!view) changes.invalidateAll();
+        if (!view) {
+          changes.invalidateAll();
+          geometryChanges.invalidateAll();
+        }
       }
       if (name === 'terrain-max-screen-space-error' && typeof value === 'number' && value > 0 && Number.isFinite(value)) { sse = value; }
     },

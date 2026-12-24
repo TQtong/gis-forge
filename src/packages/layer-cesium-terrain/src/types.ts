@@ -3,6 +3,7 @@
 // ============================================================
 
 import type { TileCoord } from '../../core/src/types/tile.ts';
+import type { WorkerPool } from '../../runtime/src/index.ts';
 
 /** Web Mercator 世界像素分辨率的瓦片尺寸（与 layer-tile-raster 对齐） */
 export const TILE_PIXEL_SIZE = 512;
@@ -173,6 +174,10 @@ export interface CesiumTerrainLayerOptions {
   readonly ambient?: number;
   readonly minZoom?: number;
   readonly maxZoom?: number;
+  /** 可选最大并发地形瓦片请求数，默认 6（高吞吐 3D 场景可提升至 16）。 */
+  readonly maxConcurrentRequests?: number;
+  /** 可选 L3 WorkerPool；传入后 quantized-mesh 解码与空间索引构建将卸载至工作线程。 */
+  readonly workers?: WorkerPool;
   readonly paint?: Record<string, unknown>;
   readonly layout?: Record<string, unknown>;
 }

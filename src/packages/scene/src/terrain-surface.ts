@@ -22,8 +22,10 @@ export interface TerrainSurfaceSource {
   pendingAt?(lon: number, lat: number): boolean;
   /** Conservative source elevation bounds in metres, before exaggeration. */
   readonly elevationRange: readonly [number, number];
-  /** 每次数据覆盖或全局高程参数改变后递增。 */
+  /** 每次数据覆盖或全局高程参数改变后递增（CPU 烘焙网格依据此版本重建）。 */
   readonly revision: number;
+  /** 仅在原始 DEM 覆盖增删或图层可见性切换时递增；GPU 位移管线实时响应夸张/光照，无需重建高度缓冲。 */
+  readonly geometryRevision?: number;
   /**
    * 判断上次生成网格后是否有变化影响该墨卡托瓦片。无法证明未变化时必须返回 true。
    * @param tile 墨卡托 XYZ 显示坐标，列可跨世界。
@@ -33,6 +35,15 @@ export interface TerrainSurfaceSource {
    * @stability internal
    */
   affectsTileSince?(tile: TileCoord, revision: number): boolean;
+  /**
+   * 判断原始 DEM 高度自指定 `geometryRevision` 以来是否影响到该墨卡托瓦片（忽略纯夸张/光照变化）。
+   * @param tile 墨卡托 XYZ 显示坐标，列可跨世界。
+   * @param geometryRevision 该高度缓冲确认过的最近原始高程版本。
+   * @returns 是否需要重新采样该瓦片的原始高程场。
+   * @example source.affectsGeometrySince?.({ x: 0, y: 1, z: 2 }, 3)
+   * @stability internal
+   */
+  affectsGeometrySince?(tile: TileCoord, geometryRevision: number): boolean;
   readonly exaggeration: number;
   readonly hillshade: number;
   readonly lightDirection: readonly [number, number, number];

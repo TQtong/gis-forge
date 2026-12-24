@@ -35,6 +35,8 @@ const MAX_TOKEN = 0xffffff;
 /** A planar horizon becomes singular near 90°. WGS84 sunsets use a shallower line of sight. */
 const PLANAR_PITCH = 85,
   ORBIT_PITCH = 89;
+/** 统一 3D/2.5D 地图的地形瓦片并发请求上限，匹配 HTTP/2 多路复用并加速山体首帧成型。 */
+const TERRAIN_MAX_CONCURRENT_REQUESTS = 16;
 
 const KINDS = ['raster', 'fill', 'line', 'circle', 'fill-extrusion', 'mesh'] as const;
 
@@ -754,6 +756,8 @@ export class MapFull extends Map25D {
         lightDirection: [light[0], light[1], light[2]],
         minZoom,
         maxZoom,
+        maxConcurrentRequests: TERRAIN_MAX_CONCURRENT_REQUESTS,
+        workers: this._workers,
         paint,
         layout,
       },
