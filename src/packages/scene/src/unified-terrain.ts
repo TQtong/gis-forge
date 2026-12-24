@@ -1,4 +1,5 @@
 import { Geographic } from '../../core/src/geo/geographic-tiling-scheme.ts';
+import { MAX_LATITUDE } from '../../core/src/geo/mercator.ts';
 import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import type { DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
@@ -16,6 +17,8 @@ export interface SurfacePatch {
     /** Group zero of the surface pipeline. */ group: GPUBindGroup;
   };
   /** Mesh tile and projection-independent address. */ tile: TileCoord;
+  /** Grid cells along each tile edge, matching the uploaded dual-grid triangles. */ segments: number;
+  /** Unpadded (segments + 1)² row-major exaggerated elevations in metres, NW to SE. */ heights: Float32Array;
   /** L1 vertex allocation, returned when the complete set is replaced. */
   vertices: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
   /** Size of the non-indexed triangle list. */ count: number;
@@ -73,6 +76,71 @@ function alignBoundary(fine: DualGridOptions, coarse: DualGridOptions): void {
 }
 
 /**
+ * Copy the interior (segments + 1)² vertex heights after boundary alignment so
+ * camera collision queries match the exact triangles uploaded to the GPU.
+ * @param options Padded dual-grid job whose height buffer is about to be transferred.
+ * @returns Compact unpadded row-major elevation grid in metres (NW to SE).
+ * @example const heights = extractPatchHeights(options)
+ */
+function extractPatchHeights(options: DualGridOptions): Float32Array {
+  const nodes = options.segments + 1;
+  const stride = nodes + 2;
+  const padded = options.heights!;
+  const heights = new Float32Array(nodes * nodes);
+  // Strip the one-sample normal apron while preserving alignBoundary seam edits.
+  for (let row = 0; row < nodes; row++) {
+    const start = (row + 1) * stride + 1;
+    heights.set(padded.subarray(start, start + nodes), row * nodes);
+  }
+  return heights;
+}
+
+/**
+ * Interpolate one published relief patch using the exact NW-SW-SE / NW-SE-NE
+ * diagonal split produced by buildDualGrid.
+ * @param patch Published terrain patch with unpadded exaggerated elevations.
+ * @param geographic True for the 2:1 geographic matrix, false for Web Mercator.
+ * @param u Normalized eastward coordinate inside the tile, [0, 1].
+ * @param v Normalized southward coordinate inside the tile, [0, 1].
+ * @param lat Geodetic latitude in degrees for Mercator-linear geographic row lookup.
+ * @returns Interpolated exaggerated surface height in metres.
+ * @example samplePatchElevation(patch, false, 0.25, 0.75, 34.5)
+ */
+function samplePatchElevation(
+  patch: SurfacePatch,
+  geographic: boolean,
+  u: number,
+  v: number,
+  lat: number,
+): number {
+  const n = patch.segments;
+  const nodes = n + 1;
+  const gx = Math.max(0, Math.min(n, u * n));
+  const gy = Math.max(0, Math.min(n, v * n));
+  const col = Math.min(n - 1, Math.floor(gx));
+  const row = Math.min(n - 1, Math.floor(gy));
+  const fu = Math.max(0, Math.min(1, gx - col));
+  let fv = Math.max(0, Math.min(1, gy - row));
+  // Geographic vertices are rendered linearly in Mercator northing on flat views.
+  if (geographic && Math.abs(lat) < MAX_LATITUDE && fv > 0 && fv < 1) {
+    const north = WebMercator.latY(Geographic.yLat(patch.tile.y + row / n, patch.tile.z), 0);
+    const south = WebMercator.latY(Geographic.yLat(patch.tile.y + (row + 1) / n, patch.tile.z), 0);
+    if (south > north) {
+      fv = Math.max(0, Math.min(1, (WebMercator.latY(lat, 0) - north) / (south - north)));
+    }
+  }
+  const h = patch.heights;
+  const top = row * nodes + col;
+  const bottom = top + nodes;
+  const nw = h[top], ne = h[top + 1], sw = h[bottom], se = h[bottom + 1];
+  // Match buildDualGrid's diagonal from NW (0, 0) to SE (1, 1).
+  if (fv >= fu) {
+    return nw + (sw - nw) * fv + (se - sw) * fu;
+  }
+  return nw + (ne - nw) * fu + (se - ne) * fv;
+}
+
+/**
  * Stage a complete terrain mesh over the current image set. The live patch
  * remains drawable during DEM refreshes. Texture bytes never go through this path.
  * @example const relief = new UnifiedTerrain(services, workers, true, dirty, report)
@@ -85,6 +153,10 @@ export class UnifiedTerrain {
   private readonly dirty: () => void;
   private readonly report: (cause: unknown) => void;
   private live: SurfacePatch[] = [];
+  /** O(1) tile key lookup over the active published relief patches. */
+  private readonly patchIndex = new Map<string, SurfacePatch>();
+  /** Distinct published zoom levels sorted finest-first for surface queries. */
+  private patchLevels: number[] = [];
   private pending?: AbortController;
   /** The actual in-flight geometry, independent of subsequent requested covers. */
   private building?: readonly TileCoord[];
@@ -125,6 +197,41 @@ export class UnifiedTerrain {
    */
   get patches(): readonly SurfacePatch[] {
     return this.live;
+  }
+
+  /**
+   * Sample the exaggerated height of the currently published GPU relief mesh.
+   * @param lon Geodetic longitude in degrees, periodic.
+   * @param lat Geodetic latitude in degrees, [-90, 90].
+   * @returns Rendered elevation in metres, or null outside the published mesh.
+   * @example relief.sampleElevation(110.08, 34.485)
+   * @stability internal
+   */
+  sampleElevation(lon: number, lat: number): number | null {
+    if (this.disposed || !this.live.length || !Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90) {
+      return null;
+    }
+    if (!this.geographic && Math.abs(lat) > MAX_LATITUDE + 1e-9) {
+      return null;
+    }
+    const wrapped = lon - 360 * Math.floor((lon + 180) / 360);
+    const scheme = this.geographic ? Geographic : WebMercator;
+    for (let i = 0; i < this.patchLevels.length; i++) {
+      const z = this.patchLevels[i];
+      const nx = scheme.numX(z), ny = scheme.numY(z);
+      const fx = scheme.lngX(wrapped, z);
+      const fy = scheme.latY(lat, z);
+      // Wrap tile columns across the antimeridian and clamp the south pole row.
+      const x = ((Math.floor(fx) % nx) + nx) % nx;
+      const y = Math.max(0, Math.min(ny - 1, Math.floor(fy)));
+      const patch = this.patchIndex.get(`${z}/${x}/${y}`);
+      if (!patch) continue;
+      const u = Math.max(0, Math.min(1, fx - Math.floor(fx)));
+      const v = Math.max(0, Math.min(1, fy - y));
+      const height = samplePatchElevation(patch, this.geographic, u, v, lat);
+      return Number.isFinite(height) ? height : null;
+    }
+    return null;
   }
 
   /**
@@ -271,6 +378,8 @@ export class UnifiedTerrain {
       }
       for (const options of grids) {
         const tile = { x: options.x, y: options.y, z: options.z };
+        // Capture post-alignment heights before the padded buffer is transferred.
+        const heights = extractPatchHeights(options);
         const { output } = await this.workers.submit<
           { operation: 'dual-grid'; options: DualGridOptions },
           Float32Array
@@ -292,13 +401,14 @@ export class UnifiedTerrain {
         );
         // Geometry always spans [0,1]². The raster owner resolves the latest
         // texture and its affine transform together before submitting the set.
-        staged.push({ tile, texture: '', uv: new Float32Array(3), vertices, count });
+        staged.push({ tile, segments: options.segments, heights, texture: '', uv: new Float32Array(3), vertices, count });
       }
       // A canceled view or changed vertical scale must not publish stale
       // positions. A newer data revision will immediately schedule refinement.
       if (!this.ready || !this.containsFocus(tiles) || source.exaggeration !== snapshot.exaggeration) return;
       const old = this.live;
       this.live = staged;
+      this.rebuildIndex(staged);
       this.revision = this.cover === tiles ? revision : -1;
       this.release(old);
     } catch (cause) {
@@ -333,6 +443,22 @@ export class UnifiedTerrain {
   }
 
   /**
+   * Rebuild the tile-key lookup and sorted level list for the active mesh set.
+   * @param patches Newly published non-overlapping relief patches.
+   * @example this.rebuildIndex(staged)
+   */
+  private rebuildIndex(patches: readonly SurfacePatch[]): void {
+    this.patchIndex.clear();
+    const levels = new Set<number>();
+    for (const patch of patches) {
+      const { z, x, y } = patch.tile;
+      this.patchIndex.set(`${z}/${x}/${y}`, patch);
+      levels.add(z);
+    }
+    this.patchLevels = [...levels].sort((a, b) => b - a);
+  }
+
+  /**
    * Cancel pending work when the layer leaves this source.
    * @example this.reset()
    */
@@ -343,6 +469,8 @@ export class UnifiedTerrain {
     this.pending = undefined;
     this.building = undefined;
     this.focus = undefined;
+    this.patchIndex.clear();
+    this.patchLevels = [];
     this.release(this.live);
     this.revision = -1;
     this.source = undefined;

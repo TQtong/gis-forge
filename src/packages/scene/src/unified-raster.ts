@@ -510,6 +510,19 @@ export class UnifiedRaster {
   get terrainTileCount(): number { return this.relief?.patches.length ?? 0; }
 
   /**
+   * Sample the exaggerated height of the relief mesh currently drawn by this raster.
+   * @param lon Geodetic longitude in degrees.
+   * @param lat Geodetic latitude in degrees.
+   * @returns Rendered elevation in metres, or null when no relief mesh covers the point.
+   * @example raster.querySurfaceElevation(110.08, 34.485)
+   * @stability internal
+   */
+  querySurfaceElevation(lon: number, lat: number): number | null {
+    if (this.disposed || this.caps || !this.relief) return null;
+    return this.relief.sampleElevation(lon, lat);
+  }
+
+  /**
    * Distinguish a usable terrain photograph from a world root stretched into a close-up.
    * @returns True for the requested level or a preview magnified by at most four.
    * @example raster.hasTerrainImagery

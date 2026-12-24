@@ -563,6 +563,125 @@ describe('unified raster lifetime', () => {
     expect(gpu.releases).toEqual(gpu.uploads);
   });
 
+  it('samples published relief triangles accurately across diagonals, antimeridian, and source transitions', async () => {
+    const { raster, draw, style, requests } = setup({ geographic: false, tms: false, maxzoom: 4 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    let sourceHeight: (lon: number, lat: number) => number | null = (lon, lat) => {
+      // Saddle function: differs cleanly across the NW-SE diagonal of each grid cell.
+      const x = lon * 0.5, y = lat * 0.5;
+      return 600 + x * y * 4;
+    };
+    const terrain = {
+      revision: 0,
+      elevationRange: [0, 3000] as const,
+      exaggeration: 1.5,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0.3,
+      sampleElevation: (lon: number, lat: number) => sourceHeight(lon, lat),
+    };
+    style.terrain = terrain;
+    await raster.initialize();
+    expect(raster.querySurfaceElevation(0, 0)).toBeNull();
+    const render25D = (lon: number, lat: number, zoom: number): string[] => {
+      style.curvature = 0;
+      style.perspective = 1;
+      style.view.update(lon, lat, zoom, 0, 45, 1, 0, style.width, style.height);
+      raster.update(lon, lat, zoom, style);
+      raster.updateTerrain(lon, lat, zoom, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return [...gpu.draws];
+    };
+    await vi.waitFor(() => {
+      render25D(10, 20, 4);
+      expect(raster.terrainTileCount).toBeGreaterThan(0);
+    }, { timeout: 2000 });
+
+    // Query at grid cell interior points on both sides of the NW-SE diagonal of the published focal tile.
+    const focalJob = requests.find(r => r.heights &&
+      r.x === Math.floor(WebMercator.lngX(10, r.z)) &&
+      r.y === Math.floor(WebMercator.latY(20, r.z)))!;
+    expect(focalJob).toBeDefined();
+    const { z, x, y, segments } = focalJob;
+    const col = 10, row = 10;
+    const nwLon = WebMercator.xLng(x + col / segments, z);
+    const neLon = WebMercator.xLng(x + (col + 1) / segments, z);
+    const nwLat = WebMercator.yLat(y + row / segments, z);
+    const swLat = WebMercator.yLat(y + (row + 1) / segments, z);
+    const hNW = Math.fround(sourceHeight(nwLon, nwLat)! * 1.5);
+    const hNE = Math.fround(sourceHeight(neLon, nwLat)! * 1.5);
+    const hSW = Math.fround(sourceHeight(nwLon, swLat)! * 1.5);
+    const hSE = Math.fround(sourceHeight(neLon, swLat)! * 1.5);
+
+    // Lower-left triangle (fv = 0.75 >= fu = 0.25): hNW + (hSW - hNW) * fv + (hSE - hSW) * fu.
+    const lowLon = WebMercator.xLng(x + (col + 0.25) / segments, z);
+    const lowLat = WebMercator.yLat(y + (row + 0.75) / segments, z);
+    expect(raster.querySurfaceElevation(lowLon, lowLat)).toBeCloseTo(
+      hNW + (hSW - hNW) * 0.75 + (hSE - hSW) * 0.25,
+      4,
+    );
+    // Upper-right triangle (fu = 0.75 > fv = 0.25): hNW + (hNE - hNW) * fu + (hSE - hNE) * fv.
+    const highLon = WebMercator.xLng(x + (col + 0.75) / segments, z);
+    const highLat = WebMercator.yLat(y + (row + 0.25) / segments, z);
+    expect(raster.querySurfaceElevation(highLon, highLat)).toBeCloseTo(
+      hNW + (hNE - hNW) * 0.75 + (hSE - hNE) * 0.25,
+      4,
+    );
+    // Wrapped equivalent longitudes sample the exact same rendered triangle.
+    expect(raster.querySurfaceElevation(lowLon + 360, lowLat)).toBeCloseTo(
+      raster.querySurfaceElevation(lowLon, lowLat)!,
+      5,
+    );
+    expect(raster.querySurfaceElevation(lowLon - 360, lowLat)).toBeCloseTo(
+      raster.querySurfaceElevation(lowLon, lowLat)!,
+      5,
+    );
+
+    // While live source returns null before a rebuild finishes, rendered query retains GPU mesh height.
+    const rendered = raster.querySurfaceElevation(lowLon, lowLat)!;
+    sourceHeight = () => null;
+    expect(raster.querySurfaceElevation(lowLon, lowLat)).toBeCloseTo(rendered, 5);
+
+    // Invalid coordinates and post-destroy queries return null safely.
+    expect(raster.querySurfaceElevation(NaN, 20)).toBeNull();
+    expect(raster.querySurfaceElevation(10, Infinity)).toBeNull();
+    expect(raster.querySurfaceElevation(10, 89)).toBeNull();
+    expect(raster.querySurfaceElevation(10, -95)).toBeNull();
+    raster.destroy();
+    expect(raster.querySurfaceElevation(lowLon, lowLat)).toBeNull();
+    void draw;
+  });
+
+  it('aligns rendered surface height queries across coarse/fine boundaries and geographic rows', async () => {
+    const { services, submit, report, dirty } = setup();
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const relief = new UnifiedTerrain(services, { submit } as unknown as UnifiedRasterOptions['workers'], true, dirty, report);
+    const source = {
+      revision: 0,
+      elevationRange: [0, 2000] as const,
+      exaggeration: 1,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0.3,
+      sampleElevation: (lon: number, lat: number) => 500 + Math.abs(lon) * 2 + lat * 3,
+    };
+    const tiles = [{ z: 2, x: 4, y: 1 }, { z: 3, x: 10, y: 2 }, { z: 3, x: 10, y: 3 }];
+    relief.update(source, tiles, true, tiles[0]);
+    await vi.waitFor(() => expect(relief.patches).toHaveLength(3), { timeout: 2000 });
+    // Shared meridian between z=2,x=4 (east edge 45°) and z=3,x=10 (west edge 45°).
+    const westSide = relief.sampleElevation(45 - 1e-7, 22.5);
+    const eastSide = relief.sampleElevation(45 + 1e-7, 22.5);
+    expect(westSide).not.toBeNull();
+    expect(eastSide).not.toBeNull();
+    expect(westSide!).toBeCloseTo(eastSide!, 2);
+    // Geographic polar-only raster reports null for relief queries.
+    const { raster } = setup({ geographic: true, maxzoom: 2 });
+    await raster.initialize();
+    raster.setPolarOnly(true);
+    expect(raster.querySurfaceElevation(45, 22.5)).toBeNull();
+    relief.destroy();
+    expect(relief.sampleElevation(45, 22.5)).toBeNull();
+  });
+
   it.each([{ maxzoom: NaN }, { maxzoom: 30 }, { maxzoom: -1 }, { url: '/bad/{x}' },
     { url: '/q/{quadkey}.jpg', geographic: true }])('rejects incompatible matrix options %o', options => {
     expect(() => setup(options)).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));

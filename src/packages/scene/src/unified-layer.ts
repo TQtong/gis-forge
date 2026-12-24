@@ -299,6 +299,20 @@ export class UnifiedLayer implements Layer {
     return this.layout[name];
   }
   /**
+   * Sample the currently rendered relief elevation of this layer, excluding
+   * hidden, transparent or preloading imagery layers that do not draw yet.
+   * @param lon Geodetic longitude in degrees.
+   * @param lat Geodetic latitude in degrees.
+   * @returns Exaggerated rendered elevation in metres, or null when unavailable.
+   * @example layer.querySurfaceElevation(110.08, 34.485)
+   * @stability internal
+   */
+  querySurfaceElevation(lon: number, lat: number): number | null {
+    if (!this.visible || this.opacity <= 0 || this.paint['raster-preload'] === true || !this.raster) return null;
+    return this.raster.querySurfaceElevation(lon, lat);
+  }
+
+  /**
    * Return current source statistics for the workbench, without exposing GPU leases.
    * @returns Visible content or an imagery status snapshot.
    * @example layer.getData()
