@@ -7,10 +7,13 @@
 **English** | [简体中文](./README.zh-CN.md)
 
 [![CI](https://github.com/TQtong/gis-forge/actions/workflows/ci.yml/badge.svg)](https://github.com/TQtong/gis-forge/actions/workflows/ci.yml)
+[![Pages](https://github.com/TQtong/gis-forge/actions/workflows/pages.yml/badge.svg)](https://tqtong.github.io/gis-forge/)
 [![Release](https://img.shields.io/github/v/release/TQtong/gis-forge?display_name=tag)](https://github.com/TQtong/gis-forge/releases)
 [![WebGPU](https://img.shields.io/badge/WebGPU-Native-005A9C.svg)](https://www.w3.org/TR/webgpu/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6.svg)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](#license)
+
+**[Live Preview](https://tqtong.github.io/gis-forge/)** · **[Harbor Demo](https://tqtong.github.io/gis-forge/?harbor=1)**
 
 </div>
 
