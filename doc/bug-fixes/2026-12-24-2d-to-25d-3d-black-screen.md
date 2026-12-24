@@ -4,7 +4,7 @@
 
 - **问题标题**：统一 2D / 2.5D / 3D 场景（`MapFull` / `UnifiedWorkbench`）中，从 2.5D 或 3D 切换到 2D 全程流畅不黑屏，但从 2D 切换到 2.5D 或 3D 时画布出现 200～550 ms 完整黑屏（仅清屏底色或极区小点）
 - **发现日期**：2026-12-24
-- **当前状态**：修复中（第 2 步完成：实现 `UnifiedRaster` 2D→2.5D/3D 无缝双网格桥接与混合层级祖先回退；待全量回归与实机 WebGPU 验证）
+- **当前状态**：已修复并验证（提交 `069db9f`、`6301e70`；全仓回归与实机 WebGPU 浏览器验证全部通过，全方向切换均 `0 ms` 黑屏、0 控制台/WebGPU 错误）
 - **影响模块**：
   - `src/packages/scene/src/unified-terrain.ts`
   - `src/packages/scene/src/unified-raster.ts`
@@ -66,7 +66,7 @@
   - 在 `UnifiedTerrain` 中区分首次发布（`this.live.length === 0`）与稳态替换（`this.live.length > 0`）：首代尚未产生任何可绘制地形网格时，`containsFocus()` 允许在建/待发布集合以 ±1 级父子关系覆盖同一地理焦点（`coversFocusWithinOneLevel`），避免 2D→2.5D/3D 过渡动画中因视角倾斜/弯曲触发的 ±1 级调整反复中止首代网格构建；发布后因 `this.cover !== tiles` 保持 `this.revision = -1`，紧接着自动细化到最终目标覆盖。
   - 平移离开地理区域（无父子重合）或大跨度跳转（`|Δz| > 1`）仍立即中止过时任务；稳态已有地形网格时保持严格同级焦点匹配。
 
-### 第 2 步：`UnifiedRaster` 2D→2.5D/3D 双网格无缝桥接与混合层级祖先回退
+### 第 2 步：`UnifiedRaster` 2D→2.5D/3D 双网格无缝桥接与混合层级祖先回退（提交 `6301e70`）
 
 - **修改文件**：
   - `src/packages/scene/src/unified-raster.ts`
@@ -92,6 +92,21 @@
 - `npm run check:deps`：通过（403 个 `.ts` 文件，0 层级依赖违规）。
 - `npx vitest run tests/scene/ tests/preset-full/ --maxWorkers=2`：5 个测试文件、67 项测试全部通过（含新增 `bridges 2D imagery seamlessly into 2.5D and 3D with zero blank frames while terrain stages or DEM is pending`、`generalizes mixed-zoom ancestors to the finest uniform cached level without overlap` 及 `keeps 2D, 2.5D, and 3D mode transitions continuous when terrain metadata is unready or DEM is pending`）。
 
+### 全仓回归与实机 WebGPU 验证（`6301e70`）
+
+- `npx tsc --noEmit`：通过（0 errors）。
+- `npm run check:deps`：通过（403 个 `.ts` 文件，0 层级依赖违规）。
+- `npm test -- --maxWorkers=2`：129 个测试文件、1350 项测试全部通过。
+- `npm run build` & `npm run check:bundle`：通过（`dist/` 构建 4.43 s，总 JS 1385.6 KiB raw / 452.7 KiB gzip）。
+- **自动化 WebGPU 浏览器测试页（`http://localhost:3011`，`1280×800`，控制台/WebGPU 错误均为 `0`）**：
+  - `tests/browser/unified-terrain.html`：`ok: true`, `altitude: 2313.24 m`, `patches: 56`, `cachedTiles: 47`, `surfaceOnly: true`。
+  - `tests/browser/unified-scene.html`：`status: PASS`, `frames: 97`, `samples: 21`, `errors: []`。
+  - `tests/browser/workbench-imagery.html`：`ok: true`, `source: Bing Maps Aerial`, `visibleTiles: 22`, `surfaceReady: true`, `depths: 48`。
+- **实机 UnifiedWorkbench 双向切换验证（`http://localhost:3011/`，`1280×800`，约 25～30 ms 轮询状态栏并采集 150～400 ms 窗口截图）**：
+  - **全局 `Z2.25`**：`3D → 2D`（`⬡ 39 → 18`）、`2D → 2.5D`（最低 `⬡ 18`，从未归 `0`）、`2.5D → 2D`（`⬡ 42 → 18`）、`2D → 3D`（最低 `⬡ 18`，从未归 `0` 或 `16`）、`3D → 2.5D`（最低 `⬡ 23`）、`2.5D → 3D`（最低 `⬡ 42`）均实现 **`0 ms` 黑屏**。
+  - **华山近景 `Z15.00`（`110.08, 34.485`）**：`3D → 2D`（最低 `⬡ 24`）、`2D → 2.5D`（最低 `⬡ 24`）、`2.5D → 2D`（最低 `⬡ 24`）、`2D 水平拖动 250 px 后 → 3D`（最低 `⬡ 24`，从未掉至 `⬡ 0` / `⬡ 16`）、连续快速反向切换 `2D → 3D → 2.5D → 2D → 3D`（最低 `⬡ 24`，稳态 `⬡ 80`）均实现 **`0 ms` 黑屏**、0 控制台/WebGPU 错误。
+  - **宿主验证截图**：`C:/Users/WIN11/.gemini/antigravity/brain/4465f5b7-909b-4c81-812b-a0517b692279/browser_evidence/4a924f53-2795-4672-a0ce-14bb984434d4/final_step_195.png`（已核验华山 `Z15.00` 3D 地形与影像清晰无黑屏）。
+
 ## 7. 结论与后续状态
 
-- 第 1、2 步均已通过定向验证；下一步执行全仓回归（`tsc`、`check:deps`、`vitest`、`build`、`check:bundle`）与实机 WebGPU 浏览器验证。
+- 问题已彻底修复并通过全仓单元测试、构建检查与实机 WebGPU 验证，归档状态为 **已修复并验证**。
