@@ -246,4 +246,43 @@ describe('unified elevation scheduling', () => {
     expect(layer.sampleElevation(...state.center)).toBeCloseTo(250);
     layer.onRemove();
   });
+
+  it('accounts for elevated targetElevation in 3D horizon culling and shifted frustum bounds', () => {
+    const camera = new WorldCamera();
+    // 华山峰顶 4140 m（夸张后），近景 Z18、高倾角 88°，相机相对焦点高约 16 m、绝对海拔 4156 m。
+    camera.values.set([110.08, 34.485, 18, 0, 88, 1, 1]);
+    const shifted = camera.snapshot(width, height, 4140);
+    // 绝对海拔 4156 m 的理论地平线约 230 km（约 2° 纬度），向北 1°（约 111 km）处的海平面瓦片必须可见。
+    const elevatedCover = computeUnifiedTerrainCover(shifted, camera.view, {
+      ...schedule,
+      minElevation: 0,
+      maxElevation: 4200,
+    });
+    const coversPoint = (tiles: readonly { z: number; x: number; y: number }[], lon: number, lat: number) =>
+      tiles.some(t => t.x === Math.floor((lon + 180) / 180 * 2 ** t.z)
+        && t.y === Math.floor((lat + 90) / 180 * 2 ** t.z));
+    // 焦点与向北约 111 km 的远处平原都应在覆盖集内（旧实现把视点当成海拔 16 m，14 km 外即被错误剔除）。
+    expect(coversPoint(elevatedCover, 110.08, 34.485)).toBe(true);
+    expect(coversPoint(elevatedCover, 110.08, 35.485)).toBe(true);
+    expect(elevatedCover.length).toBeLessThanOrEqual(128);
+    // 聚焦处仍应细分到高精层级。
+    const focusTile = elevatedCover.find(t =>
+      t.x === Math.floor((110.08 + 180) / 180 * 2 ** t.z)
+      && t.y === Math.floor((34.485 + 90) / 180 * 2 ** t.z));
+    expect(focusTile?.z).toBeGreaterThanOrEqual(13);
+
+    // 当 minElevation/maxElevation 省略时，仍须以 targetElevation 覆盖当前焦点山峰。
+    const defaultRangeCover = computeUnifiedTerrainCover(shifted, camera.view, schedule);
+    expect(coversPoint(defaultRangeCover, 110.08, 34.485)).toBe(true);
+
+    // 低于海平面的死海盆地（targetElevation = -430 m）下，eye2 <= 1 不得产生 NaN 或漏选焦点。
+    camera.values.set([35.5, 31.5, 19, 0, 80, 1, 1]);
+    const basin = camera.snapshot(width, height, -430);
+    const basinCover = computeUnifiedTerrainCover(basin, camera.view, {
+      ...schedule,
+      minElevation: -500,
+      maxElevation: 200,
+    });
+    expect(coversPoint(basinCover, 35.5, 31.5)).toBe(true);
+  });
 });

@@ -68,19 +68,26 @@ export function computeUnifiedTerrainCover(camera: CameraState, view: UnifiedVie
   const lon = view.origin[0] / WGS84_A, lat = camera.center[1] * DEG_TO_RAD;
   const sin = Math.sin(lat), cos = Math.cos(lat), rho = Math.hypot(view.origin[2], view.origin[3]);
   const [ex, ey, ez] = camera.position;
-  const relief = Math.max(Math.abs(options.minElevation ?? 0), Math.abs(options.maxElevation ?? 0));
-  if (!Number.isFinite(relief)) return [];
+  const targetShift = Number.isFinite(camera.targetElevation) ? camera.targetElevation! : 0;
+  const minElev = options.minElevation ?? 0, maxElev = options.maxElevation ?? 0;
   const threshold = options.maxScreenSpaceError ?? DEFAULT_MAX_SCREEN_SPACE_ERROR;
   const sse = Number.isFinite(threshold) && threshold > 0 ? threshold : DEFAULT_MAX_SCREEN_SPACE_ERROR;
   const orthographic = camera.projectionMatrix[15];
+  const perspective = 1 - orthographic;
+  const targetHeight = perspective > 0 ? targetShift / perspective : 0;
+  const lowH = Math.min(minElev, maxElev, targetHeight);
+  const highH = Math.max(minElev, maxElev, targetHeight);
+  const relief = Math.max(Math.abs(lowH), Math.abs(highH));
+  if (!Number.isFinite(minElev) || !Number.isFinite(maxElev) || !Number.isFinite(relief)) return [];
 
   // 以中心子午线旋转 ECEF 后，除以半轴把椭球映成单位球。
-  // 地平线切平面为 point·eye = 1。允许高于表面的顶点多越过一段切线。
-  const eyeE = ex / WGS84_A, eyeR = (rho - ey * sin + ez * cos) / WGS84_A;
-  const eyeZ = (view.origin[4] + ey * cos + ez * sin) / WGS84_B;
+  // 局部相机 ez 已扣除 targetShift，地平线切平面必须先还原真实 WGS84 海拔。
+  const eyeUp = ez + targetShift;
+  const eyeE = ex / WGS84_A, eyeR = (rho - ey * sin + eyeUp * cos) / WGS84_A;
+  const eyeZ = (view.origin[4] + ey * cos + eyeUp * sin) / WGS84_B;
   const eye2 = eyeE * eyeE + eyeR * eyeR + eyeZ * eyeZ;
   const eyeLongitude = Math.atan2(eyeE, eyeR), eyeRadius = Math.hypot(eyeE, eyeR);
-  const h = relief / WGS84_B;
+  const h = Math.max(0, highH) / WGS84_B;
   const horizon = 1 - h - Math.sqrt(Math.max(0, eye2 - 1) * h * (2 + h));
 
   /**
@@ -99,6 +106,7 @@ export function computeUnifiedTerrainCover(camera: CameraState, view: UnifiedVie
     const northY = Math.asinh(Math.tan(Math.max(-CAP, n))) * WGS84_A - view.origin[1];
     let x0 = flatScale * WGS84_A * west, x1 = flatScale * WGS84_A * east;
     let y0 = flatScale * southY, y1 = flatScale * northY, z0 = 0, z1 = 0, lateral = 0;
+    let dMin = 1, dMax = 1;
     if (c > 0) {
       // 混合阶段切口和极冠的平面权重在 [0,1]，保留该区间的两个端点。
       const span = Math.max(Math.abs(west), Math.abs(east));
@@ -106,8 +114,9 @@ export function computeUnifiedTerrainCover(camera: CameraState, view: UnifiedVie
         x0 = Math.min(0, x0); x1 = Math.max(0, x1);
       }
       const ss = Math.sin(south), sn = Math.sin(north);
+      const cs = Math.cos(south), cn = Math.cos(north);
       const ns = WGS84_A / Math.sqrt(1 - WGS84_E2 * ss * ss), nn = WGS84_A / Math.sqrt(1 - WGS84_E2 * sn * sn);
-      const rs = ns * Math.cos(south), rn = nn * Math.cos(north);
+      const rs = ns * cs, rn = nn * cn;
       const r0 = Math.min(rs, rn), r1 = south <= 0 && north >= 0 ? WGS84_A : Math.max(rs, rn);
       // 分别求东西、子午线径向和地轴三个方向的极值，避免仅用四角漏掉弯曲块的中部。
       const sw = Math.sin(west), se = Math.sin(east);
@@ -117,6 +126,11 @@ export function computeUnifiedTerrainCover(camera: CameraState, view: UnifiedVie
       const cw = Math.cos(span), ce = west <= 0 && east >= 0 ? 1 : Math.cos(Math.min(Math.abs(west), Math.abs(east)));
       const rMin = cw * (cw < 0 ? r1 : r0), rMax = ce * (ce < 0 ? r0 : r1);
       const aMin = ns * (1 - WGS84_E2) * ss, aMax = nn * (1 - WGS84_E2) * sn;
+      // 计算瓦片内大地法向与中心天向的点积界，用于把海拔区间精确投影到局部 ENU Z。
+      const cPhiMin = Math.min(cs, cn), cPhiMax = south <= 0 && north >= 0 ? 1 : Math.max(cs, cn);
+      const t1a = sin * ss, t1b = sin * sn;
+      dMin = Math.max(-1, Math.min(t1a, t1b) + cos * (cw < 0 ? cPhiMax * cw : cPhiMin * cw));
+      dMax = Math.min(1, Math.max(t1a, t1b) + cos * (ce < 0 ? cPhiMin * ce : cPhiMax * ce));
       if (c === 1 && orthographic === 0 && eye2 > 1) {
         // 单位球上先选离视点最近的经线，再检查指向视点的纬度及两个端点。
         const radial = eyeLongitude >= west && eyeLongitude <= east ? eyeRadius
@@ -141,9 +155,16 @@ export function computeUnifiedTerrainCover(camera: CameraState, view: UnifiedVie
       // 近中心法向几乎朝上，按经纬方向弧长界给横向高程位移留余量。
       lateral = c * relief * Math.min(1, Math.max(Math.abs(south - lat), Math.abs(north - lat)) + span * r1 / WGS84_A);
     }
-    if (!intersects(view.vp, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2,
-      (x1 - x0) / 2 + lateral, (y1 - y0) / 2 + lateral, (z1 - z0) / 2 + relief)) return Infinity;
-    // 以海平面计算 SSE，避免高程区间包住相机时所有近处瓦片都被细分至最高层。
+    // 顶点着色器按 mix(flat, globe, c) 再减 targetShift 定位，视锥包围盒必须对齐该局部 Z 区间。
+    const wMin = (1 - c) * perspective + c * dMin;
+    const wMax = (1 - c) * perspective + c * dMax;
+    const h0 = Math.min(lowH * wMin, lowH * wMax, highH * wMin, highH * wMax);
+    const h1 = Math.max(lowH * wMin, lowH * wMax, highH * wMin, highH * wMax);
+    const zLow = z0 + h0 - targetShift;
+    const zHigh = z1 + h1 - targetShift;
+    if (!intersects(view.vp, (x0 + x1) / 2, (y0 + y1) / 2, (zLow + zHigh) / 2,
+      (x1 - x0) / 2 + lateral, (y1 - y0) / 2 + lateral, (zHigh - zLow) / 2)) return Infinity;
+    // 以目标高程面计算 SSE，避免高程区间包住相机时所有近处瓦片都被细分至最高层。
     return Math.hypot(Math.max(0, x0 - ex, ex - x1), Math.max(0, y0 - ey, ey - y1), Math.max(0, z0 - ez, ez - z1));
   }
 
