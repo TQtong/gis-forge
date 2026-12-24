@@ -11,6 +11,22 @@ import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts
 const FLOATS = 56; // mat4 + ten aligned vec4s
 const KEY = 'unified-geodetic-v1';
 const DRAPED_KEY = 'unified-cartography-v1';
+/** WGS84 1 - e² factor converting ECEF position to exact outward geodetic surface normal. */
+const WGS84_ONE_MINUS_E2 = 1 - WGS84_E2;
+/** Camera-to-vertex distance (metres) below which orbital limb scattering fades to zero for crisp mountain/street views. */
+const ATMO_FADE_NEAR_M = 40_000.0;
+/** Camera-to-vertex distance (metres) above which full orbital atmosphere limb scattering applies. */
+const ATMO_FADE_FAR_M = 500_000.0;
+/** Fresnel grazing falloff exponent keeping the interior globe crisp while glowing along the silhouette limb. */
+const ATMO_RIM_EXPONENT = 3.5;
+/** Peak limb scatter blend weight so grazing horizons glow cleanly without clipping to a flat cyan polygon. */
+const ATMO_RIM_STRENGTH = 0.85;
+/** Minimum length guard when normalizing vertex-to-eye vectors in local ENU. */
+const ATMO_VIEW_EPSILON = 1e-6;
+/** Minimum reciprocal focal distance guard distinguishing perspective from orthographic frames. */
+const ATMO_INV_RANGE_EPSILON = 1e-12;
+/** Fallback ray distance in metres for orthographic frames where invRange is zero. */
+const ATMO_ORTHO_FALLBACK_DIST_M = 1e9;
 const VERTEX = `
 struct VertexInput {
   @builtin(instance_index) world: u32,
@@ -67,6 +83,8 @@ fn processVertex(i:VertexInput)->VertexOutput {
   // A flat tile wraps as a unit. While bending, its shared edges must agree
   // even when the neighbouring tile belongs to the other Mercator world copy.
   let worldWidth=${EARTH_CIRCUMFERENCE};
+  // Exact outward WGS84 geodetic normal in ECEF, shared by polar taper, sun shading, and limb scattering.
+  let geoNormal=normalize(vec3f(i.hi.xy,i.hi.z/${WGS84_ONE_MINUS_E2}));
   var xy=(i.merc.xy-frame.merc.xy)+(i.merc.zw-frame.merc.zw);
   if (frame.loCurve.w>0.0 && frame.loCurve.w<1.0) {
     xy.x-=round(xy.x/worldWidth)*worldWidth;
@@ -74,8 +92,7 @@ fn processVertex(i:VertexInput)->VertexOutput {
     let rear=smoothstep(0.0,frame.up.w,0.5-abs(xy.x)/worldWidth);
     // Recover geodetic cos(latitude) from the WGS84 surface normal.
     // cos(atan(sinh(pi))) is the cosine at the Web Mercator cutoff.
-    let up=normalize(vec3f(i.hi.xy,i.hi.z/0.99330562001));
-    let cap=smoothstep(0.0,0.08626673833,length(up.xy));
+    let cap=smoothstep(0.0,0.08626673833,length(geoNormal.xy));
     xy.x*=rear*cap;
   } else if (frame.loCurve.w==0.0 && frame.up.w>0.0) {
     // 栅格实例对应规范瓦片的整周偏移。要素以最近副本为基准，保留同一个拾取 ID。
@@ -89,7 +106,6 @@ fn processVertex(i:VertexInput)->VertexOutput {
     xy.x-=round(anchor/worldWidth)*worldWidth;
   }
   let delta=(i.hi-frame.hiScale.xyz)+(i.lo-frame.loCurve.xyz);
-  let normal=normalize(i.hi);
   let height=i.elevation*frame.east.w;
   let flat=vec3f(xy*frame.hiScale.w,height);
   let globe=vec3f(dot(delta,frame.east.xyz),dot(delta,frame.north.xyz),dot(delta,frame.up.xyz));
@@ -97,6 +113,8 @@ fn processVertex(i:VertexInput)->VertexOutput {
   // The relief mesh stores absolute elevations. Centre its ENU height on the
   // viewed ground so a close camera cannot descend beneath a high plateau.
   local.z-=frame.sun.w;
+  // Preserve pre-shadow surface coordinates so atmosphere rim evaluates on the true ellipsoid surface.
+  let surfaceLocal=local;
   // The shadow is projected onto the local tangent plane. It never writes picking IDs.
   if (frame.style.w>0.0) {
     local.x-=height*dot(frame.sun.xyz,frame.east.xyz)*0.85;
@@ -133,16 +151,26 @@ fn processVertex(i:VertexInput)->VertexOutput {
     output.extra.y=i.extra.y*frame.textureUV.x+frame.textureUV.z;
     // The longitude wrap anchor is consumed above. Reuse this channel to
     // interpolate cos(geodetic latitude) for a geographic polar underlay.
-    let up=normalize(vec3f(i.hi.xy,i.hi.z/0.99330562001));
-    output.extra.w=select(0.0,length(up.xy),frame.screen.z<0.0);
+    output.extra.w=select(0.0,length(geoNormal.xy),frame.screen.z<0.0);
   }
   let selected=(selectedBits[token>>5u] & (1u<<(token&31u)))!=0u;
   let chosen=mix(vec3f(0.97,0.31,0.06),vec3f(1.0,0.8,0.25),i.color.r);
   output.color=vec4f(select(i.color.rgb,chosen,selected),i.color.a*frame.style.y);
   if (frame.style.w>0.0) { output.color=vec4f(0.05,0.12,0.18,0.19*frame.east.w); }
-  let facing=clamp(dot(normal,frame.up.xyz),0.0,1.0);
-  output.light=vec2f(mix(1.0,0.58+0.55*max(0.0,dot(normal,frame.sun.xyz)),frame.loCurve.w),
-    pow(1.0-facing,3.0)*frame.loCurve.w*frame.style.z);
+  // Reconstruct the exact vertex-to-eye view ray in local ENU from frame.vp:
+  // row 2 carries -forward * depthSlope (always positive slope), row 3 carries forward * (perspective / range).
+  // Thus toEye = backDir - surfaceLocal * invRange points from each vertex toward the real pinhole (or -forward in ortho).
+  let invRange=length(vec3f(frame.vp[0].w,frame.vp[1].w,frame.vp[2].w));
+  let backDir=normalize(vec3f(frame.vp[0].z,frame.vp[1].z,frame.vp[2].z));
+  let toEye=backDir-surfaceLocal*invRange;
+  let toEyeLen=length(toEye);
+  let viewDirEnu=select(backDir,toEye/toEyeLen,toEyeLen>${ATMO_VIEW_EPSILON});
+  let normalEnu=vec3f(dot(geoNormal,frame.east.xyz),dot(geoNormal,frame.north.xyz),dot(geoNormal,frame.up.xyz));
+  let facing=clamp(dot(normalEnu,viewDirEnu),0.0,1.0);
+  let eyeDist=select(f32(${ATMO_ORTHO_FALLBACK_DIST_M}),toEyeLen/invRange,invRange>${ATMO_INV_RANGE_EPSILON});
+  let atmoFade=smoothstep(f32(${ATMO_FADE_NEAR_M}),f32(${ATMO_FADE_FAR_M}),eyeDist);
+  output.light=vec2f(mix(1.0,0.58+0.55*max(0.0,dot(geoNormal,frame.sun.xyz)),frame.loCurve.w),
+    pow(1.0-facing,${ATMO_RIM_EXPONENT})*${ATMO_RIM_STRENGTH}*atmoFade*frame.loCurve.w*frame.style.z);
   return output;
 }
 `;

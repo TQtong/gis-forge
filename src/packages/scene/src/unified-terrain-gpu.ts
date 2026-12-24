@@ -48,6 +48,20 @@ const ATANH_TAYLOR_THRESHOLD = 0.05;
 const POLE_SNAP_RAD = Math.PI * 0.5 - 1e-6;
 /** Threshold for skipping hillshade near singularities (poles). */
 const HILLSHADE_COS_EPSILON = 1e-5;
+/** Camera-to-vertex distance (metres) below which orbital limb scattering fades to zero for crisp mountain/street views. */
+const ATMO_FADE_NEAR_M = 40_000.0;
+/** Camera-to-vertex distance (metres) above which full orbital atmosphere limb scattering applies. */
+const ATMO_FADE_FAR_M = 500_000.0;
+/** Fresnel grazing falloff exponent keeping the interior globe crisp while glowing along the silhouette limb. */
+const ATMO_RIM_EXPONENT = 3.5;
+/** Peak limb scatter blend weight so grazing horizons glow cleanly without clipping to a flat cyan polygon. */
+const ATMO_RIM_STRENGTH = 0.85;
+/** Minimum length guard when normalizing vertex-to-eye vectors in local ENU. */
+const ATMO_VIEW_EPSILON = 1e-6;
+/** Minimum reciprocal focal distance guard distinguishing perspective from orthographic frames. */
+const ATMO_INV_RANGE_EPSILON = 1e-12;
+/** Fallback ray distance in metres for orthographic frames where invRange is zero. */
+const ATMO_ORTHO_FALLBACK_DIST_M = 1e9;
 
 type BufferLease = ReturnType<RenderResourceServices['bufferPool']['acquire']>;
 
@@ -342,8 +356,22 @@ fn processVertex(i: VertexInput) -> VertexOutput {
     }
   }
 
-  let normal = normalize(tilePatch.ecefHi.xyz + dEcef);
-  let facing = clamp(dot(normal, frame.up.xyz), 0.0, 1.0);
+  // Exact outward WGS84 geodetic normal in ECEF and true vertex-to-eye view ray in local ENU.
+  // Computing facing against frame.up would wash out the Southern Hemisphere when pitched near a pole.
+  let normal = normalize(vec3f(cosLat * cosLon, cosLat * sinLon, sinLat));
+  let invRange = length(vec3f(frame.vp[0].w, frame.vp[1].w, frame.vp[2].w));
+  let backDir = normalize(vec3f(frame.vp[0].z, frame.vp[1].z, frame.vp[2].z));
+  let toEye = backDir - local * invRange;
+  let toEyeLen = length(toEye);
+  let viewDirEnu = select(backDir, toEye / toEyeLen, toEyeLen > ${ATMO_VIEW_EPSILON});
+  let normalEnu = vec3f(
+    dot(normal, frame.east.xyz),
+    dot(normal, frame.north.xyz),
+    dot(normal, frame.up.xyz)
+  );
+  let facing = clamp(dot(normalEnu, viewDirEnu), 0.0, 1.0);
+  let eyeDist = select(f32(${ATMO_ORTHO_FALLBACK_DIST_M}), toEyeLen / invRange, invRange > ${ATMO_INV_RANGE_EPSILON});
+  let atmoFade = smoothstep(f32(${ATMO_FADE_NEAR_M}), f32(${ATMO_FADE_FAR_M}), eyeDist);
   var output: VertexOutput;
   output.clipPosition = projectPosition(local);
   output.uv = vec2f(
@@ -353,7 +381,7 @@ fn processVertex(i: VertexInput) -> VertexOutput {
   output.shade = shade;
   output.light = vec2f(
     mix(1.0, 0.58 + 0.55 * max(0.0, dot(normal, frame.sun.xyz)), frame.loCurve.w),
-    pow(1.0 - facing, 3.0) * frame.loCurve.w * frame.style.y
+    pow(1.0 - facing, ${ATMO_RIM_EXPONENT}) * ${ATMO_RIM_STRENGTH} * atmoFade * frame.loCurve.w * frame.style.y
   );
   return output;
 }
@@ -739,6 +767,7 @@ export function evaluateTerrainVertexCPU(
   readonly local: readonly [number, number, number];
   readonly shade: number;
   readonly uv: readonly [number, number];
+  readonly light: readonly [number, number];
 } {
   const f = Math.fround;
   const invSeg = f(patch[7]);
@@ -904,12 +933,43 @@ export function evaluateTerrainVertexCPU(
     }
   }
 
+  const normRawX = f(cosLat * cosLon);
+  const normRawY = f(cosLat * sinLon);
+  const normRawZ = sinLat;
+  const normLen = f(Math.sqrt(f(f(normRawX * normRawX) + f(normRawY * normRawY) + f(normRawZ * normRawZ))));
+  const normalX = f(normRawX / normLen);
+  const normalY = f(normRawY / normLen);
+  const normalZ = f(normRawZ / normLen);
+  const invRange = f(Math.sqrt(f(f(f(frame[3]) * f(frame[3])) + f(f(frame[7]) * f(frame[7])) + f(f(frame[11]) * f(frame[11])))));
+  const backLen = f(Math.sqrt(f(f(f(frame[2]) * f(frame[2])) + f(f(frame[6]) * f(frame[6])) + f(f(frame[10]) * f(frame[10])))));
+  const backX = f(f(frame[2]) / backLen);
+  const backY = f(f(frame[6]) / backLen);
+  const backZ = f(f(frame[10]) / backLen);
+  const toEyeX = f(backX - f(localX * invRange));
+  const toEyeY = f(backY - f(localY * invRange));
+  const toEyeZ = f(backZ - f(localZ * invRange));
+  const toEyeLen = f(Math.sqrt(f(f(toEyeX * toEyeX) + f(toEyeY * toEyeY) + f(toEyeZ * toEyeZ))));
+  const viewX = toEyeLen > ATMO_VIEW_EPSILON ? f(toEyeX / toEyeLen) : backX;
+  const viewY = toEyeLen > ATMO_VIEW_EPSILON ? f(toEyeY / toEyeLen) : backY;
+  const viewZ = toEyeLen > ATMO_VIEW_EPSILON ? f(toEyeZ / toEyeLen) : backZ;
+  const normalEnuX = f(f(normalX * f(frame[28])) + f(normalY * f(frame[29])) + f(normalZ * f(frame[30])));
+  const normalEnuY = f(f(normalX * f(frame[32])) + f(normalY * f(frame[33])) + f(normalZ * f(frame[34])));
+  const normalEnuZ = f(f(normalX * f(frame[36])) + f(normalY * f(frame[37])) + f(normalZ * f(frame[38])));
+  const facing = f(Math.max(0, Math.min(1, f(f(normalEnuX * viewX) + f(normalEnuY * viewY) + f(normalEnuZ * viewZ)))));
+  const eyeDist = invRange > ATMO_INV_RANGE_EPSILON ? f(toEyeLen / invRange) : f(ATMO_ORTHO_FALLBACK_DIST_M);
+  const fadeT = f(Math.max(0, Math.min(1, f(f(eyeDist - f(ATMO_FADE_NEAR_M)) / f(f(ATMO_FADE_FAR_M) - f(ATMO_FADE_NEAR_M))))));
+  const atmoFade = f(f(fadeT * fadeT) * f(3 - f(2 * fadeT)));
+  const sunDot = f(Math.max(0, f(f(normalX * f(frame[44])) + f(normalY * f(frame[45])) + f(normalZ * f(frame[46])))));
+  const sunLight = f(f(1) + f(f(f(f(0.58) + f(f(0.55) * sunDot)) - f(1)) * curve));
+  const rimLight = f(f(f(f(Math.pow(f(1 - facing), ATMO_RIM_EXPONENT)) * f(ATMO_RIM_STRENGTH)) * atmoFade) * f(curve * f(frame[41])));
+
   return {
     xy: [xyX, xyY],
     ecefDelta: [deltaX, deltaY, deltaZ],
     local: [localX, localY, localZ],
     shade,
     uv: [f(f(uTex * f(patch[28])) + f(patch[29])), f(f(vTex * f(patch[28])) + f(patch[30]))],
+    light: [sunLight, rimLight],
   };
 }
 

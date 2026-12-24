@@ -7,6 +7,7 @@ import { createShaderAssembler } from '../../src/packages/gpu/src/l2/shader-asse
 import { createUniformLayoutBuilder } from '../../src/packages/gpu/src/l2/uniform-layout.ts';
 import { UnifiedView } from '../../src/packages/view-morph/src/unified-view.ts';
 import type { UnifiedStyle } from '../../src/packages/scene/src/unified-draw.ts';
+import { unifiedPipeline } from '../../src/packages/scene/src/unified-draw.ts';
 import { UnifiedTerrain } from '../../src/packages/scene/src/unified-terrain.ts';
 import { UnifiedRaster } from '../../src/packages/scene/src/unified-raster.ts';
 import type { TerrainSurfaceSource } from '../../src/packages/scene/src/terrain-surface.ts';
@@ -683,5 +684,72 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     raster.destroy();
     expect(releasedBuffers).toBe(acquiredBuffers);
     expect(releasedTextures).toBe(createdTextures);
+  });
+
+  it('computes view-direction atmosphere rim symmetrically without washing out the Southern Hemisphere or close-up mountains', async () => {
+    const { services } = createMockGpuServices();
+    await unifiedPipeline(services, 'surface');
+    await unifiedTerrainPipeline(services);
+    const drawGeom = services.shaderAssembler.getModule('geometry', 'unified-geodetic-v1')?.wgslCode ?? '';
+    const terrainGeom = services.shaderAssembler.getModule('geometry', TERRAIN_PIPELINE_KEY)?.wgslCode ?? '';
+    // Both pipelines must derive facing from the real vertex-to-eye ray, never directly from anchor normal frame.up.
+    expect(drawGeom).not.toContain('clamp(dot(normal,frame.up.xyz)');
+    expect(terrainGeom).not.toContain('clamp(dot(normal, frame.up.xyz)');
+    expect(drawGeom).toContain('dot(normalEnu,viewDirEnu)');
+    expect(terrainGeom).toContain('dot(normalEnu, viewDirEnu)');
+
+    const segments = 16;
+    const rawHeights = new Float32Array((segments + 3) ** 2).fill(0);
+    const makeStyle = (lon: number, lat: number, zoom: number, pitch: number): UnifiedStyle => {
+      const view = new UnifiedView();
+      view.update(lon, lat, zoom, 0, pitch, 1, 1, 920, 760);
+      return {
+        width: 920,
+        height: 760,
+        curvature: 1,
+        perspective: 1,
+        atmosphere: true,
+        shadows: false,
+        sun: new Float32Array([0.6, 0.78, 0.2]),
+        view,
+        terrain: {
+          revision: 1,
+          elevationRange: [0, 3000],
+          exaggeration: 1,
+          hillshade: 0.3,
+          lightDirection: [-0.5, -0.7, 1],
+          sampleElevation: () => 0,
+        },
+      };
+    };
+
+    // Regression 1: tilted North Pole overview (pitch 65°, zoom 1.2) must NOT wash out Southern Hemisphere tiles.
+    const pitchedNorthStyle = makeStyle(0, 90, 1.2, 65);
+    const pitchedNorthFrame = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), pitchedNorthStyle, 1);
+    // Geographic Z1 tile (x=2, y=1) spans lon [0°, 90°], lat [0°, -90°]: row=0 is Equator (0°), row=4 is -22.5°.
+    const southPatch = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), { z: 1, x: 2, y: 1 }, true, segments);
+    const equatorV = evaluateTerrainVertexCPU(pitchedNorthFrame, southPatch, rawHeights, 0, 0);
+    const southMidV = evaluateTerrainVertexCPU(pitchedNorthFrame, southPatch, rawHeights, 0, 4);
+    expect(equatorV.light[1]).toBeLessThan(0.05);
+    expect(southMidV.light[1]).toBeLessThan(0.2);
+
+    // Regression 2: pitched North Pole (pitch 30°, zoom 2.25) keeps top (Siberia) and bottom (Mexico) limb rims balanced.
+    const polarTiltStyle = makeStyle(-95, 90, 2.25, 30);
+    const polarTiltFrame = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), polarTiltStyle, 1);
+    // Geographic Z2: lon 85° / lat 60° lies in (x=5, y=0) [45..90°, 45..90°]; lon -95° / lat 15° lies in (x=1, y=1) [-135..-90°, 0..45°].
+    const siberiaPatch = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), { z: 2, x: 5, y: 0 }, true, segments);
+    const mexicoPatch = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), { z: 2, x: 1, y: 1 }, true, segments);
+    const siberiaV = evaluateTerrainVertexCPU(polarTiltFrame, siberiaPatch, rawHeights, 14, 11);
+    const mexicoV = evaluateTerrainVertexCPU(polarTiltFrame, mexicoPatch, rawHeights, 14, 11);
+    expect(Math.abs(siberiaV.light[1] - mexicoV.light[1])).toBeLessThan(0.1);
+    expect(siberiaV.light[1]).toBeGreaterThan(0.05);
+    expect(mexicoV.light[1]).toBeLessThan(0.35);
+
+    // Regression 3: close-up steep 3D mountain view (Z13, pitch 80°) fades orbital rim to zero so relief stays sharp.
+    const mountainStyle = makeStyle(110.08, 34.485, 13, 80);
+    const mountainFrame = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), mountainStyle, 1);
+    const mountainPatch = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), { z: 13, x: 6600, y: 3256 }, false, segments);
+    const peakV = evaluateTerrainVertexCPU(mountainFrame, mountainPatch, rawHeights, 8, 8);
+    expect(peakV.light[1]).toBe(0);
   });
 });
