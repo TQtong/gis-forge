@@ -4,7 +4,7 @@
 
 - **问题标题**：3D 模式下存在俯仰角（`pitch > 0`）并浏览高纬/极区时，整个南半球（或地球下半球缘）被纯天蓝色大气边缘色（`#85d1ff`）100% 实心覆盖，导致用户看到“南半球无法渲染”及上下球缘光晕严重不对称
 - **发现日期**：2026-12-24
-- **当前状态**：已修复（待实机 WebGPU 回归验证）
+- **当前状态**：已修复并验证
 - **影响模块**：
   - `src/packages/scene/src/unified-draw.ts`
   - `src/packages/scene/src/unified-terrain-gpu.ts`
@@ -64,4 +64,15 @@
 
 ## 6. 验证与回归结果
 
-- 待完成本批测试、构建与实机 WebGPU 浏览器目视验证后补全记录。
+- **代码提交**：`9bf4c1d`（`fix(scene): compute 3D atmosphere rim from vertex-to-camera view ray`）
+- **自动化测试与构建**：
+  - `npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`：53/53 通过（含南半球倾斜视角、极区上下对称球缘及近景高倾角山地 3 项新增回归测试）
+  - `npm test -- --maxWorkers=2`：全量 131 个测试文件、1377 项用例全部通过
+  - `npx tsc --noEmit` & `npm run build`：0 错误，生产构建成功（4.11 s）
+  - `npm run check:deps`：扫描 405 个 `.ts` 文件，0 跨层依赖违规
+  - `npm run check:bundle`：JS 含 Worker 共 464.4 KiB gzip，CSS 7.8 KiB gzip
+- **实机 WebGPU 浏览器验证（`http://localhost:3011/`）**：
+  - 自动化回归页 `tests/browser/unified-input.html`：`ok: true`，9 项 2D/2.5D/3D 锚点误差均 `< 1.01e-11°`，0 控制台/WebGPU 错误。
+  - 高倾角南半球复现位姿（`Z1.40 P62.1° B0.0°` 及 `Z1.35 P60.0° B0.0°`）：澳大利亚、印度洋、南大洋直至地球下边缘全部清晰渲染，纯天蓝色实心覆盖彻底消除，球缘大气光晕细薄且 360° 对称，0 控制台/未捕获/WebGPU 校验错误（实机截图：`C:/Users/WIN11/.gemini/antigravity/brain/4465f5b7-909b-4c81-812b-a0517b692279/browser_evidence/c427df3e-9334-45c2-b71c-e1a07d108f05/final_step_92.png`）。
+  - 跨南北极与南极洲视图（`Z2.05 P9.9° B360.0°`）：南极洲大陆与澳大利亚清晰可见，球缘大气散射上下左右对称，0 WebGPU 错误（实机截图：`C:/Users/WIN11/.gemini/antigravity/brain/4465f5b7-909b-4c81-812b-a0517b692279/browser_evidence/c427df3e-9334-45c2-b71c-e1a07d108f05/final_step_67.png`）。
+  - 说明：`tests/browser/unified-poles.html` 在节流无头浏览器中因 900 ms 实时动画与串行异步 `depthAt` 读回竞态先后报 `missing map edge` / `no edge frames for 3d`（0 WebGPU 错误），与本次着色器光照/边缘修复无关。

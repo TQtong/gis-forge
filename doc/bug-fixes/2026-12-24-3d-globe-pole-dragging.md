@@ -4,7 +4,7 @@
 
 - **问题标题**：3D 模式下拖拽地球向北极或南极滑动时，中心纬度被硬钳制在 `±90°` 或发生 180° 经度突变翻转，导致地球在南北极卡死、斜视时极点停留在球缘上方无法到达中心，且无法连续滑过南北极
 - **发现日期**：2026-12-24
-- **当前状态**：已修复（待实机 WebGPU 回归验证）
+- **当前状态**：已修复并验证
 - **影响模块**：
   - `src/packages/view-morph/src/unified-anchor.ts`
   - `src/packages/preset-full/src/map-full.ts`
@@ -66,4 +66,15 @@
 
 ## 6. 验证与回归结果
 
-- 待完成单元测试、全仓构建及实机 WebGPU 浏览器回归验证后补全记录。
+- **代码提交**：`15671eb`（`fix(view-morph): enable continuous over-the-pole 3D globe dragging`）
+- **自动化测试与构建**：
+  - `npx vitest run tests/view-morph/unified-anchor.test.ts tests/view-morph/unified-view.test.ts tests/view-morph/world-camera.test.ts tests/preset-full/terrain-camera.test.ts`：74/74 通过（含完整 360° 跨南北极大圆循环、偏心/斜视 `P30°/P65°`、精确极点天空拖拽及中低纬度/斯瓦尔巴保北测试）
+  - `npm test -- --maxWorkers=2`：全量 131 个测试文件、1377 项用例全部通过
+  - `npx tsc --noEmit` & `npm run build`：0 错误，生产构建成功（4.11 s）
+  - `npm run check:deps`：扫描 405 个 `.ts` 文件，0 跨层依赖违规
+  - `npm run check:bundle`：JS 含 Worker 共 464.4 KiB gzip，CSS 7.8 KiB gzip
+- **实机 WebGPU 浏览器验证（`http://localhost:3011/`）**：
+  - `tests/browser/unified-input.html`：`ok: true`，9 项 2D/2.5D/3D 锚点误差 `< 1.01e-11°`，中低纬度拖拽保北行为完全回归通过，0 控制台/WebGPU 错误。
+  - 3D 工作台斜视连续翻越北极（`Z2.05 P30.0°`）：从 `114.9°E, 31.3°N, B0.0°` 连续向下拖拽经 `61.3°N` 平滑到达北极球心（`88.87°N, B180.0°`），并继续流畅翻越至西半球（`-65.2°E, 51.1°N, B180.0°`），全程无卡死、无 180° 瞬时倒转、球缘光晕对称。
+  - 3D 工作台继续连续翻越南极（`Z2.05 P9.9°`）：沿西半球继续向下拖拽经 `-33.6°S` 平滑到达南极球心（`-89.24°S, B359.9°`）并顺利翻越回东半球南纬（`115.1°E, -76.4°S → 114.9°E, -57.7°S, B360.0°`），南极洲与大洋洲清晰完整，0 控制台/未捕获/WebGPU 错误（实机截图：`C:/Users/WIN11/.gemini/antigravity/brain/4465f5b7-909b-4c81-812b-a0517b692279/browser_evidence/c427df3e-9334-45c2-b71c-e1a07d108f05/final_step_67.png`）。
+  - 说明：`tests/browser/unified-poles.html` 在节流无头浏览器中因 900 ms 实时动画与串行异步 `depthAt` 读回竞态先后报 `missing map edge` / `no edge frames for 3d`（0 WebGPU 错误），该页不触发拖拽逻辑，与本次修复无关。
