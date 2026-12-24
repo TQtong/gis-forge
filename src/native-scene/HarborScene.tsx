@@ -74,8 +74,12 @@ function describeFailure(reason: unknown): string {
  * @example addHarbor(map)
  */
 function addHarbor(map: MapFull): void {
+  // Resolve bundled Natural Earth II tiles against Vite's BASE_URL so subpath
+  // deployments (e.g. GitHub Pages /gis-forge/) load offline imagery reliably.
+  const base = import.meta.env.BASE_URL ?? '/';
   const earth = {
-    type: 'raster', tiles: ['/NaturalEarthII/{z}/{x}/{y}.jpg'], scheme: 'geographic' as const,
+    type: 'raster', tiles: [`${base.endsWith('/') ? base : `${base}/`}NaturalEarthII/{z}/{x}/{y}.jpg`],
+    scheme: 'geographic' as const,
     tmsFlipY: true, maxzoom: 2,
   };
   map.addSource('earth', earth);

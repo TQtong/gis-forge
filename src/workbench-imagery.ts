@@ -60,6 +60,7 @@ export interface WorkbenchImagery {
  * @stability internal
  */
 export function addLocalEarth(map: MapFull, base = '/'): void {
+  const prefix = base.endsWith('/') ? base : `${base}/`;
   map.addLayer({
     id: EARTH_LAYER,
     type: 'raster',
@@ -68,7 +69,7 @@ export function addLocalEarth(map: MapFull, base = '/'): void {
       scheme: 'geographic',
       tmsFlipY: true,
       maxzoom: 2,
-      tiles: [base + 'NaturalEarthII/{z}/{x}/{y}.jpg'],
+      tiles: [prefix + 'NaturalEarthII/{z}/{x}/{y}.jpg'],
     },
   });
 }

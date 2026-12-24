@@ -36,7 +36,9 @@ export function UnifiedWorkbench(): React.ReactElement {
       pitch: 0, accessibleTitle: 'GIS-Forge 统一 2D 2.5D 3D 地图' });
     mapRef.current = map;
     setActiveMap(map);
-    addLocalEarth(map);
+    // Resolve bundled Natural Earth II tiles against Vite's BASE_URL so subpath
+    // deployments (e.g. GitHub Pages /gis-forge/) never request from site root.
+    addLocalEarth(map, import.meta.env.BASE_URL);
     map.addSource('ugis-terrain', { type: 'cesium-terrain', url: 'https://sooncps.xwbuilders.com/api/ugis-dataprocess/v1/terrain/NhBLlMx3/' });
     map.addLayer({ id: 'terrain-3d', type: 'cesium-terrain', source: 'ugis-terrain',
       paint: { 'terrain-exaggeration': 1.8, 'terrain-ambient': 0.3, 'terrain-light-direction': [-0.5, -0.7, 1] },
