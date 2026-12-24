@@ -279,6 +279,49 @@ describe('persistent world camera', () => {
     expect(geo[2]).toBeCloseTo(eye3d.alt, 2);
   });
 
+  it('guards 3D close-zoom near-plane corners above mountains, keeps uncovered null probes above WGS84 ellipsoid, and extends far plane to elevated horizon', () => {
+    const camera = new WorldCamera();
+    const viewport = { width: 1280, height: 720, physicalWidth: 1280, physicalHeight: 720, pixelRatio: 1 };
+    const orbit = new UnifiedOrbit();
+
+    // 1. 3D close-zoom Z19.2 P89° on a 4140m summit with an adjacent 4600m peak behind the eye.
+    const mountainSample = (_lon: number, lat: number) => (lat < 34.4845 ? 4600 : 4140);
+    camera.values.set([110.08, 34.485, 19.2, 0, 89, 1, 1]);
+    const summit = camera.snapshot(1280, 720, 4140, {
+      sample: mountainSample,
+      targetShift: 4140,
+      elevationRange: [0, 4600],
+    });
+    const eye = orbit.update(camera.view, summit, viewport).eye;
+    expect(eye.alt).toBeGreaterThanOrEqual(mountainSample(eye.lon, eye.lat) + 5);
+    expect(camera.view.pitch).toBeLessThan(89);
+    // All four near-plane corners (Reversed-Z NDC z = 1) stay strictly above local terrain in WGS84.
+    const origin = camera.view.origin;
+    const sinLon = Math.sin(110.08 * RAD), cosLon = Math.cos(110.08 * RAD);
+    const sinLat = Math.sin(34.485 * RAD), cosLat = Math.cos(34.485 * RAD);
+    for (const nx of [-1, 1]) {
+      for (const ny of [-1, 1]) {
+        const corner = unprojectClip(summit.inverseVPMatrix, nx, ny, 1);
+        const upShift = corner[2] + 4140;
+        const radial = upShift * cosLat - corner[1] * sinLat;
+        const ex = origin[2] + radial * cosLon - corner[0] * sinLon;
+        const ey = origin[3] + radial * sinLon + corner[0] * cosLon;
+        const ez = origin[4] + corner[1] * cosLat + upShift * sinLat;
+        const geo = ecefToGeodetic(new Float64Array(3), ex, ey, ez);
+        expect(geo[2]).toBeGreaterThan(mountainSample(geo[0] / RAD, geo[1] / RAD));
+      }
+    }
+    // Far plane from a 4140 m summit must reach past the ~235 km geometric horizon.
+    expect(camera.view.far).toBeGreaterThan(235_000);
+
+    // 2. Uncovered null DEM area in 3D at Z22 P89° must still protect the WGS84 ellipsoid (h = 0).
+    camera.values.set([110.08, 34.485, 22, 0, 89, 1, 1]);
+    const ocean = camera.snapshot(1280, 720, 0, { sample: () => null, targetShift: 0 });
+    const oceanEye = orbit.update(camera.view, ocean, viewport).eye;
+    expect(oceanEye.alt).toBeGreaterThanOrEqual(5);
+    expect(camera.view.pitch).toBeLessThan(89);
+  });
+
   it('rejects invalid terrain constraints without mutating the existing view', () => {
     const camera = new WorldCamera();
     camera.values.set([116, 40, 12, 0, 45, 1, 0]);

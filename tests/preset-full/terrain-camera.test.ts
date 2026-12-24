@@ -544,4 +544,82 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
       map.remove();
     }
   });
+
+  it('prevents 3D middle-mouse pitch wind-up over steep ridges and protects bare 3D globes from dipping below the ellipsoid at Z22 P89°', async () => {
+    const moderateRidge = (_lon: number, lat: number): number => {
+      const south = VALLEY[1] - lat;
+      if (south <= 0.004) return 200;
+      const ramp = Math.min(1, (south - 0.004) / 0.01);
+      return 200 + ramp * 900;
+    };
+    const { map, canvas } = await createFullMap(
+      {
+        mode: '3d',
+        center: VALLEY,
+        zoom: 15,
+        bearing: 0,
+        pitch: 25,
+      },
+      true,
+    );
+    try {
+      const dem = attachTerrain(map, moderateRidge, 1.8);
+      await vi.waitFor(() => {
+        expect(dem.provider.ready).toBe(true);
+      });
+      expect(map.getPitch()).toBeCloseTo(25, 6);
+
+      // Drag down repeatedly into the ridge in 3D mode (360 px = +108 deg raw delta).
+      expect(middleMouse(canvas, 'mousedown', 600, 400)).toBe(false);
+      let y = 400;
+      for (let i = 0; i < 6; i++) {
+        y += 60;
+        middleMouse(window, 'mousemove', 600, y);
+      }
+      const clampedPitch = map.getPitch();
+      expect(clampedPitch).toBeGreaterThan(25);
+      expect(clampedPitch).toBeLessThan(65);
+      const eyeAtClamp = map.getCameraPosition();
+      expect(eyeAtClamp.alt).toBeGreaterThan(moderateRidge(eyeAtClamp.lon, eyeAtClamp.lat) * 1.8 + MIN_CLEARANCE);
+
+      // Dragging back up immediately releases pitch without unwinding an invisible buffer.
+      middleMouse(window, 'mousemove', 600, y - 30);
+      expect(map.getPitch()).toBeLessThan(clampedPitch - 5);
+      middleMouse(window, 'mouseup', 600, y - 30);
+
+      // Close-zoom Z19.2 P89° over steep ridge stays above terrain without penetrating.
+      map.jumpTo({ center: VALLEY, zoom: 19.2, bearing: 0, pitch: 89 * RAD });
+      const closeEye = map.getCameraPosition();
+      expect(closeEye.alt).toBeGreaterThan(moderateRidge(closeEye.lon, closeEye.lat) * 1.8 + MIN_CLEARANCE);
+    } finally {
+      map.remove();
+    }
+
+    // Bare 3D globe without any terrain layer must still stay above WGS84 ellipsoid at Z22 P89°
+    // while keeping high-altitude presets (e.g. 1500 m building-shadow, 8000 m sunset) exact.
+    const bare = await createFullMap({
+      mode: '3d',
+      center: VALLEY,
+      zoom: 22,
+      bearing: 0,
+      pitch: 89,
+    });
+    try {
+      const bareEye = bare.map.getCameraPosition();
+      expect(bareEye.alt).toBeGreaterThanOrEqual(MIN_CLEARANCE);
+      expect(bare.map.getPitch()).toBeLessThan(89);
+
+      for (const preset of [
+        { lon: 116.3974, lat: 39.9093, alt: 8000, bearing: 300, pitch: -5 },
+        { lon: 116.3974, lat: 39.9093, alt: 1500, bearing: 30, pitch: -30 },
+      ]) {
+        bare.map.setCameraPosition(preset);
+        const readback = bare.map.getCameraPosition();
+        expect(readback.alt).toBeCloseTo(preset.alt, 2);
+        expect(readback.pitch).toBeCloseTo(preset.pitch, 4);
+      }
+    } finally {
+      bare.map.remove();
+    }
+  });
 });

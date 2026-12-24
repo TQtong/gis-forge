@@ -333,13 +333,14 @@ export class UnifiedView {
     this.range = range;
     this.inverseFocalDistance = perspective / this.range;
 
-    // The depth interval is finite at both endpoints. Cover the visible horizon at
-    // low altitudes, deep valleys below elevated targets, and flat grazing rays.
+    // The depth interval is finite at both endpoints. Cover the visible horizon from
+    // the camera's true elevated altitude, deep valleys below elevated targets, and grazing rays.
     const minRelief = terrain?.elevationRange?.[0];
     const reliefDrop = minRelief !== undefined && Number.isFinite(minRelief)
       ? Math.max(0, terrain!.targetShift - minRelief)
       : 0;
-    const horizon = Math.sqrt(this.range * (this.range + 2 * WGS84_A));
+    const horizonHeight = this.range + Math.max(0, terrain?.targetShift ?? 0);
+    const horizon = Math.sqrt(horizonHeight * (horizonHeight + 2 * WGS84_A));
     this.nearLimit = this.range * NEAR_FRACTION;
     this.farLimit = this.range + Math.max(
       this.range,
@@ -401,8 +402,11 @@ export class UnifiedView {
         mercatorToLngLat(this.geographic, mx, clampedMy);
         const lon = wrap(this.longitude + this.geographic[0]);
         const lat = clampLatitude(this.geographic[1]);
-        const h = sample(lon, lat);
-        if (h !== null && Number.isFinite(h)) {
+        const raw = sample(lon, lat);
+        // Outside DEM coverage (null), UnifiedDraw still renders a sea-level surface at 0 m.
+        // Explicit finite negative elevations (e.g. Dead Sea) remain exact.
+        const h = raw === null ? 0 : raw;
+        if (Number.isFinite(h)) {
           let surfaceZ: number;
           if (c === 0) {
             surfaceZ = h * perspective - targetShift;
@@ -431,8 +435,11 @@ export class UnifiedView {
       const gLon = wrap(this.ecef[0] / RAD);
       const gLat = this.ecef[1] / RAD;
       const gAlt = this.ecef[2];
-      const h = sample(gLon, gLat);
-      if (h !== null && Number.isFinite(h) && Number.isFinite(gAlt)) {
+      const raw = sample(gLon, gLat);
+      // Guard the WGS84 ellipsoid floor (0 m) when DEM coverage is absent (null),
+      // while preserving explicit finite negative elevations and ignoring NaN/Infinity.
+      const h = raw === null ? 0 : raw;
+      if (Number.isFinite(h) && Number.isFinite(gAlt)) {
         const deficit = h + clearance - gAlt;
         if (deficit > 0) {
           const sinG = Math.sin(gLat * RAD), cosG = Math.cos(gLat * RAD);

@@ -329,9 +329,9 @@ export class MapFull extends Map25D {
     }
 
     let constraint: UnifiedTerrainConstraint | undefined;
-    if (v[5] > 0 && (active || this.sample)) {
+    if (v[5] > 0 && (active || this.sample || v[6] > 0)) {
       // Relief meshes subtract targetElevation * perspective in UnifiedDraw; custom baked
-      // options.elevation meshes do not apply frame.sun.w (targetShift = 0).
+      // options.elevation meshes and bare 3D ellipsoids use targetShift = 0.
       this.terrainConstraint.targetShift = active ? this.pose.targetElevation * v[5] : 0;
       if (active) {
         this.terrainBounds[0] = active.elevationRange[0] * active.exaggeration;

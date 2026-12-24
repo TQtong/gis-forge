@@ -4,7 +4,7 @@
 
 - **问题标题**：3D 模式下（`MapFull` `mode: '3d'`）高倾角或近景山地区域地形坍缩为平坦模糊的远景瓦片，并伴随近景边缘瓦片缺失黑洞与相机穿地
 - **发现日期**：2026-12-24
-- **当前状态**：修复中（已完成第 1 步，正在验证第 2 步：3D/弯曲自适应视锥瓦片覆盖）
+- **当前状态**：修复中（已完成第 1～3 步代码修复与模块验证，待执行全量回归、构建及真机 WebGPU 验证）
 - **影响模块**：
   - `src/packages/layer-cesium-terrain/src/unified-terrain-cover.ts`
   - `src/packages/scene/src/unified-planar-cover.ts`
@@ -88,8 +88,19 @@
   - 在 `UnifiedRaster.update()` 中取消 `curvature === 0` 限制，确保 3D 地形请求也优先拉取焦点瓦片；在 `UnifiedRaster.updateTerrain()` 中对 3D 模式同样启用 `terrain.pendingAt()` 焦点与近边等待，防止首次飞入山区 DEM 尚未到达时闪烁海平面 `0 m` 平面网格。
 - **边界与兼容性**：
   - `curvature === 0` 平面 2.5D 路径逻辑完全不变；覆盖 `WebMercator` 与 `Geographic` 双瓦片矩阵、南北极冠、日界线跨片、全球总览背面剔除及 `curvature = 0.5` 过渡态。
+- **对应提交**：`3628680`
 
-（第 3 步修复将在下一小步提交中同步补充。）
+### 第 3 步：`view-morph` 与 `preset-full` 加固 3D 椭球底面保底与高海拔远裁剪面
+
+- **修改文件**：
+  - `src/packages/view-morph/src/unified-view.ts`
+  - `src/packages/preset-full/src/map-full.ts`
+  - `tests/view-morph/world-camera.test.ts`
+  - `tests/preset-full/terrain-camera.test.ts`
+- **关键改动**：
+  - 在 `UnifiedView.requiredEyeZ()` 中，将 DEM 未覆盖区域（`sample()` 返回 `null`，渲染层仍按海平面 `0 m` 绘制）作为 `0 m` 地面参与碰撞检测；同时明确保留有限负海拔（如死海 `-430 m`）并继续忽略 `NaN`/`Infinity` 非法值。
+  - 在 `UnifiedView.update()` 中按真实海拔 `horizonHeight = this.range + Math.max(0, terrain?.targetShift ?? 0)` 计算地平线远面，防止在 4140 m 等高山峰顶近景（`Z18–Z19.2`）高倾角时远方 100–235 km 真实山脉被远裁剪面截断。
+  - 在 `MapFull.synchronize()` 中对 `v[5] > 0 && (active || this.sample || v[6] > 0)` 启用碰撞约束，确保无地形图层或 `terrain.provider.ready` 前的纯 3D 球体在 `Z20–Z22, P89°` 下同样不会穿透 WGS84 椭球面，同时不影响 `1500 m` 建筑阴影、`8000 m` 日落等全部球体预设。
 
 ## 6. 修复验证与回归
 
@@ -106,8 +117,14 @@
   - `npx tsc --noEmit` → 通过（0 错误）
   - `npm run check:deps` → 通过（403 `.ts` 文件，0 违规）
   - `npx vitest run tests/scene/ --maxWorkers=2` → 通过（4 文件，57/57 用例通过；`tests/scene/unified-raster.test.ts` 31/31 通过，含 3D 华山 `Z17.1 P88° B90°` 高倾角焦点保持 `z >= 16`、`Z18 P0°` 山顶/深谷边缘单层全覆盖、日界线 3D 高倾角、全球总览背面剔除、极区、弯曲过渡态及 3D 流式 DEM 等待回归用例）
-- 全量单元测试、构建、Bundle 体积与真机 WebGPU 3D 渲染验证待全部修复完成后统一执行并记录。
+### 第 3 步验证（已通过）
+
+- 执行命令（Node `v22.23.2`）：
+  - `npx tsc --noEmit` → 通过（0 错误）
+  - `npm run check:deps` → 通过（403 `.ts` 文件，0 违规）
+  - `npx vitest run tests/view-morph/ tests/preset-full/ --maxWorkers=2` → 通过（5 文件，89/89 用例通过；其中 `tests/view-morph/world-camera.test.ts` 28/28 通过、`tests/preset-full/terrain-camera.test.ts` 6/6 通过，覆盖 3D 近景 `Z19.2 P89°` 4140 m 山顶与 4600 m 邻峰视点/近面四角穿地防护、远裁剪面覆盖 `> 235 km` 真实地平线、DEM 未覆盖区域 `null` 与纯 3D 球体 `Z22 P89°` 椭球底面保底、3D 陡脊中键拖拽无蓄压及 `1500 m` / `8000 m` 球体预设精确性）
+- 全量单元测试、构建、Bundle 体积与真机 WebGPU 3D 渲染验证待随后统一执行并记录。
 
 ## 7. 结论与后续状态
 
-- 当前处于第 1 步修复与验证阶段，尚未完成全部 3D 修复与真机 WebGPU 回归验证。
+- 已完成全部 4 项根因的代码修复与分步模块回归验证；下一步执行全仓库测试、构建、Bundle 检查与真机 WebGPU 实测。
