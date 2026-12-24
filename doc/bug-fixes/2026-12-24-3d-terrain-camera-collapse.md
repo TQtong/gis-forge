@@ -4,7 +4,7 @@
 
 - **问题标题**：3D 模式下（`MapFull` `mode: '3d'`）高倾角或近景山地区域地形坍缩为平坦模糊的远景瓦片，并伴随近景边缘瓦片缺失黑洞与相机穿地
 - **发现日期**：2026-12-24
-- **当前状态**：修复中（已完成第 1 步：修复 3D 地形覆盖高度偏移）
+- **当前状态**：修复中（已完成第 1 步，正在验证第 2 步：3D/弯曲自适应视锥瓦片覆盖）
 - **影响模块**：
   - `src/packages/layer-cesium-terrain/src/unified-terrain-cover.ts`
   - `src/packages/scene/src/unified-planar-cover.ts`
@@ -74,8 +74,22 @@
   - 保持 SSE 距离计算锚定在目标高度参考面 `[z0, z1]`，避免高差包围盒包住相机引发近景瓦片细分爆炸。
 - **边界与兼容性**：
   - 保持 `targetElevation` 为 `0` 或未设置时与原有行为完全一致；覆盖正/负海拔、近景高倾角、日界线、极区及 `NaN`/`Infinity` 非法高程输入。
+- **对应提交**：`2d6d9c7`
 
-（第 2、3 步修复将在后续小步提交中同步补充。）
+### 第 2 步：`scene` 新增 3D/弯曲自适应视锥与地平线覆盖，并补齐 3D DEM 流式等待
+
+- **修改文件**：
+  - `src/packages/scene/src/unified-planar-cover.ts`
+  - `src/packages/scene/src/unified-raster.ts`
+  - `tests/scene/unified-raster.test.ts`
+- **关键改动**：
+  - 将 `unified-planar-cover.ts` 扩展为通用 `unifiedCover()`（保留 `planarCover()` 兼容导出）：在 `curvature > 0`（3D 球体与弯曲过渡）分支中，使用精确的 Float64 大地纬度 `atan2(origin[4], rho * (1 - e²))` 与从 `view.vp` 第 3 行还原的视点局部 ENU 位置，按 WGS84 单位球地平线剔除背面半球（先还原 `targetShift`），以经纬区间法向点积 `[dMin, dMax]` 计算扣除 `targetShift` 后的局部天向包围盒 `[zLow, zHigh]` 与横向高程余量，逐片（跨 `±π` 对跖经线自动拆片）通过 WebGPU 6 面反向深度视锥及单屏外框余量测试，并在目标高度参考面上以 `ratio²` 透视透视压缩比贪心细分至 64 块预算上限。
+  - 在 `UnifiedRaster.cover()` 中：对 3D/弯曲带地形视图（`perspective > 0 && terrain && curvature > 0`）始终调用 `unifiedCover()`，同时消除高倾角 `z = 3`（`⬡ 80`）坍缩与 `Z18` 近景边缘深谷漏选黑洞；对 3D/弯曲无地形视图在 `globe || z < ideal - 1` 时同样调用 `unifiedCover()`，避免无地形高倾角退化。
+  - 在 `UnifiedRaster.update()` 中取消 `curvature === 0` 限制，确保 3D 地形请求也优先拉取焦点瓦片；在 `UnifiedRaster.updateTerrain()` 中对 3D 模式同样启用 `terrain.pendingAt()` 焦点与近边等待，防止首次飞入山区 DEM 尚未到达时闪烁海平面 `0 m` 平面网格。
+- **边界与兼容性**：
+  - `curvature === 0` 平面 2.5D 路径逻辑完全不变；覆盖 `WebMercator` 与 `Geographic` 双瓦片矩阵、南北极冠、日界线跨片、全球总览背面剔除及 `curvature = 0.5` 过渡态。
+
+（第 3 步修复将在下一小步提交中同步补充。）
 
 ## 6. 修复验证与回归
 
@@ -85,6 +99,13 @@
   - `npx tsc --noEmit` → 通过（0 错误）
   - `npm run check:deps` → 通过（403 `.ts` 文件，0 违规）
   - `npx vitest run tests/layer-cesium-terrain/ --maxWorkers=2` → 通过（1 文件，12/12 用例通过，含新增高海拔 `targetElevation = 4140 m` 3D 地平线与视锥偏移、省略高程区间及死海 `-430 m` 盆地回归用例）
+
+### 第 2 步验证（已通过）
+
+- 执行命令（Node `v22.23.2`）：
+  - `npx tsc --noEmit` → 通过（0 错误）
+  - `npm run check:deps` → 通过（403 `.ts` 文件，0 违规）
+  - `npx vitest run tests/scene/ --maxWorkers=2` → 通过（4 文件，57/57 用例通过；`tests/scene/unified-raster.test.ts` 31/31 通过，含 3D 华山 `Z17.1 P88° B90°` 高倾角焦点保持 `z >= 16`、`Z18 P0°` 山顶/深谷边缘单层全覆盖、日界线 3D 高倾角、全球总览背面剔除、极区、弯曲过渡态及 3D 流式 DEM 等待回归用例）
 - 全量单元测试、构建、Bundle 体积与真机 WebGPU 3D 渲染验证待全部修复完成后统一执行并记录。
 
 ## 7. 结论与后续状态

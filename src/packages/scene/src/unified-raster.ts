@@ -8,7 +8,7 @@ import type { TileCoord } from '../../core/src/types/index.ts';
 import { createErrorRecovery, createRequestScheduler, type RenderResourceServices, type WorkerPool } from '../../runtime/src/index.ts';
 import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
 import { UnifiedTerrain, type SurfacePatch } from './unified-terrain.ts';
-import { planarCover } from './unified-planar-cover.ts';
+import { unifiedCover } from './unified-planar-cover.ts';
 
 /** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
 export interface UnifiedRasterOptions {
@@ -342,6 +342,13 @@ export class UnifiedRaster {
     let z = Math.min(limit, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
     if (z <= base) return this.roots;
     const ideal = z;
+    // Curved 3D/morph terrain needs 3D elevation-shifted frustum AABBs and horizon
+    // culling at every tilt; sea-level 9-point probes miss edge valleys/ridges at
+    // close zoom and collapse tilted skies to a coarse whole-world z=3 grid.
+    if (style.perspective > 0 && style.terrain && style.curvature > 0) {
+      const leaves = unifiedCover(style, scheme, base, ideal, DETAIL_LIMIT);
+      if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
+    }
     let west = lon, east = lon, south = lat, north = lat;
     const planar = style.view.planarBounds();
     if (planar) ({ west, east, south, north } = planar);
@@ -359,8 +366,8 @@ export class UnifiedRaster {
     for (; z > base; z--) {
       // A single far corner may see sky or kilometres of horizon. Once a
       // uniform grid costs more than one level of detail, refine locally.
-      if (style.terrain && style.curvature === 0 && style.perspective > 0 && (globe || z < ideal - 1)) {
-        const leaves = planarCover(style, scheme, base, ideal, DETAIL_LIMIT);
+      if (style.perspective > 0 && (style.curvature > 0 || style.terrain) && (globe || z < ideal - 1)) {
+        const leaves = unifiedCover(style, scheme, base, ideal, DETAIL_LIMIT);
         if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
       }
       const nx = scheme.numX(z), ny = scheme.numY(z);
@@ -419,11 +426,12 @@ export class UnifiedRaster {
     // even for a fully resident local matrix or a source with limited zoom.
     this.update(lon, lat, zoom, style);
     // An empty cache during metadata/DEM loading is different from a real
-    // zero elevation. Keep the last pair until the target has usable data.
+    // zero elevation. Hold the previous surface in both 2.5D and 3D until
+    // the target and projected near edge have usable elevation data.
     const planar = style.curvature === 0;
-    let waiting = planar && (terrain.pendingAt?.(lon, lat) ??
-      (terrain.sampleElevation(lon, lat, 'surface') == null && terrain.isLoaded !== true));
-    if (planar && terrain.pendingAt && !waiting) {
+    let waiting = terrain.pendingAt?.(lon, lat) ??
+      (terrain.sampleElevation(lon, lat, 'surface') == null && terrain.isLoaded !== true);
+    if (terrain.pendingAt && !waiting) {
       // At grazing angles the foreground can be a different DEM row. A
       // missing row sampled as sea level creates a vertical wall of imagery.
       // Check only the projected near edge, not every queued neighbour.
@@ -615,7 +623,7 @@ export class UnifiedRaster {
       }
       target = [...images.values()];
     }
-    if (relief && style.curvature === 0 && target !== this.roots) {
+    if (relief && target !== this.roots) {
       // Rectangular covers are scanned north-to-south. Start the focal request
       // first, without reordering the mesh array that defines shared edges.
       const { scheme } = this.source;

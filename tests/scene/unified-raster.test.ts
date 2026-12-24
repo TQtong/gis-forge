@@ -5,8 +5,9 @@ import type { WorkerTask } from '../../src/packages/runtime/src/worker-pool.ts';
 import { UnifiedRaster, type UnifiedRasterOptions } from '../../src/packages/scene/src/unified-raster.ts';
 import type { UnifiedStyle } from '../../src/packages/scene/src/unified-draw.ts';
 import { UnifiedView } from '../../src/packages/view-morph/src/unified-view.ts';
+import { Geographic } from '../../src/packages/core/src/geo/geographic-tiling-scheme.ts';
 import { WebMercator } from '../../src/packages/core/src/geo/web-mercator-tiling-scheme.ts';
-import { planarCover } from '../../src/packages/scene/src/unified-planar-cover.ts';
+import { planarCover, unifiedCover } from '../../src/packages/scene/src/unified-planar-cover.ts';
 import { UnifiedTerrain } from '../../src/packages/scene/src/unified-terrain.ts';
 
 /** Use actual worker and projection code; observe the final GPU allocation/encoding boundary. */
@@ -680,6 +681,156 @@ describe('unified raster lifetime', () => {
     expect(raster.querySurfaceElevation(45, 22.5)).toBeNull();
     relief.destroy();
     expect(relief.sampleElevation(45, 22.5)).toBeNull();
+  });
+
+  it('keeps fine 3D curved foreground terrain and imagery at high pitch when sky enters the viewport', async () => {
+    const { raster, style, requests } = setup({ geographic: false, tms: false, maxzoom: 19 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    style.terrain = {
+      revision: 1,
+      elevationRange: [-12000, 9000],
+      exaggeration: 1.8,
+      lightDirection: [-0.5, -0.7, 1],
+      hillshade: 0.3,
+      sampleElevation: (lon, lat) => 2200 + 80 * Math.cos(120 * lon) * Math.cos(120 * lat),
+    };
+    style.targetElevation = 4140;
+    style.width = 1400;
+    style.height = 900;
+    style.perspective = 1;
+    style.curvature = 1;
+    await raster.initialize();
+    // 华山峰顶 3D 高倾角：顶边射线进入天空，旧实现会坍缩回全球 z=3（64 块 5000 km 瓦片）。
+    style.view.update(110.08, 34.485, 17.1, 90, 88, 1, 1, 1400, 900);
+    expect(style.view.unproject(700, 0)).toBeNull();
+    raster.updateTerrain(110.08, 34.485, 17.1, style);
+    await vi.waitFor(() => {
+      raster.updateTerrain(110.08, 34.485, 17.1, style);
+      expect(raster.terrainTileCount).toBeGreaterThan(0);
+      expect(raster.pendingTiles).toBe(0);
+    }, { timeout: 5000 });
+    raster.encode({} as GPURenderPassEncoder, style, 1);
+    const grids = requests.filter(t => t.heights);
+    expect(grids.length).toBeGreaterThan(0);
+    expect(grids.length).toBeLessThanOrEqual(64);
+    expect(gpu.draws.length).toBe(grids.length);
+    const focusIdx = grids.findIndex(t =>
+      t.x === Math.floor(WebMercator.lngX(110.08, t.z)) &&
+      t.y === Math.floor(WebMercator.latY(34.485, t.z)));
+    expect(focusIdx).toBeGreaterThanOrEqual(0);
+    // 焦点必须保持高精层级而非退化到 z=3，且绑定对应高清航空影像。
+    expect(grids[focusIdx].z).toBeGreaterThanOrEqual(16);
+    expect(gpu.draws[focusIdx]).toBe(`/earth/${grids[focusIdx].z}/${grids[focusIdx].x}/${grids[focusIdx].y}.jpg`);
+  });
+
+  it('covers 3D curved close-zoom mountain valleys, date-line tilts, global overviews, geographic poles, and morphs without gaps or back-side leaks', () => {
+    const { style } = setup();
+    style.width = 1400;
+    style.height = 900;
+    style.perspective = 1;
+    style.terrain = {
+      revision: 1,
+      elevationRange: [-12000, 9000],
+      exaggeration: 1.8,
+      lightDirection: [0, 0, 1],
+      hillshade: 0.3,
+      sampleElevation: () => 2300,
+    };
+    style.targetElevation = 4140;
+
+    // 1. 3D 近景 Z18 P0° 俯视 4140 m 山顶，视口外侧低至 0 m 深谷瓦片必须因 3D 包围盒被覆盖。
+    style.curvature = 1;
+    style.view.update(110.08, 34.485, 18, 0, 0, 1, 1, 1400, 900);
+    const close3d = unifiedCover(style, WebMercator, 1, 19, 64);
+    expect(close3d.length).toBeLessThanOrEqual(64);
+    // 屏幕边角下探至 0 m 深谷（偏离焦点约 ±0.008°）必须存在单层覆盖，消除边缘黑洞。
+    const edgeValleyPoints: [number, number][] = [
+      [110.08, 34.485],
+      [110.088, 34.485],
+      [110.072, 34.485],
+      [110.08, 34.491],
+      [110.08, 34.479],
+    ];
+    for (const [lon, lat] of edgeValleyPoints) {
+      const covering = close3d.filter(t =>
+        t.x === Math.floor(WebMercator.lngX(lon, t.z)) &&
+        t.y === Math.floor(WebMercator.latY(lat, t.z)));
+      expect(covering, `${lon},${lat}`).toHaveLength(1);
+    }
+
+    // 2. 3D 日界线高倾角（Z15, P85°）：屏幕命中地面处全部精确覆盖一次且焦点不降级。
+    style.targetElevation = 0;
+    style.view.update(179.998, 34, 15, 45, 85, 1, 1, 1400, 900);
+    const dateline3d = unifiedCover(style, WebMercator, 1, 16, 64);
+    expect(dateline3d.length).toBeLessThanOrEqual(64);
+    const focusDL = dateline3d.find(t =>
+      t.x === Math.floor(WebMercator.lngX(179.998, t.z)) &&
+      t.y === Math.floor(WebMercator.latY(34, t.z)));
+    expect(focusDL?.z).toBeGreaterThanOrEqual(15);
+    let hits = 0;
+    for (let y = 0; y <= 900; y += 60) for (let x = 0; x <= 1400; x += 100) {
+      const point = style.view.unproject(x, y);
+      if (!point || Math.abs(point[1]) > 85) continue;
+      const covering = dateline3d.filter(t =>
+        t.x === Math.floor(WebMercator.lngX(point[0], t.z)) &&
+        t.y === Math.floor(WebMercator.latY(point[1], t.z)));
+      expect(covering, String(point)).toHaveLength(1);
+      hits++;
+    }
+    expect(hits).toBeGreaterThan(80);
+
+    // 3. 3D 全球总览（zoom=2.25, P0°）：剔除背面半球瓦片，正面完整可见。
+    style.terrain = undefined;
+    style.view.update(0, 0, 2.25, 0, 0, 1, 1, 1400, 900);
+    const globe = unifiedCover(style, WebMercator, 1, 3, 64);
+    expect(globe.length).toBeGreaterThan(0);
+    expect(globe.length).toBeLessThan(64);
+    // 0° 本初子午线正面应剔除 180° 对跖点瓦片（z=3 的 x=0 或 x=7 对应 ±135°..±180°）。
+    expect(globe.every(t => !(t.z === 3 && (t.x === 0 || t.x === 7)))).toBe(true);
+
+    // 4. 地理瓦片极区与弯曲过渡态（curvature=0.5, P80°）均保持焦点高精且无异常。
+    style.view.update(0, 89.5, 5, 0, 15, 1, 1, 1400, 900);
+    const northPole = unifiedCover(style, Geographic, 1, 5, 64);
+    expect(northPole.length).toBeGreaterThan(0);
+    expect(northPole.length).toBeLessThanOrEqual(64);
+
+    style.curvature = 0.5;
+    style.view.update(110.08, 34.485, 15, 0, 80, 1, 0.5, 1400, 900);
+    const morph = unifiedCover(style, WebMercator, 1, 16, 64);
+    expect(morph.length).toBeLessThanOrEqual(64);
+    const morphFocus = morph.find(t =>
+      t.x === Math.floor(WebMercator.lngX(110.08, t.z)) &&
+      t.y === Math.floor(WebMercator.latY(34.485, t.z)));
+    expect(morphFocus?.z).toBeGreaterThanOrEqual(15);
+  });
+
+  it('holds the previous 3D terrain mesh while streaming DEM tiles at focus are still pending', async () => {
+    const { raster, style, requests } = setup({ geographic: false, tms: false, maxzoom: 2 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    let pending = true;
+    const terrain = {
+      revision: 0,
+      elevationRange: [0, 3000] as const,
+      exaggeration: 1,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0,
+      isLoaded: false,
+      pendingAt: () => pending,
+      sampleElevation: () => (pending ? null : 1850),
+    };
+    style.terrain = terrain;
+    style.perspective = 1;
+    style.curvature = 1;
+    await raster.initialize();
+    style.view.update(110.08, 34.485, 15, 0, 60, 1, 1, style.width, style.height);
+    raster.updateTerrain(110.08, 34.485, 15, style);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(requests.some(t => t.heights)).toBe(false);
+    pending = false;
+    terrain.revision++;
+    raster.updateTerrain(110.08, 34.485, 15, style);
+    await vi.waitFor(() => expect(raster.terrainTileCount).toBeGreaterThan(0), { timeout: 3000 });
+    expect(requests.filter(t => t.heights).every(t => t.heights!.every(h => h === 1850))).toBe(true);
   });
 
   it.each([{ maxzoom: NaN }, { maxzoom: 30 }, { maxzoom: -1 }, { url: '/bad/{x}' },
