@@ -833,6 +833,56 @@ describe('unified raster lifetime', () => {
     expect(requests.filter(t => t.heights).every(t => t.heights!.every(h => h === 1850))).toBe(true);
   });
 
+  it('publishes the first relief generation across a ±1 LOD morph shift and then refines while still aborting teleports', async () => {
+    const { services, submit, dirty, report } = setup();
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const workers = { submit } as unknown as UnifiedRasterOptions['workers'];
+    const relief = new UnifiedTerrain(services, workers, false, dirty, report);
+    const gate = Promise.withResolvers<void>();
+    const worker = submit.getMockImplementation()!;
+    submit.mockImplementationOnce(async task => {
+      await gate.promise;
+      return worker(task);
+    });
+    const terrain = {
+      revision: 0, elevationRange: [0, 2000] as const, exaggeration: 1,
+      lightDirection: [0, 0, 1] as const, hillshade: 0, sampleElevation: () => 920,
+    };
+    const fineCover = [{ z: 16, x: 52806, y: 26058 }, { z: 16, x: 52807, y: 26059 }];
+    const morphCover = [{ z: 15, x: 26403, y: 13029 }];
+    try {
+      // 首代在建时焦点从 z16 平滑退一级到同地理格子的 z15：不得中止首代构建。
+      relief.update(terrain, fineCover, true, fineCover[1]);
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      const firstSignal = submit.mock.calls[0][0].abortSignal!;
+      relief.update(terrain, morphCover, true, morphCover[0]);
+      expect(firstSignal.aborted).toBe(false);
+      gate.resolve();
+      await vi.waitFor(() => expect(relief.patches.map(p => p.tile)).toEqual(fineCover), { timeout: 2000 });
+      // 首代发布后，因最终 cover 已变化，下一轮会自动细化到 morphCover。
+      relief.update(terrain, morphCover, true, morphCover[0]);
+      await vi.waitFor(() => expect(relief.patches.map(p => p.tile)).toEqual(morphCover), { timeout: 2000 });
+      // 大跨度缩放跳转（|Δz| > 1）仍会立即中止过时任务，不发布陈旧层级。
+      const secondGate = Promise.withResolvers<void>();
+      submit.mockImplementationOnce(async task => {
+        await secondGate.promise;
+        return worker(task);
+      });
+      const teleportCover = [{ z: 4, x: 12, y: 6 }];
+      relief.update(terrain, [{ z: 15, x: 26404, y: 13029 }], true, { z: 15, x: 26404, y: 13029 });
+      await vi.waitFor(() => expect(submit.mock.calls.length).toBeGreaterThanOrEqual(4));
+      const secondSignal = submit.mock.calls.at(-1)![0].abortSignal!;
+      relief.update(terrain, teleportCover, true, teleportCover[0]);
+      expect(secondSignal.aborted).toBe(true);
+      secondGate.resolve();
+      await vi.waitFor(() => expect(relief.patches.map(p => p.tile)).toEqual(teleportCover), { timeout: 2000 });
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve();
+      relief.destroy();
+    }
+  });
+
   it.each([{ maxzoom: NaN }, { maxzoom: 30 }, { maxzoom: -1 }, { url: '/bad/{x}' },
     { url: '/q/{quadkey}.jpg', geographic: true }])('rejects incompatible matrix options %o', options => {
     expect(() => setup(options)).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));

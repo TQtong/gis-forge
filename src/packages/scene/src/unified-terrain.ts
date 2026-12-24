@@ -32,7 +32,25 @@ const SAMPLE_BUDGET_MS = 3;
 const COALESCE_MS = 80;
 /** Bounded recovery after a failed upload, without spinning the frame loop. */
 const RECOVERY_MS = 2000;
+/** Maximum LOD delta tolerated on the first unpublished build during a mode morph. */
+const FIRST_BUILD_LOD_TOLERANCE = 1;
 let sequence = 0;
+
+/**
+ * Test whether a staged tile overlaps the current optical focus within one quadtree
+ * level. Both Web Mercator and Geographic schemes halve column and row per level.
+ * @param tile Candidate leaf already in an in-flight generation.
+ * @param focus Latest focal tile requested by the camera.
+ * @returns True when the tiles represent the same cell or an immediate parent/child.
+ * @example coversFocusWithinOneLevel({ z: 16, x: 52807, y: 26059 }, { z: 15, x: 26403, y: 13029 })
+ */
+function coversFocusWithinOneLevel(tile: TileCoord, focus: TileCoord): boolean {
+  const dz = tile.z - focus.z;
+  if (Math.abs(dz) > FIRST_BUILD_LOD_TOLERANCE) return false;
+  if (dz === 0) return tile.x === focus.x && tile.y === focus.y;
+  if (dz === 1) return Math.floor(tile.x / 2) === focus.x && Math.floor(tile.y / 2) === focus.y;
+  return tile.x === Math.floor(focus.x / 2) && tile.y === Math.floor(focus.y / 2);
+}
 
 /**
  * Match a finer tile's boundary to the straight triangle edges of its coarser
@@ -287,13 +305,19 @@ export class UnifiedTerrain {
 
   /**
    * Confirm that a generation can supply the latest focal mesh at its requested LOD.
+   * Before the first relief generation is published, accept a ±1 level shift over the
+   * same geographic cell so projection morphs publish immediately and then refine.
    * @param tiles Candidate geometry set.
    * @returns Whether the centre remains covered.
    * @example this.containsFocus(this.cover)
    */
   private containsFocus(tiles: readonly TileCoord[]): boolean {
     const focus = this.focus;
-    return !!focus && tiles.some(t => t.z === focus.z && t.x === focus.x && t.y === focus.y);
+    if (!focus) return false;
+    const allowMorphLod = this.live.length === 0;
+    return tiles.some(t => allowMorphLod
+      ? coversFocusWithinOneLevel(t, focus)
+      : t.z === focus.z && t.x === focus.x && t.y === focus.y);
   }
 
   /**
