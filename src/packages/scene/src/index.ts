@@ -149,3 +149,14 @@ export function initializeL4(): L4Context {
 export { UnifiedLayer, type WorldBatch, type WorldLayerOptions } from './unified-layer.ts';
 export { UnifiedRaster } from './unified-raster.ts';
 export type { UnifiedStyle } from './unified-draw.ts';
+export {
+  UnifiedTerrainRenderer,
+  TerrainGridGeometry,
+  unifiedTerrainPipeline,
+  buildTerrainGridBuffers,
+  packTerrainPatchParams,
+  packTerrainFrameUniform,
+  evaluateTerrainVertexCPU,
+  createTerrainGpuPatch,
+  releaseTerrainGpuPatch,
+} from './unified-terrain-gpu.ts';

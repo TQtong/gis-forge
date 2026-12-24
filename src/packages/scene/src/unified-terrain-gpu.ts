@@ -1,0 +1,1246 @@
+import { WGS84_A, WGS84_E2, geodeticToECEF } from '../../core/src/geo/ellipsoid.ts';
+import { Geographic } from '../../core/src/geo/geographic-tiling-scheme.ts';
+import { EARTH_CIRCUMFERENCE, MAX_LATITUDE, lngLatToMercator } from '../../core/src/geo/mercator.ts';
+import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import type { TileCoord } from '../../core/src/types/index.ts';
+import type { RenderResourceServices } from '../../runtime/src/index.ts';
+import type { UnifiedStyle } from './unified-draw.ts';
+
+/** Per-frame shared TerrainFrame uniform size in float32 elements (256 bytes, 16-byte aligned). */
+export const TERRAIN_FRAME_FLOATS = 64;
+/** Per-patch PatchParams uniform size in float32 elements (128 bytes, 16-byte aligned). */
+export const TERRAIN_PATCH_FLOATS = 32;
+/** ShaderAssembler module and template key for the GPU vertex-displacement terrain pipeline. */
+export const TERRAIN_PIPELINE_KEY = 'unified-terrain-displacement-v1';
+
+/** Degrees to radians factor. */
+const RAD = Math.PI / 180;
+/** Exact half-circumference of Web Mercator world in metres. */
+const HALF_WORLD = EARTH_CIRCUMFERENCE * 0.5;
+/** Split-Double low residual of EARTH_CIRCUMFERENCE for multi-world planar wrapping. */
+const WORLD_WIDTH_LOW = EARTH_CIRCUMFERENCE - Math.fround(EARTH_CIRCUMFERENCE);
+/** Web Mercator latitude limit in radians (atan(sinh(pi))). */
+const MAX_LAT_RAD = MAX_LATITUDE * RAD;
+/** Sine of the Web Mercator latitude limit, used to clamp geographic Mercator Y cleanly. */
+const SIN_MAX_LAT = Math.sin(MAX_LAT_RAD);
+/** Cosine at the Web Mercator cutoff (~0.08626673833), matching UnifiedDraw polar cap fade. */
+const COS_MAX_LAT = Math.cos(MAX_LAT_RAD);
+/** Maximum grid segments that safely fit inside uint16 indices (255² = 65025 <= 65535). */
+const MAX_UINT16_SEGMENTS = 254;
+/** Maximum allowed grid subdivisions per tile edge, aligned with dual-grid limits. */
+const MAX_TERRAIN_SEGMENTS = 512;
+/** Threshold below which atanh(x) uses its 5th-order Taylor polynomial for full f32 precision. */
+const ATANH_TAYLOR_THRESHOLD = 0.05;
+/** Pole snap threshold in radians (~89.99999°) so polar vertices have exact X=Y=0 in ECEF. */
+const POLE_SNAP_RAD = Math.PI * 0.5 - 1e-6;
+/** Threshold for skipping hillshade near singularities (poles). */
+const HILLSHADE_COS_EPSILON = 1e-5;
+
+type BufferLease = ReturnType<RenderResourceServices['bufferPool']['acquire']>;
+
+/** Shared static indexed grid buffers cached per segment subdivision count. */
+export interface TerrainGridLease {
+  /** Number of grid cells along each tile edge (e.g. 32). */
+  readonly segments: number;
+  /** Shared static (segments + 1)² vec2f(col, row) vertex buffer. */
+  readonly vertices: BufferLease;
+  /** Shared static segments² × 6 index buffer matching NW-SW-SE / NW-SE-NE diagonal split. */
+  readonly indices: BufferLease;
+  /** Index element format for `pass.setIndexBuffer`. */
+  readonly indexFormat: GPUIndexFormat;
+  /** Total triangle index count (`segments * segments * 6`). */
+  readonly indexCount: number;
+}
+
+/** Per-patch GPU resources for the WebGPU vertex-displacement terrain pipeline. */
+export interface TerrainGpuPatchResources {
+  /** Padded (segments + 3)² raw unexaggerated elevation storage buffer (4.9 KB at segments=32). */
+  readonly heightsBuffer: BufferLease;
+  /** Bind group @group(1) exposing `patchHeights` storage array. */
+  readonly heightsGroup: GPUBindGroup;
+  /** Static 128-byte PatchParams uniform buffer (tile center trig + Split-Double + UV rect). */
+  readonly paramsBuffer: BufferLease;
+  /** Bind group @group(2) exposing `patch` uniform. */
+  readonly paramsGroup: GPUBindGroup;
+  /** CPU backing array for PatchParams to avoid re-uploading when UV rect is unchanged. */
+  readonly paramsData: Float32Array;
+  /** Canonical tile west boundary in world fractions [-0.5, 0.5] for planar multi-world instancing. */
+  readonly westFrac: number;
+  /** Canonical tile east boundary in world fractions [-0.5, 0.5] for planar multi-world instancing. */
+  readonly eastFrac: number;
+  /** Last uploaded UV scale/offset triple so steady frames perform zero per-patch uniform writes. */
+  uvUploadedScale: number;
+  uvUploadedOffsetX: number;
+  uvUploadedOffsetY: number;
+}
+
+/** Minimal drawable patch view consumed by `UnifiedTerrainRenderer.encode`. */
+export interface TerrainGpuDrawablePatch {
+  /** Tile address. */
+  readonly tile: TileCoord;
+  /** Grid subdivisions along each edge. */
+  readonly segments: number;
+  /** Bound imagery tile key in raster LRU cache. */
+  readonly texture: string;
+  /** Affine sub-rectangle `[scale, offsetX, offsetY]` into the bound imagery texture. */
+  readonly uv: Float32Array;
+  /** GPU storage/uniform handles created when running in GPU vertex-displacement mode. */
+  readonly gpu?: TerrainGpuPatchResources;
+}
+
+/** Modular vertex template for ShaderAssembler: consumes static `(col, row)` grid vertices only. */
+const TERRAIN_VERTEX_TEMPLATE = `
+struct VertexInput {
+  @builtin(instance_index) world: u32,
+  @location(0) gridPos: vec2f,
+}
+struct VertexOutput {
+  @builtin(position) clipPosition: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) shade: f32,
+  @location(2) light: vec2f,
+}
+{{PROJECTION_MODULE}}
+{{GEOMETRY_MODULE}}
+@vertex fn vs_main(i: VertexInput) -> VertexOutput { return processVertex(i); }
+`;
+
+/** Modular fragment template with dual color + picking identity targets (early-Z preserved). */
+const TERRAIN_FRAGMENT_TEMPLATE = `
+struct FragmentInput {
+  @location(0) uv: vec2f,
+  @location(1) shade: f32,
+  @location(2) light: vec2f,
+}
+struct Pixel {
+  @location(0) color: vec4f,
+  @location(1) identity: vec4f,
+}
+{{STYLE_MODULE}}
+@fragment fn fs_main(i: FragmentInput) -> Pixel {
+  let color = computeColor(i);
+  if (color.a <= 0.002) { discard; }
+  // Terrain ground carries reserved pick token 0 so foreground vector/3D features own picks.
+  return Pixel(vec4f(color.rgb * color.a, color.a), vec4f(0.0, 0.0, 0.0, 1.0));
+}
+`;
+
+/** Projection module declaring shared @group(0) TerrainFrame uniform and `projectPosition`. */
+const TERRAIN_PROJECTION_MODULE = `
+struct TerrainFrame {
+  vp: mat4x4f,
+  merc: vec4f,
+  hiScale: vec4f,
+  loCurve: vec4f,
+  east: vec4f,
+  north: vec4f,
+  up: vec4f,
+  style: vec4f,
+  sun: vec4f,
+  reliefLight: vec4f,
+  terrainParams: vec4f,
+  worldMeta: vec4f,
+  reserved: vec4f,
+}
+@group(0) @binding(0) var<uniform> frame: TerrainFrame;
+fn projectPosition(worldPos: vec3f) -> vec4f { return frame.vp * vec4f(worldPos, 1.0); }
+`;
+
+/**
+ * Geometry module performing zero-cancellation Split-Double + RTC ECEF & Mercator
+ * vertex displacement directly from @group(1) raw elevation storage + @group(2) PatchParams,
+ * plus real-time GPU hillshade and live exaggeration.
+ */
+const TERRAIN_GEOMETRY_MODULE = `
+struct PatchParams {
+  mercCenter: vec4f,
+  mercSpan: vec4f,
+  ecefHi: vec4f,
+  ecefLo: vec4f,
+  trig: vec4f,
+  spanRad: vec4f,
+  gridMeta: vec4f,
+  textureUV: vec4f,
+}
+@group(1) @binding(0) var<storage, read> patchHeights: array<f32>;
+@group(2) @binding(0) var<uniform> patch: PatchParams;
+
+fn processVertex(i: VertexInput) -> VertexOutput {
+  let col = i.gridPos.x;
+  let row = i.gridPos.y;
+  let invSeg = patch.mercSpan.w;
+  let u = col * invSeg;
+  let v = row * invSeg;
+  let segU = u32(patch.gridMeta.w);
+  let stride = segU + 3u;
+  let sampleIdx = (u32(row) + 1u) * stride + (u32(col) + 1u);
+
+  // Multiply raw unexaggerated DEM height by live per-frame exaggeration (0 ms slider updates).
+  let exag = frame.terrainParams.x;
+  let hExag = patchHeights[sampleIdx] * exag;
+
+  // Compute exact angular offsets relative to tile center without subtracting large angles.
+  let isGeo = patch.mercSpan.z > 0.5;
+  let sinLonC = patch.trig.x;
+  let cosLonC = patch.trig.y;
+  let sinLatC = patch.trig.z;
+  let cosLatC = patch.trig.w;
+  let dLon = (u - 0.5) * patch.spanRad.x;
+  var dLat = 0.0;
+  if (isGeo) {
+    dLat = (0.5 - v) * patch.spanRad.y;
+  } else {
+    // Closed-form Mercator delta-latitude identity: exact at Z0..Z24 with zero cancellation.
+    let dY = (0.5 - v) * (patch.mercSpan.y / ${WGS84_A});
+    let sh = sinh(dY);
+    let shHalf = sinh(dY * 0.5);
+    let chm1 = 2.0 * shHalf * shHalf;
+    let num = sinLatC * cosLatC * chm1 + cosLatC * sh;
+    let den = 1.0 + sinLatC * sinLatC * chm1 + sinLatC * sh;
+    dLat = atan2(num, den);
+  }
+
+  let sL = sin(dLon);
+  let sLh = sin(dLon * 0.5);
+  let cL1 = -2.0 * sLh * sLh;
+  let sB = sin(dLat);
+  let sBh = sin(dLat * 0.5);
+  let cB1 = -2.0 * sBh * sBh;
+
+  var dSinLat = sinLatC * cB1 + cosLatC * sB;
+  var dCosLat = cosLatC * cB1 - sinLatC * sB;
+  let dSinLon = sinLonC * cL1 + cosLonC * sL;
+  let dCosLon = cosLonC * cL1 - sinLonC * sL;
+
+  var sinLat = clamp(sinLatC + dSinLat, -1.0, 1.0);
+  var cosLat = max(0.0, cosLatC + dCosLat);
+  let sinLon = sinLonC + dSinLon;
+  let cosLon = cosLonC + dCosLon;
+
+  // Snap exact Geographic poles so polar fan vertices converge identically at ECEF X=Y=0.
+  let latApprox = patch.spanRad.z + dLat;
+  if (isGeo && abs(latApprox) >= ${POLE_SNAP_RAD}) {
+    let sgn = select(-1.0, 1.0, latApprox >= 0.0);
+    dSinLat = sgn - sinLatC;
+    dCosLat = -cosLatC;
+    sinLat = sgn;
+    cosLat = 0.0;
+  }
+
+  // Mercator relative coordinates in Split-Double (exact sub-millimetre at Z24).
+  let worldWidth = ${EARTH_CIRCUMFERENCE};
+  let dxMerc = (u - 0.5) * patch.mercSpan.x;
+  var dyMerc = (0.5 - v) * patch.mercSpan.y;
+  if (isGeo) {
+    // Clamped geographic Mercator Y delta with zero cancellation near ±85.051° poles.
+    let sinMax = ${SIN_MAX_LAT};
+    let cosMax = ${COS_MAX_LAT};
+    let insideV = abs(latApprox) < ${MAX_LAT_RAD};
+    let insideC = abs(patch.spanRad.z) < ${MAX_LAT_RAD};
+    let sV = select(select(-sinMax, sinMax, latApprox >= 0.0), sinLat, insideV);
+    let cV = select(cosMax, cosLat, insideV);
+    let sC = select(select(-sinMax, sinMax, patch.spanRad.z >= 0.0), sinLatC, insideC);
+    let cC = select(cosMax, cosLatC, insideC);
+    let dS = select(sV - sC, dSinLat, insideV && insideC);
+    // Exact identity: 1 - sV*sC = 0.5 * (cV^2 + cC^2 + dS^2), all terms non-negative.
+    let denom = 0.5 * (cV * cV + cC * cC + dS * dS);
+    let arg = clamp(dS / max(1e-6, denom), -0.999999, 0.999999);
+    let a2 = arg * arg;
+    let yV = select(-1.0, 1.0, sV >= 0.0) * log((1.0 + abs(sV)) / max(1e-6, cV));
+    let yC = select(-1.0, 1.0, sC >= 0.0) * log((1.0 + abs(sC)) / max(1e-6, cC));
+    let dNorm = select(
+      yV - yC,
+      arg * (1.0 + a2 * (0.33333334 + a2 * 0.2)),
+      abs(arg) < ${ATANH_TAYLOR_THRESHOLD}
+    );
+    dyMerc = ${WGS84_A} * dNorm;
+  }
+
+  let mercBase = (patch.mercCenter.xy - frame.merc.xy) + (patch.mercCenter.zw - frame.merc.zw);
+  var xy = mercBase + vec2f(dxMerc, dyMerc);
+  if (frame.loCurve.w > 0.0 && frame.loCurve.w < 1.0) {
+    xy.x -= round(xy.x / worldWidth) * worldWidth;
+    let rear = smoothstep(0.0, frame.up.w, 0.5 - abs(xy.x) / worldWidth);
+    let cap = smoothstep(0.0, ${COS_MAX_LAT}, cosLat);
+    xy.x *= rear * cap;
+  } else if (frame.loCurve.w == 0.0 && frame.up.w > 0.0) {
+    // Planar multi-world instancing without per-patch frame uniform writes.
+    let firstWorld = floor(frame.worldMeta.x - frame.worldMeta.y - patch.gridMeta.z) + 1.0;
+    let shift = firstWorld + f32(i.world);
+    let widthLow = ${WORLD_WIDTH_LOW};
+    xy.x = (patch.mercCenter.x + (shift * worldWidth - frame.merc.x))
+         + (patch.mercCenter.z + (shift * widthLow - frame.merc.z))
+         + dxMerc;
+  } else {
+    let anchor = patch.spanRad.w - frame.merc.x;
+    xy.x -= round(anchor / worldWidth) * worldWidth;
+  }
+
+  // Zero-cancellation WGS84 ECEF offset from tile center (h=0) plus radial height displacement.
+  let e2 = ${WGS84_E2};
+  let rN = inverseSqrt(1.0 - e2 * sinLat * sinLat);
+  let rNc = patch.ecefLo.w;
+  let Nc = patch.ecefHi.w;
+  let N = ${WGS84_A} * rN;
+  let dN = (${WGS84_A} * rN * rN * rNc * rNc * e2 * dSinLat * (sinLat + sinLatC)) / (rN + rNc);
+  let pC = Nc * cosLatC;
+  let dP = dN * cosLat + Nc * dCosLat;
+
+  let dEcef = vec3f(
+    dP * cosLon + pC * dCosLon + hExag * cosLat * cosLon,
+    dP * sinLon + pC * dSinLon + hExag * cosLat * sinLon,
+    (1.0 - e2) * (dN * sinLat + Nc * dSinLat) + hExag * sinLat
+  );
+  let delta = (patch.ecefHi.xyz - frame.hiScale.xyz) + (patch.ecefLo.xyz - frame.loCurve.xyz) + dEcef;
+  let flat = vec3f(xy * frame.hiScale.w, hExag * frame.east.w);
+  let globe = vec3f(dot(delta, frame.east.xyz), dot(delta, frame.north.xyz), dot(delta, frame.up.xyz));
+  var local = mix(flat, globe, frame.loCurve.w);
+  local.z -= frame.style.w;
+
+  // Real-time GPU hillshade from 4 padded neighbour heights using live exaggeration & light.
+  var shade = 1.0;
+  if (frame.terrainParams.w > 0.5 && cosLat > ${HILLSHADE_COS_EPSILON}) {
+    let dx = patch.gridMeta.x * N * cosLat;
+    let dLatSpan = select(2.0 * patch.gridMeta.y * cosLat, 2.0 * patch.gridMeta.y, isGeo);
+    let dy = dLatSpan * N * (1.0 - e2) * rN * rN;
+    if (dx > 0.0 && dy > 0.0) {
+      let hW = patchHeights[sampleIdx - 1u] * exag;
+      let hE = patchHeights[sampleIdx + 1u] * exag;
+      let hN = patchHeights[sampleIdx - stride] * exag;
+      let hS = patchHeights[sampleIdx + stride] * exag;
+      let nx = (hW - hE) / (2.0 * dx);
+      let ny = (hS - hN) / dy;
+      let l = frame.reliefLight;
+      let diffuse = max(0.0, nx * l.x + ny * l.y + l.z) / sqrt(nx * nx + ny * ny + 1.0);
+      let ambient = frame.terrainParams.y;
+      shade = (ambient + (1.0 - ambient) * diffuse / l.w) * frame.terrainParams.z;
+    }
+  }
+
+  let normal = normalize(patch.ecefHi.xyz + dEcef);
+  let facing = clamp(dot(normal, frame.up.xyz), 0.0, 1.0);
+  var output: VertexOutput;
+  output.clipPosition = projectPosition(local);
+  output.uv = vec2f(
+    u * patch.textureUV.x + patch.textureUV.y,
+    v * patch.textureUV.x + patch.textureUV.z
+  );
+  output.shade = shade;
+  output.light = vec2f(
+    mix(1.0, 0.58 + 0.55 * max(0.0, dot(normal, frame.sun.xyz)), frame.loCurve.w),
+    pow(1.0 - facing, 3.0) * frame.loCurve.w * frame.style.y
+  );
+  return output;
+}
+`;
+
+/** Style module binding @group(3) imagery texture+sampler (layout-compatible with UnifiedDraw). */
+const TERRAIN_STYLE_MODULE = `
+struct TerrainFrameStyle {
+  vp: mat4x4f,
+  merc: vec4f,
+  hiScale: vec4f,
+  loCurve: vec4f,
+  east: vec4f,
+  north: vec4f,
+  up: vec4f,
+  style: vec4f,
+  sun: vec4f,
+  reliefLight: vec4f,
+  terrainParams: vec4f,
+  worldMeta: vec4f,
+  reserved: vec4f,
+}
+@group(0) @binding(0) var<uniform> frameStyle: TerrainFrameStyle;
+@group(3) @binding(0) var imagery: texture_2d<f32>;
+@group(3) @binding(1) var linearSampler: sampler;
+
+fn computeColor(i: FragmentInput) -> vec4f {
+  let photo = textureSampleLevel(imagery, linearSampler, i.uv, 0.0);
+  let shaded = photo.rgb * i.shade * i.light.x;
+  let rgb = mix(shaded, vec3f(0.52, 0.82, 1.0), i.light.y);
+  return vec4f(rgb, photo.a * frameStyle.style.x);
+}
+`;
+
+/**
+ * Build CPU-side static indexed grid arrays (`(segments + 1)²` vertices and `segments² × 6` indices)
+ * matching `buildDualGrid`'s exact counterclockwise NW-SW-SE / NW-SE-NE diagonal split.
+ * @param segments Grid cells along each tile edge, integer in [1, 512].
+ * @returns Vertex Float32Array, index TypedArray, WebGPU index format, and index count.
+ * @example const grid = buildTerrainGridBuffers(32)
+ * @stability internal
+ */
+export function buildTerrainGridBuffers(segments: number): {
+  readonly vertices: Float32Array;
+  readonly indices: Uint16Array | Uint32Array;
+  readonly indexFormat: GPUIndexFormat;
+  readonly indexCount: number;
+} {
+  if (!Number.isInteger(segments) || segments < 1 || segments > MAX_TERRAIN_SEGMENTS) {
+    throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_LAYER_SPEC,
+      'Terrain grid segments must be an integer in [1, 512].',
+      { segments },
+    );
+  }
+  const nodes = segments + 1;
+  const vertices = new Float32Array(nodes * nodes * 2);
+  let vCursor = 0;
+  for (let row = 0; row < nodes; row++) {
+    for (let col = 0; col < nodes; col++) {
+      vertices[vCursor++] = col;
+      vertices[vCursor++] = row;
+    }
+  }
+
+  const indexCount = segments * segments * 6;
+  const use16 = segments <= MAX_UINT16_SEGMENTS;
+  const indices: Uint16Array | Uint32Array = use16
+    ? new Uint16Array(indexCount)
+    : new Uint32Array(indexCount);
+  let iCursor = 0;
+  // Counterclockwise from above: NW-SW-SE and NW-SE-NE, matching buildDualGrid & samplePatchElevation.
+  for (let row = 0; row < segments; row++) {
+    const rowBase = row * nodes;
+    const nextBase = rowBase + nodes;
+    for (let col = 0; col < segments; col++) {
+      const nw = rowBase + col;
+      const ne = nw + 1;
+      const sw = nextBase + col;
+      const se = sw + 1;
+      indices[iCursor++] = nw;
+      indices[iCursor++] = sw;
+      indices[iCursor++] = se;
+      indices[iCursor++] = nw;
+      indices[iCursor++] = se;
+      indices[iCursor++] = ne;
+    }
+  }
+  return {
+    vertices,
+    indices,
+    indexFormat: use16 ? 'uint16' : 'uint32',
+    indexCount,
+  };
+}
+
+/**
+ * Compute exact Float64 tile-center parameters and Split-Double anchor into a 32-float
+ * `PatchParams` uniform buffer (`128 bytes`, 16-byte aligned).
+ * @param out Destination Float32Array of length >= 32.
+ * @param tile XYZ tile coordinate.
+ * @param geographic True for 2:1 geographic matrix, false for Web Mercator.
+ * @param segments Grid cells along each edge.
+ * @param uv Optional imagery affine sub-rectangle `[scale, offsetX, offsetY]`.
+ * @returns The mutated `out` buffer.
+ * @example packTerrainPatchParams(buf, { z: 12, x: 3300, y: 1628 }, false, 32, [1, 0, 0])
+ * @stability internal
+ */
+export function packTerrainPatchParams(
+  out: Float32Array,
+  tile: TileCoord,
+  geographic: boolean,
+  segments: number,
+  uv: readonly [number, number, number] = [1, 0, 0],
+): Float32Array {
+  if (out.length < TERRAIN_PATCH_FLOATS) {
+    throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_LAYER_SPEC,
+      'PatchParams buffer must have at least 32 floats.',
+      { actual: out.length },
+    );
+  }
+  const scheme = geographic ? Geographic : WebMercator;
+  const numX = scheme.numX(tile.z);
+  const numY = scheme.numY(tile.z);
+  const lonC = scheme.xLng(tile.x + 0.5, tile.z) * RAD;
+  const latC = scheme.yLat(tile.y + 0.5, tile.z) * RAD;
+  const lonDeg = scheme.xLng(tile.x + 0.5, tile.z);
+  const latDeg = scheme.yLat(tile.y + 0.5, tile.z);
+
+  const mercXY = new Float64Array(2);
+  lngLatToMercator(mercXY, lonDeg, latDeg);
+  const mercCX = mercXY[0];
+  const mercCY = geographic
+    ? mercXY[1]
+    : (0.5 - (tile.y + 0.5) / numY) * EARTH_CIRCUMFERENCE;
+
+  const tileMercW = EARTH_CIRCUMFERENCE / numX;
+  const tileMercH = EARTH_CIRCUMFERENCE / numY;
+  const tileSpanLonRad = (2 * Math.PI) / numX;
+  const tileSpanLatRad = geographic ? Math.PI / numY : 0;
+
+  const ecefC = new Float64Array(3);
+  geodeticToECEF(ecefC, lonC, latC, 0);
+
+  const sinLonC = Math.sin(lonC);
+  const cosLonC = Math.cos(lonC);
+  const sinLatC = Math.sin(latC);
+  const cosLatC = Math.cos(latC);
+  const rNc = 1 / Math.sqrt(1 - WGS84_E2 * sinLatC * sinLatC);
+  const Nc = WGS84_A * rNc;
+
+  // vec4(0): mercCenter (hi.x, hi.y, lo.x, lo.y)
+  const mercCXHi = Math.fround(mercCX);
+  const mercCYHi = Math.fround(mercCY);
+  out[0] = mercCXHi;
+  out[1] = mercCYHi;
+  out[2] = mercCX - mercCXHi;
+  out[3] = mercCY - mercCYHi;
+
+  // vec4(1): mercSpan (tileMercW, tileMercH, geographic ? 1 : 0, 1 / segments)
+  out[4] = tileMercW;
+  out[5] = tileMercH;
+  out[6] = geographic ? 1 : 0;
+  out[7] = 1 / segments;
+
+  // vec4(2): ecefHi (hi.x, hi.y, hi.z, Nc)
+  const exHi = Math.fround(ecefC[0]);
+  const eyHi = Math.fround(ecefC[1]);
+  const ezHi = Math.fround(ecefC[2]);
+  out[8] = exHi;
+  out[9] = eyHi;
+  out[10] = ezHi;
+  out[11] = Nc;
+
+  // vec4(3): ecefLo (lo.x, lo.y, lo.z, rNc)
+  out[12] = ecefC[0] - exHi;
+  out[13] = ecefC[1] - eyHi;
+  out[14] = ecefC[2] - ezHi;
+  out[15] = rNc;
+
+  // vec4(4): trig (sinLonC, cosLonC, sinLatC, cosLatC)
+  out[16] = sinLonC;
+  out[17] = cosLonC;
+  out[18] = sinLatC;
+  out[19] = cosLatC;
+
+  // vec4(5): spanRad (tileSpanLonRad, tileSpanLatRad, latC_rad, centreMercX)
+  out[20] = tileSpanLonRad;
+  out[21] = tileSpanLatRad;
+  out[22] = latC;
+  out[23] = mercCXHi;
+
+  // vec4(6): gridMeta (stepLonRad, stepMeridional, eastWorldFrac, segments)
+  out[24] = tileSpanLonRad / segments;
+  out[25] = geographic
+    ? tileSpanLatRad / segments
+    : tileMercH / (WGS84_A * segments);
+  out[26] = (tile.x + 1) / numX - 0.5;
+  out[27] = segments;
+
+  // vec4(7): textureUV (scale, offsetX, offsetY, 0)
+  out[28] = uv[0];
+  out[29] = uv[1];
+  out[30] = uv[2];
+  out[31] = 0;
+
+  return out;
+}
+
+/**
+ * Pack the shared per-frame `TerrainFrame` uniform once per frame (`256 bytes`, 64 floats).
+ * @param out Destination Float32Array of length >= 64.
+ * @param style Current frame camera, projection, and live terrain parameters.
+ * @param opacity Layer opacity in [0, 1].
+ * @returns The mutated `out` buffer.
+ * @example packTerrainFrameUniform(frameBuf, style, 1)
+ * @stability internal
+ */
+export function packTerrainFrameUniform(
+  out: Float32Array,
+  style: UnifiedStyle,
+  opacity: number,
+): Float32Array {
+  if (out.length < TERRAIN_FRAME_FLOATS) {
+    throw new GeoForgeError(
+      GeoForgeErrorCode.INVALID_LAYER_SPEC,
+      'TerrainFrame buffer must have at least 64 floats.',
+      { actual: out.length },
+    );
+  }
+  const view = style.view;
+  const org = view.origin;
+
+  // mat4x4f vp: floats 0..15
+  out.set(view.vp, 0);
+
+  // vec4 merc: floats 16..19
+  out[16] = org[0];
+  out[17] = org[1];
+  out[18] = org[0] - out[16];
+  out[19] = org[1] - out[17];
+
+  // vec4 hiScale & loCurve: floats 20..27
+  for (let i = 0; i < 3; i++) {
+    out[20 + i] = org[i + 2];
+    out[24 + i] = org[i + 2] - out[20 + i];
+  }
+  out[23] = view.scale;
+  out[27] = style.curvature;
+
+  // vec4 east (perspective in w), north, up (rearWidth/planarWorldSpan in w): floats 28..39
+  out.set(view.east, 28);
+  out[31] = style.perspective;
+  out.set(view.north, 32);
+  out[35] = 0;
+  out.set(view.up, 36);
+  out[39] = style.curvature ? view.rearWidth : view.planarWorldSpan;
+
+  // vec4 style: floats 40..43
+  out[40] = opacity;
+  out[41] = Number(style.atmosphere);
+  out[42] = 0;
+  out[43] = (style.targetElevation ?? 0) * style.perspective;
+
+  // vec4 sun: floats 44..47
+  out.set(style.sun, 44);
+  out[47] = 0;
+
+  // vec4 reliefLight & terrainParams: floats 48..55 (live GPU exaggeration & hillshade)
+  const terrain = style.terrain;
+  const exag = terrain ? terrain.exaggeration : 1;
+  const ambient = terrain ? Math.max(0, Math.min(1, terrain.hillshade)) : 0.3;
+  const light = terrain?.lightDirection;
+  const lx = light ? light[0] : 0;
+  const ly = light ? light[1] : 0;
+  const lz = light ? light[2] : 1;
+  const lightLen = Math.hypot(lx, ly, lz);
+  const hasLight = light !== undefined && Number.isFinite(lightLen) && lightLen > 0 ? 1 : 0;
+  const safeLen = hasLight > 0 ? lightLen : 1;
+  const baseline = ambient + ((1 - ambient) * Math.max(0, lz)) / safeLen;
+  out[48] = lx;
+  out[49] = ly;
+  out[50] = lz;
+  out[51] = safeLen;
+  out[52] = exag;
+  out[53] = ambient;
+  out[54] = baseline > 0 ? 1 / baseline : 1;
+  out[55] = hasLight;
+
+  // vec4 worldMeta: floats 56..59
+  out[56] = org[0] / EARTH_CIRCUMFERENCE;
+  out[57] = view.planarWorldSpan * 0.5;
+  out[58] = 0;
+  out[59] = 0;
+
+  // vec4 reserved: floats 60..63
+  out[60] = 0;
+  out[61] = 0;
+  out[62] = 0;
+  out[63] = 0;
+
+  return out;
+}
+
+/**
+ * Pure CPU reference mirror of the WGSL `processVertex` math using `Math.fround`
+ * everywhere to simulate exact GPU f32 execution for sub-millimetre parity tests.
+ * @param frame Packed 64-float TerrainFrame uniform.
+ * @param patch Packed 32-float PatchParams uniform.
+ * @param heights Padded `(segments + 3)²` raw elevation storage buffer.
+ * @param col Vertex integer column in `[0, segments]`.
+ * @param row Vertex integer row in `[0, segments]`.
+ * @param worldInstance Planar world copy instance index, default 0.
+ * @returns Computed f32 Mercator offset, ECEF offset, ENU local position, hillshade, and UV.
+ * @example evaluateTerrainVertexCPU(frame, patch, heights, 16, 16)
+ * @stability internal
+ */
+export function evaluateTerrainVertexCPU(
+  frame: Float32Array,
+  patch: Float32Array,
+  heights: Float32Array,
+  col: number,
+  row: number,
+  worldInstance = 0,
+): {
+  readonly xy: readonly [number, number];
+  readonly ecefDelta: readonly [number, number, number];
+  readonly local: readonly [number, number, number];
+  readonly shade: number;
+  readonly uv: readonly [number, number];
+} {
+  const f = Math.fround;
+  const invSeg = f(patch[7]);
+  const u = f(f(col) * invSeg);
+  const v = f(f(row) * invSeg);
+  const segU = Math.trunc(patch[27]);
+  const stride = segU + 3;
+  const sampleIdx = (row + 1) * stride + (col + 1);
+  const exag = f(frame[52]);
+  const hExag = f(f(heights[sampleIdx]) * exag);
+
+  const isGeo = patch[6] > 0.5;
+  const sinLonC = f(patch[16]);
+  const cosLonC = f(patch[17]);
+  const sinLatC = f(patch[18]);
+  const cosLatC = f(patch[19]);
+  const dLon = f(f(u - f(0.5)) * f(patch[20]));
+  let dLat = f(0);
+  if (isGeo) {
+    dLat = f(f(f(0.5) - v) * f(patch[21]));
+  } else {
+    const dY = f(f(f(0.5) - v) * f(f(patch[5]) / f(WGS84_A)));
+    const sh = f(Math.sinh(dY));
+    const shHalf = f(Math.sinh(f(dY * f(0.5))));
+    const chm1 = f(f(2) * f(shHalf * shHalf));
+    const num = f(f(f(sinLatC * cosLatC) * chm1) + f(cosLatC * sh));
+    const den = f(f(1) + f(f(sinLatC * sinLatC) * chm1) + f(sinLatC * sh));
+    dLat = f(Math.atan2(num, den));
+  }
+
+  const sL = f(Math.sin(dLon));
+  const sLh = f(Math.sin(f(dLon * f(0.5))));
+  const cL1 = f(f(-2) * f(sLh * sLh));
+  const sB = f(Math.sin(dLat));
+  const sBh = f(Math.sin(f(dLat * f(0.5))));
+  const cB1 = f(f(-2) * f(sBh * sBh));
+
+  let dSinLat = f(f(sinLatC * cB1) + f(cosLatC * sB));
+  let dCosLat = f(f(cosLatC * cB1) - f(sinLatC * sB));
+  const dSinLon = f(f(sinLonC * cL1) + f(cosLonC * sL));
+  const dCosLon = f(f(cosLonC * cL1) - f(sinLonC * sL));
+
+  let sinLat = f(Math.max(-1, Math.min(1, f(sinLatC + dSinLat))));
+  let cosLat = f(Math.max(0, f(cosLatC + dCosLat)));
+  const sinLon = f(sinLonC + dSinLon);
+  const cosLon = f(cosLonC + dCosLon);
+
+  const latApprox = f(f(patch[22]) + dLat);
+  if (isGeo && Math.abs(latApprox) >= f(POLE_SNAP_RAD)) {
+    const sgn = f(latApprox >= 0 ? 1 : -1);
+    dSinLat = f(sgn - sinLatC);
+    dCosLat = f(-cosLatC);
+    sinLat = sgn;
+    cosLat = f(0);
+  }
+
+  const worldWidth = f(EARTH_CIRCUMFERENCE);
+  const dxMerc = f(f(u - f(0.5)) * f(patch[4]));
+  let dyMerc = f(f(f(0.5) - v) * f(patch[5]));
+  if (isGeo) {
+    const sinMax = f(SIN_MAX_LAT);
+    const cosMax = f(COS_MAX_LAT);
+    const insideV = Math.abs(latApprox) < f(MAX_LAT_RAD);
+    const insideC = Math.abs(f(patch[22])) < f(MAX_LAT_RAD);
+    const sV = insideV ? sinLat : f(latApprox >= 0 ? sinMax : -sinMax);
+    const cV = insideV ? cosLat : cosMax;
+    const sC = insideC ? sinLatC : f(f(patch[22]) >= 0 ? sinMax : -sinMax);
+    const cC = insideC ? cosLatC : cosMax;
+    const dS = insideV && insideC ? dSinLat : f(sV - sC);
+    const denom = f(f(0.5) * f(f(cV * cV) + f(cC * cC) + f(dS * dS)));
+    const arg = f(Math.max(-0.999999, Math.min(0.999999, f(dS / f(Math.max(1e-6, denom))))));
+    const a2 = f(arg * arg);
+    const yV = f(f(sV >= 0 ? 1 : -1) * f(Math.log(f(f(1 + Math.abs(sV)) / f(Math.max(1e-6, cV))))));
+    const yC = f(f(sC >= 0 ? 1 : -1) * f(Math.log(f(f(1 + Math.abs(sC)) / f(Math.max(1e-6, cC))))));
+    const dNorm = Math.abs(arg) < f(ATANH_TAYLOR_THRESHOLD)
+      ? f(arg * f(f(1) + f(a2 * f(f(0.33333334) + f(a2 * f(0.2))))))
+      : f(yV - yC);
+    dyMerc = f(f(WGS84_A) * dNorm);
+  }
+
+  const mercBaseX = f(f(f(patch[0]) - f(frame[16])) + f(f(patch[2]) - f(frame[18])));
+  const mercBaseY = f(f(f(patch[1]) - f(frame[17])) + f(f(patch[3]) - f(frame[19])));
+  let xyX = f(mercBaseX + dxMerc);
+  const xyY = f(mercBaseY + dyMerc);
+  const curve = f(frame[27]);
+  const upW = f(frame[39]);
+  if (curve > 0 && curve < 1) {
+    xyX = f(xyX - f(Math.round(f(xyX / worldWidth)) * worldWidth));
+    const rearT = Math.max(0, Math.min(1, (0.5 - Math.abs(xyX) / worldWidth) / (upW || 1)));
+    const rear = f(rearT * rearT * (3 - 2 * rearT));
+    const capT = Math.max(0, Math.min(1, cosLat / COS_MAX_LAT));
+    const cap = f(capT * capT * (3 - 2 * capT));
+    xyX = f(xyX * f(rear * cap));
+  } else if (curve === 0 && upW > 0) {
+    const firstWorld = f(Math.floor(f(f(frame[56]) - f(frame[57]) - f(patch[26]))) + 1);
+    const shift = f(firstWorld + f(worldInstance));
+    const widthLow = f(WORLD_WIDTH_LOW);
+    xyX = f(
+      f(f(patch[0]) + f(f(shift * worldWidth) - f(frame[16]))) +
+      f(f(patch[2]) + f(f(shift * widthLow) - f(frame[18]))) +
+      dxMerc,
+    );
+  } else {
+    const anchor = f(f(patch[23]) - f(frame[16]));
+    xyX = f(xyX - f(Math.round(f(anchor / worldWidth)) * worldWidth));
+  }
+
+  const e2 = f(WGS84_E2);
+  const rN = f(1 / Math.sqrt(f(1 - f(f(e2 * sinLat) * sinLat))));
+  const rNc = f(patch[15]);
+  const Nc = f(patch[11]);
+  const N = f(f(WGS84_A) * rN);
+  const dN = f(
+    f(f(f(f(f(f(f(f(WGS84_A) * rN) * rN) * rNc) * rNc) * e2) * dSinLat) * f(sinLat + sinLatC)) /
+    f(rN + rNc),
+  );
+  const pC = f(Nc * cosLatC);
+  const dP = f(f(dN * cosLat) + f(Nc * dCosLat));
+
+  const dEX = f(f(dP * cosLon) + f(pC * dCosLon) + f(f(hExag * cosLat) * cosLon));
+  const dEY = f(f(dP * sinLon) + f(pC * dSinLon) + f(f(hExag * cosLat) * sinLon));
+  const dEZ = f(f(f(1 - e2) * f(f(dN * sinLat) + f(Nc * dSinLat))) + f(hExag * sinLat));
+
+  const deltaX = f(f(f(patch[8]) - f(frame[20])) + f(f(patch[12]) - f(frame[24])) + dEX);
+  const deltaY = f(f(f(patch[9]) - f(frame[21])) + f(f(patch[13]) - f(frame[25])) + dEY);
+  const deltaZ = f(f(f(patch[10]) - f(frame[22])) + f(f(patch[14]) - f(frame[26])) + dEZ);
+
+  const flatX = f(xyX * f(frame[23]));
+  const flatY = f(xyY * f(frame[23]));
+  const flatZ = f(hExag * f(frame[31]));
+  const globeX = f(f(deltaX * f(frame[28])) + f(deltaY * f(frame[29])) + f(deltaZ * f(frame[30])));
+  const globeY = f(f(deltaX * f(frame[32])) + f(deltaY * f(frame[33])) + f(deltaZ * f(frame[34])));
+  const globeZ = f(f(deltaX * f(frame[36])) + f(deltaY * f(frame[37])) + f(deltaZ * f(frame[38])));
+  const localX = f(flatX + f(f(globeX - flatX) * curve));
+  const localY = f(flatY + f(f(globeY - flatY) * curve));
+  const localZ = f(f(flatZ + f(f(globeZ - flatZ) * curve)) - f(frame[43]));
+
+  let shade = f(1);
+  if (frame[55] > 0.5 && cosLat > f(HILLSHADE_COS_EPSILON)) {
+    const dx = f(f(patch[24]) * f(N * cosLat));
+    const dLatSpan = isGeo ? f(f(2) * f(patch[25])) : f(f(f(2) * f(patch[25])) * cosLat);
+    const dy = f(f(f(dLatSpan * N) * f(1 - e2)) * f(rN * rN));
+    if (dx > 0 && dy > 0) {
+      const hW = f(f(heights[sampleIdx - 1]) * exag);
+      const hE = f(f(heights[sampleIdx + 1]) * exag);
+      const hN = f(f(heights[sampleIdx - stride]) * exag);
+      const hS = f(f(heights[sampleIdx + stride]) * exag);
+      const nx = f(f(hW - hE) / f(f(2) * dx));
+      const ny = f(f(hS - hN) / dy);
+      const diffuse = f(
+        Math.max(0, f(f(nx * f(frame[48])) + f(ny * f(frame[49])) + f(frame[50]))) /
+        f(Math.sqrt(f(f(nx * nx) + f(ny * ny) + f(1)))),
+      );
+      const ambient = f(frame[53]);
+      shade = f(f(ambient + f(f(1 - ambient) * f(diffuse / f(frame[51])))) * f(frame[54]));
+    }
+  }
+
+  return {
+    xy: [xyX, xyY],
+    ecefDelta: [deltaX, deltaY, deltaZ],
+    local: [localX, localY, localZ],
+    shade,
+    uv: [f(f(u * f(patch[28])) + f(patch[29])), f(f(v * f(patch[28])) + f(patch[30]))],
+  };
+}
+
+/**
+ * Register the modular GPU vertex-displacement terrain WGSL modules with ShaderAssembler
+ * and asynchronously retrieve/prewarm the cached Reversed-Z render pipeline.
+ * @param services Shared L1/L2 device services.
+ * @returns Compiled WebGPU render pipeline whose @group(3) matches `UnifiedDraw.textureGroup`.
+ * @example const pipeline = await unifiedTerrainPipeline(services)
+ * @stability internal
+ */
+export function unifiedTerrainPipeline(services: RenderResourceServices): Promise<GPURenderPipeline> {
+  const assembler = services.shaderAssembler;
+  if (!assembler.getModule('style', TERRAIN_PIPELINE_KEY)) {
+    assembler.registerRenderTemplate({
+      id: TERRAIN_PIPELINE_KEY,
+      vertexCode: TERRAIN_VERTEX_TEMPLATE,
+      fragmentCode: TERRAIN_FRAGMENT_TEMPLATE,
+    });
+    assembler.registerModule({
+      type: 'projection',
+      id: TERRAIN_PIPELINE_KEY,
+      wgslCode: TERRAIN_PROJECTION_MODULE,
+    });
+    assembler.registerModule({
+      type: 'geometry',
+      id: TERRAIN_PIPELINE_KEY,
+      wgslCode: TERRAIN_GEOMETRY_MODULE,
+    });
+    assembler.registerModule({
+      type: 'style',
+      id: TERRAIN_PIPELINE_KEY,
+      wgslCode: TERRAIN_STYLE_MODULE,
+    });
+  }
+
+  const over: GPUBlendComponent = {
+    operation: 'add',
+    srcFactor: 'one',
+    dstFactor: 'one-minus-src-alpha',
+  };
+  return services.pipelineCache.getOrCreateAsync({
+    shaderVariant: {
+      template: TERRAIN_PIPELINE_KEY,
+      projection: TERRAIN_PIPELINE_KEY,
+      geometry: TERRAIN_PIPELINE_KEY,
+      style: TERRAIN_PIPELINE_KEY,
+      features: [],
+    },
+    topology: 'triangle-list',
+    cullMode: 'none',
+    depthCompare: 'greater-equal',
+    depthWriteEnabled: true,
+    depthFormat: 'depth32float',
+    colorFormat: 'rgba8unorm',
+    sampleCount: 1,
+    colorTargets: [
+      { format: 'rgba8unorm', blend: { color: over, alpha: over } },
+      { format: 'rgba8unorm', writeMask: GPUColorWrite.ALL },
+    ],
+    vertexBuffers: [
+      {
+        arrayStride: 8,
+        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }],
+      },
+    ],
+    bindGroupLayouts: [
+      {
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform', minBindingSize: TERRAIN_FRAME_FLOATS * 4 },
+          },
+        ],
+      },
+      {
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'read-only-storage', minBindingSize: 4 },
+          },
+        ],
+      },
+      {
+        entries: [
+          {
+            binding: 0,
+            visibility: GPUShaderStage.VERTEX,
+            buffer: { type: 'uniform', minBindingSize: TERRAIN_PATCH_FLOATS * 4 },
+          },
+        ],
+      },
+      {
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+          { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        ],
+      },
+    ],
+  });
+}
+
+/**
+ * Shared static indexed grid cache owned per terrain renderer. Every tile with the same
+ * subdivision count (e.g. `segments = 32`, 20.5 KB total) reuses the exact same vertex and
+ * index buffers via L1 BufferPool.
+ * @example const grids = new TerrainGridGeometry(services)
+ * @stability internal
+ */
+export class TerrainGridGeometry {
+  private readonly services: RenderResourceServices;
+  private readonly cache = new Map<number, TerrainGridLease>();
+  private disposed = false;
+
+  /**
+   * Create a static grid geometry cache backed by L1 services.
+   * @param services L1 allocation and upload services.
+   * @example new TerrainGridGeometry(services)
+   */
+  constructor(services: RenderResourceServices) {
+    this.services = services;
+  }
+
+  /**
+   * Acquire or reuse the shared static indexed grid for `segments`.
+   * @param segments Grid cells along each tile edge.
+   * @returns Resident vertex/index buffer handles and topology metadata.
+   * @example const grid = grids.get(32)
+   * @stability internal
+   */
+  get(segments: number): TerrainGridLease {
+    if (this.disposed) {
+      throw new GeoForgeError(
+        GeoForgeErrorCode.RESOURCE_CREATE_FAILED,
+        'TerrainGridGeometry has been destroyed.',
+        { segments },
+      );
+    }
+    const existing = this.cache.get(segments);
+    if (existing) return existing;
+
+    const { vertices: vertData, indices: idxData, indexFormat, indexCount } =
+      buildTerrainGridBuffers(segments);
+    const vertices = this.services.uploader.uploadBuffer(
+      vertData,
+      GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      `terrain-grid-v-${segments}`,
+    );
+    let indices: BufferLease;
+    try {
+      indices = this.services.uploader.uploadBuffer(
+        idxData,
+        GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        `terrain-grid-i-${segments}`,
+      );
+    } catch (cause) {
+      this.services.bufferPool.release(vertices);
+      throw cause;
+    }
+    const lease: TerrainGridLease = { segments, vertices, indices, indexFormat, indexCount };
+    this.cache.set(segments, lease);
+    return lease;
+  }
+
+  /**
+   * Release all cached static grid vertex/index buffers back to L1 BufferPool.
+   * @example grids.destroy()
+   * @stability internal
+   */
+  destroy(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const lease of this.cache.values()) {
+      this.services.bufferPool.release(lease.vertices);
+      this.services.bufferPool.release(lease.indices);
+    }
+    this.cache.clear();
+  }
+}
+
+/**
+ * Allocate and upload per-patch GPU storage + uniform resources for one terrain tile.
+ * @param device Active WebGPU device.
+ * @param services L1 buffer pool and uploader.
+ * @param pipeline Compiled GPU terrain displacement pipeline.
+ * @param tile XYZ tile coordinate.
+ * @param geographic True for 2:1 geographic matrix, false for Web Mercator.
+ * @param segments Grid subdivisions along each edge.
+ * @param paddedRawHeights `(segments + 3)²` unexaggerated raw heights in metres.
+ * @returns Resident per-patch GPU handles and bind groups.
+ * @example const gpu = createTerrainGpuPatch(device, services, pipeline, tile, false, 32, heights)
+ * @stability internal
+ */
+export function createTerrainGpuPatch(
+  device: GPUDevice,
+  services: RenderResourceServices,
+  pipeline: GPURenderPipeline,
+  tile: TileCoord,
+  geographic: boolean,
+  segments: number,
+  paddedRawHeights: Float32Array,
+): TerrainGpuPatchResources {
+  const heightsBuffer = services.bufferPool.acquire(
+    paddedRawHeights.byteLength,
+    GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    'terrain-heights',
+  );
+  let paramsBuffer: BufferLease | undefined;
+  try {
+    services.uploader.writeUniform(heightsBuffer, paddedRawHeights);
+    const paramsData = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), tile, geographic, segments);
+    paramsBuffer = services.bufferPool.acquire(
+      TERRAIN_PATCH_FLOATS * 4,
+      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      'terrain-patch-params',
+    );
+    services.uploader.writeUniform(paramsBuffer, paramsData);
+
+    const heightsGroup = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(1),
+      entries: [{ binding: 0, resource: { buffer: heightsBuffer.buffer, size: paddedRawHeights.byteLength } }],
+    });
+    const paramsGroup = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(2),
+      entries: [{ binding: 0, resource: { buffer: paramsBuffer.buffer, size: TERRAIN_PATCH_FLOATS * 4 } }],
+    });
+
+    const numX = (geographic ? Geographic : WebMercator).numX(tile.z);
+    return {
+      heightsBuffer,
+      heightsGroup,
+      paramsBuffer,
+      paramsGroup,
+      paramsData,
+      westFrac: tile.x / numX - 0.5,
+      eastFrac: (tile.x + 1) / numX - 0.5,
+      uvUploadedScale: paramsData[28],
+      uvUploadedOffsetX: paramsData[29],
+      uvUploadedOffsetY: paramsData[30],
+    };
+  } catch (cause) {
+    services.bufferPool.release(heightsBuffer);
+    if (paramsBuffer) services.bufferPool.release(paramsBuffer);
+    throw cause instanceof GeoForgeError
+      ? cause
+      : new GeoForgeError(
+          GeoForgeErrorCode.RESOURCE_CREATE_FAILED,
+          'Failed to create GPU terrain patch bindings.',
+          { tile },
+          cause instanceof Error ? cause : undefined,
+        );
+  }
+}
+
+/**
+ * Release one GPU terrain patch's storage and uniform buffers back to L1 BufferPool.
+ * @param services L1 buffer pool owner.
+ * @param gpu Per-patch GPU resource bundle.
+ * @example releaseTerrainGpuPatch(services, patch.gpu)
+ * @stability internal
+ */
+export function releaseTerrainGpuPatch(
+  services: RenderResourceServices,
+  gpu: TerrainGpuPatchResources,
+): void {
+  services.bufferPool.release(gpu.heightsBuffer);
+  services.bufferPool.release(gpu.paramsBuffer);
+}
+
+/**
+ * Per-layer GPU vertex-displacement terrain renderer. Writes one shared `TerrainFrame`
+ * uniform ONCE per frame, binds one shared static indexed grid per segment count, and
+ * draws every terrain tile with zero CPU vertex-mesh reconstruction.
+ * @example const renderer = new UnifiedTerrainRenderer(device, services, terrainPipeline)
+ * @stability internal
+ */
+export class UnifiedTerrainRenderer {
+  private readonly services: RenderResourceServices;
+  private readonly pipeline: GPURenderPipeline;
+  private readonly grids: TerrainGridGeometry;
+  private readonly frameData = new Float32Array(TERRAIN_FRAME_FLOATS);
+  private readonly frameUniform: BufferLease;
+  private readonly frameGroup: GPUBindGroup;
+  private disposed = false;
+
+  /**
+   * Allocate the single shared per-frame TerrainFrame uniform and bind group.
+   * @param device Active WebGPU device.
+   * @param services L1 buffer pool and uploader.
+   * @param pipeline Compiled GPU terrain displacement pipeline.
+   * @example new UnifiedTerrainRenderer(device, services, pipeline)
+   */
+  constructor(
+    device: GPUDevice,
+    services: RenderResourceServices,
+    pipeline: GPURenderPipeline,
+  ) {
+    this.services = services;
+    this.pipeline = pipeline;
+    this.grids = new TerrainGridGeometry(services);
+    this.frameUniform = services.bufferPool.acquire(
+      TERRAIN_FRAME_FLOATS * 4,
+      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      'terrain-frame-shared',
+    );
+    try {
+      this.frameGroup = device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: this.frameUniform.buffer, size: TERRAIN_FRAME_FLOATS * 4 } }],
+      });
+    } catch (cause) {
+      services.bufferPool.release(this.frameUniform);
+      this.grids.destroy();
+      throw new GeoForgeError(
+        GeoForgeErrorCode.RESOURCE_CREATE_FAILED,
+        'Failed to create shared terrain frame bind group.',
+        {},
+        cause instanceof Error ? cause : undefined,
+      );
+    }
+  }
+
+  /**
+   * Encode all GPU vertex-displacement terrain patches in one pipeline batch with a single
+   * frame uniform upload and shared static index/vertex buffers.
+   * @param pass Active geometry render pass.
+   * @param style Current frame projection, camera, and live terrain exaggeration/light.
+   * @param opacity Layer opacity in [0, 1].
+   * @param patches Published relief patches containing GPU height buffers.
+   * @param getTextureGroup Resolver returning `@group(3)` imagery bind group for each patch texture key.
+   * @returns Number of submitted tile draw calls.
+   * @example renderer.encode(pass, style, 1, patches, key => cache.get(key)?.draw.textureGroup)
+   * @stability internal
+   */
+  encode(
+    pass: GPURenderPassEncoder,
+    style: UnifiedStyle,
+    opacity: number,
+    patches: readonly TerrainGpuDrawablePatch[],
+    getTextureGroup: (textureKey: string) => GPUBindGroup | undefined,
+  ): number {
+    if (this.disposed || opacity <= 0 || !patches.length) return 0;
+
+    // Upload TerrainFrame ONCE per frame for all visible terrain patches.
+    packTerrainFrameUniform(this.frameData, style, opacity);
+    this.services.uploader.writeUniform(this.frameUniform, this.frameData);
+
+    pass.setPipeline(this.pipeline);
+    pass.setBindGroup(0, this.frameGroup);
+
+    const view = style.view;
+    const half = view.planarWorldSpan * 0.5;
+    const centerFrac = view.origin[0] / EARTH_CIRCUMFERENCE;
+    let boundSegments = -1;
+    let currentGrid: TerrainGridLease | undefined;
+    let drawn = 0;
+
+    for (let i = 0; i < patches.length; i++) {
+      const patch = patches[i];
+      const gpu = patch.gpu;
+      if (!gpu) continue;
+      const textureGroup = getTextureGroup(patch.texture);
+      if (!textureGroup) continue;
+
+      let instances = 1;
+      if (half > 0 && gpu.eastFrac > gpu.westFrac) {
+        const first = Math.floor(centerFrac - half - gpu.eastFrac) + 1;
+        instances = Math.ceil(centerFrac + half - gpu.westFrac) - first;
+        if (instances <= 0) continue;
+      }
+
+      // Only write PatchParams when the imagery UV rectangle changed (zero writes on steady frames).
+      const uv0 = patch.uv[0];
+      const uv1 = patch.uv[1];
+      const uv2 = patch.uv[2];
+      if (
+        gpu.uvUploadedScale !== uv0 ||
+        gpu.uvUploadedOffsetX !== uv1 ||
+        gpu.uvUploadedOffsetY !== uv2
+      ) {
+        gpu.paramsData[28] = uv0;
+        gpu.paramsData[29] = uv1;
+        gpu.paramsData[30] = uv2;
+        this.services.uploader.writeUniform(gpu.paramsBuffer, gpu.paramsData);
+        gpu.uvUploadedScale = uv0;
+        gpu.uvUploadedOffsetX = uv1;
+        gpu.uvUploadedOffsetY = uv2;
+      }
+
+      if (patch.segments !== boundSegments) {
+        currentGrid = this.grids.get(patch.segments);
+        pass.setVertexBuffer(0, currentGrid.vertices.buffer);
+        pass.setIndexBuffer(currentGrid.indices.buffer, currentGrid.indexFormat);
+        boundSegments = patch.segments;
+      }
+
+      pass.setBindGroup(1, gpu.heightsGroup);
+      pass.setBindGroup(2, gpu.paramsGroup);
+      pass.setBindGroup(3, textureGroup);
+      pass.drawIndexed(currentGrid!.indexCount, instances);
+      drawn++;
+    }
+    return drawn;
+  }
+
+  /**
+   * Release the shared frame uniform and all cached static grid buffers.
+   * @example renderer.destroy()
+   * @stability internal
+   */
+  destroy(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.services.bufferPool.release(this.frameUniform);
+    this.grids.destroy();
+  }
+}

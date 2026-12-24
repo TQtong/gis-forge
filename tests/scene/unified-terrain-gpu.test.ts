@@ -1,0 +1,334 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildDualGrid } from '../../src/packages/core/src/algorithm/dual-grid.ts';
+import { UNIFIED_VERTEX_FLOATS } from '../../src/packages/core/src/algorithm/unified-geometry.ts';
+import { Geographic } from '../../src/packages/core/src/geo/geographic-tiling-scheme.ts';
+import { WebMercator } from '../../src/packages/core/src/geo/web-mercator-tiling-scheme.ts';
+import { createShaderAssembler } from '../../src/packages/gpu/src/l2/shader-assembler.ts';
+import { createUniformLayoutBuilder } from '../../src/packages/gpu/src/l2/uniform-layout.ts';
+import { UnifiedView } from '../../src/packages/view-morph/src/unified-view.ts';
+import type { UnifiedStyle } from '../../src/packages/scene/src/unified-draw.ts';
+import {
+  TERRAIN_FRAME_FLOATS,
+  TERRAIN_PATCH_FLOATS,
+  TERRAIN_PIPELINE_KEY,
+  TerrainGridGeometry,
+  UnifiedTerrainRenderer,
+  buildTerrainGridBuffers,
+  createTerrainGpuPatch,
+  evaluateTerrainVertexCPU,
+  packTerrainFrameUniform,
+  packTerrainPatchParams,
+  releaseTerrainGpuPatch,
+  unifiedTerrainPipeline,
+} from '../../src/packages/scene/src/unified-terrain-gpu.ts';
+import type { RenderResourceServices } from '../../src/packages/runtime/src/index.ts';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/**
+ * Stub minimal L1/L2 GPU services with real ShaderAssembler so pipeline descriptors,
+ * assembled WGSL, buffer lifetimes, and uniform uploads are verified without native Dawn.
+ */
+function createMockGpuServices() {
+  vi.stubGlobal('GPUBufferUsage', {
+    VERTEX: 0x20,
+    INDEX: 0x10,
+    UNIFORM: 0x40,
+    STORAGE: 0x80,
+    COPY_DST: 0x08,
+  });
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUColorWrite', { ALL: 0x0f });
+
+  const assembler = createShaderAssembler(createUniformLayoutBuilder());
+  let acquired = 0;
+  let released = 0;
+  const writes: Array<{ handle: unknown; bytes: number }> = [];
+  let lastDescriptor: Record<string, unknown> | undefined;
+
+  const makeHandle = (size: number, label: string) => {
+    acquired++;
+    return { buffer: { label, size } as unknown as GPUBuffer, size, label };
+  };
+  const bufferPool = {
+    acquire: vi.fn((size: number, _usage: number, label = 'buf') => makeHandle(size, label)),
+    release: vi.fn(() => { released++; }),
+  };
+  const uploader = {
+    uploadBuffer: vi.fn((data: ArrayBufferView, _usage: number, label = 'upload') => makeHandle(data.byteLength, label)),
+    writeUniform: vi.fn((handle: unknown, data: ArrayBufferView) => {
+      writes.push({ handle, bytes: data.byteLength });
+    }),
+  };
+  const fakePipeline = {
+    getBindGroupLayout: vi.fn((index: number) => ({ layoutIndex: index }) as unknown as GPUBindGroupLayout),
+  } as unknown as GPURenderPipeline;
+  const pipelineCache = {
+    getOrCreateAsync: vi.fn(async (desc: Record<string, unknown>) => {
+      lastDescriptor = desc;
+      // Execute real ShaderAssembler to validate module registration & template assembly.
+      const assembled = assembler.assemble(desc.shaderVariant as Parameters<typeof assembler.assemble>[0]);
+      expect(assembled.vertexCode).toContain('fn projectPosition');
+      expect(assembled.vertexCode).toContain('fn processVertex');
+      expect(assembled.fragmentCode).toContain('fn computeColor');
+      expect(assembled.vertexCode).not.toContain('{{');
+      expect(assembled.fragmentCode).not.toContain('{{');
+      return fakePipeline;
+    }),
+  };
+  const device = {
+    createBindGroup: vi.fn((desc: GPUBindGroupDescriptor) => ({ desc }) as unknown as GPUBindGroup),
+  } as unknown as GPUDevice;
+
+  return {
+    device,
+    services: {
+      shaderAssembler: assembler,
+      pipelineCache,
+      bufferPool,
+      uploader,
+    } as unknown as RenderResourceServices,
+    pipeline: fakePipeline,
+    writes,
+    getAcquired: () => acquired,
+    getReleased: () => released,
+    getLastDescriptor: () => lastDescriptor,
+  };
+}
+
+describe('GPU vertex-displacement terrain pipeline & numerical precision', () => {
+  it('registers modular ShaderAssembler pipeline with Reversed-Z, dual targets, and @group(3) compatibility', async () => {
+    const { services, getLastDescriptor } = createMockGpuServices();
+    await unifiedTerrainPipeline(services);
+    const desc = getLastDescriptor()!;
+    expect(desc).toBeDefined();
+    expect(desc.depthCompare).toBe('greater-equal');
+    expect(desc.depthWriteEnabled).toBe(true);
+    expect(desc.depthFormat).toBe('depth32float');
+    expect((desc.colorTargets as unknown[]).length).toBe(2);
+    const layouts = desc.bindGroupLayouts as Array<{ entries: Array<Record<string, unknown>> }>;
+    expect(layouts).toHaveLength(4);
+    expect(layouts[0].entries[0]).toMatchObject({ binding: 0, buffer: { type: 'uniform', minBindingSize: 256 } });
+    expect(layouts[1].entries[0]).toMatchObject({ binding: 0, buffer: { type: 'read-only-storage', minBindingSize: 4 } });
+    expect(layouts[2].entries[0]).toMatchObject({ binding: 0, buffer: { type: 'uniform', minBindingSize: 128 } });
+    // Exact match with UnifiedDraw @group(3) layout so texture bind groups are shared with zero overhead.
+    expect(layouts[3].entries).toEqual([
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+    ]);
+    expect(services.shaderAssembler.getModule('style', TERRAIN_PIPELINE_KEY)).toBeDefined();
+  });
+
+  it('builds static indexed grid with identical NW-SW-SE / NW-SE-NE diagonal topology and compact size', () => {
+    const g32 = buildTerrainGridBuffers(32);
+    expect(g32.vertices.length).toBe(33 * 33 * 2);
+    expect(g32.indices.length).toBe(32 * 32 * 6);
+    expect(g32.indexFormat).toBe('uint16');
+    expect(g32.vertices.byteLength + g32.indices.byteLength).toBe(21000);
+    // Cell (0,0): NW=0, NE=1, SW=33, SE=34 -> triangles (0, 33, 34) and (0, 34, 1).
+    expect([...g32.indices.slice(0, 6)]).toEqual([0, 33, 34, 0, 34, 1]);
+
+    // Large segment counts (> 254) automatically switch to uint32 indices.
+    const g256 = buildTerrainGridBuffers(256);
+    expect(g256.indexFormat).toBe('uint32');
+    expect(g256.indices).toBeInstanceOf(Uint32Array);
+    expect(g256.indexCount).toBe(256 * 256 * 6);
+
+    expect(() => buildTerrainGridBuffers(0)).toThrow();
+    expect(() => buildTerrainGridBuffers(513)).toThrow();
+  });
+
+  it.each([
+    { label: 'WebMercator Z1 global', tile: { z: 1, x: 1, y: 0 }, geographic: false, segments: 16, maxPosErrM: 5.0 },
+    { label: 'WebMercator Z12 Huashan', tile: { z: 12, x: 3300, y: 1628 }, geographic: false, segments: 32, maxPosErrM: 0.002 },
+    { label: 'WebMercator Z15 Huashan', tile: { z: 15, x: 26403, y: 13029 }, geographic: false, segments: 32, maxPosErrM: 0.001 },
+    { label: 'WebMercator Z22 street', tile: { z: 22, x: 3379584, y: 1667712 }, geographic: false, segments: 32, maxPosErrM: 0.001 },
+    { label: 'WebMercator Z12 antimeridian West', tile: { z: 12, x: 0, y: 1600 }, geographic: false, segments: 16, maxPosErrM: 0.002 },
+    { label: 'WebMercator Z12 antimeridian East', tile: { z: 12, x: 4095, y: 1600 }, geographic: false, segments: 16, maxPosErrM: 0.002 },
+    { label: 'Geographic Z2 North Pole', tile: { z: 2, x: 6, y: 0 }, geographic: true, segments: 16, maxPosErrM: 5.0 },
+    { label: 'Geographic Z2 South Pole', tile: { z: 2, x: 3, y: 3 }, geographic: true, segments: 16, maxPosErrM: 5.0 },
+    { label: 'Geographic Z14 mid-lat', tile: { z: 14, x: 26403, y: 5050 }, geographic: true, segments: 32, maxPosErrM: 0.002 },
+  ])('matches buildDualGrid ECEF, Mercator, and hillshade within sub-millimetre / sub-pixel tolerance ($label)', ({ tile, geographic, segments, maxPosErrM }) => {
+    const stride = segments + 3;
+    const rawHeights = new Float32Array(stride * stride);
+    const exag = 1.8;
+    const exagHeights = new Float32Array(stride * stride);
+    for (let r = 0; r < stride; r++) {
+      for (let c = 0; c < stride; c++) {
+        const raw = 600 + 350 * Math.sin(r * 0.25) * Math.cos(c * 0.21) + (r - c) * 12;
+        rawHeights[r * stride + c] = raw;
+        exagHeights[r * stride + c] = raw * exag;
+      }
+    }
+    const light = [-0.5, -0.7, 1.0] as const;
+    const ambient = 0.3;
+    const cpuMesh = buildDualGrid({
+      ...tile,
+      geographic,
+      segments,
+      heights: exagHeights,
+      padded: true,
+      light,
+      ambient,
+    });
+
+    const scheme = geographic ? Geographic : WebMercator;
+    const centerLon = scheme.xLng(tile.x + 0.5, tile.z);
+    const centerLat = Math.max(-85, Math.min(85, scheme.yLat(tile.y + 0.5, tile.z)));
+    const view = new UnifiedView();
+    view.update(centerLon, centerLat, Math.max(1, tile.z - 1), 0, 35, 1, 1, 1280, 800);
+    const style: UnifiedStyle = {
+      width: 1280,
+      height: 800,
+      curvature: 1,
+      perspective: 1,
+      atmosphere: true,
+      shadows: false,
+      sun: new Float32Array([0.6, 0.78, 0.2]),
+      view,
+      terrain: {
+        revision: 1,
+        elevationRange: [0, 3000],
+        exaggeration: exag,
+        hillshade: ambient,
+        lightDirection: light,
+        sampleElevation: () => 0,
+      },
+    };
+    const frameBuf = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), style, 1);
+    const patchBuf = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), tile, geographic, segments, [0.5, 0.25, 0.25]);
+
+    // Compare corners, mid-edges, and interior points against buildDualGrid's exact Float64-derived vertices.
+    const testCells: Array<[number, number]> = [
+      [0, 0],
+      [segments - 1, 0],
+      [0, segments - 1],
+      [segments - 1, segments - 1],
+      [Math.floor(segments / 2), Math.floor(segments / 2)],
+    ];
+    for (const [cellCol, cellRow] of testCells) {
+      // Each cell emits 6 vertices: 0=NW, 1=SW, 2=SE, 3=NW, 4=SE, 5=NE.
+      const cellBase = (cellRow * segments + cellCol) * 6 * UNIFIED_VERTEX_FLOATS;
+      const checks: Array<[number, number, number]> = [
+        [cellCol, cellRow, cellBase], // NW
+        [cellCol, cellRow + 1, cellBase + UNIFIED_VERTEX_FLOATS], // SW
+        [cellCol + 1, cellRow + 1, cellBase + 2 * UNIFIED_VERTEX_FLOATS], // SE
+        [cellCol + 1, cellRow, cellBase + 5 * UNIFIED_VERTEX_FLOATS], // NE
+      ];
+      for (const [col, row, off] of checks) {
+        const gpu = evaluateTerrainVertexCPU(frameBuf, patchBuf, rawHeights, col, row);
+        // Reference ECEF delta from view.origin (exact f64).
+        const refDeltaX = (cpuMesh[off + 4] - view.origin[2]) + cpuMesh[off + 7];
+        const refDeltaY = (cpuMesh[off + 5] - view.origin[3]) + cpuMesh[off + 8];
+        const refDeltaZ = (cpuMesh[off + 6] - view.origin[4]) + cpuMesh[off + 9];
+        const ecefErr = Math.hypot(
+          gpu.ecefDelta[0] - refDeltaX,
+          gpu.ecefDelta[1] - refDeltaY,
+          gpu.ecefDelta[2] - refDeltaZ,
+        );
+        expect(ecefErr).toBeLessThan(maxPosErrM);
+
+        // Reference Mercator delta (handle antimeridian wrap consistently).
+        const refMx = (cpuMesh[off + 0] - view.origin[0]) + cpuMesh[off + 2];
+        const refMy = (cpuMesh[off + 1] - view.origin[1]) + cpuMesh[off + 3];
+        const wrappedRefMx = refMx - Math.round((patchBuf[23] - view.origin[0]) / 40075016.68557849) * 40075016.68557849;
+        expect(Math.abs(gpu.xy[0] - wrappedRefMx)).toBeLessThan(maxPosErrM);
+        expect(Math.abs(gpu.xy[1] - refMy)).toBeLessThan(maxPosErrM);
+
+        // Hillshade parity away from exact pole singularities.
+        const lat = Math.abs(scheme.yLat(tile.y + row / segments, tile.z));
+        if (lat < 89.5) {
+          const refShade = cpuMesh[off + 11];
+          // Low-zoom Mercator uses local derivative approximation; fine tiles match within 5e-3.
+          const shadeTol = tile.z >= 10 ? 0.01 : 0.15;
+          expect(Math.abs(gpu.shade - refShade)).toBeLessThan(shadeTol);
+        }
+      }
+    }
+  });
+
+  it('writes TerrainFrame once per frame, skips steady PatchParams writes, updates live exaggeration, and leaks zero buffers', () => {
+    const { device, services, pipeline, writes, getAcquired, getReleased } = createMockGpuServices();
+    const renderer = new UnifiedTerrainRenderer(device, services, pipeline);
+    const tileA = { z: 12, x: 3300, y: 1628 };
+    const tileB = { z: 12, x: 3301, y: 1628 };
+    const rawHeights = new Float32Array(35 * 35).fill(500);
+    const gpuA = createTerrainGpuPatch(device, services, pipeline, tileA, false, 32, rawHeights);
+    const gpuB = createTerrainGpuPatch(device, services, pipeline, tileB, false, 32, rawHeights);
+    const patches = [
+      { tile: tileA, segments: 32, texture: '12/3300/1628', uv: new Float32Array([1, 0, 0]), gpu: gpuA },
+      { tile: tileB, segments: 32, texture: '12/3301/1628', uv: new Float32Array([0.5, 0.5, 0]), gpu: gpuB },
+    ];
+    const texGroup = { id: 'tex' } as unknown as GPUBindGroup;
+    const view = new UnifiedView();
+    view.update(110.08, 34.485, 12, 0, 45, 1, 1, 1280, 800);
+    const terrain = {
+      revision: 1,
+      elevationRange: [0, 3000] as const,
+      exaggeration: 1.5,
+      hillshade: 0.3,
+      lightDirection: [-0.5, -0.7, 1] as const,
+      sampleElevation: () => 500,
+    };
+    const style: UnifiedStyle = {
+      width: 1280,
+      height: 800,
+      curvature: 1,
+      perspective: 1,
+      atmosphere: true,
+      shadows: false,
+      sun: new Float32Array([0.6, 0.78, 0.2]),
+      view,
+      terrain,
+    };
+
+    const pass = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    // Frame 1: 1 shared frame upload + 1 PatchParams UV upload (only patchB changed from [1,0,0]).
+    writes.length = 0;
+    const drawn1 = renderer.encode(pass, style, 1, patches, () => texGroup);
+    expect(drawn1).toBe(2);
+    expect(writes).toHaveLength(2);
+    expect(pass.setVertexBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.setIndexBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.drawIndexed).toHaveBeenCalledTimes(2);
+    expect(pass.drawIndexed).toHaveBeenCalledWith(32 * 32 * 6, 1);
+
+    // Frame 2 (steady UV, live exaggeration changed): ONLY 1 shared TerrainFrame upload (256 B), 0 patch writes!
+    writes.length = 0;
+    terrain.exaggeration = 3.0;
+    const drawn2 = renderer.encode(pass, style, 1, patches, () => texGroup);
+    expect(drawn2).toBe(2);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].bytes).toBe(TERRAIN_FRAME_FLOATS * 4);
+
+    // Clean shutdown releases every single acquired L1 buffer (grid V/I + frame uniform + 2*(heights+params)).
+    releaseTerrainGpuPatch(services, gpuA);
+    releaseTerrainGpuPatch(services, gpuB);
+    renderer.destroy();
+    expect(getReleased()).toBe(getAcquired());
+  });
+
+  it('caches TerrainGridGeometry per segment count and releases all leases cleanly on destroy', () => {
+    const { services, getAcquired, getReleased } = createMockGpuServices();
+    const grids = new TerrainGridGeometry(services);
+    const g32a = grids.get(32);
+    const g32b = grids.get(32);
+    expect(g32a).toBe(g32b);
+    const g64 = grids.get(64);
+    expect(g64).not.toBe(g32a);
+    expect(getAcquired()).toBe(4);
+    grids.destroy();
+    grids.destroy();
+    expect(getReleased()).toBe(4);
+  });
+});

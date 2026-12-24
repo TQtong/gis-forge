@@ -577,6 +577,17 @@ export class UnifiedDraw {
     return true;
   }
 
+  /**
+   * Expose the imagery `@group(3)` bind group (texture + linear sampler) for sharing with
+   * the GPU vertex-displacement terrain pipeline via explicit group-equivalent layouts.
+   * @returns Resident `@group(3)` bind group, or undefined if disposed.
+   * @example const group = draw.textureGroup
+   * @stability internal
+   */
+  get textureGroup(): GPUBindGroup | undefined {
+    return this.disposed ? undefined : this.passes[0]?.groups[3];
+  }
+
   /** Return every lease, including a partially initialized pass. @example draw.destroy() @stability internal */
   destroy(): void {
     if (this.disposed) return;
