@@ -883,6 +883,151 @@ describe('unified raster lifetime', () => {
     }
   });
 
+  it('bridges 2D imagery seamlessly into 2.5D and 3D with zero blank frames while terrain stages or DEM is pending', async () => {
+    const { raster, bitmap, style } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    let pending = true;
+    const terrain = {
+      revision: 0,
+      elevationRange: [-12000, 9000] as const,
+      exaggeration: 1.8,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0.3,
+      isLoaded: false,
+      pendingAt: () => pending,
+      sampleElevation: () => (pending ? null : 1400),
+    };
+    style.width = 1280;
+    style.height = 800;
+    await raster.initialize();
+
+    const renderFrame = (
+      lon: number,
+      lat: number,
+      zoom: number,
+      pitch: number,
+      perspective: number,
+      curvature: number,
+      withTerrain: boolean,
+      preload = false,
+    ): string[] => {
+      style.perspective = perspective;
+      style.curvature = curvature;
+      style.terrain = withTerrain ? terrain : undefined;
+      style.view.update(lon, lat, zoom, 0, pitch, perspective, curvature, style.width, style.height);
+      raster.update(lon, lat, zoom, style);
+      raster.updateTerrain(lon, lat, zoom, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1, preload);
+      return [...gpu.draws];
+    };
+
+    // 1. 在 2D 稳定加载华山 Z15（清晰 z=16 瓦片）。
+    renderFrame(110.08, 34.485, 15, 0, 0, 0, false);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+    const flat2d = renderFrame(110.08, 34.485, 15, 0, 0, 0, false);
+    expect(flat2d.length).toBeGreaterThan(0);
+    expect(flat2d.every(url => url.startsWith('/earth/16/'))).toBe(true);
+
+    // 阻塞后续瓦片解码，验证即使新视角瓦片与 DEM 均未到达也绝不黑屏。
+    const decodeGate = Promise.withResolvers<void>();
+    const originalDecode = bitmap.getMockImplementation()!;
+    bitmap.mockImplementation(async blob => {
+      await decodeGate.promise;
+      return originalDecode(blob);
+    });
+    try {
+      // 2. 2D → 3D（Z15 P0°）且 DEM 尚未就绪：必须零空帧并继续复用清晰的 z=16 2D 桥接快照。
+      const bridge3d = renderFrame(110.08, 34.485, 15, 0, 1, 1, true);
+      expect(raster.terrainTileCount).toBe(0);
+      expect(bridge3d.length).toBe(flat2d.length);
+      expect(bridge3d.every(url => url.startsWith('/earth/16/'))).toBe(true);
+
+      // 预加载门控仍严格不绘制。
+      expect(renderFrame(110.08, 34.485, 15, 0, 1, 1, true, true)).toEqual([]);
+      expect(raster.visibleTiles).toBe(0);
+
+      // 3. 2D → 2.5D 高倾角（P75°）露出远方地平线超出 2D 范围：自动切换完整覆盖集，既无黑屏也无地平线缺口。
+      const bridge25dHorizon = renderFrame(110.08, 34.485, 15, 75, 1, 0, true);
+      expect(raster.terrainTileCount).toBe(0);
+      expect(bridge25dHorizon.length).toBeGreaterThan(0);
+      expect(bridge25dHorizon.every(url => url.startsWith('/earth/1/'))).toBe(true);
+    } finally {
+      decodeGate.resolve();
+    }
+
+    // 4. DEM 就绪后首代地形网格构建完成，原子切换为真实地形曲面绘制。
+    pending = false;
+    terrain.revision++;
+    await vi.waitFor(() => {
+      renderFrame(110.08, 34.485, 15, 0, 1, 1, true);
+      expect(raster.terrainTileCount).toBeGreaterThan(0);
+    }, { timeout: 3000 });
+    const reliefDraws = renderFrame(110.08, 34.485, 15, 0, 1, 1, true);
+    expect(reliefDraws).toHaveLength(raster.terrainTileCount);
+
+    // 5. 从已出图 3D 零时长切到 2D（期间不调用 encode）再立刻切回 3D：仍零空帧。
+    style.perspective = 0;
+    style.curvature = 0;
+    style.terrain = undefined;
+    style.view.update(110.08, 34.485, 15, 0, 0, 0, 0, style.width, style.height);
+    raster.update(110.08, 34.485, 15, style);
+    raster.updateTerrain(110.08, 34.485, 15, style);
+    expect(raster.terrainTileCount).toBe(0);
+
+    pending = true;
+    const bounceBack = renderFrame(110.08, 34.485, 15, 0, 1, 1, true);
+    expect(raster.terrainTileCount).toBe(0);
+    expect(bounceBack.length).toBeGreaterThan(0);
+
+    // 6. suspend() 清除桥接状态，隐藏后在异地重新进入 3D 仍保持冷启动原子门控。
+    raster.suspend();
+    expect(renderFrame(120.5, 31.2, 15, 0, 1, 1, true)).toEqual([]);
+
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
+  it('generalizes mixed-zoom ancestors to the finest uniform cached level without overlap', async () => {
+    const { raster, bitmap, style } = setup({ geographic: false, tms: false, maxzoom: 10 });
+    style.width = 1280;
+    style.height = 800;
+    await raster.initialize();
+
+    // 在 2D zoom=1 完整预热全部 16 块 z=2 瓦片。
+    style.perspective = 0;
+    style.curvature = 0;
+    style.view.update(116.3974, 39.9093, 1, 0, 0, 0, 0, style.width, style.height);
+    raster.update(116.3974, 39.9093, 1, style);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+
+    // 阻塞新层级解码，再切到产生混合层级（z=3 + z=2）的 3D 倾斜视角。
+    const gate = Promise.withResolvers<void>();
+    const originalDecode = bitmap.getMockImplementation()!;
+    bitmap.mockImplementation(async blob => {
+      await gate.promise;
+      return originalDecode(blob);
+    });
+    try {
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(116.3974, 39.9093, 2.5, 0, 65, 1, 1, style.width, style.height);
+      raster.update(116.3974, 39.9093, 2.5, style);
+      expect(raster.pendingTiles).toBeGreaterThan(0);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      // 混合层级目标应复用已缓存的完整 z=2 祖先层（而非退化到 z=1 世界根层），且无重复块。
+      expect(gpu.draws.length).toBeGreaterThan(0);
+      expect(gpu.draws.every(url => url.startsWith('/earth/2/'))).toBe(true);
+      expect(new Set(gpu.draws).size).toBe(gpu.draws.length);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
   it.each([{ maxzoom: NaN }, { maxzoom: 30 }, { maxzoom: -1 }, { url: '/bad/{x}' },
     { url: '/q/{quadkey}.jpg', geographic: true }])('rejects incompatible matrix options %o', options => {
     expect(() => setup(options)).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));

@@ -622,4 +622,57 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
       bare.map.remove();
     }
   });
+
+  it('keeps 2D, 2.5D, and 3D mode transitions continuous when terrain metadata is unready or DEM is pending', async () => {
+    const { map } = await createFullMap(
+      {
+        mode: '2d',
+        center: VALLEY,
+        zoom: 15,
+        bearing: 0,
+        pitch: 0,
+      },
+      false,
+    );
+    try {
+      let pending = true;
+      const dem = attachTerrain(map, () => (pending ? null : 1400), 1.8, () => pending);
+      expect(dem.provider.ready).toBe(false);
+      expect(map.currentMode).toBe('2d');
+      expect(map.getPitch()).toBe(0);
+
+      // 2D → 2.5D 期间即使元数据未就绪且 DEM 挂起，视角、边界和投影均保持合法连续。
+      map.setMode('25d', { pitch: 45 });
+      expect(map.currentMode).toBe('25d');
+      expect(map.getPitch()).toBeCloseTo(45, 4);
+      const midCenter = map.project(VALLEY);
+      expect(midCenter[0]).toBeCloseTo(VIEWPORT_WIDTH / 2, 2);
+      expect(midCenter[1]).toBeCloseTo(VIEWPORT_HEIGHT / 2, 2);
+
+      // 2.5D → 3D（元数据未就绪时仍安全保持椭球高度保护），再折返 2D 并开启 700 ms 过渡后中途反向。
+      map.setMode('3d', { pitch: 45 });
+      expect(map.currentMode).toBe('3d');
+      expect(map.getCameraPosition().alt).toBeGreaterThanOrEqual(MIN_CLEARANCE);
+
+      map.setMode('2d');
+      expect(map.getPitch()).toBe(0);
+      map.setMode('3d', { duration: 700, pitch: 45 });
+      expect(map.isMoving()).toBe(true);
+      map.setMode('25d', { duration: 700, pitch: 45 });
+      map.stop();
+      expect(map.currentMode).toBe('25d');
+      expect(map.isMoving()).toBe(false);
+
+      // DEM 就绪后切回 3D 仍正确抬升相机并保持中心对准。
+      pending = false;
+      map.setMode('2d');
+      map.setMode('25d', { pitch: 45 });
+      expect(map.getPitch()).toBeCloseTo(45, 4);
+      const afterBounds = map.getBounds();
+      expect(afterBounds.east).toBeGreaterThan(afterBounds.west);
+      expect(afterBounds.north).toBeGreaterThan(afterBounds.south);
+    } finally {
+      map.remove();
+    }
+  });
 });

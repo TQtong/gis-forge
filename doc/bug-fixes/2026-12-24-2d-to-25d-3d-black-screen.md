@@ -4,7 +4,7 @@
 
 - **问题标题**：统一 2D / 2.5D / 3D 场景（`MapFull` / `UnifiedWorkbench`）中，从 2.5D 或 3D 切换到 2D 全程流畅不黑屏，但从 2D 切换到 2.5D 或 3D 时画布出现 200～550 ms 完整黑屏（仅清屏底色或极区小点）
 - **发现日期**：2026-12-24
-- **当前状态**：修复中（第 1 步：防止首次地形网格构建在 2D→2.5D/3D 过渡动画的 ±1 级切换中被反复中止）
+- **当前状态**：修复中（第 2 步完成：实现 `UnifiedRaster` 2D→2.5D/3D 无缝双网格桥接与混合层级祖先回退；待全量回归与实机 WebGPU 验证）
 - **影响模块**：
   - `src/packages/scene/src/unified-terrain.ts`
   - `src/packages/scene/src/unified-raster.ts`
@@ -57,7 +57,7 @@
 
 ## 5. 修复过程
 
-### 第 1 步：`UnifiedTerrain` 允许首代网格在 ±1 级过渡变化中完成发布再细化
+### 第 1 步：`UnifiedTerrain` 允许首代网格在 ±1 级过渡变化中完成发布再细化（提交 `069db9f`）
 
 - **修改文件**：
   - `src/packages/scene/src/unified-terrain.ts`
@@ -65,6 +65,18 @@
 - **关键改动**：
   - 在 `UnifiedTerrain` 中区分首次发布（`this.live.length === 0`）与稳态替换（`this.live.length > 0`）：首代尚未产生任何可绘制地形网格时，`containsFocus()` 允许在建/待发布集合以 ±1 级父子关系覆盖同一地理焦点（`coversFocusWithinOneLevel`），避免 2D→2.5D/3D 过渡动画中因视角倾斜/弯曲触发的 ±1 级调整反复中止首代网格构建；发布后因 `this.cover !== tiles` 保持 `this.revision = -1`，紧接着自动细化到最终目标覆盖。
   - 平移离开地理区域（无父子重合）或大跨度跳转（`|Δz| > 1`）仍立即中止过时任务；稳态已有地形网格时保持严格同级焦点匹配。
+
+### 第 2 步：`UnifiedRaster` 2D→2.5D/3D 双网格无缝桥接与混合层级祖先回退
+
+- **修改文件**：
+  - `src/packages/scene/src/unified-raster.ts`
+  - `tests/scene/unified-raster.test.ts`
+  - `tests/preset-full/terrain-camera.test.ts`
+- **关键改动**：
+  - 引入 `flatBridge` 标志与 `bridgeTiles` 完整 2D 快照：每当平面路径实际绘制出瓦片，或从已出图 2.5D/3D 销毁 `this.relief` 切入 2D 时，标记 `flatBridge = true`；在首代 `UnifiedTerrain.patches` 尚未发布前（含 DEM 挂起、元数据未就绪或同帧往返），`encode()` 调用 `encodeBridge()` 使用单组完整无重叠双网格瓦片无缝渲染，直到首代地形网格原子就绪后清零 `flatBridge` 并切入真实起伏曲面。
+  - 保留冷启动原子门控与 `raster-preload` 预热语义：冷启动直入 2.5D/3D 且从未绘制过平面时 `flatBridge === false`，仍严格等待首代地形；`preload === true` 照常执行 `bindImagery(patches)` 但不提交绘制；`suspend()` / `rebuild()` / `destroy()` 清理桥接状态与引用。
+  - 在 `update()` 首代地形构建期间钉住 `bridgeTiles`，并通过 `coversViewport()` 对 5×5 视口网格（含 8 步天空/球缘二分与墨卡托极缘行校验）验证覆盖完整性：若精细 2D 快照覆盖当前全部可见地面则保持高清晰度无闪烁；一旦抬升倾角或球体弯曲露出更广地平线/半球，立即切换完整祖先层或世界根层，杜绝边缘缺口与重叠混画。
+  - 推广 `ancestors(target)` 支持混合层级四叉树目标：不再遇到混合层级就直接退回 `z = 1` 世界根层，而是统一查找 `minZ` 到 `base + 1` 间最精细的完整已缓存统一祖先层。
 
 ## 6. 修复验证与回归
 
@@ -74,6 +86,12 @@
 - `npm run check:deps`：通过（403 个 `.ts` 文件，0 层级依赖违规）。
 - `npx vitest run tests/scene/ --maxWorkers=2`：4 个测试文件、58 项测试全部通过（含新增用例 `publishes the first relief generation across a ±1 LOD morph shift and then refines while still aborting teleports`）。
 
+### 第 2 步验证（`UnifiedRaster` 无缝桥接与混合层级祖先回退）
+
+- `npx tsc --noEmit`：通过（0 errors）。
+- `npm run check:deps`：通过（403 个 `.ts` 文件，0 层级依赖违规）。
+- `npx vitest run tests/scene/ tests/preset-full/ --maxWorkers=2`：5 个测试文件、67 项测试全部通过（含新增 `bridges 2D imagery seamlessly into 2.5D and 3D with zero blank frames while terrain stages or DEM is pending`、`generalizes mixed-zoom ancestors to the finest uniform cached level without overlap` 及 `keeps 2D, 2.5D, and 3D mode transitions continuous when terrain metadata is unready or DEM is pending`）。
+
 ## 7. 结论与后续状态
 
-- 第 1 步已验证提交；继续实施第 2 步：`UnifiedRaster` 2D→2.5D/3D 无缝平面桥接与混合层级祖先回退。
+- 第 1、2 步均已通过定向验证；下一步执行全仓回归（`tsc`、`check:deps`、`vitest`、`build`、`check:bundle`）与实机 WebGPU 浏览器验证。

@@ -1,5 +1,5 @@
 import { Geographic } from '../../core/src/geo/geographic-tiling-scheme.ts';
-import { EARTH_CIRCUMFERENCE } from '../../core/src/geo/mercator.ts';
+import { EARTH_CIRCUMFERENCE, MAX_LATITUDE } from '../../core/src/geo/mercator.ts';
 import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
 import { createTileSource, tileUrl, type TileSource } from '../../core/src/geo/tile-source.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
@@ -46,6 +46,12 @@ const CACHE_BYTES = 96 * 1024 * 1024;
 const RETRY_MS = 30_000;
 /** D3D 光栅边界用 8 位亚像素。边界落在样本中心时，采样点属于右侧或下侧。 */
 const SUBPIXEL_SCALE = 256;
+/** 桥接可见性采样网格划分段数（5×5 覆盖中心、四角、四边与象限）。 */
+const BRIDGE_GRID_STEPS = 4;
+/** 命中天空或地球边缘外侧时沿中心射线二分的迭代次数（约 1/256 视口精度）。 */
+const BRIDGE_BISECT_STEPS = 8;
+/** 墨卡托极区边界内缩量（度），确保 ±85.051° 极缘落入合法首尾行而非越界。 */
+const MERCATOR_POLE_EPSILON = 1e-6;
 /** Worker task IDs must remain unique even across layers sharing a pool. */
 let nextJob = 0;
 
@@ -96,6 +102,10 @@ export class UnifiedRaster {
   private visible: Tile[] = [];
   /** 同级平移尚未载入的子瓦片与借用的祖先，资源仍由 cache 统一管理。 */
   private readonly panParents = new Map<string, Resident>();
+  /** 曾展示过平面或有效地形地表时允许在首代地形就绪前用双网格底图无缝桥接，冷启动仍保持原子等待。 */
+  private flatBridge = false;
+  /** 最近一次完整无缺口的精细 2D 瓦片快照，用于 2D→2.5D/3D 初期保真过渡，不与祖先混画。 */
+  private bridgeTiles: Tile[] = [];
   private relief?: UnifiedTerrain;
   private meshTiles: Tile[] = [];
   private readonly draped = new Set<string>();
@@ -309,6 +319,8 @@ export class UnifiedRaster {
       }
       staged.clear();
       this.panParents.clear();
+      this.flatBridge = false;
+      this.bridgeTiles = [];
       this.visible = visible;
       this.desired = visible;
       this.ready = true;
@@ -414,6 +426,8 @@ export class UnifiedRaster {
     if (this.disposed || !this.ready || !this.visible.length) return;
     const terrain = style.terrain;
     if (!terrain || style.perspective === 0 || this.caps) {
+      // 从已出图的 2.5D/3D 切回 2D 时立即标记允许桥接，保证同帧或零时长折返 2.5D/3D 也不黑屏。
+      if (!this.caps && this.relief?.patches.length) this.flatBridge = true;
       this.relief?.destroy();
       this.relief = undefined;
       this.draped.clear();
@@ -557,21 +571,31 @@ export class UnifiedRaster {
   }
 
   /**
-   * Reuse the nearest complete cached ancestor patch when zooming in. No parent
+   * Reuse the nearest complete cached ancestor patch when zooming in or morphing. No parent
    * may be combined with a child in the same draw, even if the child is ready.
-   * @param target Wrapped XYZ detail matrix.
-   * @returns One complete cached resolution or the pinned world.
+   * @param target Wrapped XYZ detail matrix, uniform or mixed-zoom quadtree leaves.
+   * @returns One complete cached uniform resolution or the pinned world.
    * @example this.ancestors(target)
    */
   private ancestors(target: Tile[]): Tile[] {
-    const first = target[0].z;
-    // Mixed levels use per-patch imagery lookup. A whole-matrix fallback
-    // could otherwise compute a parent address at the wrong scale.
-    if (target.some(t => t.z !== first)) return this.roots;
-    for (let z = first - 1; z > this.roots[0].z; z--) {
-      const factor = 2 ** (first - z);
+    if (!target.length) return this.roots;
+    let minZ = target[0].z;
+    let uniform = true;
+    for (let i = 1; i < target.length; i++) {
+      const z = target[i].z;
+      if (z !== minZ) {
+        uniform = false;
+        if (z < minZ) minZ = z;
+      }
+    }
+    // 混合层级覆盖（如 2.5D/3D 远近分级四叉树）不能直接混画父子块，
+    // 但可统一映射到不高于 minZ 的某一完整已缓存祖先层，避免每次直接退回 z=1 世界底图。
+    const start = uniform ? minZ - 1 : minZ;
+    const base = this.roots[0].z;
+    for (let z = start; z > base; z--) {
       const parents = new Map<string, Tile>();
       for (const child of target) {
+        const factor = 2 ** (child.z - z);
         const parent = tile(z, Math.floor(child.x / factor), Math.floor(child.y / factor));
         if (!this.cache.has(parent.key)) { parents.clear(); break; }
         parents.set(parent.key, parent);
@@ -643,6 +667,10 @@ export class UnifiedRaster {
     this.desired = target;
     this.pinned.clear();
     for (const coord of this.roots) this.pinned.add(coord.key);
+    // 2D→2.5D/3D 首代地形尚未发布期间钉住上次完整 2D 瓦片，防止在加载新视角瓦片时被 LRU 淘汰。
+    if (this.flatBridge && this.bridgeTiles.length && (relief || (this.relief && !this.relief.patches.length))) {
+      for (const coord of this.bridgeTiles) this.pinned.add(coord.key);
+    }
     for (const coord of target) {
       this.pinned.add(coord.key);
       const cached = this.cache.get(coord.key);
@@ -751,14 +779,22 @@ export class UnifiedRaster {
     const relief = this.relief;
     const patches = relief?.patches;
     if (relief) {
-      // A terrain source owns the visible geometry. While its first generation
-      // or a moved-to generation is incomplete, do not submit the same imagery
-      // through the flat raster path.
-      if (!patches?.length || !this.bindImagery(patches) || preload) return;
-      this.drawn = patches.length;
-      for (const patch of patches) {
-        this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
+      // 保留 preload 路径对 bindImagery 的预热，确保图层切换门控在未绘制前即可判定影像就绪。
+      const hasPatches = !!patches?.length && this.bindImagery(patches);
+      if (preload) return;
+      if (hasPatches) {
+        // 首代地形网格就绪后原子切换至真实起伏地表，并解除旧 2D 桥接快照。
+        this.flatBridge = false;
+        this.bridgeTiles = [];
+        this.drawn = patches.length;
+        for (const patch of patches) {
+          this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
+        }
+        return;
       }
+      // 曾绘制过平面地表（或从已出图 2.5D/3D 折返）时，用同坐标系双网格瓦片无缝桥接，
+      // 消除 2D→2.5D/3D 期间的黑屏；冷启动直入 2.5D/3D 仍等待首代地形原子发布。
+      if (this.flatBridge) this.encodeBridge(pass, style, opacity);
       return;
     }
     if (preload) return;
@@ -770,6 +806,121 @@ export class UnifiedRaster {
         const parent = this.panParents.get(coord.key);
         if (parent) this.drawGap(pass, style, opacity, coord, parent);
       }
+    }
+    if (this.drawn > 0) {
+      this.flatBridge = true;
+      // 仅记录完整无拼缝的精细 2D 覆盖，平移缺口或世界根层不覆盖已有清晰快照。
+      if (!this.panParents.size && this.visible !== this.roots && this.visible.length > 0) {
+        this.bridgeTiles = this.visible;
+      }
+    }
+  }
+
+  /**
+   * 判定一组驻留瓦片是否完整覆盖当前 2.5D/3D 视口内全部可见地面，含天空地平线与球体边缘。
+   * @param tiles 候选无重叠驻留瓦片集合。
+   * @param style 当前帧相机与投影参数。
+   * @returns 全部可见采样点均被命中且至少命中一处地面时返回 true。
+   * @example this.coversViewport(this.bridgeTiles, style)
+   */
+  private coversViewport(tiles: readonly Tile[], style: UnifiedStyle): boolean {
+    if (!tiles.length) return false;
+    for (const coord of tiles) {
+      if (!this.cache.has(coord.key)) return false;
+    }
+    const { scheme } = this.source;
+    const width = style.width, height = style.height;
+    const cx = width / 2, cy = height / 2;
+    const baseZ = tiles[0].z;
+    let uniform = true;
+    for (let i = 1; i < tiles.length; i++) {
+      if (tiles[i].z !== baseZ) { uniform = false; break; }
+    }
+    const nxBase = uniform ? scheme.numX(baseZ) : 0;
+    const nyBase = uniform ? scheme.numY(baseZ) : 0;
+    let hits = 0;
+
+    for (let gy = 0; gy <= BRIDGE_GRID_STEPS; gy++) {
+      const sy = (gy / BRIDGE_GRID_STEPS) * height;
+      for (let gx = 0; gx <= BRIDGE_GRID_STEPS; gx++) {
+        const sx = (gx / BRIDGE_GRID_STEPS) * width;
+        let hitLon = 0, hitLat = 0, hasHit = false;
+        const direct = style.view.unproject(sx, sy, this.nearPoint);
+        if (direct) {
+          hitLon = direct[0];
+          hitLat = direct[1];
+          hasHit = true;
+        } else {
+          // 射线落入天空或球体边缘外侧时，从视口中心向外二分定位最远可见地平线/球缘。
+          let inner = 0, outer = 1;
+          for (let step = 0; step < BRIDGE_BISECT_STEPS; step++) {
+            const mid = (inner + outer) / 2;
+            const probe = style.view.unproject(cx + (sx - cx) * mid, cy + (sy - cy) * mid, this.nearPoint);
+            if (probe) {
+              inner = mid;
+              hitLon = probe[0];
+              hitLat = probe[1];
+              hasHit = true;
+            } else {
+              outer = mid;
+            }
+          }
+        }
+        if (!hasHit || !Number.isFinite(hitLon) || !Number.isFinite(hitLat)) continue;
+        // 墨卡托影像止于 ±85.051°，极冠由地理底图负责；若射线越过极缘则要求极缘所在行已覆盖。
+        const checkLat = !this.options.geographic && Math.abs(hitLat) > MAX_LATITUDE
+          ? Math.sign(hitLat) * (MAX_LATITUDE - MERCATOR_POLE_EPSILON)
+          : hitLat;
+        const lon = hitLon - 360 * Math.floor((hitLon + 180) / 360);
+        hits++;
+        let covered = false;
+        if (uniform) {
+          const tx = ((Math.floor(scheme.lngX(lon, baseZ)) % nxBase) + nxBase) % nxBase;
+          const ty = Math.min(nyBase - 1, Math.max(0, Math.floor(scheme.latY(checkLat, baseZ))));
+          for (let i = 0; i < tiles.length; i++) {
+            if (tiles[i].x === tx && tiles[i].y === ty) { covered = true; break; }
+          }
+        } else {
+          for (let i = 0; i < tiles.length; i++) {
+            const t = tiles[i];
+            const nx = scheme.numX(t.z), ny = scheme.numY(t.z);
+            const tx = ((Math.floor(scheme.lngX(lon, t.z)) % nx) + nx) % nx;
+            const ty = Math.min(ny - 1, Math.max(0, Math.floor(scheme.latY(checkLat, t.z))));
+            if (t.x === tx && t.y === ty) { covered = true; break; }
+          }
+        }
+        if (!covered) return false;
+      }
+    }
+    return hits > 0;
+  }
+
+  /**
+   * 在首代地形网格构建完成前，选取一组完整且无重叠的双网格驻留瓦片进行无缝桥接绘制。
+   * 优先顺序：当前已全部驻留的新视角目标 > 仍完整覆盖视口的精细 2D 快照 > 完整祖先层或世界根层。
+   * @param pass 共享的场景几何通道。
+   * @param style 当前帧投影与相机。
+   * @param opacity 图层不透明度。
+   * @example this.encodeBridge(pass, style, 1)
+   */
+  private encodeBridge(pass: GPURenderPassEncoder, style: UnifiedStyle, opacity: number): void {
+    const visibleReady = this.visible.length > 0 && this.visible.every(t => this.cache.has(t.key));
+    let selected: readonly Tile[];
+    if (visibleReady && this.visible === this.desired && this.visible !== this.roots) {
+      selected = this.visible;
+    } else if (
+      this.bridgeTiles.length > 0 &&
+      (!visibleReady || this.visible === this.roots || (this.bridgeTiles[0]?.z ?? 0) >= (this.visible[0]?.z ?? 0)) &&
+      this.coversViewport(this.bridgeTiles, style)
+    ) {
+      selected = this.bridgeTiles;
+    } else {
+      selected = visibleReady ? this.visible : this.roots;
+    }
+    // 双网格顶点已内置墨卡托与 WGS84 坐标，单组完整瓦片直接随 curvature/perspective 平滑倾斜与弯曲。
+    for (const coord of selected) {
+      const entry = this.cache.get(coord.key);
+      if (entry && entry.draw.encode(pass, style, 0, opacity, false)) this.drawn++;
     }
   }
 
@@ -843,6 +994,8 @@ export class UnifiedRaster {
   suspend(): void {
     this.cancelDetails();
     this.panParents.clear();
+    this.flatBridge = false;
+    this.bridgeTiles = [];
     this.focus = undefined;
     this.previous.fill(NaN);
     this.desired = [];
@@ -864,6 +1017,8 @@ export class UnifiedRaster {
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();
     this.panParents.clear();
+    this.flatBridge = false;
+    this.bridgeTiles = [];
     this.pinned.clear();
     this.draped.clear();
     this.bound = undefined;
