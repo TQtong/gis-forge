@@ -151,23 +151,72 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     expect(services.shaderAssembler.getModule('style', TERRAIN_PIPELINE_KEY)).toBeDefined();
   });
 
-  it('builds static indexed grid with identical NW-SW-SE / NW-SE-NE diagonal topology and compact size', () => {
+  it('builds static indexed grid with identical NW-SW-SE / NW-SE-NE diagonal topology, 4 watertight skirts, and compact size', () => {
     const g32 = buildTerrainGridBuffers(32);
-    expect(g32.vertices.length).toBe(33 * 33 * 2);
-    expect(g32.indices.length).toBe(32 * 32 * 6);
+    expect(g32.vertices.length).toBe((33 * 33 + 4 * 33) * 2);
+    expect(g32.surfaceIndexCount).toBe(32 * 32 * 6);
+    expect(g32.indices.length).toBe((32 * 32 + 4 * 32) * 6);
     expect(g32.indexFormat).toBe('uint16');
-    expect(g32.vertices.byteLength + g32.indices.byteLength).toBe(21000);
+    expect(g32.vertices.byteLength + g32.indices.byteLength).toBe(23592);
     // Cell (0,0): NW=0, NE=1, SW=33, SE=34 -> triangles (0, 33, 34) and (0, 34, 1).
     expect([...g32.indices.slice(0, 6)]).toEqual([0, 33, 34, 0, 34, 1]);
+    // First north skirt quad connects surface (0, 1) to skirt vertices (1089, 1090).
+    expect([...g32.indices.slice(g32.surfaceIndexCount, g32.surfaceIndexCount + 6)]).toEqual([0, 1089, 1090, 0, 1090, 1]);
 
-    // Large segment counts (> 254) automatically switch to uint32 indices.
+    // Large segment counts (> 253 with skirts) automatically switch to uint32 indices.
     const g256 = buildTerrainGridBuffers(256);
     expect(g256.indexFormat).toBe('uint32');
     expect(g256.indices).toBeInstanceOf(Uint32Array);
-    expect(g256.indexCount).toBe(256 * 256 * 6);
+    expect(g256.indexCount).toBe((256 * 256 + 4 * 256) * 6);
 
     expect(() => buildTerrainGridBuffers(0)).toThrow();
     expect(() => buildTerrainGridBuffers(513)).toThrow();
+  });
+
+  it('drops and slightly flares opaque skirt vertices beneath adjacent edges while collapsing when translucent', () => {
+    const tile = { z: 15, x: 26403, y: 13029 };
+    const segments = 32;
+    const rawHeights = new Float32Array((segments + 3) ** 2).fill(1200);
+    const view = new UnifiedView();
+    const centerLon = WebMercator.xLng(tile.x + 0.5, tile.z);
+    const centerLat = WebMercator.yLat(tile.y + 0.5, tile.z);
+    view.update(centerLon, centerLat, 15, 0, 45, 0, 1, 1280, 800);
+    const style: UnifiedStyle = {
+      width: 1280,
+      height: 800,
+      curvature: 0,
+      perspective: 1,
+      atmosphere: false,
+      shadows: false,
+      sun: new Float32Array([0.6, 0.78, 0.2]),
+      view,
+      terrain: {
+        revision: 1,
+        elevationRange: [0, 3000],
+        exaggeration: 1.5,
+        hillshade: 0.3,
+        lightDirection: [-0.5, -0.7, 1],
+        sampleElevation: () => 1200,
+      },
+    };
+    const opaqueFrame = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), style, 1);
+    const translucentFrame = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), style, 0.5);
+    const patchBuf = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), tile, false, segments, [0.5, 0.25, 0.25]);
+
+    const surf = evaluateTerrainVertexCPU(opaqueFrame, patchBuf, rawHeights, segments, 16, 0, 0);
+    const eastSkirt = evaluateTerrainVertexCPU(opaqueFrame, patchBuf, rawHeights, segments, 16, 0, 4);
+    // East skirt drops downward by ~30.6 m (2.5% of Z15 tile width) and flares +0.61 m east with identical UV/shade.
+    expect(surf.local[2] - eastSkirt.local[2]).toBeGreaterThan(25);
+    expect(surf.local[2] - eastSkirt.local[2]).toBeLessThan(35);
+    expect(eastSkirt.xy[0] - surf.xy[0]).toBeGreaterThan(0.5);
+    expect(eastSkirt.xy[0] - surf.xy[0]).toBeLessThan(1.0);
+    expect(eastSkirt.uv).toEqual(surf.uv);
+    expect(eastSkirt.shade).toBeCloseTo(surf.shade, 4);
+
+    // Translucent raster layers collapse skirts cleanly to zero drop/flare to prevent double-blended edges.
+    const translucentSkirt = evaluateTerrainVertexCPU(translucentFrame, patchBuf, rawHeights, segments, 16, 0, 4);
+    expect(translucentSkirt.local).toEqual(surf.local);
+    expect(translucentSkirt.xy).toEqual(surf.xy);
   });
 
   it.each([
@@ -330,7 +379,7 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     expect(pass.setVertexBuffer).toHaveBeenCalledTimes(1);
     expect(pass.setIndexBuffer).toHaveBeenCalledTimes(1);
     expect(pass.drawIndexed).toHaveBeenCalledTimes(2);
-    expect(pass.drawIndexed).toHaveBeenCalledWith(32 * 32 * 6, 1);
+    expect(pass.drawIndexed).toHaveBeenCalledWith((32 * 32 + 4 * 32) * 6, 1);
 
     // Frame 2 (steady UV, live exaggeration changed): ONLY 1 shared TerrainFrame upload (256 B), 0 patch writes!
     writes.length = 0;

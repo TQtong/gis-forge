@@ -26,10 +26,22 @@ const MAX_LAT_RAD = MAX_LATITUDE * RAD;
 const SIN_MAX_LAT = Math.sin(MAX_LAT_RAD);
 /** Cosine at the Web Mercator cutoff (~0.08626673833), matching UnifiedDraw polar cap fade. */
 const COS_MAX_LAT = Math.cos(MAX_LAT_RAD);
-/** Maximum grid segments that safely fit inside uint16 indices (255² = 65025 <= 65535). */
-const MAX_UINT16_SEGMENTS = 254;
+/** Maximum vertex index safely representable in a uint16 WebGPU index buffer. */
+const MAX_UINT16_VERTICES = 65535;
 /** Maximum allowed grid subdivisions per tile edge, aligned with dual-grid limits. */
 const MAX_TERRAIN_SEGMENTS = 512;
+/** Multiplier encoding perimeter skirt edge IDs (1=N, 2=S, 3=W, 4=E) in gridPos.x without extra attributes. */
+const SKIRT_CODE_STRIDE = 1024;
+/** Outward geometric bevel fraction of tile width on skirt bottom vertices (50:1 slope, seals P0.0° 1-ULP pinholes). */
+const SKIRT_OUTWARD_FLARE = 0.0005;
+/** Downward skirt drop as a fraction of tile Mercator width, sealing steep cliff and LOD seams. */
+const SKIRT_DROP_FRACTION = 0.025;
+/** Minimum downward skirt drop in metres at street zoom levels. */
+const SKIRT_MIN_DROP_M = 15.0;
+/** Maximum downward skirt drop in metres at global zoom levels (0.39% of Earth radius). */
+const SKIRT_MAX_DROP_M = 25000.0;
+/** Opacity threshold at or above which watertight skirts are active (collapsed when translucent to avoid double-blend). */
+const SKIRT_OPAQUE_THRESHOLD = 0.999;
 /** Threshold below which atanh(x) uses its 5th-order Taylor polynomial for full f32 precision. */
 const ATANH_TAYLOR_THRESHOLD = 0.05;
 /** Pole snap threshold in radians (~89.99999°) so polar vertices have exact X=Y=0 in ECEF. */
@@ -167,18 +179,30 @@ struct PatchParams {
 @group(2) @binding(0) var<uniform> tilePatch: PatchParams;
 
 fn processVertex(i: VertexInput) -> VertexOutput {
-  let col = i.gridPos.x;
+  // Decode optional perimeter skirt edge ID (0=surface, 1=N, 2=S, 3=W, 4=E) packed in gridPos.x.
+  let skirtCode = floor(i.gridPos.x / ${SKIRT_CODE_STRIDE}.0);
+  let col = i.gridPos.x - skirtCode * ${SKIRT_CODE_STRIDE}.0;
   let row = i.gridPos.y;
   let invSeg = tilePatch.mercSpan.w;
-  let u = col * invSeg;
-  let v = row * invSeg;
+  let uTex = col * invSeg;
+  let vTex = row * invSeg;
+  let skirtActive = skirtCode > 0.5 && frame.style.x >= ${SKIRT_OPAQUE_THRESHOLD} && frame.east.w > 0.0;
+  let flare = select(0.0, ${SKIRT_OUTWARD_FLARE}, skirtActive);
+  let u = uTex + select(0.0, -flare, skirtCode == 3.0) + select(0.0, flare, skirtCode == 4.0);
+  let v = vTex + select(0.0, -flare, skirtCode == 1.0) + select(0.0, flare, skirtCode == 2.0);
   let segU = u32(tilePatch.gridMeta.w);
   let stride = segU + 3u;
   let sampleIdx = (u32(row) + 1u) * stride + (u32(col) + 1u);
 
   // Multiply raw unexaggerated DEM height by live per-frame exaggeration (0 ms slider updates).
+  // Skirt vertices drop straight down beneath the edge with a 50:1 outward bevel to seal 1-ULP pinholes.
   let exag = frame.terrainParams.x;
-  let hExag = patchHeights[sampleIdx] * exag;
+  let skirtDrop = select(
+    0.0,
+    clamp(tilePatch.mercSpan.x * ${SKIRT_DROP_FRACTION}, ${SKIRT_MIN_DROP_M}, ${SKIRT_MAX_DROP_M}),
+    skirtActive
+  );
+  let hExag = patchHeights[sampleIdx] * exag - skirtDrop;
 
   // Compute exact angular offsets relative to tile center without subtracting large angles.
   let isGeo = tilePatch.mercSpan.z > 0.5;
@@ -323,8 +347,8 @@ fn processVertex(i: VertexInput) -> VertexOutput {
   var output: VertexOutput;
   output.clipPosition = projectPosition(local);
   output.uv = vec2f(
-    u * tilePatch.textureUV.x + tilePatch.textureUV.y,
-    v * tilePatch.textureUV.x + tilePatch.textureUV.z
+    uTex * tilePatch.textureUV.x + tilePatch.textureUV.y,
+    vTex * tilePatch.textureUV.x + tilePatch.textureUV.z
   );
   output.shade = shade;
   output.light = vec2f(
@@ -365,10 +389,12 @@ fn computeColor(i: FragmentInput) -> vec4f {
 `;
 
 /**
- * Build CPU-side static indexed grid arrays (`(segments + 1)²` vertices and `segments² × 6` indices)
- * matching `buildDualGrid`'s exact counterclockwise NW-SW-SE / NW-SE-NE diagonal split.
+ * Build CPU-side static indexed grid arrays: `(segments + 1)²` surface vertices plus
+ * `4 × (segments + 1)` watertight perimeter skirt vertices, with `segments² × 6` surface
+ * indices matching `buildDualGrid`'s exact counterclockwise NW-SW-SE / NW-SE-NE diagonal
+ * split followed by `4 × segments × 6` perimeter skirt indices.
  * @param segments Grid cells along each tile edge, integer in [1, 512].
- * @returns Vertex Float32Array, index TypedArray, WebGPU index format, and index count.
+ * @returns Vertex Float32Array, index TypedArray, WebGPU index format, and index counts.
  * @example const grid = buildTerrainGridBuffers(32)
  * @stability internal
  */
@@ -377,6 +403,7 @@ export function buildTerrainGridBuffers(segments: number): {
   readonly indices: Uint16Array | Uint32Array;
   readonly indexFormat: GPUIndexFormat;
   readonly indexCount: number;
+  readonly surfaceIndexCount: number;
 } {
   if (!Number.isInteger(segments) || segments < 1 || segments > MAX_TERRAIN_SEGMENTS) {
     throw new GeoForgeError(
@@ -386,17 +413,43 @@ export function buildTerrainGridBuffers(segments: number): {
     );
   }
   const nodes = segments + 1;
-  const vertices = new Float32Array(nodes * nodes * 2);
+  const surfaceVertices = nodes * nodes;
+  const totalVertices = surfaceVertices + 4 * nodes;
+  const vertices = new Float32Array(totalVertices * 2);
   let vCursor = 0;
+  // Interior and boundary surface vertices (skirtCode = 0).
   for (let row = 0; row < nodes; row++) {
     for (let col = 0; col < nodes; col++) {
       vertices[vCursor++] = col;
       vertices[vCursor++] = row;
     }
   }
+  // 4 perimeter skirt vertex rings packed via SKIRT_CODE_STRIDE * edgeId in gridPos.x:
+  // 1 = North (row=0), 2 = South (row=segments), 3 = West (col=0), 4 = East (col=segments).
+  const northSkirtBase = surfaceVertices;
+  for (let col = 0; col < nodes; col++) {
+    vertices[vCursor++] = col + 1 * SKIRT_CODE_STRIDE;
+    vertices[vCursor++] = 0;
+  }
+  const southSkirtBase = northSkirtBase + nodes;
+  for (let col = 0; col < nodes; col++) {
+    vertices[vCursor++] = col + 2 * SKIRT_CODE_STRIDE;
+    vertices[vCursor++] = segments;
+  }
+  const westSkirtBase = southSkirtBase + nodes;
+  for (let row = 0; row < nodes; row++) {
+    vertices[vCursor++] = 0 + 3 * SKIRT_CODE_STRIDE;
+    vertices[vCursor++] = row;
+  }
+  const eastSkirtBase = westSkirtBase + nodes;
+  for (let row = 0; row < nodes; row++) {
+    vertices[vCursor++] = segments + 4 * SKIRT_CODE_STRIDE;
+    vertices[vCursor++] = row;
+  }
 
-  const indexCount = segments * segments * 6;
-  const use16 = segments <= MAX_UINT16_SEGMENTS;
+  const surfaceIndexCount = segments * segments * 6;
+  const indexCount = surfaceIndexCount + 4 * segments * 6;
+  const use16 = totalVertices <= MAX_UINT16_VERTICES;
   const indices: Uint16Array | Uint32Array = use16
     ? new Uint16Array(indexCount)
     : new Uint32Array(indexCount);
@@ -418,11 +471,35 @@ export function buildTerrainGridBuffers(segments: number): {
       indices[iCursor++] = ne;
     }
   }
+  // Stitch each boundary edge to its downward skirt ring (cullMode is 'none').
+  const emitSkirtStrip = (
+    surfaceIndex: (i: number) => number,
+    skirtBase: number,
+  ): void => {
+    for (let i = 0; i < segments; i++) {
+      const s0 = surfaceIndex(i);
+      const s1 = surfaceIndex(i + 1);
+      const k0 = skirtBase + i;
+      const k1 = skirtBase + i + 1;
+      indices[iCursor++] = s0;
+      indices[iCursor++] = k0;
+      indices[iCursor++] = k1;
+      indices[iCursor++] = s0;
+      indices[iCursor++] = k1;
+      indices[iCursor++] = s1;
+    }
+  };
+  emitSkirtStrip((col) => col, northSkirtBase);
+  emitSkirtStrip((col) => segments * nodes + col, southSkirtBase);
+  emitSkirtStrip((row) => row * nodes, westSkirtBase);
+  emitSkirtStrip((row) => row * nodes + segments, eastSkirtBase);
+
   return {
     vertices,
     indices,
     indexFormat: use16 ? 'uint16' : 'uint32',
     indexCount,
+    surfaceIndexCount,
   };
 }
 
@@ -655,6 +732,7 @@ export function evaluateTerrainVertexCPU(
   col: number,
   row: number,
   worldInstance = 0,
+  skirtCode = 0,
 ): {
   readonly xy: readonly [number, number];
   readonly ecefDelta: readonly [number, number, number];
@@ -664,13 +742,20 @@ export function evaluateTerrainVertexCPU(
 } {
   const f = Math.fround;
   const invSeg = f(patch[7]);
-  const u = f(f(col) * invSeg);
-  const v = f(f(row) * invSeg);
+  const uTex = f(f(col) * invSeg);
+  const vTex = f(f(row) * invSeg);
+  const skirtActive = skirtCode > 0.5 && frame[40] >= SKIRT_OPAQUE_THRESHOLD && frame[31] > 0;
+  const flare = skirtActive ? f(SKIRT_OUTWARD_FLARE) : f(0);
+  const u = f(uTex + (skirtCode === 3 ? f(-flare) : skirtCode === 4 ? flare : f(0)));
+  const v = f(vTex + (skirtCode === 1 ? f(-flare) : skirtCode === 2 ? flare : f(0)));
   const segU = Math.trunc(patch[27]);
   const stride = segU + 3;
   const sampleIdx = (row + 1) * stride + (col + 1);
   const exag = f(frame[52]);
-  const hExag = f(f(heights[sampleIdx]) * exag);
+  const skirtDrop = skirtActive
+    ? f(Math.max(SKIRT_MIN_DROP_M, Math.min(SKIRT_MAX_DROP_M, f(f(patch[4]) * f(SKIRT_DROP_FRACTION)))))
+    : f(0);
+  const hExag = f(f(f(heights[sampleIdx]) * exag) - skirtDrop);
 
   const isGeo = patch[6] > 0.5;
   const sinLonC = f(patch[16]);
@@ -824,7 +909,7 @@ export function evaluateTerrainVertexCPU(
     ecefDelta: [deltaX, deltaY, deltaZ],
     local: [localX, localY, localZ],
     shade,
-    uv: [f(f(u * f(patch[28])) + f(patch[29])), f(f(v * f(patch[28])) + f(patch[30]))],
+    uv: [f(f(uTex * f(patch[28])) + f(patch[29])), f(f(vTex * f(patch[28])) + f(patch[30]))],
   };
 }
 
