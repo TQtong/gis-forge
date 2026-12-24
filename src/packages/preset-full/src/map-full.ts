@@ -802,12 +802,13 @@ export class MapFull extends Map25D {
     };
     const record = this._geoSources.get(source);
     if (kind === 'raster' && url && config.type === 'raster') {
-      opts.raster = (device, services, pipeline) =>
+      opts.raster = (device, services, pipeline, terrainPipeline) =>
         new UnifiedRaster({
           layerId: spec.id,
           device,
           services,
           pipeline,
+          terrainPipeline,
           workers: this._workers,
           url,
           geographic: config.scheme === 'geographic',

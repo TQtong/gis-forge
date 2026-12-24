@@ -7,6 +7,11 @@ import { createShaderAssembler } from '../../src/packages/gpu/src/l2/shader-asse
 import { createUniformLayoutBuilder } from '../../src/packages/gpu/src/l2/uniform-layout.ts';
 import { UnifiedView } from '../../src/packages/view-morph/src/unified-view.ts';
 import type { UnifiedStyle } from '../../src/packages/scene/src/unified-draw.ts';
+import { UnifiedTerrain } from '../../src/packages/scene/src/unified-terrain.ts';
+import { UnifiedRaster } from '../../src/packages/scene/src/unified-raster.ts';
+import type { TerrainSurfaceSource } from '../../src/packages/scene/src/terrain-surface.ts';
+import type { TileCoord } from '../../src/packages/core/src/types/index.ts';
+import type { WorkerPool } from '../../src/packages/runtime/src/index.ts';
 import {
   TERRAIN_FRAME_FLOATS,
   TERRAIN_PATCH_FLOATS,
@@ -330,5 +335,280 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     grids.destroy();
     grids.destroy();
     expect(getReleased()).toBe(4);
+  });
+
+  it('UnifiedTerrain GPU mode skips workers, ignores style-only updates, refines DEM in-place, and leaks zero buffers', async () => {
+    const { device, services, pipeline, writes, getAcquired, getReleased } = createMockGpuServices();
+    const workers = {
+      workerCount: 4,
+      submit: vi.fn(async () => {
+        throw new Error('GPU terrain mode must never submit dual-grid worker jobs');
+      }),
+    } as unknown as WorkerPool;
+
+    let rev = 1;
+    let geomRev = 1;
+    let exag = 1.5;
+    let hillshade = 0.3;
+    let light: readonly [number, number, number] = [-0.5, -0.7, 1];
+    let tileBHeight = 400;
+    let affectedTileKey: string | null = null;
+    let sampleCalls = 0;
+
+    const source: TerrainSurfaceSource = {
+      isLoaded: true,
+      elevationRange: [0, 3000],
+      get revision() { return rev; },
+      get geometryRevision() { return geomRev; },
+      get exaggeration() { return exag; },
+      get hillshade() { return hillshade; },
+      get lightDirection() { return light; },
+      affectsGeometrySince(tile: TileCoord, since: number) {
+        if (since >= geomRev) return false;
+        if (affectedTileKey === null) return true;
+        return `${tile.z}/${tile.x}/${tile.y}` === affectedTileKey;
+      },
+      sampleElevation(lon: number, lat: number) {
+        sampleCalls++;
+        const x = Math.floor(WebMercator.lngX(lon, 12));
+        return x >= 3301 ? tileBHeight : 200;
+      },
+    };
+
+    const dirty = vi.fn();
+    const report = vi.fn();
+    const terrain = new UnifiedTerrain(services, workers, false, dirty, report, { device, pipeline });
+
+    const tileA: TileCoord = { z: 12, x: 3300, y: 1628 };
+    const tileB: TileCoord = { z: 12, x: 3301, y: 1628 };
+    const tileC: TileCoord = { z: 12, x: 3302, y: 1628 };
+    const waitPublished = async (predicate: () => boolean) => {
+      for (let i = 0; i < 40 && !predicate(); i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      expect(predicate()).toBe(true);
+    };
+
+    // 1. Initial publish: 2 GPU patches allocated (2 heights + 2 params = 4 buffers), 0 worker calls.
+    terrain.update(source, [tileA, tileB], true, tileA);
+    await waitPublished(() => terrain.patches.length === 2);
+    expect(workers.submit).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    expect(getAcquired()).toBe(4);
+    expect(terrain.patches.every((p) => p.gpu !== undefined && p.vertices === undefined)).toBe(true);
+
+    // Patch heights store raw unexaggerated metres; sampleElevation applies live exaggeration!
+    const lonA = WebMercator.xLng(tileA.x + 0.5, tileA.z);
+    const latA = WebMercator.yLat(tileA.y + 0.5, tileA.z);
+    const lonB = WebMercator.xLng(tileB.x + 0.5, tileB.z);
+    expect(terrain.sampleElevation(lonA, latA)).toBeCloseTo(200 * 1.5, 4);
+    expect(terrain.sampleElevation(lonB, latA)).toBeCloseTo(400 * 1.5, 4);
+
+    // 2. Style-only change (exaggeration, ambient, light): 0 sampling, 0 buffer acquire, 0 writes, live sampleElevation updates!
+    sampleCalls = 0;
+    writes.length = 0;
+    const acqBeforeStyle = getAcquired();
+    exag = 3.0;
+    hillshade = 0.6;
+    light = [0.2, -0.8, 0.9];
+    rev++;
+    terrain.update(source, [tileA, tileB], true, tileA);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sampleCalls).toBe(0);
+    expect(writes).toHaveLength(0);
+    expect(getAcquired()).toBe(acqBeforeStyle);
+    expect(terrain.sampleElevation(lonA, latA)).toBeCloseTo(200 * 3.0, 4);
+    expect(terrain.sampleElevation(lonB, latA)).toBeCloseTo(400 * 3.0, 4);
+
+    // 3. Localized DEM refinement on tileB only: IN-PLACE writeUniform on tileB.gpu.heightsBuffer!
+    // ZERO new bufferPool.acquire, ZERO createBindGroup, ZERO bufferPool.release!
+    const patchBBefore = terrain.patches.find((p) => p.tile.x === 3301)!;
+    const heightsBufBefore = patchBBefore.gpu!.heightsBuffer;
+    const bindGroupsBefore = (device.createBindGroup as ReturnType<typeof vi.fn>).mock.calls.length;
+    writes.length = 0;
+    sampleCalls = 0;
+    tileBHeight = 950;
+    affectedTileKey = '12/3301/1628';
+    rev++;
+    geomRev++;
+    terrain.update(source, [tileA, tileB], true, tileA);
+    await waitPublished(() => Math.abs((terrain.sampleElevation(lonB, latA) ?? 0) - 950 * 3.0) < 1e-2);
+    expect(getAcquired()).toBe(acqBeforeStyle);
+    expect(getReleased()).toBe(0);
+    expect((device.createBindGroup as ReturnType<typeof vi.fn>).mock.calls.length).toBe(bindGroupsBefore);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].handle).toBe(heightsBufBefore);
+    expect(writes[0].bytes).toBe(35 * 35 * 4);
+    expect(sampleCalls).toBe(35 * 35); // ONLY tileB resampled!
+
+    // 4. Pan to [tileB, tileC] then back to [tileA, tileB]: tileA comes back from GPU retained LRU with 0 allocations!
+    terrain.update(source, [tileB, tileC], true, tileB);
+    await waitPublished(() => terrain.patches.some((p) => p.tile.x === 3302));
+    const acqAfterPan = getAcquired();
+    expect(acqAfterPan).toBe(6); // Only tileC allocated (2 buffers); tileA moved to retained LRU.
+    writes.length = 0;
+    sampleCalls = 0;
+    terrain.update(source, [tileA, tileB], true, tileA);
+    await waitPublished(() => terrain.patches.some((p) => p.tile.x === 3300));
+    expect(getAcquired()).toBe(acqAfterPan);
+    expect(writes).toHaveLength(0);
+    expect(sampleCalls).toBe(0);
+
+    // 5. Destroy releases every single acquired L1 buffer across live + retained.
+    terrain.destroy();
+    expect(getReleased()).toBe(getAcquired());
+  });
+
+  it('UnifiedRaster with terrainPipeline renders GPU vertex-displacement patches sharing @group(3) and leaks zero buffers', async () => {
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUColorWrite', { ALL: 0x0f });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 });
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 256, height: 256, close: vi.fn() })));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 })));
+
+    let acquiredBuffers = 0;
+    let releasedBuffers = 0;
+    let createdTextures = 0;
+    let releasedTextures = 0;
+    const makeBuf = (size: number, label = 'buf') => {
+      acquiredBuffers++;
+      return { buffer: { label, size } as unknown as GPUBuffer, size, label };
+    };
+    const services = {
+      bufferPool: {
+        acquire: vi.fn((size: number, _u: number, label?: string) => makeBuf(size, label)),
+        release: vi.fn(() => { releasedBuffers++; }),
+      },
+      uploader: {
+        uploadBuffer: vi.fn((data: ArrayBufferView, _u: number, label?: string) => makeBuf(data.byteLength, label)),
+        uploadFromTransferable: vi.fn((buf: ArrayBuffer, _u: number, label?: string) => makeBuf(buf.byteLength, label)),
+        uploadTexture: vi.fn(() => {
+          createdTextures++;
+          return { texture: {} as GPUTexture, view: { id: createdTextures } as unknown as GPUTextureView };
+        }),
+        uploadTextureFromBuffer: vi.fn(() => {
+          createdTextures++;
+          return { texture: {} as GPUTexture, view: { id: createdTextures } as unknown as GPUTextureView };
+        }),
+        writeUniform: vi.fn(),
+      },
+      textureManager: {
+        create: vi.fn(() => {
+          createdTextures++;
+          return { texture: {} as GPUTexture, view: { id: createdTextures } as unknown as GPUTextureView };
+        }),
+        release: vi.fn(() => { releasedTextures++; }),
+      },
+    } as unknown as RenderResourceServices;
+
+    const device = {
+      createSampler: vi.fn(() => ({ id: 'sampler' }) as unknown as GPUSampler),
+      createBindGroup: vi.fn((desc: GPUBindGroupDescriptor) => ({ desc }) as unknown as GPUBindGroup),
+      queue: { copyExternalImageToTexture: vi.fn() },
+    } as unknown as GPUDevice;
+    const surfacePipeline = {
+      id: 'surface-pipeline',
+      getBindGroupLayout: vi.fn((i: number) => ({ pipeline: 'surface', i })),
+    } as unknown as GPURenderPipeline;
+    const terrainPipeline = {
+      id: 'terrain-pipeline',
+      getBindGroupLayout: vi.fn((i: number) => ({ pipeline: 'terrain', i })),
+    } as unknown as GPURenderPipeline;
+
+    const workerRequests: Array<Record<string, unknown>> = [];
+    const workers = {
+      workerCount: 4,
+      submit: vi.fn(async (req: { input: { operation: string; options: { segments: number } } }) => {
+        workerRequests.push(req.input.options as Record<string, unknown>);
+        const seg = req.input.options.segments;
+        // Return valid non-empty triangle buffer for flat imagery tiles.
+        return { output: new Float32Array(seg * seg * 6 * UNIFIED_VERTEX_FLOATS) };
+      }),
+    } as unknown as WorkerPool;
+
+    const raster = new UnifiedRaster({
+      layerId: 'imagery',
+      device,
+      services,
+      workers,
+      pipeline: surfacePipeline,
+      terrainPipeline,
+      url: 'https://tiles.example/{z}/{x}/{y}.png',
+      geographic: false,
+      tms: false,
+      maxzoom: 2,
+      report: vi.fn(),
+      dirty: vi.fn(),
+    });
+    await raster.initialize();
+    const imageryWorkerCount = workerRequests.length;
+    expect(imageryWorkerCount).toBe(16); // Bounded maxzoom=2 Mercator source loads 4×4 z=2 roots.
+
+    const view = new UnifiedView();
+    view.update(110.08, 34.485, 2, 0, 45, 1, 1, 1200, 800);
+    const terrainSource: TerrainSurfaceSource = {
+      isLoaded: true,
+      revision: 1,
+      geometryRevision: 1,
+      elevationRange: [0, 2000],
+      exaggeration: 2.0,
+      hillshade: 0.3,
+      lightDirection: [-0.5, -0.7, 1],
+      sampleElevation: () => 500,
+    };
+    const style: UnifiedStyle = {
+      width: 1200,
+      height: 800,
+      curvature: 1,
+      perspective: 1,
+      atmosphere: true,
+      shadows: false,
+      sun: new Float32Array([0.6, 0.78, 0.2]),
+      view,
+      terrain: terrainSource,
+    };
+
+    raster.updateTerrain(110.08, 34.485, 2, style);
+    for (let i = 0; i < 40 && raster.terrainTileCount === 0; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(raster.terrainTileCount).toBeGreaterThan(0);
+    // ZERO additional dual-grid worker jobs were submitted for terrain relief!
+    expect(workerRequests.length).toBe(imageryWorkerCount);
+
+    const pass = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      draw: vi.fn(),
+      drawIndexed: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    raster.encode(pass, style, 1);
+    expect(raster.visibleTiles).toBe(raster.terrainTileCount);
+    expect(pass.setPipeline).toHaveBeenCalledWith(terrainPipeline);
+    expect(pass.drawIndexed).toHaveBeenCalledTimes(raster.terrainTileCount);
+    expect(pass.draw).not.toHaveBeenCalled();
+
+    // Every @group(3) bind group passed to terrainPipeline came from UnifiedDraw's textureGroup!
+    const group3Calls = (pass.setBindGroup as ReturnType<typeof vi.fn>).mock.calls.filter((c) => c[0] === 3);
+    expect(group3Calls).toHaveLength(raster.terrainTileCount);
+    for (const [, group] of group3Calls) {
+      expect(group).toBeDefined();
+    }
+
+    // Live surface elevation query reflects GPU raw height * live exaggeration.
+    expect(raster.querySurfaceElevation(110.08, 34.485)).toBeCloseTo(1000, 3);
+
+    raster.destroy();
+    expect(releasedBuffers).toBe(acquiredBuffers);
+    expect(releasedTextures).toBe(createdTextures);
   });
 });

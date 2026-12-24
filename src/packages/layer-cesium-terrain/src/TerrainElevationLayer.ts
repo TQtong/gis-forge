@@ -699,13 +699,14 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
     },
     setPaintProperty(name, value) {
       paint.set(name, value);
+      let changed = false;
       if (typeof value === 'number' && Number.isFinite(value)) {
         if (name === 'terrain-exaggeration' && value >= 0 && value !== exaggeration) {
-          exaggeration = value; changes.invalidateAll();
+          exaggeration = value; changes.invalidateAll(); changed = true;
         }
         if (name === 'terrain-ambient') {
           hillshade = Math.max(0, Math.min(1, value));
-          changes.invalidateAll();
+          changes.invalidateAll(); changed = true;
         }
         if (name === 'terrain-opacity') {
           const opacity = Math.max(0, Math.min(1, value));
@@ -713,14 +714,15 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
             changes.invalidateAll();
             geometryChanges.invalidateAll();
           }
-          layer.opacity = opacity;
+          layer.opacity = opacity; changed = true;
         }
       }
       if (name === 'terrain-light-direction' && Array.isArray(value) && value.length === 3 &&
           value.every(Number.isFinite) && Math.hypot(...value) > 0) {
         lightDirection = [value[0], value[1], value[2]];
-        changes.invalidateAll();
+        changes.invalidateAll(); changed = true;
       }
+      if (changed) { requestRender(); }
     },
     getPaintProperty(name) { return paint.get(name); },
     setLayoutProperty(name, value) {

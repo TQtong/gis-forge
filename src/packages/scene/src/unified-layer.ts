@@ -2,6 +2,7 @@ import type { Layer } from './scene-graph.ts';
 import type { LayerContext } from './layer-manager.ts';
 import { UnifiedDraw, unifiedPipeline, type UnifiedStyle } from './unified-draw.ts';
 import type { UnifiedRaster } from './unified-raster.ts';
+import { unifiedTerrainPipeline } from './unified-terrain-gpu.ts';
 import type { WorkerPool, RenderResourceServices } from '../../runtime/src/index.ts';
 import type { Feature, CameraState, FilterExpression } from '../../core/src/types/index.ts';
 import type { UnifiedMeshOptions } from '../../core/src/algorithm/unified-geometry.ts';
@@ -33,6 +34,7 @@ export interface WorldLayerOptions {
     device: GPUDevice,
     services: RenderResourceServices,
     pipeline: GPURenderPipeline,
+    terrainPipeline?: GPURenderPipeline,
   ) => UnifiedRaster;
   /** Geometry tile source factory. */ tiles?: (change: (features: Feature[]) => void) => TileFeed;
 
@@ -122,11 +124,15 @@ export class UnifiedLayer implements Layer {
   private async initialize(device: GPUDevice, services: RenderResourceServices): Promise<void> {
     const variants = [unifiedPipeline(services, 'surface')];
     if (this.type === 'fill-extrusion') variants.push(unifiedPipeline(services, 'shadow'));
-    const [pipelines, features] = await Promise.all([Promise.all(variants), this.opts.features]);
+    const [pipelines, terrainPipeline, features] = await Promise.all([
+      Promise.all(variants),
+      this.opts.raster ? unifiedTerrainPipeline(services) : Promise.resolve(undefined),
+      this.opts.features,
+    ]);
     if (this.abort.signal.aborted) return;
     this.pipeline = pipelines;
     if (this.opts.raster) {
-      this.raster = this.opts.raster(device, services, pipelines[0]);
+      this.raster = this.opts.raster(device, services, pipelines[0], terrainPipeline);
       this.raster.setPolarOnly(this.paint['raster-polar-only'] === true);
       await this.raster.initialize();
     } else if (this.opts.tiles) {

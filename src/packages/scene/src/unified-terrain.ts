@@ -6,22 +6,38 @@ import type { DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
 import type { TileCoord } from '../../core/src/types/index.ts';
 import type { RenderResourceServices, WorkerPool } from '../../runtime/src/index.ts';
 import type { TerrainSurfaceSource } from './terrain-surface.ts';
+import {
+  createTerrainGpuPatch,
+  releaseTerrainGpuPatch,
+  type TerrainGpuPatchResources,
+} from './unified-terrain-gpu.ts';
+
+/** Optional GPU vertex-displacement pipeline context enabling zero-worker height uploads. */
+export interface UnifiedTerrainGpuContext {
+  /** Active WebGPU device used to allocate per-patch bind groups. */
+  readonly device: GPUDevice;
+  /** Compiled GPU vertex-displacement render pipeline. */
+  readonly pipeline: GPURenderPipeline;
+}
 
 /** One visual relief tile. Its imagery belongs to the raster LRU, not the elevation cache. */
 export interface SurfacePatch {
   /** Current imagery lease in the raster cache. */ texture: string;
   /** Texture coordinates are local UV times scale plus the two offsets. */ uv: Float32Array;
-  /** A separate frame binding per patch keeps sibling offsets distinct until submission. */
+  /** A separate frame binding per patch keeps sibling offsets distinct until submission (CPU path). */
   frame?: {
     /** L1 uniform allocation owned by this patch. */ uniform: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
     /** Group zero of the surface pipeline. */ group: GPUBindGroup;
   };
   /** Mesh tile and projection-independent address. */ tile: TileCoord;
-  /** Grid cells along each tile edge, matching the uploaded dual-grid triangles. */ segments: number;
-  /** Unpadded (segments + 1)² row-major exaggerated elevations in metres, NW to SE. */ heights: Float32Array;
-  /** L1 vertex allocation, returned when the complete set is replaced. */
-  vertices: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
-  /** Size of the non-indexed triangle list. */ count: number;
+  /** Grid cells along each tile edge, matching the uploaded terrain grid. */ segments: number;
+  /** Unpadded (segments + 1)² row-major elevations in metres, NW to SE (exaggerated in CPU path, raw in GPU path). */
+  heights: Float32Array;
+  /** L1 vertex allocation for CPU-built dual-grid triangles, omitted in GPU displacement mode. */
+  vertices?: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
+  /** Size of the non-indexed triangle list in CPU mode, or 0 in GPU indexed displacement mode. */ count: number;
+  /** Resident GPU height storage and patch uniform bindings when rendered by UnifiedTerrainRenderer. */
+  gpu?: TerrainGpuPatchResources;
   /** Last DEM revision verified for this patch, used to skip redundant resampling. */
   demRevision?: number;
   /** Sorted keys of coarser neighbours aligned onto this patch's edges. */
@@ -44,6 +60,10 @@ const FIRST_BUILD_LOD_TOLERANCE = 1;
 const MAX_PARALLEL_WORKERS = 8;
 /** Bounded LRU of recently offscreen CPU patches retained for instant pan-back reuse. */
 const RETAINED_PATCH_LIMIT = 32;
+/** Larger LRU budget for GPU patches (~5 KiB each, ~640 KiB total) enabling instant wide pan-back. */
+const GPU_RETAINED_PATCH_LIMIT = 128;
+/** Constant style signature used by GPU patches because exaggeration and lighting apply live in WGSL. */
+const GPU_STYLE_KEY = 'gpu';
 let sequence = 0;
 
 /**
@@ -254,6 +274,7 @@ export class UnifiedTerrain {
   private readonly geographic: boolean;
   private readonly dirty: () => void;
   private readonly report: (cause: unknown) => void;
+  private readonly gpu?: UnifiedTerrainGpuContext;
   private live: SurfacePatch[] = [];
   /** Disjoint LRU of recently retired patches eligible for incremental reuse on pan-back. */
   private readonly retained = new Map<string, SurfacePatch>();
@@ -280,7 +301,8 @@ export class UnifiedTerrain {
    * @param geographic Geographic image matrix, otherwise Web Mercator.
    * @param dirty Request a frame after upload.
    * @param report Report recoverable decode and device errors.
-   * @example new UnifiedTerrain(services, workers, false, dirty, report)
+   * @param gpu Optional GPU displacement context; when set, terrain uploads compact height grids directly to VRAM.
+   * @example new UnifiedTerrain(services, workers, false, dirty, report, { device, pipeline })
    */
   constructor(
     services: RenderResourceServices,
@@ -288,12 +310,52 @@ export class UnifiedTerrain {
     geographic: boolean,
     dirty: () => void,
     report: (cause: unknown) => void,
+    gpu?: UnifiedTerrainGpuContext,
   ) {
     this.services = services;
     this.workers = workers;
     this.geographic = geographic;
     this.dirty = dirty;
     this.report = report;
+    this.gpu = gpu;
+  }
+
+  /**
+   * Read the revision counter that invalidates this terrain backend's uploaded buffers.
+   * GPU displacement tracks raw geometry revisions only so style sliders never trigger rebuilds.
+   * @param source Active terrain elevation source or immutable snapshot.
+   * @returns Monotonic revision integer.
+   * @example this.sourceRevision(source)
+   */
+  private sourceRevision(source: TerrainSurfaceSource): number {
+    return this.gpu ? (source.geometryRevision ?? source.revision) : source.revision;
+  }
+
+  /**
+   * Check whether a source exposes a tile-scoped invalidation predicate for the active backend.
+   * @param source Active terrain elevation source.
+   * @returns True when per-tile invalidation can safely skip unaffected patches.
+   * @example this.hasTileAffectedPredicate(source)
+   */
+  private hasTileAffectedPredicate(source: TerrainSurfaceSource): boolean {
+    return this.gpu
+      ? Boolean(source.affectsGeometrySince ?? source.affectsTileSince)
+      : Boolean(source.affectsTileSince);
+  }
+
+  /**
+   * Query whether changes since `since` affect `tile` for the active backend (raw geometry in GPU mode).
+   * @param source Active terrain elevation source.
+   * @param tile Mercator XYZ tile coordinate.
+   * @param since Last verified revision for the tile or cover.
+   * @returns True when the tile must be resampled.
+   * @example this.affectsTile(source, tile, cachedRevision)
+   */
+  private affectsTile(source: TerrainSurfaceSource, tile: TileCoord, since: number): boolean {
+    if (this.gpu && source.affectsGeometrySince) {
+      return source.affectsGeometrySince(tile, since);
+    }
+    return source.affectsTileSince ? source.affectsTileSince(tile, since) : true;
   }
 
   /** Current complete mesh, empty while no matching coverage exists.
@@ -333,7 +395,9 @@ export class UnifiedTerrain {
       const u = Math.max(0, Math.min(1, fx - Math.floor(fx)));
       const v = Math.max(0, Math.min(1, fy - y));
       const height = samplePatchElevation(patch, this.geographic, u, v, lat);
-      return Number.isFinite(height) ? height : null;
+      if (!Number.isFinite(height)) return null;
+      // GPU patches store raw unexaggerated elevations; apply live exaggeration here to match WGSL.
+      return patch.gpu ? height * (this.source?.exaggeration ?? 1) : height;
     }
     return null;
   }
@@ -368,14 +432,15 @@ export class UnifiedTerrain {
       this.cover = tiles;
       this.revision = -1;
     }
-    if (!source || !ready || !tiles.length || this.pending || this.wake || this.revision === source.revision) return;
+    const currentRev = source ? this.sourceRevision(source) : -1;
+    if (!source || !ready || !tiles.length || this.pending || this.wake || this.revision === currentRev) return;
     if (
       !this.geographic &&
       this.revision >= 0 && this.live.length &&
-      source.affectsTileSince &&
-      !tiles.some((tile) => source.affectsTileSince!(tile, this.revision))
+      this.hasTileAffectedPredicate(source) &&
+      !tiles.some((tile) => this.affectsTile(source, tile, this.revision))
     ) {
-      this.revision = source.revision;
+      this.revision = currentRev;
       return;
     }
     // Start a new view immediately. Only coalesce refinements of the same view.
@@ -424,13 +489,15 @@ export class UnifiedTerrain {
     // at a common edge uses precisely the same pair of neighbouring heights.
     const stride = segments + 3;
     const heights = new Float32Array(stride ** 2);
+    // GPU displacement stores unexaggerated metres and multiplies by live exaggeration in WGSL.
+    const heightScale = this.gpu ? 1 : source.exaggeration;
     for (let row = -1; row <= segments + 1; row++) {
       const lat = scheme.yLat(Math.min(scheme.numY(z), Math.max(0, y + row / segments)), z);
       for (let col = -1; col <= segments + 1; col++) {
         const lon = scheme.xLng(x + col / segments, z);
         const west = Math.abs(lat) === 90 ? 0 : lon === 180 ? -180 : lon;
         const height = source.sampleElevation(west, lat, 'surface');
-        heights[(row + 1) * stride + col + 1] = (height ?? 0) * source.exaggeration;
+        heights[(row + 1) * stride + col + 1] = (height ?? 0) * heightScale;
       }
     }
     return {
@@ -466,10 +533,11 @@ export class UnifiedTerrain {
     let deadline = performance.now() + SAMPLE_BUDGET_MS;
     try {
       // A new tile arriving during sampling must not invalidate every previous
-      // worker result. This read-only snapshot holds a single set of shared edges.
+      // result. This read-only snapshot holds a single set of shared edges.
       const snapshot = source.captureSurface?.() ?? source;
-      const revision = snapshot.revision;
-      const styleKey = cpuStyleSignature(snapshot);
+      const revision = this.sourceRevision(snapshot);
+      const styleKey = this.gpu ? GPU_STYLE_KEY : cpuStyleSignature(snapshot);
+      const canScopeTiles = !this.geographic && this.hasTileAffectedPredicate(source);
       // Order coarsest-first so each fine tile sees whether its coarser seam
       // neighbours were reused or rebuilt before deciding reuse eligibility.
       const sorted = [...tiles].sort((a, b) => a.z - b.z);
@@ -497,15 +565,14 @@ export class UnifiedTerrain {
           cached !== undefined &&
           cached.demRevision !== undefined &&
           (cached.demRevision === revision ||
-            (!this.geographic &&
-              Boolean(source.affectsTileSince) &&
-              !source.affectsTileSince!(tile, cached.demRevision)));
+            (canScopeTiles && !this.affectsTile(source, tile, cached.demRevision)));
         const seamClean =
           cached !== undefined &&
           cached.seamKey === seamKey &&
           coarser.every((c) => reusedByKey.has(patchTileKey(c)));
         if (
           cached !== undefined &&
+          Boolean(cached.gpu) === Boolean(this.gpu) &&
           cached.segments === expectedSegments &&
           cached.styleKey === styleKey &&
           demClean &&
@@ -525,12 +592,12 @@ export class UnifiedTerrain {
           deadline = performance.now() + SAMPLE_BUDGET_MS;
         }
         signal.throwIfAborted();
-        if (revision !== snapshot.revision) return;
+        if (revision !== this.sourceRevision(snapshot)) return;
         sampledByKey.set(item.key, { options: this.grid(snapshot, item.tile), key: item.key, seamKey: item.seamKey });
       }
 
       // Align edges of newly sampled fine tiles against both newly sampled AND
-      // reused coarse neighbours before transferring any padded height buffers.
+      // reused coarse neighbours before uploading or transferring height buffers.
       const jobs: { options: DualGridOptions; key: string; seamKey: string }[] = [];
       for (const item of pendingBuild) {
         const job = sampledByKey.get(item.key)!;
@@ -550,80 +617,143 @@ export class UnifiedTerrain {
         jobs.push(job);
       }
 
-      // Dispatch dual-grid builds concurrently across available worker slots.
-      // Test stubs lacking numeric workerCount stay sequential (concurrency = 1).
-      const concurrency = Math.max(
-        1,
-        Math.min(
-          MAX_PARALLEL_WORKERS,
-          typeof this.workers.workerCount === 'number' && Number.isFinite(this.workers.workerCount)
-            ? Math.floor(this.workers.workerCount)
-            : 1,
-        ),
-      );
       const builtByKey = new Map<string, SurfacePatch>();
-      if (jobs.length > 0) {
-        let nextIndex = 0;
-        const runLane = async (): Promise<void> => {
-          while (nextIndex < jobs.length) {
-            signal.throwIfAborted();
-            if (revision !== snapshot.revision) return;
-            const { options, key, seamKey } = jobs[nextIndex++];
-            const tile = { x: options.x, y: options.y, z: options.z };
-            // Capture post-alignment heights before the padded buffer is transferred.
-            const heights = extractPatchHeights(options);
-            const { output } = await this.workers.submit<
-              { operation: 'dual-grid'; options: DualGridOptions },
-              Float32Array
-            >({
-              id: 'unified-dem-' + ++sequence,
-              type: 'custom',
-              priority: 3,
-              input: { operation: 'dual-grid', options },
-              abortSignal: signal,
-              transferables: [options.heights!.buffer],
-            });
-            signal.throwIfAborted();
-            if (revision !== snapshot.revision) return;
-            const count = output.length / UNIFIED_VERTEX_FLOATS;
-            const vertices = this.services.uploader.uploadFromTransferable(
-              output.buffer as ArrayBuffer,
-              GPUBufferUsage.VERTEX,
-              'world-terrain',
-            );
-            // Geometry always spans [0,1]². The raster owner resolves the latest
-            // texture and its affine transform together before submitting the set.
-            const patch: SurfacePatch = {
-              tile,
-              segments: options.segments,
-              heights,
-              texture: '',
-              uv: new Float32Array(3),
-              vertices,
-              count,
-              demRevision: revision,
-              seamKey,
-              styleKey,
-            };
-            created.push(patch);
-            builtByKey.set(key, patch);
+      if (this.gpu) {
+        // GPU vertex-displacement path: zero worker triangulation; upload only compact 4.9 KiB
+        // raw padded height grids and update resident tile buffers in-place at atomic publish.
+        signal.throwIfAborted();
+        if (revision !== this.sourceRevision(snapshot)) return;
+        if (!this.ready || !this.containsFocus(tiles)) return;
+
+        const inPlaceUpdates: Array<{
+          existing: SurfacePatch;
+          options: DualGridOptions;
+          key: string;
+          seamKey: string;
+        }> = [];
+        // Allocate brand-new patches first so any allocation error leaves existing live patches untouched.
+        for (const { options, key, seamKey } of jobs) {
+          const existing = this.patchIndex.get(key) ?? this.retained.get(key);
+          if (existing?.gpu && existing.segments === options.segments) {
+            inPlaceUpdates.push({ existing, options, key, seamKey });
+            continue;
           }
-        };
-        await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, runLane));
-      }
+          const tile = { x: options.x, y: options.y, z: options.z };
+          const gpuPatch = createTerrainGpuPatch(
+            this.gpu.device,
+            this.services,
+            this.gpu.pipeline,
+            tile,
+            options.geographic,
+            options.segments,
+            options.heights!,
+          );
+          const patch: SurfacePatch = {
+            tile,
+            segments: options.segments,
+            heights: extractPatchHeights(options),
+            texture: '',
+            uv: new Float32Array(3),
+            count: 0,
+            gpu: gpuPatch,
+            demRevision: revision,
+            seamKey,
+            styleKey,
+          };
+          created.push(patch);
+          builtByKey.set(key, patch);
+        }
 
-      signal.throwIfAborted();
-      if (revision !== snapshot.revision) return;
-      for (const tile of sorted) {
-        const key = patchTileKey(tile);
-        const patch = reusedByKey.get(key) ?? builtByKey.get(key);
-        if (!patch) return;
-        staged.push(patch);
-      }
+        // All allocations succeeded; overwrite resident tile height buffers in-place with zero churn.
+        for (const { existing, options, key, seamKey } of inPlaceUpdates) {
+          this.services.uploader.writeUniform(existing.gpu!.heightsBuffer, options.heights!);
+          existing.heights = extractPatchHeights(options);
+          existing.seamKey = seamKey;
+          existing.demRevision = revision;
+          builtByKey.set(key, existing);
+        }
 
-      // A canceled view or changed vertical scale must not publish stale
-      // positions. A newer data revision will immediately schedule refinement.
-      if (!this.ready || !this.containsFocus(tiles) || source.exaggeration !== snapshot.exaggeration) return;
+        for (const tile of sorted) {
+          const key = patchTileKey(tile);
+          const patch = reusedByKey.get(key) ?? builtByKey.get(key);
+          if (!patch) return;
+          staged.push(patch);
+        }
+      } else {
+        // Dispatch dual-grid builds concurrently across available worker slots.
+        // Test stubs lacking numeric workerCount stay sequential (concurrency = 1).
+        const concurrency = Math.max(
+          1,
+          Math.min(
+            MAX_PARALLEL_WORKERS,
+            typeof this.workers.workerCount === 'number' && Number.isFinite(this.workers.workerCount)
+              ? Math.floor(this.workers.workerCount)
+              : 1,
+          ),
+        );
+        if (jobs.length > 0) {
+          let nextIndex = 0;
+          const runLane = async (): Promise<void> => {
+            while (nextIndex < jobs.length) {
+              signal.throwIfAborted();
+              if (revision !== this.sourceRevision(snapshot)) return;
+              const { options, key, seamKey } = jobs[nextIndex++];
+              const tile = { x: options.x, y: options.y, z: options.z };
+              // Capture post-alignment heights before the padded buffer is transferred.
+              const heights = extractPatchHeights(options);
+              const { output } = await this.workers.submit<
+                { operation: 'dual-grid'; options: DualGridOptions },
+                Float32Array
+              >({
+                id: 'unified-dem-' + ++sequence,
+                type: 'custom',
+                priority: 3,
+                input: { operation: 'dual-grid', options },
+                abortSignal: signal,
+                transferables: [options.heights!.buffer],
+              });
+              signal.throwIfAborted();
+              if (revision !== this.sourceRevision(snapshot)) return;
+              const count = output.length / UNIFIED_VERTEX_FLOATS;
+              const vertices = this.services.uploader.uploadFromTransferable(
+                output.buffer as ArrayBuffer,
+                GPUBufferUsage.VERTEX,
+                'world-terrain',
+              );
+              // Geometry always spans [0,1]². The raster owner resolves the latest
+              // texture and its affine transform together before submitting the set.
+              const patch: SurfacePatch = {
+                tile,
+                segments: options.segments,
+                heights,
+                texture: '',
+                uv: new Float32Array(3),
+                vertices,
+                count,
+                demRevision: revision,
+                seamKey,
+                styleKey,
+              };
+              created.push(patch);
+              builtByKey.set(key, patch);
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, runLane));
+        }
+
+        signal.throwIfAborted();
+        if (revision !== this.sourceRevision(snapshot)) return;
+        for (const tile of sorted) {
+          const key = patchTileKey(tile);
+          const patch = reusedByKey.get(key) ?? builtByKey.get(key);
+          if (!patch) return;
+          staged.push(patch);
+        }
+
+        // A canceled view or changed vertical scale must not publish stale
+        // CPU-baked positions. A newer data revision will immediately schedule refinement.
+        if (!this.ready || !this.containsFocus(tiles) || source.exaggeration !== snapshot.exaggeration) return;
+      }
       const old = this.live;
       const stagedSet = new Set(staged);
       // Maintain strict disjoint ownership between live and retained LRU pools.
@@ -666,8 +796,12 @@ export class UnifiedTerrain {
    * @example this.releasePatch(patch)
    */
   private releasePatch(patch: SurfacePatch): void {
+    if (patch.gpu) {
+      releaseTerrainGpuPatch(this.services, patch.gpu);
+      return;
+    }
     if (patch.frame) this.services.bufferPool.release(patch.frame.uniform);
-    this.services.bufferPool.release(patch.vertices);
+    if (patch.vertices) this.services.bufferPool.release(patch.vertices);
   }
 
   /**
@@ -678,7 +812,8 @@ export class UnifiedTerrain {
    * @example this.retainOrRelease(oldPatch, styleKey)
    */
   private retainOrRelease(patch: SurfacePatch, currentStyleKey: string): void {
-    if (patch.styleKey !== currentStyleKey || RETAINED_PATCH_LIMIT <= 0) {
+    const limit = this.gpu ? GPU_RETAINED_PATCH_LIMIT : RETAINED_PATCH_LIMIT;
+    if (patch.styleKey !== currentStyleKey || limit <= 0) {
       this.releasePatch(patch);
       return;
     }
@@ -689,7 +824,7 @@ export class UnifiedTerrain {
       this.retained.delete(key);
     }
     this.retained.set(key, patch);
-    while (this.retained.size > RETAINED_PATCH_LIMIT) {
+    while (this.retained.size > limit) {
       const oldestKey = this.retained.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = this.retained.get(oldestKey)!;

@@ -8,6 +8,7 @@ import type { TileCoord } from '../../core/src/types/index.ts';
 import { createErrorRecovery, createRequestScheduler, type RenderResourceServices, type WorkerPool } from '../../runtime/src/index.ts';
 import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
 import { UnifiedTerrain, type SurfacePatch } from './unified-terrain.ts';
+import { UnifiedTerrainRenderer } from './unified-terrain-gpu.ts';
 import { unifiedCover } from './unified-planar-cover.ts';
 
 /** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
@@ -17,6 +18,8 @@ export interface UnifiedRasterOptions {
   /** L1 allocation and transfer services. */ services: RenderResourceServices;
   /** Already initialized shared pool. */ workers: WorkerPool;
   /** Shared geodetic pipeline. */ pipeline: GPURenderPipeline;
+  /** Optional WebGPU vertex-displacement terrain pipeline; enables zero-worker GPU height uploads. */
+  terrainPipeline?: GPURenderPipeline;
   /** XYZ, TMS or quadkey template. */ url: string;
   /** Use the two-column geographic root with real poles. */ geographic: boolean;
   /** Flip the URL row only. */ tms: boolean;
@@ -107,6 +110,7 @@ export class UnifiedRaster {
   /** 最近一次完整无缺口的精细 2D 瓦片快照，用于 2D→2.5D/3D 初期保真过渡，不与祖先混画。 */
   private bridgeTiles: Tile[] = [];
   private relief?: UnifiedTerrain;
+  private terrainRenderer?: UnifiedTerrainRenderer;
   private meshTiles: Tile[] = [];
   private readonly draped = new Set<string>();
   private bound?: readonly SurfacePatch[];
@@ -434,8 +438,15 @@ export class UnifiedRaster {
       this.bound = undefined;
       return;
     }
-    const { services, workers, geographic, dirty, report } = this.options;
-    this.relief ??= new UnifiedTerrain(services, workers, geographic, dirty, report);
+    const { device, services, workers, geographic, dirty, report, terrainPipeline } = this.options;
+    this.relief ??= new UnifiedTerrain(
+      services,
+      workers,
+      geographic,
+      dirty,
+      report,
+      terrainPipeline ? { device, pipeline: terrainPipeline } : undefined,
+    );
     // Derive the geometry and the requested image addresses from one traversal,
     // even for a fully resident local matrix or a source with limited zoom.
     this.update(lon, lat, zoom, style);
@@ -786,9 +797,25 @@ export class UnifiedRaster {
         // 首代地形网格就绪后原子切换至真实起伏地表，并解除旧 2D 桥接快照。
         this.flatBridge = false;
         this.bridgeTiles = [];
-        this.drawn = patches.length;
-        for (const patch of patches) {
-          this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
+        const terrainPipeline = this.options.terrainPipeline;
+        if (terrainPipeline && patches[0]?.gpu) {
+          this.terrainRenderer ??= new UnifiedTerrainRenderer(
+            this.options.device,
+            this.options.services,
+            terrainPipeline,
+          );
+          this.drawn = this.terrainRenderer.encode(
+            pass,
+            style,
+            opacity,
+            patches,
+            (textureKey) => this.cache.get(textureKey)?.draw.textureGroup,
+          );
+        } else {
+          this.drawn = patches.length;
+          for (const patch of patches) {
+            this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
+          }
         }
         return;
       }
@@ -1012,6 +1039,8 @@ export class UnifiedRaster {
     this.generation?.abort();
     this.relief?.destroy();
     this.relief = undefined;
+    this.terrainRenderer?.destroy();
+    this.terrainRenderer = undefined;
     this.cancelDetails();
     this.requests.cancelAll();
     for (const resident of this.cache.values()) resident.draw.destroy();
