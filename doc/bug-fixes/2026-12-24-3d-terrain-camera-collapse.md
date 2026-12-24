@@ -4,7 +4,7 @@
 
 - **问题标题**：3D 模式下（`MapFull` `mode: '3d'`）高倾角或近景山地区域地形坍缩为平坦模糊的远景瓦片，并伴随近景边缘瓦片缺失黑洞与相机穿地
 - **发现日期**：2026-12-24
-- **当前状态**：修复中（已完成第 1～3 步代码修复与模块验证，待执行全量回归、构建及真机 WebGPU 验证）
+- **当前状态**：已修复并验证
 - **影响模块**：
   - `src/packages/layer-cesium-terrain/src/unified-terrain-cover.ts`
   - `src/packages/scene/src/unified-planar-cover.ts`
@@ -101,6 +101,7 @@
   - 在 `UnifiedView.requiredEyeZ()` 中，将 DEM 未覆盖区域（`sample()` 返回 `null`，渲染层仍按海平面 `0 m` 绘制）作为 `0 m` 地面参与碰撞检测；同时明确保留有限负海拔（如死海 `-430 m`）并继续忽略 `NaN`/`Infinity` 非法值。
   - 在 `UnifiedView.update()` 中按真实海拔 `horizonHeight = this.range + Math.max(0, terrain?.targetShift ?? 0)` 计算地平线远面，防止在 4140 m 等高山峰顶近景（`Z18–Z19.2`）高倾角时远方 100–235 km 真实山脉被远裁剪面截断。
   - 在 `MapFull.synchronize()` 中对 `v[5] > 0 && (active || this.sample || v[6] > 0)` 启用碰撞约束，确保无地形图层或 `terrain.provider.ready` 前的纯 3D 球体在 `Z20–Z22, P89°` 下同样不会穿透 WGS84 椭球面，同时不影响 `1500 m` 建筑阴影、`8000 m` 日落等全部球体预设。
+- **对应提交**：`655f367`
 
 ## 6. 修复验证与回归
 
@@ -123,8 +124,27 @@
   - `npx tsc --noEmit` → 通过（0 错误）
   - `npm run check:deps` → 通过（403 `.ts` 文件，0 违规）
   - `npx vitest run tests/view-morph/ tests/preset-full/ --maxWorkers=2` → 通过（5 文件，89/89 用例通过；其中 `tests/view-morph/world-camera.test.ts` 28/28 通过、`tests/preset-full/terrain-camera.test.ts` 6/6 通过，覆盖 3D 近景 `Z19.2 P89°` 4140 m 山顶与 4600 m 邻峰视点/近面四角穿地防护、远裁剪面覆盖 `> 235 km` 真实地平线、DEM 未覆盖区域 `null` 与纯 3D 球体 `Z22 P89°` 椭球底面保底、3D 陡脊中键拖拽无蓄压及 `1500 m` / `8000 m` 球体预设精确性）
-- 全量单元测试、构建、Bundle 体积与真机 WebGPU 3D 渲染验证待随后统一执行并记录。
+### 第 4 步：全仓库回归与构建验证（已通过）
+
+- 执行命令（Node `v22.23.2`）：
+  - `npx tsc --noEmit` → 通过（0 错误）
+  - `npm run check:deps` → 通过（403 `.ts` 文件，0 违规）
+  - `npm test -- --maxWorkers=2` → 通过（**129/129 测试文件、1346/1346 用例全部通过**，耗时 79.86 s）
+  - `npm run build`（`tsc && vite build`）→ 通过（1998 模块，耗时 6.58 s）
+  - `npm run check:bundle` → 通过（TOTAL JS 含 Worker `1383.2 KiB` / gzip `452.0 KiB`，TOTAL CSS `31.8 KiB` / gzip `7.8 KiB`）
+
+### 第 5 步：内置 WebGPU 浏览器实机复测（已通过，0 控制台/WebGPU 报错）
+
+- **自动化 WebGPU 页面验证**（`http://localhost:3011/`）：
+  - `tests/browser/unified-terrain.html`：通过（`ok: true`，`altitude: 2313.24 m`，`patches: 56`，`cachedTiles: 47`，`providerReady: true`，`surfaceOnly: true`，0 报错）。
+  - `tests/browser/unified-orbit.html`：通过（`ok: true`，全部 12 组 `GLOBE_PRESETS` 往返误差 `0 ~ 2.01e-8`，0 报错）。
+- **`UnifiedWorkbench` 3D / 2.5D 实景复测**（`http://localhost:3011/`，`Bing Maps Aerial` + `ugis-terrain`）：
+  - **场景 A（原截图同视角复测：`3D` 模式华山 `[110.0788, 34.4850]`、`Z17.10 P89.0° B90.0°` 及 `Z15.10 P89.0° B90.0°`）**：修复前整个画面坍缩为 64 块全球 `z = 3` 模糊橄榄绿平面（+ 16 极冠 = `⬡ 80`）；修复后在相同 64 块自适应多级瓦片预算（+ 16 极冠 = `⬡ 80`）下，近景陡峭林坡与远景花岗岩山峰清晰锐利，天空地平线轮廓正常，无坍缩、无穿模。已直接核验最终宿主截图：`C:/Users/WIN11/.gemini/antigravity/brain/4465f5b7-909b-4c81-812b-a0517b692279/browser_evidence/ebedc0fe-889d-4d36-9dbf-ce762f44907f/final_step_87.png`。
+  - **场景 B（3D 山麓中键拖拽抗穿地与无蓄压：`[110.08, 34.515]`、`Z15.0 B0°`）**：由 `P45.0°` 向下中键拖动 `450 px` 时倾角干净钳位在 `P72.9°`（紧贴南侧山脊上方，不钻地、不退化）；紧接着向上拖动 `120 px` 立即回落至 `P36.9°`（`-36.0° = -0.3°/px × 120 px`），确认无隐藏倾角蓄压。
+  - **场景 C（3D 近景 `Z18.00` 边缘黑洞与 `Z19.20` 360° 穿地扫描：`[110.08, 34.50]`）**：`Z18.00 P0.0°` 与 `P45.0°` 四周全满铺 3D 山体，零多边形黑洞；`Z19.20` 在 `B0°`（`P89.0°`）、`B90°`（`P89.0°`）、`B180°`（钳位 `P59.9°`）、`B270°`（钳位 `P49.3°–52.7°`）四向均保持在真实坡面之上，零穿地、零近裁剪面切岩。
+  - **场景 D（`3D → 2.5D → 3D` 切换回归）**：切入 `2.5D` 后高倾角 `P84.9°` 保持清晰起伏且不穿地；切回 `3D` 共享同一 `MapFull` 场景与缓存，无异常。
 
 ## 7. 结论与后续状态
 
-- 已完成全部 4 项根因的代码修复与分步模块回归验证；下一步执行全仓库测试、构建、Bundle 检查与真机 WebGPU 实测。
+- 3D 模式下高倾角地形坍缩（`z = 3` 退化）、近景边缘高差视锥漏选黑洞、3D 流式 DEM 闪烁及 3D 椭球底面/高海拔远裁剪面缺陷已全部通过 3 个独立提交（`2d6d9c7`、`3628680`、`655f367`）修复，全仓库类型检查、分层依赖检查、1346 项单元测试、生产构建、Bundle 体积检查与 WebGPU 实机复测均已通过。
+- 尚存限制：在超放大层级 `Z19.20` 下，`Bing Maps Aerial` 超过其原生最大切片层级时会自动回退到父级影像瓦片，属于上游影像服务层级上限行为而非地形或相机缺陷。
