@@ -141,7 +141,7 @@ struct TerrainFrame {
   reliefLight: vec4f,
   terrainParams: vec4f,
   worldMeta: vec4f,
-  reserved: vec4f,
+  padMeta: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: TerrainFrame;
 fn projectPosition(worldPos: vec3f) -> vec4f { return frame.vp * vec4f(worldPos, 1.0); }
@@ -164,15 +164,15 @@ struct PatchParams {
   textureUV: vec4f,
 }
 @group(1) @binding(0) var<storage, read> patchHeights: array<f32>;
-@group(2) @binding(0) var<uniform> patch: PatchParams;
+@group(2) @binding(0) var<uniform> tilePatch: PatchParams;
 
 fn processVertex(i: VertexInput) -> VertexOutput {
   let col = i.gridPos.x;
   let row = i.gridPos.y;
-  let invSeg = patch.mercSpan.w;
+  let invSeg = tilePatch.mercSpan.w;
   let u = col * invSeg;
   let v = row * invSeg;
-  let segU = u32(patch.gridMeta.w);
+  let segU = u32(tilePatch.gridMeta.w);
   let stride = segU + 3u;
   let sampleIdx = (u32(row) + 1u) * stride + (u32(col) + 1u);
 
@@ -181,18 +181,18 @@ fn processVertex(i: VertexInput) -> VertexOutput {
   let hExag = patchHeights[sampleIdx] * exag;
 
   // Compute exact angular offsets relative to tile center without subtracting large angles.
-  let isGeo = patch.mercSpan.z > 0.5;
-  let sinLonC = patch.trig.x;
-  let cosLonC = patch.trig.y;
-  let sinLatC = patch.trig.z;
-  let cosLatC = patch.trig.w;
-  let dLon = (u - 0.5) * patch.spanRad.x;
+  let isGeo = tilePatch.mercSpan.z > 0.5;
+  let sinLonC = tilePatch.trig.x;
+  let cosLonC = tilePatch.trig.y;
+  let sinLatC = tilePatch.trig.z;
+  let cosLatC = tilePatch.trig.w;
+  let dLon = (u - 0.5) * tilePatch.spanRad.x;
   var dLat = 0.0;
   if (isGeo) {
-    dLat = (0.5 - v) * patch.spanRad.y;
+    dLat = (0.5 - v) * tilePatch.spanRad.y;
   } else {
     // Closed-form Mercator delta-latitude identity: exact at Z0..Z24 with zero cancellation.
-    let dY = (0.5 - v) * (patch.mercSpan.y / ${WGS84_A});
+    let dY = (0.5 - v) * (tilePatch.mercSpan.y / ${WGS84_A});
     let sh = sinh(dY);
     let shHalf = sinh(dY * 0.5);
     let chm1 = 2.0 * shHalf * shHalf;
@@ -219,7 +219,7 @@ fn processVertex(i: VertexInput) -> VertexOutput {
   let cosLon = cosLonC + dCosLon;
 
   // Snap exact Geographic poles so polar fan vertices converge identically at ECEF X=Y=0.
-  let latApprox = patch.spanRad.z + dLat;
+  let latApprox = tilePatch.spanRad.z + dLat;
   if (isGeo && abs(latApprox) >= ${POLE_SNAP_RAD}) {
     let sgn = select(-1.0, 1.0, latApprox >= 0.0);
     dSinLat = sgn - sinLatC;
@@ -230,17 +230,17 @@ fn processVertex(i: VertexInput) -> VertexOutput {
 
   // Mercator relative coordinates in Split-Double (exact sub-millimetre at Z24).
   let worldWidth = ${EARTH_CIRCUMFERENCE};
-  let dxMerc = (u - 0.5) * patch.mercSpan.x;
-  var dyMerc = (0.5 - v) * patch.mercSpan.y;
+  let dxMerc = (u - 0.5) * tilePatch.mercSpan.x;
+  var dyMerc = (0.5 - v) * tilePatch.mercSpan.y;
   if (isGeo) {
     // Clamped geographic Mercator Y delta with zero cancellation near ±85.051° poles.
     let sinMax = ${SIN_MAX_LAT};
     let cosMax = ${COS_MAX_LAT};
     let insideV = abs(latApprox) < ${MAX_LAT_RAD};
-    let insideC = abs(patch.spanRad.z) < ${MAX_LAT_RAD};
+    let insideC = abs(tilePatch.spanRad.z) < ${MAX_LAT_RAD};
     let sV = select(select(-sinMax, sinMax, latApprox >= 0.0), sinLat, insideV);
     let cV = select(cosMax, cosLat, insideV);
-    let sC = select(select(-sinMax, sinMax, patch.spanRad.z >= 0.0), sinLatC, insideC);
+    let sC = select(select(-sinMax, sinMax, tilePatch.spanRad.z >= 0.0), sinLatC, insideC);
     let cC = select(cosMax, cosLatC, insideC);
     let dS = select(sV - sC, dSinLat, insideV && insideC);
     // Exact identity: 1 - sV*sC = 0.5 * (cV^2 + cC^2 + dS^2), all terms non-negative.
@@ -257,7 +257,7 @@ fn processVertex(i: VertexInput) -> VertexOutput {
     dyMerc = ${WGS84_A} * dNorm;
   }
 
-  let mercBase = (patch.mercCenter.xy - frame.merc.xy) + (patch.mercCenter.zw - frame.merc.zw);
+  let mercBase = (tilePatch.mercCenter.xy - frame.merc.xy) + (tilePatch.mercCenter.zw - frame.merc.zw);
   var xy = mercBase + vec2f(dxMerc, dyMerc);
   if (frame.loCurve.w > 0.0 && frame.loCurve.w < 1.0) {
     xy.x -= round(xy.x / worldWidth) * worldWidth;
@@ -266,22 +266,22 @@ fn processVertex(i: VertexInput) -> VertexOutput {
     xy.x *= rear * cap;
   } else if (frame.loCurve.w == 0.0 && frame.up.w > 0.0) {
     // Planar multi-world instancing without per-patch frame uniform writes.
-    let firstWorld = floor(frame.worldMeta.x - frame.worldMeta.y - patch.gridMeta.z) + 1.0;
+    let firstWorld = floor(frame.worldMeta.x - frame.worldMeta.y - tilePatch.gridMeta.z) + 1.0;
     let shift = firstWorld + f32(i.world);
     let widthLow = ${WORLD_WIDTH_LOW};
-    xy.x = (patch.mercCenter.x + (shift * worldWidth - frame.merc.x))
-         + (patch.mercCenter.z + (shift * widthLow - frame.merc.z))
+    xy.x = (tilePatch.mercCenter.x + (shift * worldWidth - frame.merc.x))
+         + (tilePatch.mercCenter.z + (shift * widthLow - frame.merc.z))
          + dxMerc;
   } else {
-    let anchor = patch.spanRad.w - frame.merc.x;
+    let anchor = tilePatch.spanRad.w - frame.merc.x;
     xy.x -= round(anchor / worldWidth) * worldWidth;
   }
 
   // Zero-cancellation WGS84 ECEF offset from tile center (h=0) plus radial height displacement.
   let e2 = ${WGS84_E2};
   let rN = inverseSqrt(1.0 - e2 * sinLat * sinLat);
-  let rNc = patch.ecefLo.w;
-  let Nc = patch.ecefHi.w;
+  let rNc = tilePatch.ecefLo.w;
+  let Nc = tilePatch.ecefHi.w;
   let N = ${WGS84_A} * rN;
   let dN = (${WGS84_A} * rN * rN * rNc * rNc * e2 * dSinLat * (sinLat + sinLatC)) / (rN + rNc);
   let pC = Nc * cosLatC;
@@ -292,7 +292,7 @@ fn processVertex(i: VertexInput) -> VertexOutput {
     dP * sinLon + pC * dSinLon + hExag * cosLat * sinLon,
     (1.0 - e2) * (dN * sinLat + Nc * dSinLat) + hExag * sinLat
   );
-  let delta = (patch.ecefHi.xyz - frame.hiScale.xyz) + (patch.ecefLo.xyz - frame.loCurve.xyz) + dEcef;
+  let delta = (tilePatch.ecefHi.xyz - frame.hiScale.xyz) + (tilePatch.ecefLo.xyz - frame.loCurve.xyz) + dEcef;
   let flat = vec3f(xy * frame.hiScale.w, hExag * frame.east.w);
   let globe = vec3f(dot(delta, frame.east.xyz), dot(delta, frame.north.xyz), dot(delta, frame.up.xyz));
   var local = mix(flat, globe, frame.loCurve.w);
@@ -301,8 +301,8 @@ fn processVertex(i: VertexInput) -> VertexOutput {
   // Real-time GPU hillshade from 4 padded neighbour heights using live exaggeration & light.
   var shade = 1.0;
   if (frame.terrainParams.w > 0.5 && cosLat > ${HILLSHADE_COS_EPSILON}) {
-    let dx = patch.gridMeta.x * N * cosLat;
-    let dLatSpan = select(2.0 * patch.gridMeta.y * cosLat, 2.0 * patch.gridMeta.y, isGeo);
+    let dx = tilePatch.gridMeta.x * N * cosLat;
+    let dLatSpan = select(2.0 * tilePatch.gridMeta.y * cosLat, 2.0 * tilePatch.gridMeta.y, isGeo);
     let dy = dLatSpan * N * (1.0 - e2) * rN * rN;
     if (dx > 0.0 && dy > 0.0) {
       let hW = patchHeights[sampleIdx - 1u] * exag;
@@ -318,13 +318,13 @@ fn processVertex(i: VertexInput) -> VertexOutput {
     }
   }
 
-  let normal = normalize(patch.ecefHi.xyz + dEcef);
+  let normal = normalize(tilePatch.ecefHi.xyz + dEcef);
   let facing = clamp(dot(normal, frame.up.xyz), 0.0, 1.0);
   var output: VertexOutput;
   output.clipPosition = projectPosition(local);
   output.uv = vec2f(
-    u * patch.textureUV.x + patch.textureUV.y,
-    v * patch.textureUV.x + patch.textureUV.z
+    u * tilePatch.textureUV.x + tilePatch.textureUV.y,
+    v * tilePatch.textureUV.x + tilePatch.textureUV.z
   );
   output.shade = shade;
   output.light = vec2f(
@@ -350,7 +350,7 @@ struct TerrainFrameStyle {
   reliefLight: vec4f,
   terrainParams: vec4f,
   worldMeta: vec4f,
-  reserved: vec4f,
+  padMeta: vec4f,
 }
 @group(0) @binding(0) var<uniform> frameStyle: TerrainFrameStyle;
 @group(3) @binding(0) var imagery: texture_2d<f32>;

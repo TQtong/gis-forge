@@ -81,6 +81,30 @@ function createMockGpuServices() {
       expect(assembled.fragmentCode).toContain('fn computeColor');
       expect(assembled.vertexCode).not.toContain('{{');
       expect(assembled.fragmentCode).not.toContain('{{');
+      // Guard against WGSL reserved words (W3C WGSL §3.10) such as `patch`, `pass`, `target`, `sample`, `shared`.
+      const reservedWords = new Set([
+        'NULL', 'Self', 'abstract', 'active', 'alignas', 'alignof', 'as', 'asm', 'async', 'attribute',
+        'auto', 'await', 'become', 'cast', 'catch', 'class', 'coherent', 'column_major', 'common',
+        'compile', 'concept', 'const_cast', 'crate', 'debugger', 'decltype', 'delete', 'demote', 'do',
+        'enum', 'explicit', 'export', 'extends', 'extern', 'external', 'fallthrough', 'filter', 'final',
+        'finally', 'friend', 'from', 'fxgroup', 'get', 'goto', 'groupshared', 'highp', 'impl', 'implements',
+        'import', 'inline', 'instance', 'interface', 'layout', 'lowp', 'macro', 'match', 'mediump', 'meta',
+        'mod', 'module', 'move', 'mut', 'mutable', 'namespace', 'new', 'nil', 'noexcept', 'noinline',
+        'nointerpolation', 'non_coherent', 'noncoherent', 'noperspective', 'null', 'nullptr', 'of',
+        'operator', 'package', 'packoffset', 'partition', 'pass', 'patch', 'pixelfragment', 'precise',
+        'precision', 'premerge', 'priv', 'protected', 'pub', 'public', 'readonly', 'ref', 'regardless',
+        'register', 'reinterpret_cast', 'require', 'resource', 'restrict', 'self', 'set', 'shared',
+        'sizeof', 'smooth', 'snorm', 'static', 'std', 'subroutine', 'super', 'target', 'template', 'this',
+        'thread_local', 'throw', 'trait', 'try', 'type', 'typedef', 'typeid', 'typename', 'typeof',
+        'union', 'unless', 'unorm', 'unsafe', 'unsized', 'use', 'using', 'varying', 'virtual', 'volatile',
+        'wgsl', 'where', 'with', 'writeonly', 'yield',
+      ]);
+      for (const stageCode of [assembled.vertexCode, assembled.fragmentCode]) {
+        const stripped = stageCode.replace(/\/\/[^\n]*/g, '');
+        const tokens = stripped.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) ?? [];
+        const offending = tokens.filter((t) => reservedWords.has(t));
+        expect(offending).toEqual([]);
+      }
       return fakePipeline;
     }),
   };
