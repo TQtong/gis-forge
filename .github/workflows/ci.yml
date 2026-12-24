@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+    branches:
+      - master
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Architecture, Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Seven-layer architecture dependency check
+        run: npm run check:deps
+
+      - name: Run test suite
+        run: npm test -- --maxWorkers=2
+
+      - name: Production build
+        run: npm run build
+
+      - name: Check bundle size
+        run: npm run check:bundle
+
+      - name: Publish bundle summary
+        if: success()
+        run: |
+          node -e '
+            const fs = require("fs");
+            const report = JSON.parse(fs.readFileSync("dist/bundle-report.json", "utf8"));
+            const lines = ["### Bundle Size Report", "", "| Asset | Raw | Gzip |", "| --- | ---: | ---: |"];
+            const fmt = (b) => `${(b / 1024).toFixed(1)} KiB`;
+            for (const row of report.summary ?? []) {
+              const isTotal = String(row.label).startsWith("TOTAL ");
+              const label = isTotal ? `**${row.label}**` : `\`${row.label}\``;
+              const raw = isTotal ? `**${fmt(row.rawBytes)}**` : fmt(row.rawBytes);
+              const gzip = isTotal ? `**${fmt(row.gzipBytes)}**` : fmt(row.gzipBytes);
+              lines.push(`| ${label} | ${raw} | ${gzip} |`);
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload bundle report artifact
+        if: always() && hashFiles('dist/bundle-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-report
+          path: dist/bundle-report.json
+          retention-days: 14
