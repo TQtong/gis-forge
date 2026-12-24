@@ -67,6 +67,8 @@ export class MapFull extends Map25D {
   private mode: WorldMode;
   private readonly world = new WorldCamera();
   private readonly anchorSolver = new UnifiedAnchorSolver();
+  /** Reusable `[lon, lat, bearingDeg]` output tuple for zero-allocation 3D globe drags. */
+  private readonly dragPose: [number, number, number] = [0, 0, 0];
   private readonly graph = createSceneGraph();
   private readonly sharedScene: Map25D['scene'] = { layers: this._layerInstances };
   /** Only explicit requests may produce a modechange event. */
@@ -230,14 +232,18 @@ export class MapFull extends Map25D {
     const bearing = this.getBearing(),
       pitch = this.getPitch();
     const { width, height } = this.pose;
-    if (anchor && this.anchorSolver.solve(center, anchor, point, center, zoom, bearing, pitch, width, height)) {
-      return center;
+    const pose = this.dragPose;
+    if (!this.anchorSolver.drag(pose, anchor, point, previous, center, zoom, bearing, pitch, width, height)) {
+      return null;
     }
-    // A wheel event over sky must not invent lateral motion.
-    const dx = point[0] - previous[0],
-      dy = point[1] - previous[1];
-    if (dx === 0 && dy === 0) return null;
-    return this.anchorSolver.pan(center, dx, dy, center, zoom, bearing, pitch, width, height) ? center : null;
+    if (pose[2] !== bearing) {
+      // Maintain Map25D's [0, 360) bearing convention in radians during continuous over-the-pole rotation.
+      const normalized = ((pose[2] % 360) + 360) % 360;
+      this._bearing = normalized * RAD;
+    }
+    center[0] = pose[0];
+    center[1] = pose[1];
+    return center;
   }
 
   /**

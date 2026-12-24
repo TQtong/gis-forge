@@ -155,3 +155,142 @@ describe('UnifiedView reusable projection results', () => {
     expect(out).toEqual([10, 20]);
   });
 });
+
+describe('Continuous 3D over-the-pole globe dragging', () => {
+  /** Simulate repeated incremental pointer drags and track anchor error, pole crossings, and bearing continuity. */
+  function simulateGlobeDrags(
+    startCenter: readonly [number, number],
+    zoom: number,
+    pitch: number,
+    x0: number,
+    y0: number,
+    dx: number,
+    dy: number,
+    stepsPerDrag: number,
+    drags: number,
+    width = 920,
+    height = 760,
+  ) {
+    const view = new UnifiedView();
+    const solver = new UnifiedAnchorSolver();
+    let center: [number, number] = [startCenter[0], startCenter[1]];
+    let bearing = 0;
+    const pose: [number, number, number] = [0, 0, 0];
+    let maxAnchorError = 0;
+    let minLat = center[1];
+    let maxLat = center[1];
+    let crossedNorth = false;
+    let crossedSouth = false;
+
+    for (let d = 0; d < drags; d++) {
+      let px = x0, py = y0;
+      for (let s = 0; s < stepsPerDrag; s++) {
+        const nx = px + dx, ny = py + dy;
+        view.update(center[0], center[1], zoom, bearing, pitch, 1, 1, width, height);
+        const anchor = view.unproject(px, py);
+        const ok = solver.drag(pose, anchor, [nx, ny], [px, py], center, zoom, bearing, pitch, width, height);
+        expect(ok).toBe(true);
+        if (anchor) {
+          view.update(pose[0], pose[1], zoom, pose[2], pitch, 1, 1, width, height);
+          const nextPixel = view.project(anchor[0], anchor[1]);
+          if (nextPixel && view.unproject(nx, ny)) {
+            const err = Math.hypot(nextPixel[0] - nx, nextPixel[1] - ny);
+            // Only measure lock when ground target itself lies inside the visible ellipsoid.
+            if (err < 5) maxAnchorError = Math.max(maxAnchorError, err);
+          }
+        }
+        // Detect continuous crossing onto the opposite hemisphere without clamping at ±90°.
+        if (center[1] > 80 && pose[1] > 80 && Math.abs((((pose[2] - bearing + 540) % 360) - 180)) > 60) {
+          crossedNorth = true;
+        }
+        if (center[1] < -80 && pose[1] < -80 && Math.abs((((pose[2] - bearing + 540) % 360) - 180)) > 60) {
+          crossedSouth = true;
+        }
+        center = [pose[0], pose[1]];
+        bearing = ((pose[2] % 360) + 360) % 360;
+        minLat = Math.min(minLat, center[1]);
+        maxLat = Math.max(maxLat, center[1]);
+        px = nx;
+        py = ny;
+      }
+    }
+    return { center, bearing, maxAnchorError, minLat, maxLat, crossedNorth, crossedSouth };
+  }
+
+  it('rolls continuously across both the North and South Poles in a full 360° meridional loop', () => {
+    const down = simulateGlobeDrags(beijing, 2.25, 0, 460, 220, 0, 12, 25, 8);
+    expect(down.crossedNorth).toBe(true);
+    expect(down.crossedSouth).toBe(true);
+    expect(down.maxLat).toBeGreaterThan(85);
+    expect(down.minLat).toBeLessThan(-85);
+    expect(down.maxAnchorError).toBeLessThan(1e-4);
+
+    // Dragging upward reaches and smoothly rolls past the South Pole too.
+    const up = simulateGlobeDrags(beijing, 2.25, 0, 460, 540, 0, -12, 25, 6);
+    expect(up.crossedSouth).toBe(true);
+    expect(up.crossedNorth).toBe(true);
+    expect(up.maxAnchorError).toBeLessThan(1e-4);
+  });
+
+  it('rolls smoothly past poles for off-center drags, oblique pitched globes, and sky-panning at ±90°', () => {
+    // Off-center drag (x = 520) passes close to both poles with sub-pixel lock and zero freeze.
+    const offCenter = simulateGlobeDrags(beijing, 2.25, 0, 520, 220, 0, 12, 25, 6);
+    expect(offCenter.maxLat).toBeGreaterThan(85);
+    expect(offCenter.minLat).toBeLessThan(-75);
+    expect(offCenter.maxAnchorError).toBeLessThan(1e-4);
+
+    // Pitched 3D globe (P=30° and P=65° Z=1.2) rolls freely across poles instead of stalling with the pole stuck at the top edge.
+    const pitched30 = simulateGlobeDrags([-95, 70], 2.25, 30, 460, 220, 0, 12, 25, 4);
+    expect(pitched30.crossedNorth).toBe(true);
+    expect(pitched30.crossedSouth).toBe(true);
+    expect(pitched30.maxAnchorError).toBeLessThan(1e-4);
+
+    const pitched65 = simulateGlobeDrags([0, 70], 1.2, 65, 460, 420, 0, 10, 25, 4);
+    expect(pitched65.crossedNorth).toBe(true);
+    expect(pitched65.crossedSouth).toBe(true);
+    expect(pitched65.maxAnchorError).toBeLessThan(1e-4);
+
+    // Dragging over sky starting directly on either exact pole moves smoothly off the pole onto the opposite meridian.
+    const solver = new UnifiedAnchorSolver();
+    const pose: [number, number, number] = [0, 0, 0];
+    expect(solver.drag(pose, null, [10, 40], [10, 10], [116.4, 90], 2.25, 0, 30, 920, 760)).toBe(true);
+    expect(pose[1]).toBeLessThan(89);
+    expect(pose[0]).toBeCloseTo(-63.6, 5);
+    expect(Math.abs(pose[2])).toBeCloseTo(180, 5);
+
+    expect(solver.drag(pose, null, [10, 10], [10, 40], [116.4, -90], 2.25, 0, 0, 920, 760)).toBe(true);
+    expect(pose[1]).toBeGreaterThan(-89);
+    expect(pose[0]).toBeCloseTo(-63.6, 5);
+    expect(Math.abs(pose[2])).toBeCloseTo(180, 5);
+  });
+
+  it('preserves strict fixed bearing for mid-latitude drags, high-latitude street pans, wheel zoom, and invalid inputs', () => {
+    const view = new UnifiedView();
+    const solver = new UnifiedAnchorSolver();
+    const pose: [number, number, number] = [9, 9, 9];
+
+    // Beijing limb and sky drags keep bearing strictly zero (matching unified-input.html contract).
+    view.update(...beijing, 2.25, 0, 0, 1, 1, 920, 760);
+    const limbAnchor = view.unproject(620, 210)!;
+    expect(solver.drag(pose, limbAnchor, [606, 220], [620, 210], beijing, 2.25, 0, 0, 920, 760)).toBe(true);
+    expect(pose[2]).toBe(0);
+    expect(solver.drag(pose, limbAnchor, [640, 200], [620, 210], beijing, 2.25, 0, 0, 920, 760)).toBe(true);
+    expect(pose[2]).toBe(0);
+    expect(solver.drag(pose, null, [27, 36], [1, 1], beijing, 2.25, 0, 0, 920, 760)).toBe(true);
+    expect(pose[2]).toBe(0);
+
+    // Street-scale pan in Svalbard (78.22°N, Z15) stays North-up with zero bearing drift.
+    const svalbard: [number, number] = [15.63, 78.22];
+    view.update(...svalbard, 15, 0, 0, 1, 1, 920, 760);
+    const svAnchor = view.unproject(460, 380)!;
+    expect(solver.drag(pose, svAnchor, [490, 380], [460, 380], svalbard, 15, 0, 0, 920, 760)).toBe(true);
+    expect(pose[2]).toBe(0);
+
+    // Stationary wheel zoom over sky returns false without modifying output; invalid inputs leave output intact.
+    const saved: [number, number, number] = [1, 2, 3];
+    expect(solver.drag(saved, null, [10, 10], [10, 10], beijing, 2.5, 0, 0, 920, 760)).toBe(false);
+    expect(solver.drag(saved, [0, 95], [460, 380], [450, 380], beijing, 2.25, 0, 0, 920, 760)).toBe(false);
+    expect(solver.drag(saved, limbAnchor, [NaN, 200], [620, 210], beijing, 2.25, 0, 0, 920, 760)).toBe(false);
+    expect(saved).toEqual([1, 2, 3]);
+  });
+});

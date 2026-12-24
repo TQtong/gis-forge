@@ -1,5 +1,5 @@
 /** Ground-locked mouse and touch input for the WGS84 endpoint of UnifiedView. */
-import { WGS84_A, WGS84_E2 } from '../../core/src/geo/ellipsoid.ts';
+import { WGS84_A, WGS84_E2, geodeticToECEF } from '../../core/src/geo/ellipsoid.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { wrapLongitude } from '../../core/src/math/trigonometry.ts';
 import { UnifiedView } from './unified-view.ts';
@@ -8,14 +8,34 @@ import { UnifiedView } from './unified-view.ts';
 const RAD = Math.PI / 180;
 /** Bound the cost of a pointer event at the limb or a polar turning point. */
 const MAX_ITERATIONS = 20;
+/** Bound minimal-twist 3D rotation refinements on the oblate WGS84 ellipsoid. */
+const MAX_GLOBE_ITERATIONS = 16;
 /** Halving the proposed step keeps the solution on the local visible branch. */
 const MAX_HALVINGS = 10;
+/** Damped halvings for spherical frame rotations near oblique limbs. */
+const MAX_GLOBE_HALVINGS = 6;
 /** Probe roughly one decimetre of the meridian for the local latitude derivative. */
 const PROBE_DEGREES = 1e-6;
 /** Fraction of a CSS pixel below which the anchor is effectively stationary. */
 const PIXEL_EPSILON = 1e-7;
+/** Sub-pixel convergence fallback after the full 3D ellipsoid iteration budget. */
+const GLOBE_FALLBACK_PIXEL_EPSILON = 1e-4;
 /** Float64 round-off allowance for ECEF subtraction, rotation and projection. */
 const POSITION_EPSILON = 16 * Number.EPSILON * WGS84_A;
+/** Latitude threshold (degrees) where converging meridians require 3D spherical pole continuation. */
+const POLAR_ZONE_LAT = 75;
+/** Polar singularity cap (degrees) above which fixed-bearing refinement always hands off to 3D frame rotation. */
+const POLAR_CAP_LAT = 89;
+/** Minimum great-circle step (degrees, ~5.5 km) that counts as macro polar navigation rather than street-scale panning. */
+const MACRO_STEP_DEG = 0.05;
+/** Maximum allowed single-step screen twist (degrees) in fixed-bearing mode before switching to minimal-twist 3D rotation. */
+const MAX_FIXED_TWIST_DEG = 8;
+/** Maximum twist-to-translation ratio allowed in fixed-bearing mode before switching to 3D frame rotation. */
+const MAX_TWIST_RATIO = 2.5;
+/** Horizontal normal length below which longitude is indeterminate and the previous meridian is retained. */
+const POLE_RHO_EPSILON = 1e-12;
+/** Minimum cross-product magnitude defining a valid 3D rotation axis. */
+const ROTATION_SIN_EPSILON = 1e-15;
 
 /**
  * Estimate the continuous branch by rotating the picked geodetic normal around
@@ -45,6 +65,95 @@ function seedLatitude(anchor: readonly [number, number], hit: readonly [number, 
 }
 
 /**
+ * Build the camera's horizon-level orthonormal right/ahead/up basis in ECEF.
+ * @param rOut Destination screen-right unit vector (length 3).
+ * @param aOut Destination screen-up/ahead unit vector (length 3).
+ * @param uOut Destination geodetic outward normal at centre (length 3).
+ * @param lonDeg Centre longitude in degrees.
+ * @param latDeg Centre latitude in degrees.
+ * @param bearingDeg Clockwise azimuth from local north in degrees.
+ * @example buildBasis(r, a, u, 116.4, 39.9, 0)
+ */
+function buildBasis(
+  rOut: Float64Array,
+  aOut: Float64Array,
+  uOut: Float64Array,
+  lonDeg: number,
+  latDeg: number,
+  bearingDeg: number,
+): void {
+  const lon = lonDeg * RAD, lat = latDeg * RAD, b = bearingDeg * RAD;
+  const sl = Math.sin(lon), cl = Math.cos(lon);
+  const sp = Math.sin(lat), cp = Math.cos(lat);
+  const sb = Math.sin(b), cb = Math.cos(b);
+  const ex = -sl, ey = cl;
+  const nx = -sp * cl, ny = -sp * sl, nz = cp;
+  uOut[0] = cp * cl; uOut[1] = cp * sl; uOut[2] = sp;
+  rOut[0] = cb * ex - sb * nx; rOut[1] = cb * ey - sb * ny; rOut[2] = -sb * nz;
+  aOut[0] = sb * ex + cb * nx; aOut[1] = sb * ey + cb * ny; aOut[2] = cb * nz;
+}
+
+/**
+ * Rotate a 3D vector around a unit axis using Rodrigues' formula without allocating.
+ * @param out Destination vector (length 3), may not alias v or axis.
+ * @param v Input vector (length 3).
+ * @param axis Unit rotation axis (length 3).
+ * @param sinA Sine of rotation angle.
+ * @param cosA Cosine of rotation angle.
+ * @example rotateVector(out, v, axis, Math.sin(a), Math.cos(a))
+ */
+function rotateVector(
+  out: Float64Array,
+  v: Float64Array,
+  axis: Float64Array,
+  sinA: number,
+  cosA: number,
+): void {
+  const ax = axis[0], ay = axis[1], az = axis[2];
+  const vx = v[0], vy = v[1], vz = v[2];
+  const dot = ax * vx + ay * vy + az * vz;
+  const cx = ay * vz - az * vy;
+  const cy = az * vx - ax * vz;
+  const cz = ax * vy - ay * vx;
+  const oneMinusCos = 1 - cosA;
+  out[0] = vx * cosA + cx * sinA + ax * dot * oneMinusCos;
+  out[1] = vy * cosA + cy * sinA + ay * dot * oneMinusCos;
+  out[2] = vz * cosA + cz * sinA + az * dot * oneMinusCos;
+}
+
+/**
+ * Recover canonical `[lon, lat, bearing]` in degrees from a rotated horizon-level basis.
+ * At the exact poles (`rho <= 1e-12`), retains the previous meridian while resolving the
+ * continuous tangent azimuth so camera orientation has zero discontinuity.
+ * @param out Destination `[lon, lat, bearing]` tuple in degrees.
+ * @param ahead Rotated screen-up/ahead unit vector in ECEF.
+ * @param up Rotated geodetic outward normal in ECEF.
+ * @param fallbackLonDeg Previous longitude in degrees for exact-pole continuity.
+ * @example extractPose(out, ahead, up, 116.4)
+ */
+function extractPose(
+  out: [number, number, number],
+  ahead: Float64Array,
+  up: Float64Array,
+  fallbackLonDeg: number,
+): void {
+  const uLen = Math.hypot(up[0], up[1], up[2]);
+  const ux = up[0] / uLen, uy = up[1] / uLen;
+  const uz = Math.max(-1, Math.min(1, up[2] / uLen));
+  const latRad = Math.asin(uz);
+  const rho = Math.hypot(ux, uy);
+  const lonRad = rho > POLE_RHO_EPSILON ? Math.atan2(uy, ux) : wrapLongitude(fallbackLonDeg) * RAD;
+  const sl = Math.sin(lonRad), cl = Math.cos(lonRad);
+  const sp = Math.sin(latRad), cp = Math.cos(latRad);
+  // Express rotated screen-up in the new local ENU tangent plane to recover bearing exactly.
+  const ae = -sl * ahead[0] + cl * ahead[1];
+  const an = -sp * cl * ahead[0] - sp * sl * ahead[1] + cp * ahead[2];
+  out[0] = wrapLongitude(lonRad / RAD);
+  out[1] = latRad / RAD;
+  out[2] = wrapLongitude(Math.atan2(ae, an) / RAD);
+}
+
+/**
  * Solve changes of globe centre in a private camera. Trials never affect the
  * rendered matrices, and all projection outputs are reused between events.
  * @example const solver = new UnifiedAnchorSolver()
@@ -57,6 +166,23 @@ export class UnifiedAnchorSolver {
   private readonly hit: [number, number] = [0, 0];
   /** Candidate verification in CSS pixels. */
   private readonly pixel: [number, number] = [0, 0];
+  /** Reusable `[lon, lat]` scratch pair for fixed-bearing trials inside `drag`. */
+  private readonly pair: [number, number] = [0, 0];
+  /** Reusable `[lon, lat, bearing]` scratch pose for 3D spherical rotation trials. */
+  private readonly trialPose: [number, number, number] = [0, 0, 0];
+  /** Scratch ECEF vectors for zero-allocation Rodrigues frame rotations. */
+  private readonly ecef = new Float64Array(3);
+  private readonly anchorDir = new Float64Array(3);
+  private readonly hitDir = new Float64Array(3);
+  private readonly rotAxis = new Float64Array(3);
+  private readonly r0 = new Float64Array(3);
+  private readonly a0 = new Float64Array(3);
+  private readonly u0 = new Float64Array(3);
+  private readonly r1 = new Float64Array(3);
+  private readonly a1 = new Float64Array(3);
+  private readonly u1 = new Float64Array(3);
+  private readonly rPt = new Float64Array(3);
+  private readonly aPt = new Float64Array(3);
 
   /**
    * Fit a visible ground point to the pointer or pinch midpoint at the new zoom.
@@ -199,6 +325,337 @@ export class UnifiedAnchorSolver {
     if (Number.isNaN(east) || Number.isNaN(north)) return false;
     out[0] = wrapLongitude(wrapLongitude(center[0]) + Math.atan(east) / RAD);
     out[1] = Math.min(90, Math.max(-90, center[1] + Math.atan(north) / RAD));
+    return true;
+  }
+
+  /**
+   * Solve a 3D globe gesture (`[lon, lat, bearing]` in degrees), preserving North-up
+   * fixed-bearing panning at mid-latitudes while switching seamlessly to continuous
+   * minimal-twist 3D Rodrigues frame rotation when approaching, crossing, or panning
+   * across either geographic pole (`±90°`).
+   * @param out Destination `[lon, lat, bearing]` in degrees, untouched on failure.
+   * @param anchor Ground location under `previous` before the gesture, or null for sky.
+   * @param point New pointer position in CSS pixels.
+   * @param previous Previous pointer position in CSS pixels.
+   * @param center Previous geographic centre in degrees.
+   * @param zoom Target zoom level.
+   * @param bearing Current clockwise bearing from north in degrees.
+   * @param pitch Current tilt from nadir in degrees.
+   * @param width CSS viewport width.
+   * @param height CSS viewport height.
+   * @returns True when `out` received a valid updated pose; false leaves `out` untouched.
+   * @example solver.drag(pose, anchor, [460, 400], [460, 380], [116.4, 88], 2.25, 0, 0, 920, 760)
+   * @stability internal
+   */
+  drag(
+    out: [number, number, number],
+    anchor: readonly [number, number] | null,
+    point: readonly [number, number],
+    previous: readonly [number, number],
+    center: readonly [number, number],
+    zoom: number,
+    bearing: number,
+    pitch: number,
+    width: number,
+    height: number,
+  ): boolean {
+    if (
+      !out ||
+      !point ||
+      !previous ||
+      !Number.isFinite(point[0]) ||
+      !Number.isFinite(point[1]) ||
+      !Number.isFinite(previous[0]) ||
+      !Number.isFinite(previous[1]) ||
+      (anchor !== null && (!Number.isFinite(anchor[0]) || !Number.isFinite(anchor[1]) || Math.abs(anchor[1]) > 90)) ||
+      !this.prepare(center, zoom, bearing, pitch, width, height)
+    ) {
+      return false;
+    }
+
+    const dx = point[0] - previous[0];
+    const dy = point[1] - previous[1];
+    // Pure wheel or double-click zoom must never rotate bearing or invent lateral pan over sky.
+    if (dx === 0 && dy === 0) {
+      if (!anchor) return false;
+      if (!this.solve(this.pair, anchor, point, center, zoom, bearing, pitch, width, height)) return false;
+      out[0] = this.pair[0];
+      out[1] = this.pair[1];
+      out[2] = bearing;
+      return true;
+    }
+
+    // Away from polar singularities, prefer fixed-bearing ground lock so mid-latitude
+    // and street-scale pans keep North upright with zero holonomy tilt.
+    if (anchor !== null && Math.abs(center[1]) < POLAR_CAP_LAT) {
+      if (this.solve(this.pair, anchor, point, center, zoom, bearing, pitch, width, height)) {
+        const [moveDeg, twistDeg] = this.measureMotion(center[0], center[1], bearing, this.pair[0], this.pair[1], bearing);
+        const nearPoleMacro =
+          Math.max(Math.abs(center[1]), Math.abs(this.pair[1])) >= POLAR_ZONE_LAT && moveDeg >= MACRO_STEP_DEG;
+        const excessiveTwist = twistDeg > Math.max(MAX_FIXED_TWIST_DEG, MAX_TWIST_RATIO * moveDeg);
+        if (!nearPoleMacro && !excessiveTwist && Math.abs(this.pair[1]) < POLAR_CAP_LAT) {
+          out[0] = this.pair[0];
+          out[1] = this.pair[1];
+          out[2] = bearing;
+          return true;
+        }
+      }
+    }
+
+    // Determine whether the drag enters or acts within a polar cap where fixed-bearing
+    // clamping would stall or cause a 180° flip; mid-latitude sky/limb drags stay fixed-bearing.
+    const panFixedOk = this.pan(this.pair, dx, dy, center, zoom, bearing, pitch, width, height);
+    const polarDrag =
+      Math.abs(center[1]) >= POLAR_ZONE_LAT ||
+      (anchor !== null && Math.abs(anchor[1]) >= POLAR_ZONE_LAT) ||
+      !panFixedOk ||
+      Math.abs(this.pair[1]) >= POLAR_ZONE_LAT;
+
+    if (!polarDrag) {
+      out[0] = this.pair[0];
+      out[1] = this.pair[1];
+      out[2] = bearing;
+      return true;
+    }
+
+    // Inside polar navigation, prefer exact ground-locked 3D spherical rotation and fall back
+    // to smooth unbounded 3D Rodrigues pan when the pointer moves onto sky or beyond the limb.
+    if (anchor !== null && this.solveGlobe(out, anchor, point, center, zoom, bearing, pitch, width, height)) {
+      return true;
+    }
+    return this.panGlobe(out, dx, dy, center, zoom, bearing, pitch, width, height);
+  }
+
+  /**
+   * Compute both the great-circle angular travel and spurious parallel-transport screen
+   * twist (both in degrees) between two camera poses.
+   * @param lon0 Starting longitude in degrees.
+   * @param lat0 Starting latitude in degrees.
+   * @param bearing0 Starting bearing in degrees.
+   * @param lon1 Candidate longitude in degrees.
+   * @param lat1 Candidate latitude in degrees.
+   * @param bearing1 Candidate bearing in degrees.
+   * @returns Tuple `[moveDeg, twistDeg]` using reusable `this.hit` storage.
+   * @example this.measureMotion(116, 88, 0, -64, 89, 0)
+   */
+  private measureMotion(
+    lon0: number,
+    lat0: number,
+    bearing0: number,
+    lon1: number,
+    lat1: number,
+    bearing1: number,
+  ): readonly [number, number] {
+    buildBasis(this.r0, this.a0, this.u0, lon0, lat0, bearing0);
+    buildBasis(this.r1, this.a1, this.u1, lon1, lat1, bearing1);
+    const cx = this.u0[1] * this.u1[2] - this.u0[2] * this.u1[1];
+    const cy = this.u0[2] * this.u1[0] - this.u0[0] * this.u1[2];
+    const cz = this.u0[0] * this.u1[1] - this.u0[1] * this.u1[0];
+    const sinM = Math.hypot(cx, cy, cz);
+    const cosM = Math.max(-1, Math.min(1, this.u0[0] * this.u1[0] + this.u0[1] * this.u1[1] + this.u0[2] * this.u1[2]));
+    const moveDeg = Math.atan2(sinM, cosM) / RAD;
+
+    if (sinM > ROTATION_SIN_EPSILON) {
+      this.rotAxis[0] = cx / sinM;
+      this.rotAxis[1] = cy / sinM;
+      this.rotAxis[2] = cz / sinM;
+      rotateVector(this.rPt, this.r0, this.rotAxis, sinM, cosM);
+      rotateVector(this.aPt, this.a0, this.rotAxis, sinM, cosM);
+    } else if (cosM >= 0) {
+      this.rPt.set(this.r0);
+      this.aPt.set(this.a0);
+    } else {
+      // Antipodal jump: maximal twist forces immediate handoff to 3D frame rotation.
+      this.hit[0] = 180;
+      this.hit[1] = 180;
+      return this.hit;
+    }
+
+    const cosT = this.r1[0] * this.rPt[0] + this.r1[1] * this.rPt[1] + this.r1[2] * this.rPt[2];
+    const sinT = this.r1[0] * this.aPt[0] + this.r1[1] * this.aPt[1] + this.r1[2] * this.aPt[2];
+    this.hit[0] = moveDeg;
+    this.hit[1] = Math.abs(Math.atan2(sinT, cosT) / RAD);
+    return this.hit;
+  }
+
+  /**
+   * Convert a geodetic sea-level point into a unit geocentric ECEF direction vector.
+   * @param out Destination unit vector (length 3).
+   * @param lonDeg Longitude in degrees.
+   * @param latDeg Latitude in degrees.
+   * @example this.unitSurfaceDir(this.anchorDir, 0, 90)
+   */
+  private unitSurfaceDir(out: Float64Array, lonDeg: number, latDeg: number): void {
+    geodeticToECEF(this.ecef, lonDeg * RAD, latDeg * RAD, 0);
+    const len = Math.hypot(this.ecef[0], this.ecef[1], this.ecef[2]);
+    out[0] = this.ecef[0] / len;
+    out[1] = this.ecef[1] / len;
+    out[2] = this.ecef[2] / len;
+  }
+
+  /**
+   * Solve an exact minimal-twist 3D rotation of the camera frame `(right, ahead, up)`
+   * so `anchor` lands at `point` on the oblate WGS84 ellipsoid, smoothly crossing both
+   * geographic poles with continuous `(lon, lat, bearing)`.
+   * @param out Destination `[lon, lat, bearing]` in degrees, written only on convergence.
+   * @param anchor Grabbed WGS84 location in degrees.
+   * @param point Desired CSS pixel location.
+   * @param center Starting geographic centre in degrees.
+   * @param zoom Target zoom.
+   * @param bearing Starting bearing in degrees.
+   * @param pitch Tilt from nadir in degrees.
+   * @param width CSS viewport width.
+   * @param height CSS viewport height.
+   * @returns True when converged to sub-pixel accuracy; false leaves `out` untouched.
+   * @example this.solveGlobe(out, [0, 90], [460, 420], [0, 88], 2.25, 0, 0, 920, 760)
+   */
+  private solveGlobe(
+    out: [number, number, number],
+    anchor: readonly [number, number],
+    point: readonly [number, number],
+    center: readonly [number, number],
+    zoom: number,
+    bearing: number,
+    pitch: number,
+    width: number,
+    height: number,
+  ): boolean {
+    const view = this.view;
+    const x = point[0], y = point[1];
+    let lon = wrapLongitude(center[0]);
+    let lat = center[1];
+    let b = wrapLongitude(bearing);
+    this.unitSurfaceDir(this.anchorDir, anchor[0], anchor[1]);
+
+    for (let iter = 0; iter < MAX_GLOBE_ITERATIONS; iter++) {
+      view.update(lon, lat, zoom, b, pitch, 1, 1, width, height);
+      const tolerance = Math.max(PIXEL_EPSILON, POSITION_EPSILON / view.resolution);
+      const proj = view.project(anchor[0], anchor[1], 0, this.pixel);
+      const currentErr = proj ? Math.hypot(proj[0] - x, proj[1] - y) : Infinity;
+      if (currentErr <= tolerance) {
+        out[0] = lon;
+        out[1] = lat;
+        out[2] = b;
+        return true;
+      }
+      if (!view.unproject(x, y, this.hit)) return false;
+      this.unitSurfaceDir(this.hitDir, this.hit[0], this.hit[1]);
+
+      // Minimal rotation Q mapping current pixel hit direction -> grabbed anchor direction.
+      const cx = this.hitDir[1] * this.anchorDir[2] - this.hitDir[2] * this.anchorDir[1];
+      const cy = this.hitDir[2] * this.anchorDir[0] - this.hitDir[0] * this.anchorDir[2];
+      const cz = this.hitDir[0] * this.anchorDir[1] - this.hitDir[1] * this.anchorDir[0];
+      const sinA = Math.hypot(cx, cy, cz);
+      const cosA = Math.max(
+        -1,
+        Math.min(
+          1,
+          this.hitDir[0] * this.anchorDir[0] + this.hitDir[1] * this.anchorDir[1] + this.hitDir[2] * this.anchorDir[2],
+        ),
+      );
+      if (sinA <= ROTATION_SIN_EPSILON) {
+        if (cosA > 0 && currentErr <= GLOBE_FALLBACK_PIXEL_EPSILON) {
+          out[0] = lon;
+          out[1] = lat;
+          out[2] = b;
+          return true;
+        }
+        return false;
+      }
+
+      this.rotAxis[0] = cx / sinA;
+      this.rotAxis[1] = cy / sinA;
+      this.rotAxis[2] = cz / sinA;
+      const fullAngle = Math.atan2(sinA, cosA);
+      buildBasis(this.r0, this.a0, this.u0, lon, lat, b);
+
+      // Damped line search guarantees monotonic pixel convergence even near oblique limbs.
+      let accepted = false;
+      let scale = 1;
+      for (let h = 0; h <= MAX_GLOBE_HALVINGS; h++, scale *= 0.5) {
+        const ang = fullAngle * scale;
+        const sa = Math.sin(ang), ca = Math.cos(ang);
+        rotateVector(this.a1, this.a0, this.rotAxis, sa, ca);
+        rotateVector(this.u1, this.u0, this.rotAxis, sa, ca);
+        extractPose(this.trialPose, this.a1, this.u1, lon);
+        view.update(this.trialPose[0], this.trialPose[1], zoom, this.trialPose[2], pitch, 1, 1, width, height);
+        const nextProj = view.project(anchor[0], anchor[1], 0, this.pixel);
+        const nextErr = nextProj ? Math.hypot(nextProj[0] - x, nextProj[1] - y) : Infinity;
+        if (nextErr < currentErr) {
+          lon = this.trialPose[0];
+          lat = this.trialPose[1];
+          b = this.trialPose[2];
+          accepted = true;
+          break;
+        }
+      }
+      if (!accepted) return false;
+    }
+
+    view.update(lon, lat, zoom, b, pitch, 1, 1, width, height);
+    const finalProj = view.project(anchor[0], anchor[1], 0, this.pixel);
+    if (finalProj && Math.hypot(finalProj[0] - x, finalProj[1] - y) <= GLOBE_FALLBACK_PIXEL_EPSILON) {
+      out[0] = lon;
+      out[1] = lat;
+      out[2] = b;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Rotate the 3D camera frame continuously via Rodrigues rotation when dragging over sky
+   * or beyond the silhouette near a pole, eliminating the hard `±90°` latitude clamp.
+   * @param out Destination `[lon, lat, bearing]` in degrees.
+   * @param dx Pointer delta X in CSS pixels, right positive.
+   * @param dy Pointer delta Y in CSS pixels, down positive.
+   * @param center Previous geographic centre in degrees.
+   * @param zoom Current zoom.
+   * @param bearing Current bearing in degrees.
+   * @param pitch Current tilt from nadir in degrees.
+   * @param width CSS viewport width.
+   * @param height CSS viewport height.
+   * @returns True on success; false leaves `out` untouched.
+   * @example this.panGlobe(out, 0, 20, [116.4, 90], 2.25, 0, 30, 920, 760)
+   */
+  private panGlobe(
+    out: [number, number, number],
+    dx: number,
+    dy: number,
+    center: readonly [number, number],
+    zoom: number,
+    bearing: number,
+    pitch: number,
+    width: number,
+    height: number,
+  ): boolean {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || !this.prepare(center, zoom, bearing, pitch, width, height)) {
+      return false;
+    }
+    const latRad = center[1] * RAD;
+    const e = 1 - WGS84_E2 * Math.sin(latRad) ** 2;
+    const pxPerRad = WGS84_A / Math.sqrt(e) / this.view.resolution;
+    const cp = Math.cos(pitch * RAD);
+    const radius = Math.min(width, height) / 2;
+    // Rightward drag rotates camera toward -right (around -ahead); downward drag rotates toward +ahead (around -right).
+    const alpha = Math.atan(dx / Math.max(radius, pxPerRad));
+    const beta = Math.atan(dy / Math.max(radius, pxPerRad * cp));
+    const angle = Math.hypot(alpha, beta);
+    if (!Number.isFinite(angle)) return false;
+    if (angle <= ROTATION_SIN_EPSILON) {
+      out[0] = wrapLongitude(center[0]);
+      out[1] = center[1];
+      out[2] = wrapLongitude(bearing);
+      return true;
+    }
+    buildBasis(this.r0, this.a0, this.u0, center[0], center[1], bearing);
+    this.rotAxis[0] = (-beta * this.r0[0] - alpha * this.a0[0]) / angle;
+    this.rotAxis[1] = (-beta * this.r0[1] - alpha * this.a0[1]) / angle;
+    this.rotAxis[2] = (-beta * this.r0[2] - alpha * this.a0[2]) / angle;
+    const sa = Math.sin(angle), ca = Math.cos(angle);
+    rotateVector(this.a1, this.a0, this.rotAxis, sa, ca);
+    rotateVector(this.u1, this.u0, this.rotAxis, sa, ca);
+    extractPose(out, this.a1, this.u1, center[0]);
     return true;
   }
 
