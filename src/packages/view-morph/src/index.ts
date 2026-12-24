@@ -5,7 +5,7 @@
 // ============================================================
 
 export { createViewMorph } from './ViewMorph.ts';
-export { UnifiedView } from './unified-view.ts';
+export { UnifiedView, type UnifiedTerrainConstraint } from './unified-view.ts';
 export { UnifiedAnchorSolver } from './unified-anchor.ts';
 export { UnifiedOrbit, type UnifiedEye } from './unified-orbit.ts';
 

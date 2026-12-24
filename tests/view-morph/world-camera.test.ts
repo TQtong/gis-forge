@@ -1,7 +1,45 @@
 import { describe, expect, it } from 'vitest';
+import { ecefToGeodetic, geodeticToECEF } from '../../src/packages/core/src/geo/ellipsoid.ts';
+import { clampLatitude, lngLatToMercator, mercatorToLngLat } from '../../src/packages/core/src/geo/mercator.ts';
+import { UnifiedOrbit } from '../../src/packages/view-morph/src/unified-orbit.ts';
 import { WorldCamera } from '../../src/packages/view-morph/src/world-camera.ts';
 
+const RAD = Math.PI / 180;
 const target = { center: [-179, 31] as [number, number], zoom: 2.25, bearing: 1, pitch: 0, duration: 1000 };
+
+/**
+ * Unproject a clip-space point through inverseVPMatrix back to local ENU metres.
+ * @param inv Column-major inverse VP matrix from WorldCamera.snapshot.
+ * @param nx NDC X in [-1, 1].
+ * @param ny NDC Y in [-1, 1].
+ * @param nz Reversed-Z NDC depth in [0, 1] (1 = near, 0 = far).
+ * @returns Local ENU coordinates [east, north, up] in metres.
+ * @example unprojectClip(state.inverseVPMatrix, -1, -1, 1)
+ */
+function unprojectClip(inv: Float32Array, nx: number, ny: number, nz: number): [number, number, number] {
+  const x = inv[0] * nx + inv[4] * ny + inv[8] * nz + inv[12];
+  const y = inv[1] * nx + inv[5] * ny + inv[9] * nz + inv[13];
+  const z = inv[2] * nx + inv[6] * ny + inv[10] * nz + inv[14];
+  const w = inv[3] * nx + inv[7] * ny + inv[11] * nz + inv[15];
+  return [x / w, y / w, z / w];
+}
+
+/**
+ * Convert a local 2.5D ENU point back to geographic coordinates matching UnifiedView.
+ * @param centerLon Target longitude in degrees.
+ * @param centerLat Target latitude in degrees.
+ * @param east Local east offset in metres.
+ * @param north Local north offset in metres.
+ * @returns Geographic [lon, lat] in degrees.
+ * @example enuToLngLat25D(110.08, 34.485, 0, -500)
+ */
+function enuToLngLat25D(centerLon: number, centerLat: number, east: number, north: number): [number, number] {
+  const origin = lngLatToMercator(new Float64Array(2), centerLon, clampLatitude(centerLat));
+  const flatScale = Math.cos(clampLatitude(centerLat) * RAD);
+  const geo = mercatorToLngLat(new Float64Array(2), east / flatScale, origin[1] + north / flatScale);
+  const lon = ((((centerLon + geo[0] + 180) % 360) + 360) % 360) - 180;
+  return [lon, clampLatitude(geo[1])];
+}
 
 describe('persistent world camera', () => {
   it('crosses the date line on the short arc and separates the two stages', () => {
@@ -97,4 +135,157 @@ describe('persistent world camera', () => {
       expect(camera.view.unproject(720, 450)?.[1]).toBeCloseTo(31.24, 8);
     },
   );
+
+  it.each([
+    [10, 0], [10, 45], [10, 85],
+    [16, 0], [16, 65], [16, 85],
+    [22, 0], [22, 65], [22, 85],
+  ])('keeps eye and all near-plane corners above a 4000m plateau at zoom %i, pitch %i', (zoom, pitch) => {
+    const camera = new WorldCamera();
+    camera.values.set([116, 40, zoom, 35, pitch, 1, 0]);
+    const sampler = () => 4000;
+    const s = camera.snapshot(1200, 800, 4000, { sample: sampler, targetShift: 4000, elevationRange: [0, 4000] });
+    expect(s.altitude).toBeGreaterThanOrEqual(4005);
+    expect(s.pitch).toBeLessThanOrEqual(pitch * RAD + 1e-9);
+    // All four corners of the near clipping plane (Reversed-Z NDC z = 1) stay strictly above ground.
+    for (const nx of [-1, 1]) {
+      for (const ny of [-1, 1]) {
+        const corner = unprojectClip(s.inverseVPMatrix, nx, ny, 1);
+        expect(corner[2] + 4000).toBeGreaterThanOrEqual(4004.5);
+      }
+    }
+    // Constrained VP, view, projection, and analytical inverse stay algebraically exact.
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 4; col++) {
+        let identity = 0, prod = 0;
+        for (let k = 0; k < 4; k++) {
+          identity += s.vpMatrix[4 * k + row] * s.inverseVPMatrix[4 * col + k];
+          prod += s.projectionMatrix[4 * k + row] * s.viewMatrix[4 * col + k];
+        }
+        expect(identity).toBeCloseTo(Number(row === col), 3);
+        expect(s.vpMatrix[4 * col + row]).toBeCloseTo(prod, 5);
+      }
+    }
+    expect(camera.view.project(116, 40, 0)?.[0]).toBeCloseTo(600, 4);
+    expect(camera.view.project(116, 40, 0)?.[1]).toBeCloseTo(400, 4);
+    // Requested unconstrained target pitch is never overwritten.
+    expect(camera.values[4]).toBe(pitch);
+  });
+
+  it('prevents going underground behind a steep exaggerated ridge at 45° and 85°, and restores pitch on exit', () => {
+    const camera = new WorldCamera();
+    // Valley at [110.08, 34.485] (500m exaggerated) with a steep 2600m ridge immediately south.
+    const ridgeSample = (_lon: number, lat: number) => (lat < 34.483 ? 2600 : 500);
+    for (const pitch of [45, 85]) {
+      camera.values.set([110.08, 34.485, 14, 0, pitch, 1, 0]);
+      const s = camera.snapshot(1280, 720, 500, { sample: ridgeSample, targetShift: 500, elevationRange: [0, 3000] });
+      const [eyeLon, eyeLat] = enuToLngLat25D(110.08, 34.485, s.position[0], s.position[1]);
+      const groundAtEye = ridgeSample(eyeLon, eyeLat);
+      expect(s.altitude).toBeGreaterThanOrEqual(groundAtEye + 5);
+      for (const nx of [-1, 1]) {
+        for (const ny of [-1, 1]) {
+          const corner = unprojectClip(s.inverseVPMatrix, nx, ny, 1);
+          const [cLon, cLat] = enuToLngLat25D(110.08, 34.485, corner[0], corner[1]);
+          expect(corner[2] + 500).toBeGreaterThan(ridgeSample(cLon, cLat));
+        }
+      }
+      if (pitch === 85) expect(camera.view.pitch).toBeLessThan(85);
+      expect(camera.values[4]).toBe(pitch);
+    }
+    // Panning out of the ridge restores the full requested 85° pitch automatically.
+    camera.values.set([110.08, 34.55, 14, 0, 85, 1, 0]);
+    const clear = camera.snapshot(1280, 720, 500, { sample: ridgeSample, targetShift: 500 });
+    expect(camera.view.pitch).toBeCloseTo(85, 5);
+    expect(clear.pitch).toBeCloseTo(85 * RAD, 5);
+  });
+
+  it('lifts straight-down zoom-22 cameras above steep canyon walls while keeping the canyon floor in frustum', () => {
+    const camera = new WorldCamera();
+    camera.values.set([116, 40, 22, 0, 0, 1, 0]);
+    const canyon = (lon: number, lat: number) =>
+      Math.abs(lon - 116) < 1e-8 && Math.abs(lat - 40) < 1e-8 ? 0 : 10000;
+    const s = camera.snapshot(1200, 800, 0, { sample: canyon, targetShift: 0, elevationRange: [0, 10000] });
+    expect(s.altitude).toBeGreaterThanOrEqual(10005);
+    expect(camera.view.pitch).toBe(0);
+    // Focus (canyon floor at local ENU 0,0,0) stays strictly inside the reversed-Z depth range (0, 1).
+    const zNdc = s.vpMatrix[14] / s.vpMatrix[15];
+    expect(zNdc).toBeGreaterThan(0);
+    expect(zNdc).toBeLessThan(1);
+  });
+
+  it('guards unshifted baked elevation (targetShift = 0), below-sea-level basins, antimeridian, and non-finite samples', () => {
+    const camera = new WorldCamera();
+    // Unshifted 2000m terrain baked directly into mesh vertices (targetShift = 0).
+    camera.values.set([179.999, 30, 16, 90, 80, 1, 0]);
+    const unshifted = camera.snapshot(1000, 600, 0, { sample: () => 2000, targetShift: 0 });
+    expect(unshifted.altitude).toBeGreaterThanOrEqual(2005);
+    expect(camera.view.pitch).toBeLessThan(80);
+
+    // Below-sea-level Dead Sea basin (-430m): no spurious snap up to sea level.
+    camera.values.set([35.5, 31.5, 18, 0, 45, 1, 0]);
+    const basin = camera.snapshot(1000, 600, -430, { sample: () => -430, targetShift: -430 });
+    expect(camera.view.pitch).toBeCloseTo(45, 5);
+    expect(basin.altitude).toBeLessThan(0);
+    expect(basin.altitude).toBeGreaterThan(-430);
+    // Even when lifted by clearance at zoom 22 / 85°, it hovers ~5m above -430m rather than snapping to 0m.
+    camera.values.set([35.5, 31.5, 22, 0, 85, 1, 0]);
+    const lowBasin = camera.snapshot(1000, 600, -430, { sample: () => -430, targetShift: -430 });
+    expect(lowBasin.altitude).toBeGreaterThanOrEqual(-425);
+    expect(lowBasin.altitude).toBeLessThan(-400);
+
+    // Non-finite and null terrain samples are safely ignored without corrupting matrices.
+    camera.values.set([116, 40, 14, 20, 60, 1, 0]);
+    const bad = camera.snapshot(1000, 600, 0, {
+      sample: (lon) => (lon > 116 ? NaN : lon < 116 ? Infinity : null),
+      targetShift: 0,
+    });
+    expect(camera.view.pitch).toBeCloseTo(60, 5);
+    expect(Array.from(bad.vpMatrix).every(Number.isFinite)).toBe(true);
+  });
+
+  it('keeps 3D globe and morph cameras above mountains without disturbing high-altitude sunset views', () => {
+    const camera = new WorldCamera();
+    const viewport = { width: 1280, height: 720, physicalWidth: 1280, physicalHeight: 720, pixelRatio: 1 };
+    const orbit = new UnifiedOrbit();
+
+    // 3D sunset view (8000m altitude over 200m lowland) must remain completely untouched.
+    const sunset = orbit.targetFromEye({ lon: 116.3974, lat: 39.9093, alt: 8000, bearing: 270, pitch: -5 }, 1280, 720);
+    camera.values.set([sunset.center[0], sunset.center[1], sunset.zoom, sunset.bearing, sunset.pitch, 1, 1]);
+    const untouched = camera.snapshot(1280, 720, 200, { sample: () => 200, targetShift: 200 });
+    expect(camera.view.pitch).toBeCloseTo(sunset.pitch, 6);
+    expect(orbit.update(camera.view, untouched, viewport).eye.alt).toBeCloseTo(8200, 0);
+
+    // 3D close-up where a 3500m peak sits directly beneath the eye lifts the eye safely above 3500m.
+    camera.values.set([110.08, 34.485, 14, 0, 85, 1, 1]);
+    const lifted3d = camera.snapshot(1280, 720, 500, {
+      sample: (_lon, lat) => (lat < 34.483 ? 3500 : 500),
+      targetShift: 500,
+    });
+    const eye3d = orbit.update(camera.view, lifted3d, viewport).eye;
+    expect(eye3d.alt).toBeGreaterThanOrEqual(3505);
+    expect(camera.view.pitch).toBeLessThan(85);
+
+    // Mid-morph (curvature = 0.5) over a mountain ridge also lifts eye above the blended terrain surface.
+    camera.values.set([110.08, 34.485, 14, 0, 85, 1, 0.5]);
+    const morph = camera.snapshot(1280, 720, 500, {
+      sample: (_lon, lat) => (lat < 34.483 ? 3000 : 500),
+      targetShift: 500,
+    });
+    expect(camera.view.pitch).toBeLessThan(85);
+    expect(morph.position[2] + 500).toBeGreaterThanOrEqual(3005);
+    // Verify ECEF conversion sanity helper import is exercised.
+    const ecef = geodeticToECEF(new Float64Array(3), eye3d.lon * RAD, eye3d.lat * RAD, eye3d.alt);
+    const geo = ecefToGeodetic(new Float64Array(3), ecef[0], ecef[1], ecef[2]);
+    expect(geo[2]).toBeCloseTo(eye3d.alt, 2);
+  });
+
+  it('rejects invalid terrain constraints without mutating the existing view', () => {
+    const camera = new WorldCamera();
+    camera.values.set([116, 40, 12, 0, 45, 1, 0]);
+    camera.snapshot(1000, 600);
+    expect(() =>
+      camera.snapshot(1000, 600, 0, { sample: () => 0, targetShift: NaN }),
+    ).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_PROJECTION' }));
+    expect(camera.view.pitch).toBe(45);
+  });
 });

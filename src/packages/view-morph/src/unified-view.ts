@@ -39,6 +39,14 @@ const MIN_ZOOM = -8;
 const MAX_ZOOM = 32;
 /** Near distance in fractions of the camera-to-target distance. */
 const NEAR_FRACTION = 1 / 1000;
+/** Minimum physical clearance between camera near plane and terrain surface in metres. */
+const MIN_TERRAIN_CLEARANCE = 5;
+/** Monotonic lift passes guaranteeing expanded near planes remain above terrain. */
+const COLLISION_PASSES = 3;
+/** Floor for the geodetic normal cosine when projecting globe altitude deficits onto local up. */
+const MIN_GLOBE_UP_COSINE = 0.25;
+/** Far-plane safety multiplier for deep valleys below an elevated target. */
+const RELIEF_FAR_PADDING = 4;
 /** At grazing incidence include the horizon beyond the nominal camera footprint. */
 const HORIZON_PADDING = 2;
 /** Round-off allowance for ellipsoid and mixed-surface intersections in metres. */
@@ -59,6 +67,25 @@ const SEED_STEP = Math.PI / 4;
 function wrap(degrees: number): number {
   const reduced = degrees % 360;
   return reduced < -180 ? reduced + 360 : reduced >= 180 ? reduced - 360 : reduced;
+}
+
+/** Terrain elevation sampler and shift metadata for perspective camera collision avoidance. */
+export interface UnifiedTerrainConstraint {
+  /**
+   * Sample the conservative exaggerated terrain elevation in WGS84 metres at `(lon, lat)`,
+   * or return null when no terrain covers the location.
+   */
+  sample(lon: number, lat: number): number | null;
+  /**
+   * Vertical offset already subtracted from terrain vertices in local ENU metres
+   * (`targetElevation * perspective` for relief meshes, `0` for unshifted baked elevation).
+   */
+  readonly targetShift: number;
+  /**
+   * Optional exaggerated terrain `[min, max]` elevation bounds in metres for extending
+   * the far plane over deep valleys below an elevated target.
+   */
+  readonly elevationRange?: readonly [number, number];
 }
 
 /**
@@ -102,6 +129,7 @@ export class UnifiedView {
   private flatScale = 1;
   private metresPerPixel = 0;
   private range = 0;
+  private effectivePitchDeg = 0;
   private nearLimit = 0;
   private farLimit = 0;
   private halfWidth = 0;
@@ -153,6 +181,8 @@ export class UnifiedView {
   get resolution(): number { return this.metresPerPixel; }
   /** Distance along the principal ray to the target in metres. @returns Range. @example view.distance @stability experimental */
   get distance(): number { return this.range; }
+  /** Actual camera tilt from nadir in degrees after terrain collision avoidance. @returns Pitch in degrees. @example view.pitch @stability experimental */
+  get pitch(): number { return this.effectivePitchDeg; }
   /** Near plane in metres, depth one. @returns Near distance. @example view.near @stability experimental */
   get near(): number { return this.nearLimit; }
   /** Finite far plane in metres, depth zero. @returns Far distance. @example view.far @stability experimental */
@@ -169,19 +199,22 @@ export class UnifiedView {
    * @param curvature Surface weight, zero Mercator and one WGS84.
    * @param width Positive CSS viewport width.
    * @param height Positive CSS viewport height.
+   * @param terrain Optional terrain elevation constraint preventing eye or near-plane penetration.
    * @returns Nothing. Invalid inputs leave the previous camera intact.
    * @example view.update(118, 32, 16, 25, 45, 1, 0, 1000, 600)
    * @stability experimental
    */
   update(lon: number, lat: number, zoom: number, bearing: number, pitch: number,
-    perspective: number, curvature: number, width: number, height: number): void {
+    perspective: number, curvature: number, width: number, height: number,
+    terrain?: UnifiedTerrainConstraint): void {
     if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90 ||
         !Number.isFinite(zoom) || zoom < MIN_ZOOM || zoom > MAX_ZOOM || !Number.isFinite(bearing) ||
         !Number.isFinite(pitch) || pitch < 0 || pitch >= 90 ||
         !Number.isFinite(perspective) || perspective < 0 || perspective > 1 ||
         !Number.isFinite(curvature) || curvature < 0 || curvature > 1 ||
         !Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1 ||
-        width > Number.MAX_SAFE_INTEGER || height > Number.MAX_SAFE_INTEGER) {
+        width > Number.MAX_SAFE_INTEGER || height > Number.MAX_SAFE_INTEGER ||
+        (terrain !== undefined && (typeof terrain.sample !== 'function' || !Number.isFinite(terrain.targetShift)))) {
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_PROJECTION, 'Invalid unified view parameters',
         { lon, lat, zoom, bearing, pitch, perspective, curvature, width, height });
     }
@@ -223,19 +256,97 @@ export class UnifiedView {
     const fit = 2 * WGS84_A / (OVERVIEW_FILL * Math.min(width, height));
     const overview = groundResolution(0, zoom) * Math.max(1, fit / groundResolution(0, FIT_ZOOM));
     const t = Math.min(1, Math.max(0, (LOCAL_ZOOM - zoom) / (LOCAL_ZOOM - OVERVIEW_ZOOM)));
-    this.metresPerPixel = local + curvature * (t * t * (3 - 2 * t)) * (overview - local);
-    this.range = this.metresPerPixel * this.halfHeight / Math.tan(FOV / 2);
+    const tanHalfFov = Math.tan(FOV / 2);
+    const baseResolution = local + curvature * (t * t * (3 - 2 * t)) * (overview - local);
+    const baseRange = baseResolution * this.halfHeight / tanHalfFov;
+    const sb = Math.sin(wrap(bearing) * RAD), cb = Math.cos(wrap(bearing) * RAD);
+    let sp = Math.sin(pitch * RAD), cp = Math.cos(pitch * RAD);
+    let effectivePitch = pitch;
+    let range = baseRange;
+    let metresPerPixel = baseResolution;
+
+    if (terrain && perspective > 0) {
+      // Lift the eye vertically above terrain while keeping its horizontal footprint
+      // fixed over the same ground, preventing feedback oscillation on steep ridges.
+      const aspect = width / height;
+      const back = baseRange * sp;
+      const eyeE = -sb * back, eyeN = -cb * back;
+      const baseZ = baseRange * cp;
+      let z = baseZ;
+      const nearW = 1 - perspective * (1 - NEAR_FRACTION);
+      for (let pass = 0; pass < COLLISION_PASSES; pass++) {
+        const currentRange = Math.hypot(back, z);
+        const near = currentRange * NEAR_FRACTION;
+        const sinP = currentRange > 0 ? back / currentRange : 0;
+        const cosP = currentRange > 0 ? z / currentRange : 1;
+        // Exact near-plane extents match UnifiedView.rayPoint across all perspective values.
+        const nearHalfH = currentRange * tanHalfFov * nearW;
+        const nearHalfW = nearHalfH * aspect;
+        const nearDrop = near * cosP + nearHalfH * sinP;
+        const nearRadius = near * (1 + tanHalfFov * Math.hypot(1, aspect));
+        const pad = Math.max(MIN_TERRAIN_CLEARANCE, nearRadius);
+        const clearance = nearDrop + Math.max(MIN_TERRAIN_CLEARANCE, nearRadius);
+
+        let requiredZ = -Infinity;
+        // Guard a camera-aligned 3x3 halo around the eye plus both near-plane edges.
+        for (let iu = -1; iu <= 1; iu++) {
+          const u = iu * pad;
+          for (let iv = -1; iv <= 1; iv++) {
+            const v = iv * pad;
+            const req = this.requiredEyeZ(
+              eyeE + u * cb + v * sb,
+              eyeN - u * sb + v * cb,
+              z, terrain.targetShift, perspective, clearance, pad, terrain.sample,
+            );
+            if (req > requiredZ) requiredZ = req;
+          }
+        }
+        const vBottom = near * sinP - nearHalfH * cosP;
+        const vTop = near * sinP + nearHalfH * cosP;
+        for (let edge = 0; edge < 2; edge++) {
+          const v = edge === 0 ? vBottom : vTop;
+          for (let iu = -1; iu <= 1; iu++) {
+            const u = iu * nearHalfW;
+            const req = this.requiredEyeZ(
+              eyeE + u * cb + v * sb,
+              eyeN - u * sb + v * cb,
+              z, terrain.targetShift, perspective, clearance, pad, terrain.sample,
+            );
+            if (req > requiredZ) requiredZ = req;
+          }
+        }
+        if (requiredZ > z) z = requiredZ;
+        else break;
+      }
+      if (z > baseZ) {
+        range = Math.hypot(back, z);
+        const pitchRad = Math.atan2(back, z);
+        effectivePitch = pitchRad / RAD;
+        sp = back / range;
+        cp = z / range;
+        metresPerPixel = range * tanHalfFov / this.halfHeight;
+      }
+    }
+
+    this.effectivePitchDeg = effectivePitch;
+    this.metresPerPixel = metresPerPixel;
+    this.range = range;
     this.inverseFocalDistance = perspective / this.range;
 
     // The depth interval is finite at both endpoints. Cover the visible horizon at
-    // low altitudes and allow long, almost parallel rays across the flat component.
+    // low altitudes, deep valleys below elevated targets, and flat grazing rays.
+    const minRelief = terrain?.elevationRange?.[0];
+    const reliefDrop = minRelief !== undefined && Number.isFinite(minRelief)
+      ? Math.max(0, terrain!.targetShift - minRelief)
+      : 0;
     const horizon = Math.sqrt(this.range * (this.range + 2 * WGS84_A));
     this.nearLimit = this.range * NEAR_FRACTION;
-    this.farLimit = this.range + Math.max(this.range,
-      Math.min(2 * EARTH_CIRCUMFERENCE, (1 - curvature) * EARTH_CIRCUMFERENCE + HORIZON_PADDING * horizon));
+    this.farLimit = this.range + Math.max(
+      this.range,
+      reliefDrop * RELIEF_FAR_PADDING,
+      Math.min(2 * EARTH_CIRCUMFERENCE, (1 - curvature) * EARTH_CIRCUMFERENCE + HORIZON_PADDING * horizon),
+    );
 
-    const sb = Math.sin(wrap(bearing) * RAD), cb = Math.cos(wrap(bearing) * RAD);
-    const sp = Math.sin(pitch * RAD), cp = Math.cos(pitch * RAD);
     this.right[0] = cb; this.right[1] = -sb; this.right[2] = 0;
     this.vertical[0] = sb * cp; this.vertical[1] = cb * cp; this.vertical[2] = sp;
     this.forward[0] = sb * sp; this.forward[1] = cb * sp; this.forward[2] = -cp;
@@ -253,6 +364,86 @@ export class UnifiedView {
     this.vp[12] = this.vp[13] = 0;
     this.vp[14] = (this.farLimit - this.range) * depthSlope;
     this.vp[15] = 1;
+  }
+
+  /**
+   * Compute the minimum local ENU eye Z required to stay clear of terrain at one
+   * horizontal probe point, across planar, morph, and WGS84 curved modes.
+   * @param sampleE East offset from target in local ENU metres.
+   * @param sampleN North offset from target in local ENU metres.
+   * @param z Current candidate eye height in local ENU metres.
+   * @param targetShift Vertical offset subtracted from terrain vertices in local ENU metres.
+   * @param perspective Active perspective weight, (0, 1].
+   * @param clearance Required vertical distance from terrain surface to eye, metres.
+   * @param pad Horizontal guard radius in metres for Mercator latitude bounds.
+   * @param sample Terrain height sampler in WGS84 metres.
+   * @returns Minimum safe local ENU Z, or -Infinity when no terrain exists at the probe.
+   * @example this.requiredEyeZ(0, -1000, 500, 1000, 1, 10, 10, sample)
+   */
+  private requiredEyeZ(
+    sampleE: number,
+    sampleN: number,
+    z: number,
+    targetShift: number,
+    perspective: number,
+    clearance: number,
+    pad: number,
+    sample: (lon: number, lat: number) => number | null,
+  ): number {
+    const c = this.curvature;
+    let required = -Infinity;
+    if (c < 1) {
+      const mx = sampleE / this.flatScale;
+      const my = this.origin[1] + sampleN / this.flatScale;
+      const halfMerc = EARTH_CIRCUMFERENCE / 2;
+      if (Math.abs(my) <= halfMerc + pad / this.flatScale) {
+        const clampedMy = Math.max(-halfMerc, Math.min(halfMerc, my));
+        mercatorToLngLat(this.geographic, mx, clampedMy);
+        const lon = wrap(this.longitude + this.geographic[0]);
+        const lat = clampLatitude(this.geographic[1]);
+        const h = sample(lon, lat);
+        if (h !== null && Number.isFinite(h)) {
+          let surfaceZ: number;
+          if (c === 0) {
+            surfaceZ = h * perspective - targetShift;
+          } else {
+            // Replicate UnifiedDraw's mix(flat, globe, curvature) - targetShift vertically.
+            geodeticToECEF(this.ecef, lon * RAD, lat * RAD, h);
+            const dx = this.ecef[0] - this.origin[2];
+            const dy = this.ecef[1] - this.origin[3];
+            const dz = this.ecef[2] - this.origin[4];
+            const radial = dx * this.cosLon + dy * this.sinLon;
+            const globeZ = dz * this.sinLat + radial * this.cosLat;
+            surfaceZ = (1 - c) * h * perspective + c * globeZ - targetShift;
+          }
+          if (surfaceZ + clearance > required) required = surfaceZ + clearance;
+        }
+      }
+    }
+    if (c > 0) {
+      // Add back targetShift so ECEF altitude matches terrain heights directly above WGS84.
+      const upShift = z + targetShift;
+      const radial = upShift * this.cosLat - sampleN * this.sinLat;
+      const ex = this.origin[2] + radial * this.cosLon - sampleE * this.sinLon;
+      const ey = this.origin[3] + radial * this.sinLon + sampleE * this.cosLon;
+      const ez = this.origin[4] + sampleN * this.cosLat + upShift * this.sinLat;
+      ecefToGeodetic(this.ecef, ex, ey, ez);
+      const gLon = wrap(this.ecef[0] / RAD);
+      const gLat = this.ecef[1] / RAD;
+      const gAlt = this.ecef[2];
+      const h = sample(gLon, gLat);
+      if (h !== null && Number.isFinite(h) && Number.isFinite(gAlt)) {
+        const deficit = h + clearance - gAlt;
+        if (deficit > 0) {
+          const sinG = Math.sin(gLat * RAD), cosG = Math.cos(gLat * RAD);
+          const cosAng = this.sinLat * sinG + this.cosLat * cosG * Math.cos((gLon - this.longitude) * RAD);
+          const lift = deficit / Math.max(MIN_GLOBE_UP_COSINE, cosAng);
+          const candidate = z + (c === 1 ? lift : c * lift);
+          if (candidate > required) required = candidate;
+        }
+      }
+    }
+    return required;
   }
 
   /**

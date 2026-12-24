@@ -1,5 +1,5 @@
 import type { CameraState } from '../../core/src/types/viewport.ts';
-import { UnifiedView } from './unified-view.ts';
+import { UnifiedView, type UnifiedTerrainConstraint } from './unified-view.ts';
 
 /** Endpoints share a projection. All intermediate states are valid camera inputs. */
 export type WorldMode = '2d' | '25d' | '3d';
@@ -123,20 +123,23 @@ export class WorldCamera {
    * @param width CSS pixels.
    * @param height CSS pixels.
    * @param elevation Target height above the ellipsoid in metres, represented by the local ENU origin.
+   * @param terrain Optional terrain collision constraint keeping the eye and near plane above ground.
    * @returns Borrowed, current-frame camera state.
    * @example camera.snapshot(1024,768)
    * @stability internal
    */
-  snapshot(width: number, height: number, elevation = 0): CameraState {
+  snapshot(width: number, height: number, elevation = 0, terrain?: UnifiedTerrainConstraint): CameraState {
     const v = this.values,
       s = this.state,
       view = this.view;
-    view.update(v[0], v[1], v[2], v[3], v[4], v[5], v[6], width, height);
+    view.update(v[0], v[1], v[2], v[3], v[4], v[5], v[6], width, height, terrain);
     s.center[0] = v[0];
     s.center[1] = v[1];
     s.zoom = v[2];
     s.bearing = v[3] * RAD;
-    s.pitch = v[4] * RAD;
+    // Use the terrain-constrained tilt so view, projection, inverseVP and altitude agree,
+    // while keeping this.values[4] untouched as the user's unconstrained target.
+    s.pitch = view.pitch * RAD;
     s.nearPlane = view.near;
     s.farPlane = view.far;
     const sb = Math.sin(s.bearing),
