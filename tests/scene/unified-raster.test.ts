@@ -1028,6 +1028,145 @@ describe('unified raster lifetime', () => {
     expect(gpu.releases).toBe(gpu.uploads);
   });
 
+  it('reuses unchanged terrain patches incrementally across pans, pan-backs, and localized DEM updates with zero leaks', async () => {
+    const { services, submit, dirty, report } = setup();
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const uploadSpy = services.uploader.uploadFromTransferable as ReturnType<typeof vi.fn>;
+    const releaseSpy = services.bufferPool.release as ReturnType<typeof vi.fn>;
+    const workers = { submit, workerCount: 4 } as unknown as UnifiedRasterOptions['workers'];
+    const relief = new UnifiedTerrain(services, workers, false, dirty, report);
+
+    const affected = new Set<string>();
+    let baseElevation = 500;
+    const terrain = {
+      revision: 1,
+      elevationRange: [0, 3000] as const,
+      exaggeration: 1,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0.2,
+      sampleElevation: () => baseElevation,
+      affectsTileSince: (tile: { z: number; x: number; y: number }, rev: number) =>
+        rev < terrain.revision && affected.has(`${tile.z}/${tile.x}/${tile.y}`),
+    };
+
+    try {
+      const coverA = [
+        { z: 12, x: 100, y: 1536 },
+        { z: 12, x: 101, y: 1536 },
+        { z: 12, x: 102, y: 1536 },
+        { z: 12, x: 103, y: 1536 },
+      ];
+      relief.update(terrain, coverA, true, coverA[1]);
+      await vi.waitFor(() => expect(relief.patches).toHaveLength(4), { timeout: 2000 });
+      expect(submit).toHaveBeenCalledTimes(4);
+      const originalVertices = new Map(relief.patches.map(p => [`${p.tile.z}/${p.tile.x}/${p.tile.y}`, p.vertices]));
+
+      // 向东平移一列：3 块已有瓦片零重算复用，仅新进入的 x=104 走一次 Worker。
+      submit.mockClear();
+      const coverB = [
+        { z: 12, x: 101, y: 1536 },
+        { z: 12, x: 102, y: 1536 },
+        { z: 12, x: 103, y: 1536 },
+        { z: 12, x: 104, y: 1536 },
+      ];
+      relief.update(terrain, coverB, true, coverB[1]);
+      await vi.waitFor(() => expect(relief.patches.map(p => p.tile.x)).toEqual([101, 102, 103, 104]), { timeout: 2000 });
+      expect(submit).toHaveBeenCalledTimes(1);
+      for (const p of relief.patches) {
+        if (p.tile.x <= 103) {
+          expect(p.vertices).toBe(originalVertices.get(`12/${p.tile.x}/1536`));
+        }
+      }
+
+      // 折返回 coverA：x=100 从 retained LRU 直接命中，0 次 Worker 调用。
+      submit.mockClear();
+      relief.update(terrain, coverA, true, coverA[1]);
+      await vi.waitFor(() => expect(relief.patches.map(p => p.tile.x)).toEqual([100, 101, 102, 103]), { timeout: 2000 });
+      expect(submit).toHaveBeenCalledTimes(0);
+
+      // 仅 x=102 受新 DEM 到达影响：其余 3 块复用，仅重建 x=102。
+      submit.mockClear();
+      baseElevation = 900;
+      affected.clear();
+      affected.add('12/102/1536');
+      terrain.revision++;
+      relief.update(terrain, coverA, true, coverA[1]);
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1), { timeout: 2000 });
+      await vi.waitFor(() => expect(relief.patches.find(p => p.tile.x === 102)?.heights[0]).toBeCloseTo(900, 1), { timeout: 2000 });
+      expect(relief.patches.find(p => p.tile.x === 100)?.vertices).toBe(originalVertices.get('12/100/1536'));
+      expect(relief.patches.find(p => p.tile.x === 102)?.vertices).not.toBe(originalVertices.get('12/102/1536'));
+
+      // 粗邻接关系变化时，接缝旁的细块必须重建而不是沿用旧边界。
+      submit.mockClear();
+      const mixedCover = [
+        { z: 11, x: 50, y: 768 }, // 覆盖 z12 的 x=100..101，与 12/102/1536 共边
+        { z: 12, x: 102, y: 1536 },
+        { z: 12, x: 103, y: 1536 },
+      ];
+      relief.update(terrain, mixedCover, true, mixedCover[1]);
+      await vi.waitFor(() => expect(relief.patches.map(p => `${p.tile.z}/${p.tile.x}`)).toEqual(['11/50', '12/102', '12/103']), { timeout: 2000 });
+      // 11/50 新建 + 12/102 因新粗邻居接缝重建；12/103 无粗邻居直接复用 -> 共 2 次提交。
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      relief.destroy();
+    }
+    expect(releaseSpy).toHaveBeenCalledTimes(uploadSpy.mock.calls.length);
+  });
+
+  it('dispatches terrain dual-grid builds in parallel across workerCount lanes and cleans up on abort', async () => {
+    const { services, submit, dirty, report } = setup();
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const uploadSpy = services.uploader.uploadFromTransferable as ReturnType<typeof vi.fn>;
+    const releaseSpy = services.bufferPool.release as ReturnType<typeof vi.fn>;
+    const baseWorker = submit.getMockImplementation()!;
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const gates: Array<() => void> = [];
+    submit.mockImplementation(async (task) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>((resolve) => gates.push(resolve));
+      inFlight--;
+      return baseWorker(task);
+    });
+
+    const workers = { submit, workerCount: 4 } as unknown as UnifiedRasterOptions['workers'];
+    const relief = new UnifiedTerrain(services, workers, false, dirty, report);
+    const terrain = {
+      revision: 0,
+      elevationRange: [0, 1000] as const,
+      exaggeration: 1,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0.2,
+      sampleElevation: () => 300,
+    };
+
+    try {
+      const sixTiles = Array.from({ length: 6 }, (_, i) => ({ z: 12, x: 200 + i, y: 1536 }));
+      relief.update(terrain, sixTiles, true, sixTiles[0]);
+      await vi.waitFor(() => expect(gates).toHaveLength(4), { timeout: 2000 });
+      expect(maxInFlight).toBe(4);
+
+      // 先放行前 2 个任务完成 GPU 上传，再通过跳转中止整批任务，验证已上传缓冲零泄漏。
+      gates.shift()!();
+      gates.shift()!();
+      await vi.waitFor(() => expect(uploadSpy.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 2000 });
+      const teleport = [{ z: 4, x: 1, y: 1 }];
+      relief.update(terrain, teleport, true, teleport[0]);
+      while (gates.length > 0) gates.shift()!();
+      // 放行新任务并等待完成。
+      submit.mockImplementation(baseWorker);
+      await vi.waitFor(() => expect(relief.patches.map(p => p.tile)).toEqual(teleport), { timeout: 2000 });
+      expect(report).not.toHaveBeenCalled();
+    } finally {
+      while (gates.length > 0) gates.shift()!();
+      relief.destroy();
+    }
+    expect(releaseSpy).toHaveBeenCalledTimes(uploadSpy.mock.calls.length);
+  });
+
   it.each([{ maxzoom: NaN }, { maxzoom: 30 }, { maxzoom: -1 }, { url: '/bad/{x}' },
     { url: '/q/{quadkey}.jpg', geographic: true }])('rejects incompatible matrix options %o', options => {
     expect(() => setup(options)).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));

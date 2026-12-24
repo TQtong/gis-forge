@@ -22,19 +22,91 @@ export interface SurfacePatch {
   /** L1 vertex allocation, returned when the complete set is replaced. */
   vertices: ReturnType<RenderResourceServices['bufferPool']['acquire']>;
   /** Size of the non-indexed triangle list. */ count: number;
+  /** Last DEM revision verified for this patch, used to skip redundant resampling. */
+  demRevision?: number;
+  /** Sorted keys of coarser neighbours aligned onto this patch's edges. */
+  seamKey?: string;
+  /** Style signature (exaggeration/hillshade/light) baked into CPU vertices, or 'gpu' in GPU mode. */
+  styleKey?: string;
 }
 
 /** At most 64 × 32² × 2 triangles (30 MiB) per complete detail set. */
 const DETAIL_STEPS = 32;
-/** Separate CPU sampling from large batches of completed async jobs. */
-const SAMPLE_BUDGET_MS = 3;
-/** Let immediate sibling DEM arrivals share one rebuild. */
-const COALESCE_MS = 80;
+/** Main-thread sampling time slice per yield before resuming the next batch. */
+const SAMPLE_BUDGET_MS = 8;
+/** Let immediate sibling DEM arrivals share one rebuild without adding perceptible lag. */
+const COALESCE_MS = 16;
 /** Bounded recovery after a failed upload, without spinning the frame loop. */
 const RECOVERY_MS = 2000;
 /** Maximum LOD delta tolerated on the first unpublished build during a mode morph. */
 const FIRST_BUILD_LOD_TOLERANCE = 1;
+/** Upper bound on concurrent dual-grid worker lanes dispatched per generation. */
+const MAX_PARALLEL_WORKERS = 8;
+/** Bounded LRU of recently offscreen CPU patches retained for instant pan-back reuse. */
+const RETAINED_PATCH_LIMIT = 32;
 let sequence = 0;
+
+/**
+ * Yield one macrotask slice without hitting browsers' 4 ms nested setTimeout clamp.
+ * @returns Promise resolved on the next task turn.
+ * @example await yieldFrameSlice()
+ */
+function yieldFrameSlice(): Promise<void> {
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.onmessage = null;
+        channel.port1.close();
+        channel.port2.close();
+        resolve();
+      };
+      channel.port2.postMessage(undefined);
+    });
+  }
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * Canonical string key for a surface mesh tile.
+ * @param tile XYZ tile coordinate.
+ * @returns Unique `z/x/y` cache key.
+ * @example patchTileKey({ z: 12, x: 100, y: 1536 })
+ */
+function patchTileKey(tile: TileCoord): string {
+  return `${tile.z}/${tile.x}/${tile.y}`;
+}
+
+/**
+ * Build a stable style fingerprint for CPU-baked relief meshes so changes to
+ * exaggeration or hillshade lighting cleanly invalidate reused vertex buffers.
+ * @param source Active terrain elevation source.
+ * @returns Deterministic style signature string.
+ * @example cpuStyleSignature(source)
+ */
+function cpuStyleSignature(source: TerrainSurfaceSource): string {
+  const light = source.lightDirection;
+  return `${source.exaggeration}|${source.hillshade}|${light[0]},${light[1]},${light[2]}`;
+}
+
+/**
+ * Check whether a finer tile shares an edge with a coarser tile in the same tiling scheme.
+ * @param fine Higher-zoom tile coordinate.
+ * @param coarse Lower-zoom tile coordinate (`coarse.z < fine.z`).
+ * @param geographic True for the 2:1 geographic matrix, false for Web Mercator.
+ * @returns True when the two tiles touch along a vertical or horizontal boundary.
+ * @example sharesCoarseEdge({ z: 12, x: 2, y: 0 }, { z: 11, x: 0, y: 0 }, false)
+ */
+function sharesCoarseEdge(fine: TileCoord, coarse: TileCoord, geographic: boolean): boolean {
+  if (coarse.z >= fine.z) return false;
+  const span = 2 ** (fine.z - coarse.z);
+  const columns = (geographic ? Geographic : WebMercator).numX(fine.z);
+  const dx = (fine.x - coarse.x * span + columns) % columns;
+  const dy = fine.y - coarse.y * span;
+  const vertical = dy >= 0 && dy < span && (dx === span || dx === columns - 1);
+  const horizontal = dx < span && (dy === span || dy === -1);
+  return vertical || horizontal;
+}
 
 /**
  * Test whether a staged tile overlaps the current optical focus within one quadtree
@@ -54,28 +126,40 @@ function coversFocusWithinOneLevel(tile: TileCoord, focus: TileCoord): boolean {
 
 /**
  * Match a finer tile's boundary to the straight triangle edges of its coarser
- * neighbour. Both grids include a one-cell apron for hillshade normals.
- * @param fine Higher resolution XYZ tile.
- * @param coarse Lower resolution XYZ tile in the same matrix.
+ * neighbour. Accepts either a freshly sampled padded grid or an already-reused
+ * patch's unpadded interior heights so unchanged coarse tiles never need resampling.
+ * @param fine Higher resolution XYZ tile with padded heights.
+ * @param coarseTile Lower resolution XYZ tile coordinate.
+ * @param coarseSegments Subdivision count of the coarser tile.
+ * @param coarseHeights Coarse elevation array (padded or unpadded).
+ * @param coarsePadded Whether `coarseHeights` includes a 1-cell normal apron.
  * @returns Updates only samples on a shared edge.
- * @example alignBoundary(child, neighbour)
+ * @example alignBoundary(child, neighbour, neighbour.segments, neighbour.heights!, true)
  */
-function alignBoundary(fine: DualGridOptions, coarse: DualGridOptions): void {
-  const span = 2 ** (fine.z - coarse.z);
+function alignBoundary(
+  fine: DualGridOptions,
+  coarseTile: TileCoord,
+  coarseSegments: number,
+  coarseHeights: Float32Array,
+  coarsePadded: boolean,
+): void {
+  const span = 2 ** (fine.z - coarseTile.z);
   const columns = (fine.geographic ? Geographic : WebMercator).numX(fine.z);
-  const dx = (fine.x - coarse.x * span + columns) % columns;
-  const dy = fine.y - coarse.y * span;
+  const dx = (fine.x - coarseTile.x * span + columns) % columns;
+  const dy = fine.y - coarseTile.y * span;
   const vertical = dy >= 0 && dy < span && (dx === span || dx === columns - 1);
   const horizontal = dx < span && (dy === span || dy === -1);
   if (!vertical && !horizontal) return;
 
-  const n = fine.segments, m = coarse.segments;
+  const n = fine.segments, m = coarseSegments;
   const side = vertical ? dx === span : dy === span;
   const from = side ? m : 0, to = side ? 0 : n;
-  // Translate cell indices into the padded row-major arrays on each side.
-  const a = vertical ? (m + 3) + 1 + from : (from + 1) * (m + 3) + 1;
+  // Translate cell indices into either padded (m+3) or unpadded (m+1) coarse buffers.
+  const coarseStride = coarsePadded ? m + 3 : m + 1;
+  const pad = coarsePadded ? 1 : 0;
+  const a = vertical ? pad * coarseStride + pad + from : (from + pad) * coarseStride + pad;
   const b = vertical ? (n + 3) + 1 + to : (to + 1) * (n + 3) + 1;
-  const step = vertical ? m + 3 : 1, stride = vertical ? n + 3 : 1;
+  const step = vertical ? coarseStride : 1, stride = vertical ? n + 3 : 1;
   for (let i = 0; i <= n; i++) {
     const t = ((vertical ? dy : dx) + i / n) * m / span;
     const cell = Math.min(m - 1, Math.floor(t));
@@ -83,13 +167,13 @@ function alignBoundary(fine: DualGridOptions, coarse: DualGridOptions): void {
     // Geographic XYZ is linear in latitude but the rendered edge is linear
     // in Mercator northing. Interpolate in that space at an oblique view.
     if (vertical && fine.geographic && fraction > 0 && fraction < 1) {
-      const north = WebMercator.latY(Geographic.yLat(coarse.y + cell / m, coarse.z), 0);
-      const south = WebMercator.latY(Geographic.yLat(coarse.y + (cell + 1) / m, coarse.z), 0);
+      const north = WebMercator.latY(Geographic.yLat(coarseTile.y + cell / m, coarseTile.z), 0);
+      const south = WebMercator.latY(Geographic.yLat(coarseTile.y + (cell + 1) / m, coarseTile.z), 0);
       const row = WebMercator.latY(Geographic.yLat(fine.y + i / n, fine.z), 0);
       if (south > north) fraction = (row - north) / (south - north);
     }
     const start = a + cell * step;
-    fine.heights![b + i * stride] = coarse.heights![start] * (1 - fraction) + coarse.heights![start + step] * fraction;
+    fine.heights![b + i * stride] = coarseHeights[start] * (1 - fraction) + coarseHeights[start + step] * fraction;
   }
 }
 
@@ -171,6 +255,8 @@ export class UnifiedTerrain {
   private readonly dirty: () => void;
   private readonly report: (cause: unknown) => void;
   private live: SurfacePatch[] = [];
+  /** Disjoint LRU of recently retired patches eligible for incremental reuse on pan-back. */
+  private readonly retained = new Map<string, SurfacePatch>();
   /** O(1) tile key lookup over the active published relief patches. */
   private readonly patchIndex = new Map<string, SurfacePatch>();
   /** Distinct published zoom levels sorted finest-first for surface queries. */
@@ -361,7 +447,8 @@ export class UnifiedTerrain {
   }
 
   /**
-   * Yield between small bounded sampling batches. Only publish after every worker has finished.
+   * Yield between small bounded sampling batches, reuse unchanged patches, and
+   * dispatch new dual-grid builds across parallel worker lanes before atomic publish.
    * @param source Mounted terrain source.
    * @param tiles Requested mesh cover.
    * @param controller Generation lifetime.
@@ -375,66 +462,184 @@ export class UnifiedTerrain {
   ): Promise<void> {
     const signal = controller.signal;
     const staged: SurfacePatch[] = [];
+    const created: SurfacePatch[] = [];
     let deadline = performance.now() + SAMPLE_BUDGET_MS;
     try {
       // A new tile arriving during sampling must not invalidate every previous
       // worker result. This read-only snapshot holds a single set of shared edges.
       const snapshot = source.captureSurface?.() ?? source;
       const revision = snapshot.revision;
-      const grids: DualGridOptions[] = [];
-      for (const tile of tiles) {
+      const styleKey = cpuStyleSignature(snapshot);
+      // Order coarsest-first so each fine tile sees whether its coarser seam
+      // neighbours were reused or rebuilt before deciding reuse eligibility.
+      const sorted = [...tiles].sort((a, b) => a.z - b.z);
+      const reusedByKey = new Map<string, SurfacePatch>();
+      const seamKeyByTile = new Map<string, string>();
+      const coarserByTile = new Map<string, TileCoord[]>();
+      const pendingBuild: { tile: TileCoord; key: string; seamKey: string }[] = [];
+
+      for (const tile of sorted) {
+        const key = patchTileKey(tile);
+        const coarser: TileCoord[] = [];
+        for (const candidate of sorted) {
+          if (candidate.z >= tile.z) break;
+          if (sharesCoarseEdge(tile, candidate, this.geographic)) coarser.push(candidate);
+        }
+        const seamKey = coarser.length
+          ? coarser.map(patchTileKey).sort().join(',')
+          : '';
+        coarserByTile.set(key, coarser);
+        seamKeyByTile.set(key, seamKey);
+
+        const cached = this.patchIndex.get(key) ?? this.retained.get(key);
+        const expectedSegments = Math.max(DETAIL_STEPS, (this.geographic ? 128 : 256) / 2 ** tile.z);
+        const demClean =
+          cached !== undefined &&
+          cached.demRevision !== undefined &&
+          (cached.demRevision === revision ||
+            (!this.geographic &&
+              Boolean(source.affectsTileSince) &&
+              !source.affectsTileSince!(tile, cached.demRevision)));
+        const seamClean =
+          cached !== undefined &&
+          cached.seamKey === seamKey &&
+          coarser.every((c) => reusedByKey.has(patchTileKey(c)));
+        if (
+          cached !== undefined &&
+          cached.segments === expectedSegments &&
+          cached.styleKey === styleKey &&
+          demClean &&
+          seamClean
+        ) {
+          reusedByKey.set(key, cached);
+        } else {
+          pendingBuild.push({ tile, key, seamKey });
+        }
+      }
+
+      // Sample only the tiles that actually changed or have changed coarse seams.
+      const sampledByKey = new Map<string, { options: DualGridOptions; key: string; seamKey: string }>();
+      for (const item of pendingBuild) {
         if (performance.now() >= deadline) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          await yieldFrameSlice();
           deadline = performance.now() + SAMPLE_BUDGET_MS;
         }
         signal.throwIfAborted();
         if (revision !== snapshot.revision) return;
-        grids.push(this.grid(snapshot, tile));
+        sampledByKey.set(item.key, { options: this.grid(snapshot, item.tile), key: item.key, seamKey: item.seamKey });
       }
-      // Finish all edge constraints before transferring any height buffers.
-      // Coarse edges can themselves depend on a coarser neighbour.
-      grids.sort((a, b) => a.z - b.z);
-      for (const fine of grids) {
-        for (const coarse of grids) {
-          if (coarse.z >= fine.z) break;
-          alignBoundary(fine, coarse);
+
+      // Align edges of newly sampled fine tiles against both newly sampled AND
+      // reused coarse neighbours before transferring any padded height buffers.
+      const jobs: { options: DualGridOptions; key: string; seamKey: string }[] = [];
+      for (const item of pendingBuild) {
+        const job = sampledByKey.get(item.key)!;
+        const coarser = coarserByTile.get(item.key)!;
+        for (const c of coarser) {
+          const cKey = patchTileKey(c);
+          const sampledCoarse = sampledByKey.get(cKey);
+          if (sampledCoarse) {
+            alignBoundary(job.options, c, sampledCoarse.options.segments, sampledCoarse.options.heights!, true);
+          } else {
+            const reusedCoarse = reusedByKey.get(cKey);
+            if (reusedCoarse) {
+              alignBoundary(job.options, c, reusedCoarse.segments, reusedCoarse.heights, false);
+            }
+          }
         }
+        jobs.push(job);
       }
-      for (const options of grids) {
-        const tile = { x: options.x, y: options.y, z: options.z };
-        // Capture post-alignment heights before the padded buffer is transferred.
-        const heights = extractPatchHeights(options);
-        const { output } = await this.workers.submit<
-          { operation: 'dual-grid'; options: DualGridOptions },
-          Float32Array
-        >({
-          id: 'unified-dem-' + ++sequence,
-          type: 'custom',
-          priority: 3,
-          input: { operation: 'dual-grid', options },
-          abortSignal: signal,
-          transferables: [options.heights!.buffer],
-        });
-        signal.throwIfAborted();
-        if (revision !== snapshot.revision) return;
-        const count = output.length / UNIFIED_VERTEX_FLOATS;
-        const vertices = this.services.uploader.uploadFromTransferable(
-          output.buffer as ArrayBuffer,
-          GPUBufferUsage.VERTEX,
-          'world-terrain',
-        );
-        // Geometry always spans [0,1]². The raster owner resolves the latest
-        // texture and its affine transform together before submitting the set.
-        staged.push({ tile, segments: options.segments, heights, texture: '', uv: new Float32Array(3), vertices, count });
+
+      // Dispatch dual-grid builds concurrently across available worker slots.
+      // Test stubs lacking numeric workerCount stay sequential (concurrency = 1).
+      const concurrency = Math.max(
+        1,
+        Math.min(
+          MAX_PARALLEL_WORKERS,
+          typeof this.workers.workerCount === 'number' && Number.isFinite(this.workers.workerCount)
+            ? Math.floor(this.workers.workerCount)
+            : 1,
+        ),
+      );
+      const builtByKey = new Map<string, SurfacePatch>();
+      if (jobs.length > 0) {
+        let nextIndex = 0;
+        const runLane = async (): Promise<void> => {
+          while (nextIndex < jobs.length) {
+            signal.throwIfAborted();
+            if (revision !== snapshot.revision) return;
+            const { options, key, seamKey } = jobs[nextIndex++];
+            const tile = { x: options.x, y: options.y, z: options.z };
+            // Capture post-alignment heights before the padded buffer is transferred.
+            const heights = extractPatchHeights(options);
+            const { output } = await this.workers.submit<
+              { operation: 'dual-grid'; options: DualGridOptions },
+              Float32Array
+            >({
+              id: 'unified-dem-' + ++sequence,
+              type: 'custom',
+              priority: 3,
+              input: { operation: 'dual-grid', options },
+              abortSignal: signal,
+              transferables: [options.heights!.buffer],
+            });
+            signal.throwIfAborted();
+            if (revision !== snapshot.revision) return;
+            const count = output.length / UNIFIED_VERTEX_FLOATS;
+            const vertices = this.services.uploader.uploadFromTransferable(
+              output.buffer as ArrayBuffer,
+              GPUBufferUsage.VERTEX,
+              'world-terrain',
+            );
+            // Geometry always spans [0,1]². The raster owner resolves the latest
+            // texture and its affine transform together before submitting the set.
+            const patch: SurfacePatch = {
+              tile,
+              segments: options.segments,
+              heights,
+              texture: '',
+              uv: new Float32Array(3),
+              vertices,
+              count,
+              demRevision: revision,
+              seamKey,
+              styleKey,
+            };
+            created.push(patch);
+            builtByKey.set(key, patch);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, runLane));
       }
+
+      signal.throwIfAborted();
+      if (revision !== snapshot.revision) return;
+      for (const tile of sorted) {
+        const key = patchTileKey(tile);
+        const patch = reusedByKey.get(key) ?? builtByKey.get(key);
+        if (!patch) return;
+        staged.push(patch);
+      }
+
       // A canceled view or changed vertical scale must not publish stale
       // positions. A newer data revision will immediately schedule refinement.
       if (!this.ready || !this.containsFocus(tiles) || source.exaggeration !== snapshot.exaggeration) return;
       const old = this.live;
+      const stagedSet = new Set(staged);
+      // Maintain strict disjoint ownership between live and retained LRU pools.
+      for (const patch of staged) {
+        const key = patchTileKey(patch.tile);
+        if (this.retained.get(key) === patch) this.retained.delete(key);
+        // Advance verified DEM revision so unchanged tiles stay inside the 512-entry history ring.
+        patch.demRevision = revision;
+      }
       this.live = staged;
       this.rebuildIndex(staged);
       this.revision = this.cover === tiles ? revision : -1;
-      this.release(old);
+      for (const patch of old) {
+        if (stagedSet.has(patch)) continue;
+        this.retainOrRelease(patch, styleKey);
+      }
     } catch (cause) {
       if (!signal.aborted) {
         this.wake = setTimeout(() => {
@@ -444,7 +649,9 @@ export class UnifiedTerrain {
         this.report(cause);
       }
     } finally {
-      if (this.live !== staged) this.release(staged);
+      // Only release newly allocated patches on abort/failure; borrowed patches
+      // remain safely owned by this.live or this.retained with zero double-free.
+      if (this.live !== staged) this.release(created);
       if (this.pending === controller) {
         this.pending = undefined;
         this.building = undefined;
@@ -454,15 +661,50 @@ export class UnifiedTerrain {
   }
 
   /**
+   * Release one patch's GPU buffers cleanly back to L1 BufferPool.
+   * @param patch Owned surface patch.
+   * @example this.releasePatch(patch)
+   */
+  private releasePatch(patch: SurfacePatch): void {
+    if (patch.frame) this.services.bufferPool.release(patch.frame.uniform);
+    this.services.bufferPool.release(patch.vertices);
+  }
+
+  /**
+   * Move a retired patch into the bounded LRU cache when its style still matches,
+   * or release it immediately when superseded or over the retention limit.
+   * @param patch Retired patch no longer in `this.live`.
+   * @param currentStyleKey Active style fingerprint for reuse eligibility.
+   * @example this.retainOrRelease(oldPatch, styleKey)
+   */
+  private retainOrRelease(patch: SurfacePatch, currentStyleKey: string): void {
+    if (patch.styleKey !== currentStyleKey || RETAINED_PATCH_LIMIT <= 0) {
+      this.releasePatch(patch);
+      return;
+    }
+    const key = patchTileKey(patch.tile);
+    const existing = this.retained.get(key);
+    if (existing && existing !== patch) {
+      this.releasePatch(existing);
+      this.retained.delete(key);
+    }
+    this.retained.set(key, patch);
+    while (this.retained.size > RETAINED_PATCH_LIMIT) {
+      const oldestKey = this.retained.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.retained.get(oldestKey)!;
+      this.retained.delete(oldestKey);
+      this.releasePatch(oldest);
+    }
+  }
+
+  /**
    * Release a complete or partially staged generation.
    * @param patches Owned GPU buffers.
    * @example this.release(old)
    */
   private release(patches: SurfacePatch[]): void {
-    for (const patch of patches) {
-      if (patch.frame) this.services.bufferPool.release(patch.frame.uniform);
-      this.services.bufferPool.release(patch.vertices);
-    }
+    for (const patch of patches) this.releasePatch(patch);
     patches.length = 0;
   }
 
@@ -496,6 +738,8 @@ export class UnifiedTerrain {
     this.patchIndex.clear();
     this.patchLevels = [];
     this.release(this.live);
+    for (const patch of this.retained.values()) this.releasePatch(patch);
+    this.retained.clear();
     this.revision = -1;
     this.source = undefined;
     this.cover = [];
