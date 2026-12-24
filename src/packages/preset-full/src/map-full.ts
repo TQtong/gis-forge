@@ -20,6 +20,7 @@ import {
   UnifiedOrbit,
   WorldCamera,
   type UnifiedEye,
+  type UnifiedTerrainConstraint,
   type WorldMode,
   type WorldTarget,
 } from '../../view-morph/src/index.ts';
@@ -86,6 +87,23 @@ export class MapFull extends Map25D {
   private readonly lifetime = new AbortController();
   private readonly sample?: MapFullOptions['elevation'];
   private terrainScale = 1;
+  /** Last finite exaggerated focus elevation retained while streaming DEM tiles arrive. */
+  private lastTargetElevation = 0;
+  /** Reusable exaggerated `[min, max]` terrain bounds in metres for far-plane calculation. */
+  private readonly terrainBounds: [number, number] = [0, 0];
+  /** Zero-allocation terrain collision descriptor reused across synchronize() calls. */
+  private readonly terrainConstraint: {
+    /** Conservative exaggerated ground sampler in WGS84 metres. */
+    sample: (lon: number, lat: number) => number | null;
+    /** Vertical shift already subtracted from rendered relief vertices, metres. */
+    targetShift: number;
+    /** Exaggerated terrain elevation bounds `[min, max]` in metres. */
+    elevationRange: [number, number];
+  } = {
+    sample: (lon, lat) => this.collisionElevation(lon, lat),
+    targetShift: 0,
+    elevationRange: this.terrainBounds,
+  };
   private readonly terrainLayers = new Map<string, TerrainElevationLayer>();
   private frame?: UnifiedFrame;
   private readonly orbit = new UnifiedOrbit();
@@ -142,6 +160,7 @@ export class MapFull extends Map25D {
       this.frame = undefined;
       for (const layer of this._layerInstances.values()) this.graph.removeLayer(layer.id);
       this.terrainLayers.clear();
+      this.lastTargetElevation = 0;
       this.last = [];
       this.pickSnapshot = [];
     };
@@ -172,7 +191,7 @@ export class MapFull extends Map25D {
   }
   /** @inheritdoc */
   override get camera(): Map25D['camera'] {
-    return { ...super.camera, getPitch: () => this._pitch };
+    return { ...super.camera, getPitch: () => (this.world ? this.synchronize().pitch : this._pitch) };
   }
 
   /**
@@ -283,12 +302,48 @@ export class MapFull extends Map25D {
     // All image layers use the frontmost visible terrain service. Do not
     // introduce a second depth-writing surface below negative elevations.
     const terrain = this.activeTerrain();
-    const target = terrain?.sampleElevation(center[0], center[1], 'surface') ?? 0;
     // In 2.5D, a mounted DEM owns the surface even while its metadata loads.
     // Otherwise the first frames bypass terrain and submit a flat raster pass.
     this.pose.terrain = v[5] > 0 && (v[6] === 0 || terrain?.provider.ready) ? terrain : undefined;
-    this.pose.targetElevation = target * (terrain?.exaggeration ?? 1);
-    const state = this.world.snapshot(w, h, this.pose.targetElevation * v[5]);
+    const active = this.pose.terrain;
+    if (active) {
+      // Prefer the currently drawn relief mesh at focus so GPU geometry and camera
+      // share the exact same vertical anchor during async rebuilds or streaming gaps.
+      const rendered = this.renderedSurfaceElevation(center[0], center[1]);
+      const source = this.sourceSurfaceElevation(active, center[0], center[1]);
+      if (rendered !== null) {
+        this.pose.targetElevation = rendered;
+        this.lastTargetElevation = rendered;
+      } else if (source !== null) {
+        this.pose.targetElevation = source;
+        this.lastTargetElevation = source;
+      } else if (active.pendingAt?.(center[0], center[1])) {
+        this.pose.targetElevation = this.lastTargetElevation;
+      } else {
+        this.pose.targetElevation = 0;
+        this.lastTargetElevation = 0;
+      }
+    } else {
+      this.pose.targetElevation = 0;
+      this.lastTargetElevation = 0;
+    }
+
+    let constraint: UnifiedTerrainConstraint | undefined;
+    if (v[5] > 0 && (active || this.sample)) {
+      // Relief meshes subtract targetElevation * perspective in UnifiedDraw; custom baked
+      // options.elevation meshes do not apply frame.sun.w (targetShift = 0).
+      this.terrainConstraint.targetShift = active ? this.pose.targetElevation * v[5] : 0;
+      if (active) {
+        this.terrainBounds[0] = active.elevationRange[0] * active.exaggeration;
+        this.terrainBounds[1] = active.elevationRange[1] * active.exaggeration;
+      } else {
+        this.terrainBounds[0] = 0;
+        this.terrainBounds[1] = 0;
+      }
+      constraint = this.terrainConstraint;
+    }
+
+    const state = this.world.snapshot(w, h, this.pose.targetElevation * v[5], constraint);
     this.pose.width = w;
     this.pose.height = h;
     this.pose.perspective = v[5];
@@ -490,7 +545,7 @@ export class MapFull extends Map25D {
   /** @inheritdoc */
   override getPitch(): number {
     this._ensureAlive();
-    return this._pitch / RAD;
+    return (this.world ? this.synchronize().pitch : this._pitch) / RAD;
   }
 
   /** Sample the viewport perimeter and bisect rays that miss the horizon.
@@ -590,6 +645,60 @@ export class MapFull extends Map25D {
       if (layer?.visible && layer.opacity > 0) return layer;
     }
     return undefined;
+  }
+
+  /**
+   * Sample the exaggerated height of the frontmost visible, non-preloading relief mesh.
+   * @param lon Geodetic longitude in degrees.
+   * @param lat Geodetic latitude in degrees.
+   * @returns Rendered elevation in metres, or null when no published relief patch covers the point.
+   * @example this.renderedSurfaceElevation(110.08, 34.485)
+   */
+  private renderedSurfaceElevation(lon: number, lat: number): number | null {
+    for (let i = this._layerOrder.length - 1; i >= 0; i--) {
+      const layer = this._layerInstances.get(this._layerOrder[i]);
+      if (!(layer instanceof UnifiedLayer)) continue;
+      const height = layer.querySurfaceElevation(lon, lat);
+      if (height !== null && Number.isFinite(height)) return height;
+    }
+    return null;
+  }
+
+  /**
+   * Sample the active DEM source using the same blended surface mode as UnifiedTerrain.
+   * @param terrain Active elevation provider.
+   * @param lon Geodetic longitude in degrees.
+   * @param lat Geodetic latitude in degrees.
+   * @returns Exaggerated elevation in metres, or null when the tile is not loaded.
+   * @example this.sourceSurfaceElevation(terrain, 110.08, 34.485)
+   */
+  private sourceSurfaceElevation(terrain: NonNullable<UnifiedStyle['terrain']>, lon: number, lat: number): number | null {
+    const raw = terrain.sampleElevation(lon, lat, 'surface');
+    if (raw === null || !Number.isFinite(raw)) return null;
+    return raw * terrain.exaggeration;
+  }
+
+  /**
+   * Conservative collision floor combining the currently rendered relief mesh and the
+   * live DEM source (or custom synchronous elevation callback) so the camera stays above both.
+   * @param lon Geodetic longitude in degrees.
+   * @param lat Geodetic latitude in degrees.
+   * @returns Exaggerated terrain height in metres, or null when uncovered.
+   * @example this.collisionElevation(110.08, 34.485)
+   */
+  private collisionElevation(lon: number, lat: number): number | null {
+    const active = this.pose.terrain;
+    if (active) {
+      const rendered = this.renderedSurfaceElevation(lon, lat);
+      const source = this.sourceSurfaceElevation(active, lon, lat);
+      if (rendered !== null && source !== null) return Math.max(rendered, source);
+      return rendered ?? source;
+    }
+    if (this.sample) {
+      const custom = this.sample(lon, lat);
+      return custom !== null && Number.isFinite(custom) ? custom * this.terrainScale : null;
+    }
+    return null;
   }
 
   /**

@@ -44,13 +44,15 @@
 ### 实施记录
 
 - **步骤 1（`a0d2a27`，场景层已绘制地形表面查询）**：在 [unified-terrain.ts](../../src/packages/scene/src/unified-terrain.ts) 的 `SurfacePatch` 上保留 `alignBoundary` 后、Transferable 移交前的紧凑 `(segments + 1)²` 夸张高程网格并建立按级索引，新增与 `buildDualGrid` 对角线及地理墨卡托行插值一致的 `sampleElevation(lon, lat)`；经 [unified-raster.ts](../../src/packages/scene/src/unified-raster.ts) 与 [unified-layer.ts](../../src/packages/scene/src/unified-layer.ts) 暴露为 `querySurfaceElevation(lon, lat)`，在 [unified-raster.test.ts](../../tests/scene/unified-raster.test.ts) 补充双对角线、跨日期线、粗细边对齐与流式空源保持测试。
-- **步骤 2（视图相机层地形碰撞约束）**：在 [unified-view.ts](../../src/packages/view-morph/src/unified-view.ts) 中新增 `UnifiedTerrainConstraint` 与 `view.pitch`；对所有透视帧沿相机对齐 3×3 安全邻域及近裁剪面上下边（含四角与中点）做零分配采样，在平面（2.5D）、过渡（morph）与 WGS84 椭球（3D）分支上分别精确计算最小安全高度并执行至多 3 轮单调垂直抬升（不移动眼点水平位置，避免振荡），同步更新 `pitch`、`range`、`resolution`、`near`、`far` 与 `vp`；在 [world-camera.ts](../../src/packages/view-morph/src/world-camera.ts) 中将约束透传至 `snapshot()` 并令 `CameraState.pitch`、矩阵及解析逆矩阵完全自洽，同时保持 `values[4]` 为用户目标俯仰；在 [world-camera.test.ts](../../tests/view-morph/world-camera.test.ts) 补充高原、陡脊、深谷、负高程盆地、跨日期线、未偏移烘焙高程、3D 日落与山地、过渡态及非法约束共 14 项回归用例。
+- **步骤 2（`9091cb1`，视图相机层地形碰撞约束）**：在 [unified-view.ts](../../src/packages/view-morph/src/unified-view.ts) 中新增 `UnifiedTerrainConstraint` 与 `view.pitch`；对所有透视帧沿相机对齐 3×3 安全邻域及近裁剪面上下边（含四角与中点）做零分配采样，在平面（2.5D）、过渡（morph）与 WGS84 椭球（3D）分支上分别精确计算最小安全高度并执行至多 3 轮单调垂直抬升（不移动眼点水平位置，避免振荡），同步更新 `pitch`、`range`、`resolution`、`near`、`far` 与 `vp`；在 [world-camera.ts](../../src/packages/view-morph/src/world-camera.ts) 中将约束透传至 `snapshot()` 并令 `CameraState.pitch`、矩阵及解析逆矩阵完全自洽，同时保持 `values[4]` 为用户目标俯仰；在 [world-camera.test.ts](../../tests/view-morph/world-camera.test.ts) 补充高原、陡脊、深谷、负高程盆地、跨日期线、未偏移烘焙高程、3D 日落与山地、过渡态及非法约束共 14 项回归用例。
+- **步骤 3（预设层 `MapFull` 接入与端到端回归）**：在 [map-full.ts](../../src/packages/preset-full/src/map-full.ts) 中实现零分配 `terrainConstraint` 与 `terrainBounds`，`synchronize()` 优先以已绘制地形网格（跳过隐藏、零透明、极盖或预加载图层）锚定焦点高程，其次回退实时 DEM 源，流式瓦片在途（`pendingAt`）时保留上一有效值 `lastTargetElevation` 避免瞬降到 `0`；碰撞采样取“已绘制网格与实时 DEM 源”的保守最大值（无 DEM 图层时兼容 `options.elevation * terrainScale` 且 `targetShift = 0`），接入 `WorldCamera.snapshot()`，并使 `MapFull.getPitch()` 与 `MapFull.camera.getPitch()` 返回约束后的实际俯仰（避免中键拖拽回卷死区并在退出山脊后自动恢复用户目标俯仰）；在 [terrain-camera.test.ts](../../tests/preset-full/terrain-camera.test.ts) 补充 5 项 `MapFull` 端到端回归用例。
 
 ## 6. 验证与回归
 
 - 阶段 1：`npx tsc --noEmit` 通过；`npm run check:deps`（403 文件）无违规；Node v22.23.2 下 `npm test -- tests/scene/unified-raster.test.ts` 28/28 通过。
 - 阶段 2：`npx tsc --noEmit` 通过；`npm run check:deps`（403 文件）无违规；Node v22.23.2 下 `npm test -- tests/view-morph/` 4 个文件共 82/82 通过。
-- （后续阶段与完整验证完成后继续回填）
+- 阶段 3：`npx tsc --noEmit` 通过；`npm run check:deps`（403 文件）无违规；Node v22.23.2 下 `npm test -- tests/preset-full/terrain-camera.test.ts tests/preset-25d/ tests/app/workbench-imagery.test.ts` 7 个文件共 36/36 通过。
+- （全量回归、构建与真机 WebGPU 浏览器验证完成后继续回填）
 
 ## 7. 结论与遗留限制
 
