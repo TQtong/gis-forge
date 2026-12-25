@@ -131,23 +131,196 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-/* ── Orbital Mesh & Topographic Coordinate Grid ── */
+/* ── Dynamic Photonic Nebula Backdrop (replaces static flat grid) ── */
+@keyframes nebula-drift-bg {
+  0%, 100% { background-position: 0% 0%, 100% 25%, 50% 100%; }
+  50% { background-position: 28% 18%, 74% 62%, 38% 72%; }
+}
+
 .orbital-mesh-bg {
   background-image:
-    radial-gradient(ellipse 70% 50% at 15% 0%, rgba(0, 229, 255, 0.09), transparent 62%),
-    radial-gradient(ellipse 60% 45% at 85% 20%, rgba(99, 102, 241, 0.11), transparent 65%),
-    linear-gradient(to right, var(--border) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 72px 72px, 72px 72px;
+    radial-gradient(ellipse 68% 52% at 14% 12%, rgba(0, 229, 255, 0.11), transparent 64%),
+    radial-gradient(ellipse 58% 48% at 86% 24%, rgba(99, 102, 241, 0.14), transparent 66%),
+    radial-gradient(ellipse 54% 44% at 48% 88%, rgba(245, 158, 11, 0.06), transparent 64%);
+  background-size: 135% 135%, 140% 140%, 130% 130%;
+  animation: nebula-drift-bg 22s ease-in-out infinite;
 }
 
 :root[data-theme="light"] .orbital-mesh-bg {
   background-image:
-    radial-gradient(ellipse 70% 50% at 15% 0%, rgba(2, 132, 199, 0.07), transparent 62%),
-    radial-gradient(ellipse 60% 45% at 85% 20%, rgba(79, 70, 229, 0.07), transparent 65%),
-    linear-gradient(to right, var(--border) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 72px 72px, 72px 72px;
+    radial-gradient(ellipse 68% 52% at 14% 12%, rgba(2, 132, 199, 0.08), transparent 64%),
+    radial-gradient(ellipse 58% 48% at 86% 24%, rgba(79, 70, 229, 0.08), transparent 66%),
+    radial-gradient(ellipse 54% 44% at 48% 88%, rgba(217, 119, 6, 0.05), transparent 64%);
+  background-size: 135% 135%, 140% 140%, 130% 130%;
+  animation: nebula-drift-bg 22s ease-in-out infinite;
+}
+
+/* ── Living Full-Viewport Ambient Dynamic Background Layer ── */
+.ambient-dynamic-layer {
+  --ambient-mx: 50%;
+  --ambient-my: 38%;
+}
+
+@keyframes ambient-orb-orbit-a {
+  0%, 100% { transform: translate3d(-6%, -4%, 0) scale(1); }
+  33% { transform: translate3d(12%, 8%, 0) scale(1.12); }
+  66% { transform: translate3d(4%, -10%, 0) scale(0.94); }
+}
+
+@keyframes ambient-orb-orbit-b {
+  0%, 100% { transform: translate3d(8%, 6%, 0) scale(1.04); }
+  40% { transform: translate3d(-10%, -8%, 0) scale(0.92); }
+  75% { transform: translate3d(-4%, 11%, 0) scale(1.14); }
+}
+
+@keyframes ambient-orb-orbit-c {
+  0%, 100% { transform: translate3d(0%, 4%, 0) scale(1); }
+  50% { transform: translate3d(-9%, -7%, 0) scale(1.16); }
+}
+
+.ambient-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(92px);
+  will-change: transform;
+  opacity: 0.42;
+}
+
+:root[data-theme="light"] .ambient-orb {
+  opacity: 0.24;
+}
+
+.ambient-orb-1 {
+  left: -8%;
+  top: 8%;
+  width: 44vw;
+  height: 44vw;
+  max-width: 680px;
+  max-height: 680px;
+  background: radial-gradient(circle, rgba(0, 229, 255, 0.34), rgba(0, 229, 255, 0.04) 60%, transparent 74%);
+  animation: ambient-orb-orbit-a 19s ease-in-out infinite;
+}
+
+.ambient-orb-2 {
+  right: -10%;
+  top: 28%;
+  width: 48vw;
+  height: 48vw;
+  max-width: 740px;
+  max-height: 740px;
+  background: radial-gradient(circle, rgba(99, 102, 241, 0.36), rgba(139, 92, 246, 0.06) 58%, transparent 74%);
+  animation: ambient-orb-orbit-b 23s ease-in-out infinite;
+}
+
+.ambient-orb-3 {
+  left: 28%;
+  bottom: -14%;
+  width: 42vw;
+  height: 36vw;
+  max-width: 660px;
+  max-height: 540px;
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.22), rgba(0, 229, 255, 0.06) 56%, transparent 74%);
+  animation: ambient-orb-orbit-c 27s ease-in-out infinite;
+}
+
+.ambient-cursor-aura {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    520px circle at var(--ambient-mx) var(--ambient-my),
+    rgba(0, 229, 255, 0.09),
+    rgba(99, 102, 241, 0.04) 40%,
+    transparent 70%
+  );
+}
+
+:root[data-theme="light"] .ambient-cursor-aura {
+  background: radial-gradient(
+    520px circle at var(--ambient-mx) var(--ambient-my),
+    rgba(2, 132, 199, 0.07),
+    rgba(79, 70, 229, 0.03) 40%,
+    transparent 70%
+  );
+}
+
+@keyframes ambient-wave-sway {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -18px, 0); }
+}
+
+@keyframes ambient-beam-travel {
+  0% { stroke-dashoffset: 2400; }
+  100% { stroke-dashoffset: 0; }
+}
+
+.ambient-wave-svg {
+  opacity: 0.65;
+}
+
+:root[data-theme="light"] .ambient-wave-svg {
+  opacity: 0.42;
+}
+
+.ambient-wave-group-a {
+  animation: ambient-wave-sway 13s ease-in-out infinite;
+}
+
+.ambient-wave-group-b {
+  animation: ambient-wave-sway 17s ease-in-out -4s infinite;
+}
+
+.ambient-wave-group-c {
+  animation: ambient-wave-sway 21s ease-in-out -9s infinite;
+}
+
+.ambient-beam-fast {
+  stroke-dasharray: 180 2220;
+  animation: ambient-beam-travel 9s linear infinite;
+  opacity: 0.85;
+}
+
+.ambient-beam-mid {
+  stroke-dasharray: 150 2250;
+  animation: ambient-beam-travel 12s linear -3.5s infinite;
+  opacity: 0.72;
+}
+
+.ambient-beam-slow {
+  stroke-dasharray: 210 2190;
+  animation: ambient-beam-travel 15s linear -7s infinite;
+  opacity: 0.78;
+}
+
+@keyframes ambient-star-float {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(0.85); opacity: 0.22; }
+  50% { transform: translate3d(10px, -22px, 0) scale(1.3); opacity: 0.85; }
+}
+
+.ambient-star {
+  position: absolute;
+  border-radius: 9999px;
+  will-change: transform, opacity;
+  animation: ambient-star-float 9s ease-in-out infinite;
+}
+
+.ambient-star-accent {
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+}
+
+.ambient-star-indigo {
+  background: #818cf8;
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.85);
+}
+
+.ambient-star-amber {
+  background: var(--amber);
+  box-shadow: 0 0 10px var(--amber);
+}
+
+:root[data-theme="light"] .ambient-star {
+  opacity: 0.45;
+  box-shadow: none;
 }
 
 /* ── Photonic Cursor-Tracking Spotlight Card ── */
