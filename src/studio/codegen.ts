@@ -144,17 +144,17 @@ import { Globe3D } from '@gis-forge/preset-3d';
 const globe = new Globe3D({
   container: document.getElementById('map')!,
   center: [${lon}, ${lat}],
-  zoom: ${zoom},
+  altitude: 16_000_000,
+  atmosphere: ${state.effects.atmosphere},
+  skybox: true,
 });
-await globe.init();
+await globe.ready();
 
 // 物理大气、体积云与星历太阳光照配置
 globe.setEffects({
-  atmosphere: ${state.effects.atmosphere},
-  clouds: ${state.effects.clouds},
-  cloudCoverage: ${state.effects.cloudCoverage.toFixed(2)},
-  shadows: ${state.effects.shadows},
-  terrainExaggeration: ${state.style.terrainExaggeration.toFixed(1)},
+  atmosphere: { enabled: ${state.effects.atmosphere} },
+  clouds: { enabled: ${state.effects.clouds}, coverage: ${state.effects.cloudCoverage.toFixed(2)} },
+  shadows: { enabled: ${state.effects.shadows} },
 });
 globe.setDateTime(new Date('2026-06-21T${hh}:${mm}:00+08:00'));
 
@@ -177,7 +177,7 @@ console.log('Picked geodetic:', pos);`;
     `  pitch: ${pitch},`,
     `  bearing: ${bearing},`,
     `});`,
-    `await map.init();`,
+    `await map.ready();`,
     ``,
     `// 底图影像配置（当前: ${state.basemap === 'online' ? '在线高清卫星影像' : '离线 Natural Earth 栅格'}）`,
     `map.addSource('basemap', {`,
@@ -220,7 +220,7 @@ console.log('Picked geodetic:', pos);`;
   if (hiddenLayers.length > 0) {
     lines.push(``, `// 图层可见性同步`);
     hiddenLayers.slice(0, 4).forEach((l) => {
-      lines.push(`map.setLayerVisibility('${l.id}', false);`);
+      lines.push(`map.setLayoutProperty('${l.id}', 'visibility', 'none');`);
     });
   }
 

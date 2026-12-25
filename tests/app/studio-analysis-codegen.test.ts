@@ -157,6 +157,6 @@ describe('GIS-Forge Studio live code generator', () => {
       lastAnalysis: null,
     });
     expect(code).toContain("import { Globe3D } from '@gis-forge/preset-3d'");
-    expect(code).toContain('cloudCoverage: 0.45');
+    expect(code).toContain('coverage: 0.45');
   });
 });
