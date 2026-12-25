@@ -57,7 +57,7 @@ interface QuickAction {
   /** 搜索关键词。 */
   readonly keywords: string;
   /** 图标组件。 */
-  readonly icon: React.ComponentType<{ className?: string }>;
+  readonly icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
   /** 触发动作。 */
   readonly run: () => void;
 }
@@ -252,7 +252,7 @@ export function CommandPalette({
         className="w-full max-w-lg overflow-hidden rounded-xl border border-[var(--border-active)] bg-[var(--bg-panel)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-3 focus-within:border-[var(--accent)]">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-3 focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-inset focus-within:ring-[var(--accent)]/40">
           <Search aria-hidden="true" className="size-4 shrink-0 text-[var(--accent)]" />
           <label htmlFor="studio-command-input" className="sr-only">
             {isEn ? 'Search places, coordinates, scenes, or modules' : '搜索地点、坐标、场景或模块'}

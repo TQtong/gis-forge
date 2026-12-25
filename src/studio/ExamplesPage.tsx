@@ -792,7 +792,10 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] lg:flex-row">
       {/* 左侧示例目录 */}
-      <aside className="flex w-full shrink-0 flex-col border-b border-[var(--border)] bg-[var(--bg-panel)] lg:h-full lg:w-[300px] lg:border-b-0 lg:border-r">
+      <aside
+        aria-label={locale === 'en' ? 'Examples directory' : '示例目录'}
+        className="flex w-full shrink-0 flex-col border-b border-[var(--border)] bg-[var(--bg-panel)] lg:h-full lg:w-[300px] lg:border-b-0 lg:border-r"
+      >
         <div className="border-b border-[var(--border)] p-3 space-y-2.5">
           <div>
             <h1 className="text-[14px] font-bold text-[var(--text-primary)]">
@@ -846,45 +849,69 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
         </div>
 
         <div className="flex max-h-[210px] gap-2 overflow-x-auto overscroll-contain p-2.5 lg:max-h-none lg:flex-1 lg:flex-col lg:overflow-y-auto lg:overflow-x-hidden">
-          {filteredExamples.map((item) => {
-            const active = item.id === activeExample.id;
-            return (
+          {filteredExamples.length === 0 ? (
+            <div
+              aria-live="polite"
+              className="flex w-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--border)] px-3 py-6 text-center text-[12px] text-[var(--text-secondary)]"
+            >
+              <span>
+                {locale === 'en' ? 'No matching examples found.' : '未找到匹配的示例。'}
+              </span>
               <button
-                key={item.id}
                 type="button"
-                aria-pressed={active}
                 onClick={() => {
-                  setSelectedId(item.id);
-                  props.onSelectExampleId(item.id);
+                  setCategory('all');
+                  setFilterText('');
                 }}
-                className={`w-[220px] shrink-0 rounded-lg border p-2.5 text-left transition-colors lg:w-full ${
-                  active
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                    : 'border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/50'
-                }`}
+                className="rounded-md border border-[var(--border-active)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
-                    {locale === 'en' ? item.titleEn : item.titleZh}
-                  </span>
-                  <span
-                    translate="no"
-                    className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]"
-                  >
-                    {item.engine === 'globe-3d' ? 'Globe3D' : 'MapFull'}
-                  </span>
-                </div>
-                <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                  {locale === 'en' ? item.descEn : item.descZh}
-                </p>
+                {locale === 'en' ? 'Reset filters' : '清空筛选条件'}
               </button>
-            );
-          })}
+            </div>
+          ) : (
+            filteredExamples.map((item) => {
+              const active = item.id === activeExample.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setSelectedId(item.id);
+                    props.onSelectExampleId(item.id);
+                  }}
+                  className={`w-[220px] shrink-0 rounded-lg border p-2.5 text-left transition-colors lg:w-full ${
+                    active
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      {locale === 'en' ? item.titleEn : item.titleZh}
+                    </span>
+                    <span
+                      translate="no"
+                      className="shrink-0 rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]"
+                    >
+                      {item.engine === 'globe-3d' ? 'Globe3D' : 'MapFull'}
+                    </span>
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                    {locale === 'en' ? item.descEn : item.descZh}
+                  </p>
+                </button>
+              );
+            })
+          )}
         </div>
       </aside>
 
       {/* 右侧：实时 WebGPU 预览舞台 + 代码与控制台 */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
+      <main
+        aria-label={locale === 'en' ? 'Live example runner and code editor' : '实时示例舞台与代码编辑器'}
+        className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12"
+      >
         {/* 实时 WebGPU 舞台 */}
         <div className="relative flex min-h-[300px] flex-col bg-[#06090f] lg:col-span-7">
           <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-toolbar)] px-3.5 py-2">
@@ -1026,7 +1053,7 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
             </div>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

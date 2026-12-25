@@ -92,7 +92,10 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
   ];
 
   return (
-    <aside className="z-20 flex h-full w-[320px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
+    <aside
+      aria-label={locale === 'en' ? 'Feature, style, and code inspector' : '属性、样式与实时代码检查器'}
+      className="z-20 flex h-full w-[320px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]"
+    >
       {/* 顶部页签切换条 */}
       <div className="flex items-center justify-between border-b border-[var(--border)] px-2.5 py-2">
         <div role="tablist" aria-label={locale === 'en' ? 'Inspector panels' : '检查器页签'} className="flex items-center gap-1">
@@ -133,12 +136,15 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
         {/* 页签 1：属性与 GPU 拾取详情 */}
         {activeTab === 'attributes' && (
           <>
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
-              <div className="mb-2 flex items-center justify-between">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
                   {locale === 'en' ? 'Picked Feature & Elevation' : '要素拾取与高程读数'}
                 </span>
-                <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]">
+                <span
+                  translate="no"
+                  className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent)]"
+                >
                   GPU Color-ID
                 </span>
               </div>
@@ -149,14 +155,14 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
                     <div className="text-[13px] font-semibold text-[var(--text-primary)]">
                       {props.selectedFeature.title}
                     </div>
-                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                    <div translate="no" className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
                       layer: {props.selectedFeature.layerId} · source: {props.selectedFeature.sourceId}
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-1.5 tabular-nums">
                     <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-1.5">
-                      <div className="text-[10px] text-[var(--text-muted)]">WGS84 Lon / Lat</div>
+                      <div translate="no" className="text-[10px] text-[var(--text-muted)]">WGS84 Lon / Lat</div>
                       <div className="font-mono text-[11px] text-[var(--text-primary)]">
                         {props.selectedFeature.coordinates[0].toFixed(4)},{' '}
                         {props.selectedFeature.coordinates[1].toFixed(4)}
@@ -175,13 +181,13 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
                   </div>
 
                   {Object.keys(props.selectedFeature.properties).length > 0 && (
-                    <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--bg-panel)]">
+                    <div className="divide-y divide-[var(--border)] rounded-md border border-[var(--border)] bg-[var(--bg-panel)]">
                       {Object.entries(props.selectedFeature.properties)
                         .slice(0, 10)
                         .map(([key, val]) => (
                           <div key={key} className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]">
-                            <span className="font-mono text-[var(--text-muted)]">{key}</span>
-                            <span className="truncate font-mono text-[var(--text-primary)]">
+                            <span translate="no" className="shrink-0 font-mono text-[var(--text-muted)]">{key}</span>
+                            <span className="min-w-0 truncate font-mono text-[var(--text-primary)]">
                               {typeof val === 'object' ? JSON.stringify(val) : String(val)}
                             </span>
                           </div>
@@ -233,7 +239,7 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
         {/* 页签 2：实时样式调节 */}
         {activeTab === 'style' && (
           <div className="space-y-3">
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 space-y-3">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3 space-y-3">
               <div>
                 <div className="mb-2 text-[11.5px] font-semibold text-[var(--text-primary)]">
                   {locale === 'en' ? 'Accent / Overlay Color' : '矢量与叠加图层主色'}
@@ -329,7 +335,7 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
               )}
             </div>
 
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
               {locale === 'en'
                 ? 'Style edits call map.setPaintProperty() directly on WebGPU uniforms without rebuilding vertex buffers, and immediately sync to the Live Code tab.'
                 : '样式调节通过 `map.setPaintProperty()` 实时更新 WebGPU Uniform，无需重建几何顶点缓冲，并自动同步至“实时代码”页签。'}

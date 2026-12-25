@@ -86,9 +86,13 @@ function readInitialLocale(): StudioLocale {
  */
 function RouteFallback({ locale }: { readonly locale: StudioLocale }): ReactElement {
   return (
-    <div className="flex h-full w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
-      <div className="flex items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-4 py-2.5 text-[13px]">
-        <LoaderCircle className="h-4 w-4 animate-spin text-[var(--accent)]" />
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex h-full w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
+    >
+      <div className="flex items-center gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-4 py-2.5 text-[13px]">
+        <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin text-[var(--accent)]" />
         <span>{locale === 'en' ? 'Loading GIS-Forge workspace…' : '正在载入 GIS-Forge 模块…'}</span>
       </div>
     </div>

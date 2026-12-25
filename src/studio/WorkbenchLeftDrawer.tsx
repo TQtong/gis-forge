@@ -206,7 +206,10 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
   };
 
   return (
-    <aside className="relative z-20 flex h-full shrink-0 border-r border-[var(--border)] bg-[var(--bg-panel)]">
+    <aside
+      aria-label={locale === 'en' ? 'Workbench tool drawers' : '工作台工具抽屉'}
+      className="relative z-20 flex h-full shrink-0 border-r border-[var(--border)] bg-[var(--bg-panel)]"
+    >
       {/* 52px 垂直活动栏 */}
       <div className="flex w-[54px] flex-col items-center gap-1 border-r border-[var(--border)] bg-[var(--bg-toolbar)] py-2.5">
         {railItems.map((item) => {
@@ -286,8 +289,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                       <button
                         key={item.id}
                         type="button"
+                        aria-pressed={isCurrent}
                         onClick={() => props.onSelectScene(item.id)}
-                        className={`w-full rounded-xl border p-3 text-left transition ${
+                        className={`w-full rounded-lg border p-3 text-left transition-colors ${
                           isCurrent
                             ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                             : 'border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/50'
@@ -297,7 +301,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                           <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
                             {locale === 'en' ? item.nameEn : item.nameZh}
                           </span>
-                          {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                          {isCurrent && (
+                            <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                          )}
                         </div>
                         <div className="mt-1 font-mono text-[10px] text-[var(--accent)]">{item.tag}</div>
                         <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
@@ -309,9 +315,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                 </div>
 
                 {sceneBookmarks.length > 0 && (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
                     <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
-                      <MapPin className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <MapPin aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
                       <span>{locale === 'en' ? 'Camera Bookmarks' : '快捷视角书签'}</span>
                     </div>
                     <div className="grid grid-cols-1 gap-1.5">
@@ -320,10 +326,10 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                           key={bm.id}
                           type="button"
                           onClick={() => props.onJumpBookmark(bm)}
-                          className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--text-primary)] transition hover:border-[var(--accent)]/60"
+                          className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]/60"
                         >
-                          <span>{locale === 'en' ? bm.labelEn : bm.labelZh}</span>
-                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                          <span className="min-w-0 truncate">{locale === 'en' ? bm.labelEn : bm.labelZh}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
                             Z{bm.zoom.toFixed(1)}
                           </span>
                         </button>
@@ -338,12 +344,12 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
             {activeRail === 'layers' && (
               <>
                 {scene.engine === 'map-full' && (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
-                    <div className="mb-2 flex items-center justify-between">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+                    <div className="mb-2 flex items-center justify-between gap-2">
                       <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
                         {locale === 'en' ? 'Basemap Source' : '底图数据源'}
                       </span>
-                      <span className="text-[10px] text-[var(--text-muted)]">{props.basemapNotice}</span>
+                      <span className="truncate text-[10px] text-[var(--text-muted)]">{props.basemapNotice}</span>
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
                       {(
@@ -355,8 +361,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                         <button
                           key={opt.id}
                           type="button"
+                          aria-pressed={props.basemap === opt.id}
                           onClick={() => props.onChangeBasemap(opt.id)}
-                          className={`rounded-lg border px-2 py-1.5 text-[11.5px] font-medium transition ${
+                          className={`rounded-md border px-2 py-1.5 text-[11.5px] font-medium transition-colors ${
                             props.basemap === opt.id
                               ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                               : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -524,19 +531,19 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
             {activeRail === 'tools' && (
               <>
                 {scene.engine === 'globe-3d' ? (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                     <p>
                       {locale === 'en'
                         ? 'Interactive vector drawing and geodesic overlays are hosted on the unified MapFull engine (supports 2D, 2.5D, and 3D Globe seamlessly).'
                         : '交互标绘、测地线量测与 GeoJSON 导出运行在统一多维 MapFull 引擎上（同样支持 2D / 2.5D / 3D 球面）。'}
                     </p>
-                      <button
-                        type="button"
-                        onClick={() => props.onSelectScene('analysis')}
-                        className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)]"
-                      >
-                        {locale === 'en' ? 'Switch to Analysis Sandbox' : '切换至空间分析沙箱开始标绘'}
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() => props.onSelectScene('analysis')}
+                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
+                    >
+                      {locale === 'en' ? 'Switch to Analysis Sandbox' : '切换至空间分析沙箱开始标绘'}
+                    </button>
                   </div>
                 ) : (
                   <>
@@ -547,8 +554,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                           <button
                             key={tool.id}
                             type="button"
+                            aria-pressed={selected}
                             onClick={() => props.onSelectTool(tool.id)}
-                            className={`rounded-xl border p-2.5 text-left transition ${
+                            className={`rounded-lg border p-2.5 text-left transition-colors ${
                               selected
                                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                                 : 'border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent)]/50'
@@ -556,13 +564,13 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                           >
                             <div className="flex items-center gap-1.5 text-[12px] font-semibold">
                               {tool.id === 'select-pick' ? (
-                                <MousePointerClick className="h-3.5 w-3.5" />
+                                <MousePointerClick aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                               ) : tool.id.startsWith('measure') ? (
-                                <Ruler className="h-3.5 w-3.5" />
+                                <Ruler aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                               ) : (
-                                <PenTool className="h-3.5 w-3.5" />
+                                <PenTool aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                               )}
-                              <span>{locale === 'en' ? tool.labelEn : tool.labelZh}</span>
+                              <span className="truncate">{locale === 'en' ? tool.labelEn : tool.labelZh}</span>
                             </div>
                             <div className="mt-1 text-[10px] leading-snug text-[var(--text-muted)]">
                               {locale === 'en' ? tool.hintEn : tool.hintZh}
@@ -573,12 +581,12 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                     </div>
 
                     {/* 实时量测结果卡片 */}
-                    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 space-y-2">
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3 space-y-2">
                       <div className="text-[11px] font-semibold text-[var(--text-primary)]">
                         {locale === 'en' ? 'WGS84 Geodesic Readout' : 'WGS84 测地线实时量测'}
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-2">
+                      <div className="grid grid-cols-2 gap-2 tabular-nums">
+                        <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-2">
                           <div className="text-[10px] text-[var(--text-muted)]">
                             {locale === 'en' ? 'Length' : '折线长度'}
                           </div>
@@ -588,18 +596,18 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                               : '—'}
                           </div>
                         </div>
-                        <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-2">
+                        <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-2">
                           <div className="text-[10px] text-[var(--text-muted)]">
                             {locale === 'en' ? 'Area' : '多边形面积'}
                           </div>
-                          <div className="mt-0.5 font-mono text-[13px] font-semibold text-emerald-400">
+                          <div className="mt-0.5 font-mono text-[13px] font-semibold text-[var(--success)]">
                             {props.sketch.measuredAreaM2 !== null
                               ? formatArea(props.sketch.measuredAreaM2)
                               : '—'}
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
                         <span>
                           {locale === 'en'
                             ? `Saved: ${props.sketch.points.length}P · ${props.sketch.lines.length}L · ${props.sketch.polygons.length}A`
@@ -607,7 +615,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                         </span>
                         <span>
                           {props.sketch.activeCoords.length > 0
-                            ? `${props.sketch.activeCoords.length} pts`
+                            ? `${props.sketch.activeCoords.length}\u00A0pts`
                             : ''}
                         </span>
                       </div>
@@ -616,7 +624,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                           <button
                             type="button"
                             onClick={props.onFinishActiveSketch}
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)]"
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
                           >
                             <Check aria-hidden="true" className="h-3.5 w-3.5" />
                             <span>{locale === 'en' ? 'Finish Shape' : '完成当前图形'}</span>
@@ -631,17 +639,17 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                               props.sketch.polygons.length ===
                             0
                           }
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] disabled:opacity-40"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] text-[var(--text-primary)] transition-colors hover:border-[var(--border-active)] disabled:opacity-40"
                         >
-                          <Download className="h-3.5 w-3.5" />
-                          <span>GeoJSON</span>
+                          <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                          <span translate="no">GeoJSON</span>
                         </button>
                         <button
                           type="button"
                           onClick={props.onClearSketch}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] text-rose-400 hover:bg-rose-500/10"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11.5px] text-[var(--error)] transition-colors hover:bg-[var(--error)]/10"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                           <span>{t.workbench.clearOverlay}</span>
                         </button>
                       </div>
@@ -655,7 +663,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
             {activeRail === 'analysis' && (
               <>
                 {scene.engine === 'globe-3d' ? (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                     <p>
                       {locale === 'en'
                         ? 'Run all 9 @gis-forge/analysis algorithms with live WebGPU vector overlays on MapFull.'
@@ -664,7 +672,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                     <button
                       type="button"
                       onClick={() => props.onSelectScene('analysis')}
-                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)]"
+                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
                     >
                       {locale === 'en' ? 'Open Analysis Sandbox' : '进入城市空间分析沙箱'}
                     </button>
@@ -678,23 +686,25 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                           <button
                             key={spec.id}
                             type="button"
+                            aria-pressed={selected}
                             onClick={() => props.onSelectAnalysis(spec.id)}
-                            className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                            className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
                               selected
                                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                                 : 'border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/40'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                              <span className="min-w-0 truncate text-[12px] font-semibold text-[var(--text-primary)]">
                                 {locale === 'en' ? spec.nameEn : spec.nameZh}
                               </span>
                               <span
+                                aria-hidden="true"
                                 className="h-2.5 w-2.5 shrink-0 rounded-full"
                                 style={{ backgroundColor: spec.fillColor }}
                               />
                             </div>
-                            <div className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                            <div translate="no" className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                               {spec.moduleName}
                             </div>
                           </button>
@@ -703,7 +713,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                     </div>
 
                     {/* 参数配置与运行按钮 */}
-                    <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 space-y-2.5">
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3 space-y-2.5">
                       <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
                         {locale === 'en' ? currentSpec.descEn : currentSpec.descZh}
                       </p>
@@ -777,7 +787,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
             {activeRail === 'effects' && (
               <>
                 {scene.engine === 'globe-3d' && (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
                     <div className="mb-2 text-[11.5px] font-semibold text-[var(--text-primary)]">
                       {locale === 'en' ? 'Globe3D Atmospheric Presets' : 'Globe3D 物理环境预设'}
                     </div>
@@ -786,8 +796,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                         <button
                           key={preset.id}
                           type="button"
+                          aria-pressed={props.activeGlobePreset === preset.id}
                           onClick={() => props.onApplyGlobePreset(preset.id)}
-                          className={`rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition ${
+                          className={`rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
                             props.activeGlobePreset === preset.id
                               ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                               : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'

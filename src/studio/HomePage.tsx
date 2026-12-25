@@ -403,7 +403,7 @@ function FullBleedWebGPUHero({
   return (
     <section
       aria-label={isEn ? 'GIS-Forge Live Hero Stage' : 'GIS-Forge 实时首屏舞台'}
-      className="relative flex min-h-[560px] h-[calc(100vh-52px)] max-h-[820px] w-full flex-col justify-between overflow-hidden bg-[#06090f] text-slate-50"
+      className="relative flex min-h-[560px] h-[calc(100dvh-52px)] max-h-[820px] w-full flex-col justify-between overflow-hidden bg-[#06090f] text-slate-50"
     >
       {/* 底层全幅原生 WebGPU 真实画布（完整响应拖拽旋转与滚轮缩放） */}
       <div
@@ -919,7 +919,11 @@ export function HomePage({ locale, onNavigate }: HomePageProps): React.ReactElem
                 {t.home.quickstartTitle}
               </h2>
             </div>
-            <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)]">
+            <div
+              role="tablist"
+              aria-label={isEn ? 'Code examples' : '开发代码示例'}
+              className="flex flex-wrap items-center gap-1 border-b border-[var(--border)]"
+            >
               {(Object.keys(QUICK_CODE_SNIPPETS) as QuickCodeKey[]).map((key) => {
                 const active = codeTab === key;
                 const entry = QUICK_CODE_SNIPPETS[key];
@@ -927,7 +931,8 @@ export function HomePage({ locale, onNavigate }: HomePageProps): React.ReactElem
                   <button
                     key={key}
                     type="button"
-                    aria-pressed={active}
+                    role="tab"
+                    aria-selected={active}
                     onClick={() => setCodeTab(key)}
                     className={`relative px-3 py-2 text-xs font-medium transition-colors ${
                       active

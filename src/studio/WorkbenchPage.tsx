@@ -1530,7 +1530,10 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       />
 
       {/* 中央 WebGPU 主视口 */}
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[#060b16]">
+      <main
+        aria-label={locale === 'en' ? 'WebGPU GIS Viewport' : 'WebGPU 地理空间主视口'}
+        className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[#06090f]"
+      >
         {/* 真实 WebGPU 画布宿主 */}
         <div
           ref={containerRef}
@@ -1707,7 +1710,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
             <span className="hidden shrink-0 md:inline">{hudStats.memoryMb.toFixed(1)}&nbsp;MB</span>
           </div>
         </div>
-      </div>
+      </main>
 
       {/* 右侧 3 页签检查器（属性 / 样式 / 实时代码） */}
       <WorkbenchRightInspector

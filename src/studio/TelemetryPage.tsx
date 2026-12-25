@@ -286,7 +286,15 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
               </span>
             </div>
 
-            <div className="mt-4 flex h-[170px] items-end gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+            <div
+              role="img"
+              aria-label={
+                locale === 'en'
+                  ? `Rolling FPS chart: ${snapshot.fpsHistory.length} samples, latest ${snapshot.fps} FPS`
+                  : `实时 FPS 采样柱状图：共 ${snapshot.fpsHistory.length} 次采样，最新 ${snapshot.fps} FPS`
+              }
+              className="mt-4 flex h-[170px] items-end gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3"
+            >
               {snapshot.fpsHistory.length === 0 ? (
                 <div className="flex h-full w-full items-center justify-center px-4 text-center text-[12px] text-[var(--text-muted)]">
                   {locale === 'en'
@@ -399,20 +407,20 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
               {RENDER_GRAPH_STAGES.map((stage) => (
                 <div
                   key={stage.id}
-                  className="flex items-center justify-between py-2.5 text-[12px]"
+                  className="flex items-center justify-between gap-2 py-2.5 text-[12px]"
                 >
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <span
                       translate="no"
-                      className="rounded bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--accent)]"
+                      className="shrink-0 rounded bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--accent)]"
                     >
                       {stage.id}
                     </span>
-                    <span className="text-[var(--text-primary)]">
+                    <span className="truncate text-[var(--text-primary)]">
                       {locale === 'en' ? stage.labelEn : stage.labelZh}
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                  <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                     {stage.budget}
                   </span>
                 </div>

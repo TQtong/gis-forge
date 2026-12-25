@@ -556,12 +556,18 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
           </div>
 
           <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]">
-            <div className="flex flex-wrap gap-1 border-b border-[var(--border)] bg-[var(--bg-toolbar)] p-2.5">
+            <div
+              role="tablist"
+              aria-label={locale === 'en' ? 'Extension points' : '扩展点列表'}
+              className="flex flex-wrap gap-1 border-b border-[var(--border)] bg-[var(--bg-toolbar)] p-2.5"
+            >
               {EXTENSION_POINTS.map((ep, idx) => (
                 <button
                   key={ep.id}
                   type="button"
-                  aria-pressed={idx === selectedEpIdx}
+                  role="tab"
+                  aria-selected={idx === selectedEpIdx}
+                  translate="no"
                   onClick={() => setSelectedEpIdx(idx)}
                   className={`rounded-md px-3 py-1.5 font-mono text-[12px] font-medium transition-colors ${
                     idx === selectedEpIdx
