@@ -1171,4 +1171,38 @@ describe('unified raster lifetime', () => {
     { url: '/q/{quadkey}.jpg', geographic: true }])('rejects incompatible matrix options %o', options => {
     expect(() => setup(options)).toThrowError(expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }));
   });
+
+  it('covers all 360° longitude wedges around both poles for Web Mercator imagery in 3D without missing quadrants', async () => {
+    const { raster, style, requests, draw } = setup({ geographic: false, tms: false, maxzoom: 12 });
+    style.width = 1070;
+    style.height = 750;
+    await raster.initialize();
+    // Root Web Mercator tiles are built with polar cap extension enabled.
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every((r) => r.extendPoles === true)).toBe(true);
+
+    // Zoomed directly onto North Pole (90°N, z=4) and South Pole (-90°S, z=4) in 3D:
+    // unifiedCover must keep boundary tiles across EVERY 30° longitude wedge with zero gap.
+    for (const poleLat of [90, -90]) {
+      style.curvature = 1;
+      style.perspective = 1;
+      style.view.update(107, poleLat, 4, 0, 0, 1, 1, 1070, 750);
+      const cover = unifiedCover(style, WebMercator, 1, 5, 64);
+      expect(cover.length).toBeGreaterThan(0);
+      expect(cover.length).toBeLessThanOrEqual(64);
+      for (let deg = -180; deg < 180; deg += 30) {
+        const covered = cover.some((t) => {
+          const expectedRow = poleLat > 0 ? 0 : WebMercator.numY(t.z) - 1;
+          const x = ((Math.floor(WebMercator.lngX(deg + 15, t.z)) % WebMercator.numX(t.z)) + WebMercator.numX(t.z)) % WebMercator.numX(t.z);
+          return t.y === expectedRow && t.x === x;
+        });
+        expect(covered, `pole ${poleLat} wedge ${deg}°`).toBe(true);
+      }
+      // Non-terrain UnifiedRaster draw at the pole also requests and covers all polar wedges cleanly.
+      draw(107, poleLat, 4, 1);
+      await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+      const drawn = draw(107, poleLat, 4, 1);
+      expect(drawn.length).toBeGreaterThan(0);
+    }
+  });
 });

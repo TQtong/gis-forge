@@ -500,6 +500,15 @@ export class UnifiedTerrain {
         heights[(row + 1) * stride + col + 1] = (height ?? 0) * heightScale;
       }
     }
+    const extendPoles = !geographic;
+    // Sample a single canonical elevation at ±90° only for boundary Web Mercator tiles
+    // so surrounding meridian wedges converge watertight onto the same polar apex.
+    const northPoleHeight = extendPoles && y === 0
+      ? (source.sampleElevation(0, 90, 'surface') ?? 0) * heightScale
+      : undefined;
+    const southPoleHeight = extendPoles && y === scheme.numY(z) - 1
+      ? (source.sampleElevation(0, -90, 'surface') ?? 0) * heightScale
+      : undefined;
     return {
       x,
       y,
@@ -510,6 +519,9 @@ export class UnifiedTerrain {
       padded: true,
       light: source.lightDirection,
       ambient: source.hillshade,
+      extendPoles,
+      northPoleHeight,
+      southPoleHeight,
     };
   }
 
@@ -632,6 +644,12 @@ export class UnifiedTerrain {
           seamKey: string;
         }> = [];
         // Allocate brand-new patches first so any allocation error leaves existing live patches untouched.
+        const resolvePoleElevation = (opts: DualGridOptions): number => {
+          if (opts.geographic) return 0;
+          if (opts.y === 0) return opts.northPoleHeight ?? 0;
+          if (opts.y === WebMercator.numY(opts.z) - 1) return opts.southPoleHeight ?? 0;
+          return 0;
+        };
         for (const { options, key, seamKey } of jobs) {
           const existing = this.patchIndex.get(key) ?? this.retained.get(key);
           if (existing?.gpu && existing.segments === options.segments) {
@@ -647,6 +665,7 @@ export class UnifiedTerrain {
             options.geographic,
             options.segments,
             options.heights!,
+            resolvePoleElevation(options),
           );
           const patch: SurfacePatch = {
             tile,
@@ -667,6 +686,11 @@ export class UnifiedTerrain {
         // All allocations succeeded; overwrite resident tile height buffers in-place with zero churn.
         for (const { existing, options, key, seamKey } of inPlaceUpdates) {
           this.services.uploader.writeUniform(existing.gpu!.heightsBuffer, options.heights!);
+          const poleElevation = resolvePoleElevation(options);
+          if (!options.geographic && existing.gpu!.paramsData[21] !== poleElevation) {
+            existing.gpu!.paramsData[21] = poleElevation;
+            this.services.uploader.writeUniform(existing.gpu!.paramsBuffer, existing.gpu!.paramsData);
+          }
           existing.heights = extractPatchHeights(options);
           existing.seamKey = seamKey;
           existing.demRevision = revision;

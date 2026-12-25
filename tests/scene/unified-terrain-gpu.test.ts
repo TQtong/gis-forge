@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildDualGrid } from '../../src/packages/core/src/algorithm/dual-grid.ts';
+import { POLAR_CAP_RINGS, buildDualGrid } from '../../src/packages/core/src/algorithm/dual-grid.ts';
+import { WGS84_B } from '../../src/packages/core/src/geo/ellipsoid.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../src/packages/core/src/algorithm/unified-geometry.ts';
 import { Geographic } from '../../src/packages/core/src/geo/geographic-tiling-scheme.ts';
 import { WebMercator } from '../../src/packages/core/src/geo/web-mercator-tiling-scheme.ts';
@@ -152,23 +153,39 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     expect(services.shaderAssembler.getModule('style', TERRAIN_PIPELINE_KEY)).toBeDefined();
   });
 
-  it('builds static indexed grid with identical NW-SW-SE / NW-SE-NE diagonal topology, 4 watertight skirts, and compact size', () => {
+  it('builds static indexed grid with identical NW-SW-SE / NW-SE-NE diagonal topology, 4 watertight skirts, polar cap bands, and compact size', () => {
     const g32 = buildTerrainGridBuffers(32);
-    expect(g32.vertices.length).toBe((33 * 33 + 4 * 33) * 2);
+    expect(g32.vertices.length).toBe((33 * 33 + (4 + 2 * POLAR_CAP_RINGS) * 33) * 2);
     expect(g32.surfaceIndexCount).toBe(32 * 32 * 6);
-    expect(g32.indices.length).toBe((32 * 32 + 4 * 32) * 6);
+    expect(g32.indexCount).toBe((32 * 32 + 4 * 32) * 6);
+    expect(g32.northCapFirstIndex).toBe(g32.indexCount);
+    expect(g32.northCapIndexCount).toBe(POLAR_CAP_RINGS * 32 * 6);
+    expect(g32.southCapFirstIndex).toBe(g32.northCapFirstIndex + g32.northCapIndexCount);
+    expect(g32.southCapIndexCount).toBe(POLAR_CAP_RINGS * 32 * 6);
+    expect(g32.indices.length).toBe(g32.southCapFirstIndex + g32.southCapIndexCount);
     expect(g32.indexFormat).toBe('uint16');
-    expect(g32.vertices.byteLength + g32.indices.byteLength).toBe(23592);
+    expect(g32.vertices.byteLength + g32.indices.byteLength).toBe(33960);
     // Cell (0,0): NW=0, NE=1, SW=33, SE=34 -> triangles (0, 33, 34) and (0, 34, 1).
     expect([...g32.indices.slice(0, 6)]).toEqual([0, 33, 34, 0, 34, 1]);
     // First north skirt quad connects surface (0, 1) to skirt vertices (1089, 1090).
     expect([...g32.indices.slice(g32.surfaceIndexCount, g32.surfaceIndexCount + 6)]).toEqual([0, 1089, 1090, 0, 1090, 1]);
+    // First North polar cap band stitches ring 1 directly onto surface row 0 (indices 0, 1) with CCW winding.
+    const northCapBase = 33 * 33 + 4 * 33;
+    expect([...g32.indices.slice(g32.northCapFirstIndex, g32.northCapFirstIndex + 6)]).toEqual([
+      northCapBase, 0, 1, northCapBase, 1, northCapBase + 1,
+    ]);
+    // First South polar cap band stitches surface row 32 (indices 1056, 1057) directly onto south cap ring 1.
+    const southCapBase = northCapBase + POLAR_CAP_RINGS * 33;
+    expect([...g32.indices.slice(g32.southCapFirstIndex, g32.southCapFirstIndex + 6)]).toEqual([
+      32 * 33, southCapBase, southCapBase + 1, 32 * 33, southCapBase + 1, 32 * 33 + 1,
+    ]);
 
-    // Large segment counts (> 253 with skirts) automatically switch to uint32 indices.
+    // Large segment counts (> 253 with skirts + polar caps) automatically switch to uint32 indices.
     const g256 = buildTerrainGridBuffers(256);
     expect(g256.indexFormat).toBe('uint32');
     expect(g256.indices).toBeInstanceOf(Uint32Array);
     expect(g256.indexCount).toBe((256 * 256 + 4 * 256) * 6);
+    expect(g256.indices.length).toBe((256 * 256 + 4 * 256 + 2 * POLAR_CAP_RINGS * 256) * 6);
 
     expect(() => buildTerrainGridBuffers(0)).toThrow();
     expect(() => buildTerrainGridBuffers(513)).toThrow();
@@ -668,7 +685,8 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     raster.encode(pass, style, 1);
     expect(raster.visibleTiles).toBe(raster.terrainTileCount);
     expect(pass.setPipeline).toHaveBeenCalledWith(terrainPipeline);
-    expect(pass.drawIndexed).toHaveBeenCalledTimes(raster.terrainTileCount);
+    // In 3D mode, z=2 boundary Web Mercator tiles (y=0 / y=3) also submit polar cap sub-ranges.
+    expect((pass.drawIndexed as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(raster.terrainTileCount);
     expect(pass.draw).not.toHaveBeenCalled();
 
     // Every @group(3) bind group passed to terrainPipeline came from UnifiedDraw's textureGroup!
@@ -751,5 +769,130 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     const mountainPatch = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), { z: 13, x: 6600, y: 3256 }, false, segments);
     const peakV = evaluateTerrainVertexCPU(mountainFrame, mountainPatch, rawHeights, 8, 8);
     expect(peakV.light[1]).toBe(0);
+  });
+
+  it('evaluates GPU Web Mercator polar caps to exact ±90° convergence with clamped UVs and zero planar draw overhead', () => {
+    const { device, services, pipeline, getAcquired, getReleased } = createMockGpuServices();
+    const renderer = new UnifiedTerrainRenderer(device, services, pipeline);
+    const segments = 16;
+    const rawHeights = new Float32Array((segments + 3) ** 2).fill(100);
+    const northTileA = { z: 2, x: 0, y: 0 };
+    const northTileB = { z: 2, x: 1, y: 0 };
+    const southTile = { z: 2, x: 2, y: 3 };
+    const interiorTile = { z: 2, x: 1, y: 1 };
+
+    const gpuNA = createTerrainGpuPatch(device, services, pipeline, northTileA, false, segments, rawHeights, 20);
+    const gpuNB = createTerrainGpuPatch(device, services, pipeline, northTileB, false, segments, rawHeights, 20);
+    const gpuS = createTerrainGpuPatch(device, services, pipeline, southTile, false, segments, rawHeights, 2600);
+    const gpuMid = createTerrainGpuPatch(device, services, pipeline, interiorTile, false, segments, rawHeights, 0);
+    expect(gpuNA.paramsData[31]).toBe(1);
+    expect(gpuS.paramsData[31]).toBe(2);
+    expect(gpuMid.paramsData[31]).toBe(0);
+
+    // z=0 Web Mercator tile sets both North and South cap bits (polarMask === 3).
+    const z0Params = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), { z: 0, x: 0, y: 0 }, false, segments);
+    expect(z0Params[31]).toBe(3);
+
+    const view = new UnifiedView();
+    view.update(0, 90, 3, 0, 0, 1, 1, 1280, 800);
+    const style: UnifiedStyle = {
+      width: 1280,
+      height: 800,
+      curvature: 1,
+      perspective: 1,
+      atmosphere: true,
+      shadows: false,
+      sun: new Float32Array([0.6, 0.78, 0.2]),
+      view,
+      terrain: {
+        revision: 1,
+        elevationRange: [0, 3000],
+        exaggeration: 2.0,
+        hillshade: 0.3,
+        lightDirection: [-0.5, -0.7, 1],
+        sampleElevation: () => 100,
+      },
+    };
+    const frame3D = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), style, 1);
+
+    // Adjacent North tiles (x=0, col=segments) and (x=1, col=0) converge bit-for-bit at the North Pole apex.
+    const apexA = evaluateTerrainVertexCPU(frame3D, gpuNA.paramsData, rawHeights, segments, POLAR_CAP_RINGS, 0, 5);
+    const apexB = evaluateTerrainVertexCPU(frame3D, gpuNB.paramsData, rawHeights, 0, POLAR_CAP_RINGS, 0, 5);
+    expect(apexA.ecefDelta).toEqual(apexB.ecefDelta);
+    // Relative to North Pole origin (0, 0, WGS84_B), apex Z offset equals poleElevation * exaggeration = 40 m.
+    expect(apexA.ecefDelta[0]).toBeCloseTo(0, 4);
+    expect(apexA.ecefDelta[1]).toBeCloseTo(0, 4);
+    expect(apexA.ecefDelta[2]).toBeCloseTo(40, 3);
+    expect(apexA.uv[1]).toBe(0);
+    expect(apexA.shade).toBe(1);
+
+    // Intermediate North cap rings match buildDualGrid(..., extendPoles: true) on the WGS84 ellipsoid.
+    const refMesh = buildDualGrid({
+      ...northTileA,
+      geographic: false,
+      segments,
+      heights: rawHeights.map((h) => h * 2.0),
+      padded: true,
+      extendPoles: true,
+      northPoleHeight: 40,
+    });
+    // Ring 4 in GPU corresponds to meshRow = POLAR_CAP_RINGS - 4 = 4 in buildDualGrid.
+    const refOff = (4 * segments + 3) * 6 * UNIFIED_VERTEX_FLOATS;
+    const gpuMidRing = evaluateTerrainVertexCPU(frame3D, gpuNA.paramsData, rawHeights, 3, 4, 0, 5);
+    const refDx = (refMesh[refOff + 4] - view.origin[2]) + refMesh[refOff + 7];
+    const refDy = (refMesh[refOff + 5] - view.origin[3]) + refMesh[refOff + 8];
+    const refDz = (refMesh[refOff + 6] - view.origin[4]) + refMesh[refOff + 9];
+    expect(Math.hypot(gpuMidRing.ecefDelta[0] - refDx, gpuMidRing.ecefDelta[1] - refDy, gpuMidRing.ecefDelta[2] - refDz))
+      .toBeLessThan(2.0);
+    expect(gpuMidRing.uv[1]).toBe(0);
+
+    // South Pole apex converges cleanly to (0, 0, -(WGS84_B + 2600 * 2)) with clamped vTex = 1.
+    const southView = new UnifiedView();
+    southView.update(0, -90, 3, 0, 0, 1, 1, 1280, 800);
+    const southFrame = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), { ...style, view: southView }, 1);
+    const southApex = evaluateTerrainVertexCPU(southFrame, gpuS.paramsData, rawHeights, 4, POLAR_CAP_RINGS, 0, 6);
+    expect(southApex.ecefDelta[0]).toBeCloseTo(0, 4);
+    expect(southApex.ecefDelta[1]).toBeCloseTo(0, 4);
+    expect(southApex.ecefDelta[2]).toBeCloseTo(-5200, 2);
+    expect(southApex.uv[1]).toBe(1);
+    expect(southApex.shade).toBe(1);
+
+    // Encoder submits polar cap sub-ranges ONLY in curved/morph frames (curvature > 0), ZERO extra draws in 2.5D/2D!
+    const patches = [
+      { tile: northTileA, segments, texture: 'n', uv: new Float32Array([1, 0, 0]), gpu: gpuNA },
+      { tile: southTile, segments, texture: 's', uv: new Float32Array([1, 0, 0]), gpu: gpuS },
+      { tile: interiorTile, segments, texture: 'm', uv: new Float32Array([1, 0, 0]), gpu: gpuMid },
+    ];
+    const texGroup = { id: 'tex' } as unknown as GPUBindGroup;
+    const pass = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    // Curved 3D: 3 main draws + 1 North cap + 1 South cap = 5 drawIndexed calls (interior tile adds 0).
+    renderer.encode(pass, style, 1, patches, () => texGroup);
+    expect(pass.drawIndexed).toHaveBeenCalledTimes(5);
+
+    // Planar 2.5D (curvature === 0): strictly 3 main draws, ZERO polar cap draws.
+    (pass.drawIndexed as ReturnType<typeof vi.fn>).mockClear();
+    const planarView = new UnifiedView();
+    planarView.update(0, 30, 3, 0, 45, 1, 0, 1280, 800);
+    renderer.encode(pass, { ...style, curvature: 0, view: planarView }, 1, patches, () => texGroup);
+    expect(pass.drawIndexed).toHaveBeenCalledTimes(3);
+
+    releaseTerrainGpuPatch(services, gpuNA);
+    releaseTerrainGpuPatch(services, gpuNB);
+    releaseTerrainGpuPatch(services, gpuS);
+    releaseTerrainGpuPatch(services, gpuMid);
+    renderer.destroy();
+    expect(getReleased()).toBe(getAcquired());
+    // Reject non-finite pole elevation cleanly.
+    expect(() =>
+      packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), northTileA, false, segments, [1, 0, 0], NaN),
+    ).toThrow(expect.objectContaining({ code: 'DATA_TILE_DECODE' }));
+    expect(WGS84_B).toBeGreaterThan(6_350_000);
   });
 });

@@ -60,9 +60,17 @@
   - 极冠行在墨卡托分支自然钳制在 `±HALF_WORLD`，保证 2D / 2.5D 平面模式下极冠三角形面积严格为 0；在 WGS84 ECEF 分支按精确椭球面收束并在 `±90°` 处强制 `xyz[0] = xyz[1] = 0`、共用单一极点高程，确保所有经线与相邻瓦片在极点处零缝水密汇聚。
 - 更新 `tests/core/dual-grid.test.ts`：新增极冠单元测试，验证 `z = 0` 双极冠、北极/南极精确收束、UV 钳制、2D 平面零面积、内陆瓦片零额外开销、相邻瓦片共经线位级一致及非法极点高程校验。
 
-### 阶段 2：GPU 顶点位移地形、统一视锥覆盖与栅格调度接入（待执行）
+### 阶段 2：GPU 顶点位移地形、统一视锥覆盖与栅格调度接入（已完成，待阶段 3 切换工作台图层显隐）
 
-- 待同步更新 `unified-terrain-gpu.ts`、`unified-planar-cover.ts`、`unified-raster.ts`、`unified-terrain.ts` 及对应单元测试。
+- 修改 `src/packages/scene/src/unified-terrain-gpu.ts`：
+  - 在共享静态索引网格 `buildTerrainGridBuffers(segments)` 末尾追加北极冠（`skirtCode = 5`）与南极冠（`skirtCode = 6`）各 `POLAR_CAP_RINGS = 8` 环顶点与独立索引子区间（`northCapFirstIndex/Count`、`southCapFirstIndex/Count`），其中第 1 环直接复用地表边界行索引（`row = 0` / `row = segments`），确保 `±85.0511°` 接缝位级水密；常规内陆瓦片的 `indexCount` 保持不变（零额外开销）。
+  - 零扩展复用 `PatchParams` 128 字节 ABI：`out[31]`（`textureUV.w`）存放 `polarMask`（bit 0 北极冠、bit 1 南极冠，`z = 0` 为 `3`），`out[21]`（`spanRad.y`，非地理瓦片空闲槽）存放极点高程 `poleElevation`。
+  - 在 `TERRAIN_GEOMETRY_MODULE` WGSL 与 CPU 镜像 `evaluateTerrainVertexCPU` 中支持 `skirtCode = 5/6` 极冠顶点评估：裙边逻辑限定在 `skirtCode ∈ [1, 4]`；极冠环沿精确 WGS84 椭球面过渡至 `±90°`，`vTex` 钳制 `0`/`1`，`shade = 1.0`，并在精确极点采用与瓦片无关的 Split-Double `WGS84_B` 极点坐标，保证跨经度列与跨 LOD 边界零孔洞汇聚。
+  - 在 `UnifiedTerrainRenderer.encode` 中仅当 `style.curvature > 0` 且 `(polarMask & 1/2)` 非零时以零状态切换追加提交极冠索引子区间（2D / 2.5D 零额外 Draw Call）。
+- 修改 `src/packages/scene/src/unified-planar-cover.ts`：在 `candidateCurved` 中将北/南边界瓦片的弯曲包围盒纬度扩展至 `±π/2`，确保相机直视或拉近 `±90°` 时极冠瓦片不被视锥剔除。
+- 修改 `src/packages/scene/src/unified-raster.ts`：Web Mercator 瓦片启用 `extendPoles: true`；3D 弯曲视角靠近极区时路由至 `unifiedCover` 覆盖全部 360° 经度扇区，避免 9 点屏幕反投影漏掉象限；修复 `updateTerrain`/`focusReady` 在 `-90°` 时 `Math.floor(latY)` 未钳制至 `ny - 1` 的越界问题。
+- 修改 `src/packages/scene/src/unified-terrain.ts`：为极边界 Web Mercator 瓦片采样单一规范极点高程（`sampleElevation(0, ±90)`），同时透传至 GPU（含原地 DEM 增量更新同步 `paramsBuffer`）与 CPU `dual-grid` 两条路径。
+- 更新 `tests/scene/unified-terrain-gpu.test.ts` 与 `tests/scene/unified-raster.test.ts`，新增 GPU 极冠拓扑/精度/零平面开销/极点水密汇聚及 360° 双极覆盖单测。
 
 ### 阶段 3：工作台在线/离线图层显隐切换（待执行）
 
@@ -72,6 +80,11 @@
 
 - **阶段 1 验证（已通过）**：
   - `npx vitest run tests/core/dual-grid.test.ts`：25/25 全部通过（含 `z = 0` 双极冠、北极/南极精确收束 `(0, 0, ±(WGS84_B + h))`、UV 严格钳制 `0`/`1`、2D/2.5D 平面零面积、内陆瓦片零额外开销、相邻瓦片共经线位级一致及非法极点高程拒绝）。
+  - `npx tsc --noEmit`：0 错误。
+  - `npm run check:deps`：405 个 `.ts` 文件，0 分层违例。
+  - `git diff --check`：通过。
+- **阶段 2 验证（已通过）**：
+  - `npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`：55/55 全部通过（含 GPU 静态极冠子索引拼接、WGSL 保留字与模块化组装校验、南北极顶点与 `buildDualGrid` 一致性及位级汇聚、2.5D 零额外极冠绘制开销、`unifiedCover` 及非地形 `UnifiedRaster` 360° 双极无漏象限覆盖、缓冲区零泄漏）。
   - `npx tsc --noEmit`：0 错误。
   - `npm run check:deps`：405 个 `.ts` 文件，0 分层违例。
   - `git diff --check`：通过。

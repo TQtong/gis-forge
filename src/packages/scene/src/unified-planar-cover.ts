@@ -278,8 +278,10 @@ export function unifiedCover(style: UnifiedStyle, scheme: TilingScheme, base: nu
    */
   function candidateCurved(z: number, x: number, y: number): Leaf | null {
     const spanLon = TURN / scheme.numX(z);
-    const northRad = scheme.yLat(y, z) * RAD;
-    const southRad = scheme.yLat(y + 1, z) * RAD;
+    // Boundary Web Mercator tiles carry curved polar cap geometry extending all the way
+    // to ±90°; expanding their curved AABB prevents polar culling when zoomed onto ±90°.
+    const northRad = y === 0 ? POLE : scheme.yLat(y, z) * RAD;
+    const southRad = y === scheme.numY(z) - 1 ? -POLE : scheme.yLat(y + 1, z) * RAD;
     if (!(northRad > southRad)) return null;
     let west = scheme.xLng(x, z) * RAD - lon;
     west -= TURN * Math.floor((west + Math.PI) / TURN);

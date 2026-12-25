@@ -1,4 +1,5 @@
-import { WGS84_A, WGS84_E2, geodeticToECEF } from '../../core/src/geo/ellipsoid.ts';
+import { WGS84_A, WGS84_B, WGS84_E2, geodeticToECEF } from '../../core/src/geo/ellipsoid.ts';
+import { POLAR_CAP_RINGS } from '../../core/src/algorithm/dual-grid.ts';
 import { Geographic } from '../../core/src/geo/geographic-tiling-scheme.ts';
 import { EARTH_CIRCUMFERENCE, MAX_LATITUDE, lngLatToMercator } from '../../core/src/geo/mercator.ts';
 import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
@@ -30,8 +31,16 @@ const COS_MAX_LAT = Math.cos(MAX_LAT_RAD);
 const MAX_UINT16_VERTICES = 65535;
 /** Maximum allowed grid subdivisions per tile edge, aligned with dual-grid limits. */
 const MAX_TERRAIN_SEGMENTS = 512;
-/** Multiplier encoding perimeter skirt edge IDs (1=N, 2=S, 3=W, 4=E) in gridPos.x without extra attributes. */
+/** Multiplier encoding perimeter skirt and polar cap IDs (1..4=skirts, 5=N cap, 6=S cap) in gridPos.x. */
 const SKIRT_CODE_STRIDE = 1024;
+/** Feature code in gridPos.x identifying North polar cap ring vertices (+MAX_LATITUDE → +90°). */
+const NORTH_POLAR_CAP_CODE = 5;
+/** Feature code in gridPos.x identifying South polar cap ring vertices (-MAX_LATITUDE → -90°). */
+const SOUTH_POLAR_CAP_CODE = 6;
+/** Split-Double high part of WGS84 semi-minor axis B for watertight cross-tile polar convergence. */
+const WGS84_B_HI = Math.fround(WGS84_B);
+/** Split-Double low residual of WGS84 semi-minor axis B. */
+const WGS84_B_LO = WGS84_B - WGS84_B_HI;
 /** Outward geometric bevel fraction of tile width on skirt bottom vertices (50:1 slope, seals P0.0° 1-ULP pinholes). */
 const SKIRT_OUTWARD_FLARE = 0.0005;
 /** Downward skirt drop as a fraction of tile Mercator width, sealing steep cliff and LOD seams. */
@@ -69,14 +78,22 @@ type BufferLease = ReturnType<RenderResourceServices['bufferPool']['acquire']>;
 export interface TerrainGridLease {
   /** Number of grid cells along each tile edge (e.g. 32). */
   readonly segments: number;
-  /** Shared static (segments + 1)² vec2f(col, row) vertex buffer. */
+  /** Shared static surface + 4 skirts + North/South polar cap vec2f(col, row) vertex buffer. */
   readonly vertices: BufferLease;
-  /** Shared static segments² × 6 index buffer matching NW-SW-SE / NW-SE-NE diagonal split. */
+  /** Shared static index buffer (surface, 4 skirts, North polar cap, South polar cap). */
   readonly indices: BufferLease;
   /** Index element format for `pass.setIndexBuffer`. */
   readonly indexFormat: GPUIndexFormat;
-  /** Total triangle index count (`segments * segments * 6`). */
+  /** Surface + 4 perimeter skirt triangle index count (`(segments * segments + 4 * segments) * 6`). */
   readonly indexCount: number;
+  /** Starting index offset of the North polar cap inside `indices`. */
+  readonly northCapFirstIndex: number;
+  /** Triangle index count of the North polar cap (`POLAR_CAP_RINGS * segments * 6`). */
+  readonly northCapIndexCount: number;
+  /** Starting index offset of the South polar cap inside `indices`. */
+  readonly southCapFirstIndex: number;
+  /** Triangle index count of the South polar cap (`POLAR_CAP_RINGS * segments * 6`). */
+  readonly southCapIndexCount: number;
 }
 
 /** Per-patch GPU resources for the WebGPU vertex-displacement terrain pipeline. */
@@ -193,30 +210,41 @@ struct PatchParams {
 @group(2) @binding(0) var<uniform> tilePatch: PatchParams;
 
 fn processVertex(i: VertexInput) -> VertexOutput {
-  // Decode optional perimeter skirt edge ID (0=surface, 1=N, 2=S, 3=W, 4=E) packed in gridPos.x.
+  // Decode optional skirt (1=N, 2=S, 3=W, 4=E) or Web Mercator polar cap ring ID (5=N cap, 6=S cap).
   let skirtCode = floor(i.gridPos.x / ${SKIRT_CODE_STRIDE}.0);
   let col = i.gridPos.x - skirtCode * ${SKIRT_CODE_STRIDE}.0;
-  let row = i.gridPos.y;
+  let rawRow = i.gridPos.y;
+  let isNorthCap = skirtCode == ${NORTH_POLAR_CAP_CODE}.0;
+  let isSouthCap = skirtCode == ${SOUTH_POLAR_CAP_CODE}.0;
+  let isPolarCap = isNorthCap || isSouthCap;
+  let segU = u32(tilePatch.gridMeta.w);
+  let row = select(rawRow, select(0.0, f32(segU), isSouthCap), isPolarCap);
   let invSeg = tilePatch.mercSpan.w;
   let uTex = col * invSeg;
   let vTex = row * invSeg;
-  let skirtActive = skirtCode > 0.5 && frame.style.x >= ${SKIRT_OPAQUE_THRESHOLD} && frame.east.w > 0.0;
+  let skirtActive = skirtCode > 0.5 && skirtCode < 4.5 && frame.style.x >= ${SKIRT_OPAQUE_THRESHOLD} && frame.east.w > 0.0;
   let flare = select(0.0, ${SKIRT_OUTWARD_FLARE}, skirtActive);
   let u = uTex + select(0.0, -flare, skirtCode == 3.0) + select(0.0, flare, skirtCode == 4.0);
   let v = vTex + select(0.0, -flare, skirtCode == 1.0) + select(0.0, flare, skirtCode == 2.0);
-  let segU = u32(tilePatch.gridMeta.w);
   let stride = segU + 3u;
   let sampleIdx = (u32(row) + 1u) * stride + (u32(col) + 1u);
 
   // Multiply raw unexaggerated DEM height by live per-frame exaggeration (0 ms slider updates).
-  // Skirt vertices drop straight down beneath the edge with a 50:1 outward bevel to seal 1-ULP pinholes.
+  // Skirt vertices drop beneath the edge with a 50:1 outward bevel; polar cap rings blend smoothly
+  // from boundary row elevations to the shared pole apex elevation stored in tilePatch.spanRad.y.
   let exag = frame.terrainParams.x;
   let skirtDrop = select(
     0.0,
     clamp(tilePatch.mercSpan.x * ${SKIRT_DROP_FRACTION}, ${SKIRT_MIN_DROP_M}, ${SKIRT_MAX_DROP_M}),
     skirtActive
   );
-  let hExag = patchHeights[sampleIdx] * exag - skirtDrop;
+  let poleFrac = select(0.0, rawRow / ${POLAR_CAP_RINGS}.0, isPolarCap);
+  let baseH = select(
+    patchHeights[sampleIdx],
+    mix(patchHeights[sampleIdx], tilePatch.spanRad.y, poleFrac),
+    isPolarCap
+  );
+  let hExag = baseH * exag - skirtDrop;
 
   // Compute exact angular offsets relative to tile center without subtracting large angles.
   let isGeo = tilePatch.mercSpan.z > 0.5;
@@ -226,7 +254,11 @@ fn processVertex(i: VertexInput) -> VertexOutput {
   let cosLatC = tilePatch.trig.w;
   let dLon = (u - 0.5) * tilePatch.spanRad.x;
   var dLat = 0.0;
-  if (isGeo) {
+  if (isPolarCap) {
+    let capSign = select(1.0, -1.0, isSouthCap);
+    let capLat = capSign * mix(${MAX_LAT_RAD}, ${Math.PI * 0.5}, poleFrac);
+    dLat = capLat - tilePatch.spanRad.z;
+  } else if (isGeo) {
     dLat = (0.5 - v) * tilePatch.spanRad.y;
   } else {
     // Closed-form Mercator delta-latitude identity: exact at Z0..Z24 with zero cancellation.
@@ -256,10 +288,13 @@ fn processVertex(i: VertexInput) -> VertexOutput {
   let sinLon = sinLonC + dSinLon;
   let cosLon = cosLonC + dCosLon;
 
-  // Snap exact Geographic poles so polar fan vertices converge identically at ECEF X=Y=0.
+  // Snap exact poles (both Geographic and extended Web Mercator caps) so every meridian converges
+  // bit-for-bit to (0, 0, ±(WGS84_B + hExag)) across all zoom levels and neighbouring columns.
   let latApprox = tilePatch.spanRad.z + dLat;
-  if (isGeo && abs(latApprox) >= ${POLE_SNAP_RAD}) {
-    let sgn = select(-1.0, 1.0, latApprox >= 0.0);
+  let isExactPole = (isGeo && abs(latApprox) >= ${POLE_SNAP_RAD}) ||
+    (isPolarCap && rawRow >= ${POLAR_CAP_RINGS}.0 - 0.5);
+  if (isExactPole) {
+    let sgn = select(select(-1.0, 1.0, latApprox >= 0.0), select(1.0, -1.0, isSouthCap), isPolarCap);
     dSinLat = sgn - sinLatC;
     dCosLat = -cosLatC;
     sinLat = sgn;
@@ -330,15 +365,25 @@ fn processVertex(i: VertexInput) -> VertexOutput {
     dP * sinLon + pC * dSinLon + hExag * cosLat * sinLon,
     (1.0 - e2) * (dN * sinLat + Nc * dSinLat) + hExag * sinLat
   );
-  let delta = (tilePatch.ecefHi.xyz - frame.hiScale.xyz) + (tilePatch.ecefLo.xyz - frame.loCurve.xyz) + dEcef;
+  // Use tile-independent Split-Double pole coordinates at ±90° so every surrounding tile
+  // converges bit-for-bit onto the exact same apex with zero pinhole across LOD boundaries.
+  let poleHi = vec3f(0.0, 0.0, sinLat * f32(${WGS84_B_HI}));
+  let poleLo = vec3f(0.0, 0.0, sinLat * f32(${WGS84_B_LO}));
+  let poleDelta = (poleHi - frame.hiScale.xyz) + (poleLo - frame.loCurve.xyz) + vec3f(0.0, 0.0, sinLat * hExag);
+  let delta = select(
+    (tilePatch.ecefHi.xyz - frame.hiScale.xyz) + (tilePatch.ecefLo.xyz - frame.loCurve.xyz) + dEcef,
+    poleDelta,
+    isExactPole
+  );
   let flat = vec3f(xy * frame.hiScale.w, hExag * frame.east.w);
   let globe = vec3f(dot(delta, frame.east.xyz), dot(delta, frame.north.xyz), dot(delta, frame.up.xyz));
   var local = mix(flat, globe, frame.loCurve.w);
   local.z -= frame.style.w;
 
   // Real-time GPU hillshade from 4 padded neighbour heights using live exaggeration & light.
+  // Polar cap rings stay uniformly lit (shade = 1) to match flat Arctic Ocean / Antarctic Ice Sheet.
   var shade = 1.0;
-  if (frame.terrainParams.w > 0.5 && cosLat > ${HILLSHADE_COS_EPSILON}) {
+  if (!isPolarCap && frame.terrainParams.w > 0.5 && cosLat > ${HILLSHADE_COS_EPSILON}) {
     let dx = tilePatch.gridMeta.x * N * cosLat;
     let dLatSpan = select(2.0 * tilePatch.gridMeta.y * cosLat, 2.0 * tilePatch.gridMeta.y, isGeo);
     let dy = dLatSpan * N * (1.0 - e2) * rN * rN;
@@ -417,12 +462,12 @@ fn computeColor(i: FragmentInput) -> vec4f {
 `;
 
 /**
- * Build CPU-side static indexed grid arrays: `(segments + 1)²` surface vertices plus
- * `4 × (segments + 1)` watertight perimeter skirt vertices, with `segments² × 6` surface
- * indices matching `buildDualGrid`'s exact counterclockwise NW-SW-SE / NW-SE-NE diagonal
- * split followed by `4 × segments × 6` perimeter skirt indices.
+ * Build CPU-side static indexed grid arrays: `(segments + 1)²` surface vertices,
+ * `4 × (segments + 1)` watertight perimeter skirt vertices, and `2 × POLAR_CAP_RINGS × (segments + 1)`
+ * Web Mercator North/South polar cap ring vertices stitched directly onto surface `row = 0`
+ * and `row = segments` for bit-for-bit watertight polar closure.
  * @param segments Grid cells along each tile edge, integer in [1, 512].
- * @returns Vertex Float32Array, index TypedArray, WebGPU index format, and index counts.
+ * @returns Vertex Float32Array, index TypedArray, WebGPU index format, and index sub-ranges.
  * @example const grid = buildTerrainGridBuffers(32)
  * @stability internal
  */
@@ -432,6 +477,10 @@ export function buildTerrainGridBuffers(segments: number): {
   readonly indexFormat: GPUIndexFormat;
   readonly indexCount: number;
   readonly surfaceIndexCount: number;
+  readonly northCapFirstIndex: number;
+  readonly northCapIndexCount: number;
+  readonly southCapFirstIndex: number;
+  readonly southCapIndexCount: number;
 } {
   if (!Number.isInteger(segments) || segments < 1 || segments > MAX_TERRAIN_SEGMENTS) {
     throw new GeoForgeError(
@@ -442,7 +491,7 @@ export function buildTerrainGridBuffers(segments: number): {
   }
   const nodes = segments + 1;
   const surfaceVertices = nodes * nodes;
-  const totalVertices = surfaceVertices + 4 * nodes;
+  const totalVertices = surfaceVertices + (4 + 2 * POLAR_CAP_RINGS) * nodes;
   const vertices = new Float32Array(totalVertices * 2);
   let vCursor = 0;
   // Interior and boundary surface vertices (skirtCode = 0).
@@ -474,13 +523,33 @@ export function buildTerrainGridBuffers(segments: number): {
     vertices[vCursor++] = segments + 4 * SKIRT_CODE_STRIDE;
     vertices[vCursor++] = row;
   }
+  // Web Mercator polar cap ring vertices: ring 1..POLAR_CAP_RINGS (ring 0 is shared with surface boundary).
+  const northCapBase = eastSkirtBase + nodes;
+  for (let ring = 1; ring <= POLAR_CAP_RINGS; ring++) {
+    for (let col = 0; col < nodes; col++) {
+      vertices[vCursor++] = col + NORTH_POLAR_CAP_CODE * SKIRT_CODE_STRIDE;
+      vertices[vCursor++] = ring;
+    }
+  }
+  const southCapBase = northCapBase + POLAR_CAP_RINGS * nodes;
+  for (let ring = 1; ring <= POLAR_CAP_RINGS; ring++) {
+    for (let col = 0; col < nodes; col++) {
+      vertices[vCursor++] = col + SOUTH_POLAR_CAP_CODE * SKIRT_CODE_STRIDE;
+      vertices[vCursor++] = ring;
+    }
+  }
 
   const surfaceIndexCount = segments * segments * 6;
   const indexCount = surfaceIndexCount + 4 * segments * 6;
+  const northCapFirstIndex = indexCount;
+  const northCapIndexCount = POLAR_CAP_RINGS * segments * 6;
+  const southCapFirstIndex = northCapFirstIndex + northCapIndexCount;
+  const southCapIndexCount = POLAR_CAP_RINGS * segments * 6;
+  const totalIndexCount = southCapFirstIndex + southCapIndexCount;
   const use16 = totalVertices <= MAX_UINT16_VERTICES;
   const indices: Uint16Array | Uint32Array = use16
-    ? new Uint16Array(indexCount)
-    : new Uint32Array(indexCount);
+    ? new Uint16Array(totalIndexCount)
+    : new Uint32Array(totalIndexCount);
   let iCursor = 0;
   // Counterclockwise from above: NW-SW-SE and NW-SE-NE, matching buildDualGrid & samplePatchElevation.
   for (let row = 0; row < segments; row++) {
@@ -522,12 +591,51 @@ export function buildTerrainGridBuffers(segments: number): {
   emitSkirtStrip((row) => row * nodes, westSkirtBase);
   emitSkirtStrip((row) => row * nodes + segments, eastSkirtBase);
 
+  // North polar cap bands: band 0 stitches ring 1 directly onto surface row 0 (indices 0..segments).
+  for (let band = 0; band < POLAR_CAP_RINGS; band++) {
+    const southRowBase = band === 0 ? 0 : northCapBase + (band - 1) * nodes;
+    const northRowBase = northCapBase + band * nodes;
+    for (let col = 0; col < segments; col++) {
+      const nw = northRowBase + col;
+      const ne = nw + 1;
+      const sw = southRowBase + col;
+      const se = sw + 1;
+      indices[iCursor++] = nw;
+      indices[iCursor++] = sw;
+      indices[iCursor++] = se;
+      indices[iCursor++] = nw;
+      indices[iCursor++] = se;
+      indices[iCursor++] = ne;
+    }
+  }
+  // South polar cap bands: band 0 stitches ring 1 directly onto surface row = segments.
+  for (let band = 0; band < POLAR_CAP_RINGS; band++) {
+    const northRowBase = band === 0 ? segments * nodes : southCapBase + (band - 1) * nodes;
+    const southRowBase = southCapBase + band * nodes;
+    for (let col = 0; col < segments; col++) {
+      const nw = northRowBase + col;
+      const ne = nw + 1;
+      const sw = southRowBase + col;
+      const se = sw + 1;
+      indices[iCursor++] = nw;
+      indices[iCursor++] = sw;
+      indices[iCursor++] = se;
+      indices[iCursor++] = nw;
+      indices[iCursor++] = se;
+      indices[iCursor++] = ne;
+    }
+  }
+
   return {
     vertices,
     indices,
     indexFormat: use16 ? 'uint16' : 'uint32',
     indexCount,
     surfaceIndexCount,
+    northCapFirstIndex,
+    northCapIndexCount,
+    southCapFirstIndex,
+    southCapIndexCount,
   };
 }
 
@@ -539,6 +647,7 @@ export function buildTerrainGridBuffers(segments: number): {
  * @param geographic True for 2:1 geographic matrix, false for Web Mercator.
  * @param segments Grid cells along each edge.
  * @param uv Optional imagery affine sub-rectangle `[scale, offsetX, offsetY]`.
+ * @param poleElevation Optional raw unexaggerated elevation at ±90° in metres for Web Mercator polar caps.
  * @returns The mutated `out` buffer.
  * @example packTerrainPatchParams(buf, { z: 12, x: 3300, y: 1628 }, false, 32, [1, 0, 0])
  * @stability internal
@@ -549,6 +658,7 @@ export function packTerrainPatchParams(
   geographic: boolean,
   segments: number,
   uv: readonly [number, number, number] = [1, 0, 0],
+  poleElevation = 0,
 ): Float32Array {
   if (out.length < TERRAIN_PATCH_FLOATS) {
     throw new GeoForgeError(
@@ -557,9 +667,19 @@ export function packTerrainPatchParams(
       { actual: out.length },
     );
   }
+  if (!Number.isFinite(poleElevation)) {
+    throw new GeoForgeError(
+      GeoForgeErrorCode.TILE_DECODE_FAILED,
+      'Non-finite polar cap elevation for GPU terrain patch.',
+      { tile, poleElevation },
+    );
+  }
   const scheme = geographic ? Geographic : WebMercator;
   const numX = scheme.numX(tile.z);
   const numY = scheme.numY(tile.z);
+  const polarMask = geographic
+    ? 0
+    : (tile.y === 0 ? 1 : 0) | (tile.y === numY - 1 ? 2 : 0);
   const lonC = scheme.xLng(tile.x + 0.5, tile.z) * RAD;
   const latC = scheme.yLat(tile.y + 0.5, tile.z) * RAD;
   const lonDeg = scheme.xLng(tile.x + 0.5, tile.z);
@@ -622,9 +742,9 @@ export function packTerrainPatchParams(
   out[18] = sinLatC;
   out[19] = cosLatC;
 
-  // vec4(5): spanRad (tileSpanLonRad, tileSpanLatRad, latC_rad, centreMercX)
+  // vec4(5): spanRad (tileSpanLonRad, tileSpanLatRad | poleElevation for Web Mercator, latC_rad, centreMercX)
   out[20] = tileSpanLonRad;
-  out[21] = tileSpanLatRad;
+  out[21] = geographic ? tileSpanLatRad : poleElevation;
   out[22] = latC;
   out[23] = mercCXHi;
 
@@ -636,11 +756,11 @@ export function packTerrainPatchParams(
   out[26] = (tile.x + 1) / numX - 0.5;
   out[27] = segments;
 
-  // vec4(7): textureUV (scale, offsetX, offsetY, 0)
+  // vec4(7): textureUV (scale, offsetX, offsetY, polarMask: bit 0=North cap, bit 1=South cap)
   out[28] = uv[0];
   out[29] = uv[1];
   out[30] = uv[2];
-  out[31] = 0;
+  out[31] = polarMask;
 
   return out;
 }
@@ -770,21 +890,30 @@ export function evaluateTerrainVertexCPU(
   readonly light: readonly [number, number];
 } {
   const f = Math.fround;
+  const isNorthCap = skirtCode === NORTH_POLAR_CAP_CODE;
+  const isSouthCap = skirtCode === SOUTH_POLAR_CAP_CODE;
+  const isPolarCap = isNorthCap || isSouthCap;
+  const segU = Math.trunc(patch[27]);
+  const rawRow = row;
+  const surfaceRow = isPolarCap ? (isSouthCap ? segU : 0) : rawRow;
   const invSeg = f(patch[7]);
   const uTex = f(f(col) * invSeg);
-  const vTex = f(f(row) * invSeg);
-  const skirtActive = skirtCode > 0.5 && frame[40] >= SKIRT_OPAQUE_THRESHOLD && frame[31] > 0;
+  const vTex = f(f(surfaceRow) * invSeg);
+  const skirtActive = skirtCode > 0.5 && skirtCode < 4.5 && frame[40] >= SKIRT_OPAQUE_THRESHOLD && frame[31] > 0;
   const flare = skirtActive ? f(SKIRT_OUTWARD_FLARE) : f(0);
   const u = f(uTex + (skirtCode === 3 ? f(-flare) : skirtCode === 4 ? flare : f(0)));
   const v = f(vTex + (skirtCode === 1 ? f(-flare) : skirtCode === 2 ? flare : f(0)));
-  const segU = Math.trunc(patch[27]);
   const stride = segU + 3;
-  const sampleIdx = (row + 1) * stride + (col + 1);
+  const sampleIdx = (surfaceRow + 1) * stride + (col + 1);
   const exag = f(frame[52]);
   const skirtDrop = skirtActive
     ? f(Math.max(SKIRT_MIN_DROP_M, Math.min(SKIRT_MAX_DROP_M, f(f(patch[4]) * f(SKIRT_DROP_FRACTION)))))
     : f(0);
-  const hExag = f(f(f(heights[sampleIdx]) * exag) - skirtDrop);
+  const poleFrac = isPolarCap ? f(f(rawRow) / f(POLAR_CAP_RINGS)) : f(0);
+  const baseH = isPolarCap
+    ? f(f(heights[sampleIdx]) + f(f(f(patch[21]) - f(heights[sampleIdx])) * poleFrac))
+    : f(heights[sampleIdx]);
+  const hExag = f(f(baseH * exag) - skirtDrop);
 
   const isGeo = patch[6] > 0.5;
   const sinLonC = f(patch[16]);
@@ -793,7 +922,11 @@ export function evaluateTerrainVertexCPU(
   const cosLatC = f(patch[19]);
   const dLon = f(f(u - f(0.5)) * f(patch[20]));
   let dLat = f(0);
-  if (isGeo) {
+  if (isPolarCap) {
+    const capSign = f(isSouthCap ? -1 : 1);
+    const capLat = f(capSign * f(f(MAX_LAT_RAD) + f(f(f(Math.PI * 0.5) - f(MAX_LAT_RAD)) * poleFrac)));
+    dLat = f(capLat - f(patch[22]));
+  } else if (isGeo) {
     dLat = f(f(f(0.5) - v) * f(patch[21]));
   } else {
     const dY = f(f(f(0.5) - v) * f(f(patch[5]) / f(WGS84_A)));
@@ -823,8 +956,10 @@ export function evaluateTerrainVertexCPU(
   const cosLon = f(cosLonC + dCosLon);
 
   const latApprox = f(f(patch[22]) + dLat);
-  if (isGeo && Math.abs(latApprox) >= f(POLE_SNAP_RAD)) {
-    const sgn = f(latApprox >= 0 ? 1 : -1);
+  const isExactPole = (isGeo && Math.abs(latApprox) >= f(POLE_SNAP_RAD)) ||
+    (isPolarCap && rawRow >= POLAR_CAP_RINGS - 0.5);
+  if (isExactPole) {
+    const sgn = f(isPolarCap ? (isSouthCap ? -1 : 1) : (latApprox >= 0 ? 1 : -1));
     dSinLat = f(sgn - sinLatC);
     dCosLat = f(-cosLatC);
     sinLat = sgn;
@@ -898,9 +1033,15 @@ export function evaluateTerrainVertexCPU(
   const dEY = f(f(dP * sinLon) + f(pC * dSinLon) + f(f(hExag * cosLat) * sinLon));
   const dEZ = f(f(f(1 - e2) * f(f(dN * sinLat) + f(Nc * dSinLat))) + f(hExag * sinLat));
 
-  const deltaX = f(f(f(patch[8]) - f(frame[20])) + f(f(patch[12]) - f(frame[24])) + dEX);
-  const deltaY = f(f(f(patch[9]) - f(frame[21])) + f(f(patch[13]) - f(frame[25])) + dEY);
-  const deltaZ = f(f(f(patch[10]) - f(frame[22])) + f(f(patch[14]) - f(frame[26])) + dEZ);
+  const deltaX = isExactPole
+    ? f(f(f(0) - f(frame[20])) + f(f(0) - f(frame[24])))
+    : f(f(f(patch[8]) - f(frame[20])) + f(f(patch[12]) - f(frame[24])) + dEX);
+  const deltaY = isExactPole
+    ? f(f(f(0) - f(frame[21])) + f(f(0) - f(frame[25])))
+    : f(f(f(patch[9]) - f(frame[21])) + f(f(patch[13]) - f(frame[25])) + dEY);
+  const deltaZ = isExactPole
+    ? f(f(f(f(sinLat * f(WGS84_B_HI)) - f(frame[22])) + f(f(sinLat * f(WGS84_B_LO)) - f(frame[26]))) + f(sinLat * hExag))
+    : f(f(f(patch[10]) - f(frame[22])) + f(f(patch[14]) - f(frame[26])) + dEZ);
 
   const flatX = f(xyX * f(frame[23]));
   const flatY = f(xyY * f(frame[23]));
@@ -913,7 +1054,7 @@ export function evaluateTerrainVertexCPU(
   const localZ = f(f(flatZ + f(f(globeZ - flatZ) * curve)) - f(frame[43]));
 
   let shade = f(1);
-  if (frame[55] > 0.5 && cosLat > f(HILLSHADE_COS_EPSILON)) {
+  if (!isPolarCap && frame[55] > 0.5 && cosLat > f(HILLSHADE_COS_EPSILON)) {
     const dx = f(f(patch[24]) * f(N * cosLat));
     const dLatSpan = isGeo ? f(f(2) * f(patch[25])) : f(f(f(2) * f(patch[25])) * cosLat);
     const dy = f(f(f(dLatSpan * N) * f(1 - e2)) * f(rN * rN));
@@ -1113,8 +1254,16 @@ export class TerrainGridGeometry {
     const existing = this.cache.get(segments);
     if (existing) return existing;
 
-    const { vertices: vertData, indices: idxData, indexFormat, indexCount } =
-      buildTerrainGridBuffers(segments);
+    const {
+      vertices: vertData,
+      indices: idxData,
+      indexFormat,
+      indexCount,
+      northCapFirstIndex,
+      northCapIndexCount,
+      southCapFirstIndex,
+      southCapIndexCount,
+    } = buildTerrainGridBuffers(segments);
     const vertices = this.services.uploader.uploadBuffer(
       vertData,
       GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -1131,7 +1280,17 @@ export class TerrainGridGeometry {
       this.services.bufferPool.release(vertices);
       throw cause;
     }
-    const lease: TerrainGridLease = { segments, vertices, indices, indexFormat, indexCount };
+    const lease: TerrainGridLease = {
+      segments,
+      vertices,
+      indices,
+      indexFormat,
+      indexCount,
+      northCapFirstIndex,
+      northCapIndexCount,
+      southCapFirstIndex,
+      southCapIndexCount,
+    };
     this.cache.set(segments, lease);
     return lease;
   }
@@ -1161,6 +1320,7 @@ export class TerrainGridGeometry {
  * @param geographic True for 2:1 geographic matrix, false for Web Mercator.
  * @param segments Grid subdivisions along each edge.
  * @param paddedRawHeights `(segments + 3)²` unexaggerated raw heights in metres.
+ * @param poleElevation Optional raw unexaggerated elevation at ±90° in metres for Web Mercator polar caps.
  * @returns Resident per-patch GPU handles and bind groups.
  * @example const gpu = createTerrainGpuPatch(device, services, pipeline, tile, false, 32, heights)
  * @stability internal
@@ -1173,6 +1333,7 @@ export function createTerrainGpuPatch(
   geographic: boolean,
   segments: number,
   paddedRawHeights: Float32Array,
+  poleElevation = 0,
 ): TerrainGpuPatchResources {
   const heightsBuffer = services.bufferPool.acquire(
     paddedRawHeights.byteLength,
@@ -1182,7 +1343,14 @@ export function createTerrainGpuPatch(
   let paramsBuffer: BufferLease | undefined;
   try {
     services.uploader.writeUniform(heightsBuffer, paddedRawHeights);
-    const paramsData = packTerrainPatchParams(new Float32Array(TERRAIN_PATCH_FLOATS), tile, geographic, segments);
+    const paramsData = packTerrainPatchParams(
+      new Float32Array(TERRAIN_PATCH_FLOATS),
+      tile,
+      geographic,
+      segments,
+      [1, 0, 0],
+      poleElevation,
+    );
     paramsBuffer = services.bufferPool.acquire(
       TERRAIN_PATCH_FLOATS * 4,
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -1372,6 +1540,25 @@ export class UnifiedTerrainRenderer {
       pass.setBindGroup(2, gpu.paramsGroup);
       pass.setBindGroup(3, textureGroup);
       pass.drawIndexed(currentGrid!.indexCount, instances);
+      // Extend boundary Web Mercator tiles cleanly across ±85.051° → ±90° on curved/morph frames
+      // without changing vertex buffers, index buffers, or bind groups (zero cost in 2D/2.5D).
+      if (style.curvature > 0) {
+        const polarMask = Math.trunc(gpu.paramsData[31]);
+        if ((polarMask & 1) !== 0) {
+          pass.drawIndexed(
+            currentGrid!.northCapIndexCount,
+            instances,
+            currentGrid!.northCapFirstIndex,
+          );
+        }
+        if ((polarMask & 2) !== 0) {
+          pass.drawIndexed(
+            currentGrid!.southCapIndexCount,
+            instances,
+            currentGrid!.southCapFirstIndex,
+          );
+        }
+      }
       drawn++;
     }
     return drawn;

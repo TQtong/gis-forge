@@ -221,10 +221,11 @@ export class UnifiedRaster {
   private grid(coord: Tile): DualGridOptions {
     const { z, x, y } = coord;
     const { sample, geographic } = this.options;
+    const extendPoles = !geographic;
     // Hold angular error constant over the first levels. At z=2 the geographic
     // mesh occupies 15 MiB for all 32 tiles (32² cells × 6 × 80 bytes each).
     const segments = Math.max(sample ? 16 : 4, (geographic ? 128 : 192) / 2 ** z);
-    const options = { x, y, z, geographic, segments };
+    const options: DualGridOptions = { x, y, z, geographic, segments, extendPoles };
     if (!sample) return options;
     const heights = new Float32Array((segments + 1) ** 2);
     const scheme = this.source.scheme;
@@ -237,7 +238,9 @@ export class UnifiedRaster {
         heights[row * (segments + 1) + col] = sample(canonical, lat) ?? 0;
       }
     }
-    return { ...options, heights };
+    const northPoleHeight = extendPoles && y === 0 ? (sample(0, 90) ?? 0) : undefined;
+    const southPoleHeight = extendPoles && y === scheme.numY(z) - 1 ? (sample(0, -90) ?? 0) : undefined;
+    return { ...options, heights, northPoleHeight, southPoleHeight };
   }
 
   /**
@@ -358,10 +361,11 @@ export class UnifiedRaster {
     let z = Math.min(limit, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
     if (z <= base) return this.roots;
     const ideal = z;
-    // Curved 3D/morph terrain needs 3D elevation-shifted frustum AABBs and horizon
-    // culling at every tilt; sea-level 9-point probes miss edge valleys/ridges at
-    // close zoom and collapse tilted skies to a coarse whole-world z=3 grid.
-    if (style.perspective > 0 && style.terrain && style.curvature > 0) {
+    // Curved 3D/morph terrain — and close-up curved views over either pole — need 3D
+    // frustum AABBs and horizon culling; 9-point lon/lat unwrapping around ±90° can drop
+    // a 90° longitude wedge when the pole sits inside the viewport.
+    if (style.perspective > 0 && style.curvature > 0 &&
+        (style.terrain || (!this.options.geographic && Math.abs(lat) >= MAX_LATITUDE - 1))) {
       const leaves = unifiedCover(style, scheme, base, ideal, DETAIL_LIMIT);
       if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
     }
@@ -377,6 +381,11 @@ export class UnifiedRaster {
       const x = point[0] + Math.round((lon - point[0]) / 360) * 360;
       west = Math.min(west, x); east = Math.max(east, x);
       south = Math.min(south, point[1]); north = Math.max(north, point[1]);
+    }
+    if (style.perspective > 0 && style.curvature > 0 && !this.options.geographic &&
+        (north >= MAX_LATITUDE || south <= -MAX_LATITUDE)) {
+      const leaves = unifiedCover(style, scheme, base, ideal, DETAIL_LIMIT);
+      if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
     }
     // If the far edge covers too many tiles, back off one level at a time.
     for (; z > base; z--) {
@@ -470,8 +479,11 @@ export class UnifiedRaster {
     }
     const center = lon - 360 * Math.floor((lon + 180) / 360);
     const { scheme } = this.source;
-    const focus = this.meshTiles.find(t => t.x === Math.floor(scheme.lngX(center, t.z)) &&
-      t.y === Math.floor(scheme.latY(lat, t.z)));
+    const focus = this.meshTiles.find(t => {
+      const ny = scheme.numY(t.z);
+      const row = Math.max(0, Math.min(ny - 1, Math.floor(scheme.latY(lat, t.z))));
+      return t.x === Math.floor(scheme.lngX(center, t.z)) && t.y === row;
+    });
     this.focus = focus ?? this.meshTiles[0];
     this.relief.update(terrain, this.meshTiles, !waiting && (!planar || this.focusReady(lon, lat)), this.focus);
   }
@@ -489,7 +501,9 @@ export class UnifiedRaster {
     const { scheme } = this.source;
     lon -= 360 * Math.floor((lon + 180) / 360);
     for (const t of this.desired) {
-      if (t.x !== Math.floor(scheme.lngX(lon, t.z)) || t.y !== Math.floor(scheme.latY(lat, t.z))) continue;
+      const ny = scheme.numY(t.z);
+      const row = Math.max(0, Math.min(ny - 1, Math.floor(scheme.latY(lat, t.z))));
+      if (t.x !== Math.floor(scheme.lngX(lon, t.z)) || t.y !== row) continue;
       if (this.retries.has(t.key) || this.cache.has(t.key)) return true;
       // Up to 4x magnification preserves a useful preview while zooming.
       for (let span = 2; span <= 4; span *= 2) {
