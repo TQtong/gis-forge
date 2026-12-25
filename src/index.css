@@ -181,9 +181,9 @@ select {
 .ambient-orb {
   position: absolute;
   border-radius: 9999px;
-  filter: blur(92px);
+  filter: blur(88px);
   will-change: transform;
-  opacity: 0.42;
+  opacity: 0.56;
 }
 
 :root[data-theme="light"] .ambient-orb {
@@ -254,7 +254,7 @@ select {
 }
 
 .ambient-wave-svg {
-  opacity: 0.65;
+  opacity: 0.82;
 }
 
 :root[data-theme="light"] .ambient-wave-svg {
@@ -399,9 +399,9 @@ select {
 
 /* ── Scroll Reveal Utility ── */
 .reveal-section {
-  opacity: 0;
-  transform: translate3d(0, 24px, 0);
-  transition: opacity 640ms cubic-bezier(0.22, 1, 0.36, 1), transform 640ms cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0.12;
+  transform: translate3d(0, 16px, 0);
+  transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .reveal-section[data-visible="true"] {

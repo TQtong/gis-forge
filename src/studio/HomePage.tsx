@@ -206,7 +206,7 @@ function RevealSection({
           observer.disconnect();
         }
       },
-      { threshold: 0.12, rootMargin: '0px 0px -40px 0px' },
+      { threshold: 0.01, rootMargin: '120px 0px 120px 0px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
@@ -476,7 +476,7 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
         { k: 'Client GIS', v: '9 Built-in Analyses' },
       ]
     : [
-        { k: '单画布融合', v: '2D / 2.5D / 3D 无缝变形' },
+        { k: '单画布融合', v: '2D/2.5D/3D 无缝变形' },
         { k: '轨道级深度', v: '强制有限 Reversed-Z' },
         { k: '纯净内核', v: '0 外部运行时依赖' },
         { k: '内置空间分析', v: '9 类纯前端自研算法' },
@@ -549,10 +549,12 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
                 </span>
               </div>
 
-              <h1 className="animate-hero-2 font-display text-[38px] font-bold leading-[1.06] tracking-[-0.03em] sm:text-[54px] lg:text-[62px] xl:text-[68px]">
-                <span className="text-white">{isEn ? 'Next-Gen Native WebGPU' : '下一代原生 WebGPU'}</span>
+              <h1 className="animate-hero-2 font-display text-[34px] font-bold leading-[1.08] tracking-[-0.03em] sm:text-[46px] lg:text-[50px] xl:text-[58px] 2xl:text-[66px]">
+                <span className="text-white sm:whitespace-nowrap">
+                  {isEn ? 'Next-Gen Native WebGPU' : '下一代原生 WebGPU'}
+                </span>
                 <br />
-                <span className="text-photonic-gradient">
+                <span className="text-photonic-gradient sm:whitespace-nowrap">
                   {isEn ? '2D / 2.5D / 3D GIS Engine' : '全维度地理空间引擎'}
                 </span>
               </h1>
@@ -588,7 +590,7 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
               </div>
 
               {/* 左侧轻量玻璃态架构锚点条：平衡超宽屏左侧视觉比重并直击核心差异 */}
-              <div className="animate-hero-4 grid max-w-[40rem] grid-cols-2 gap-2.5 pt-3 sm:grid-cols-4">
+              <div className="animate-hero-4 grid max-w-[44rem] grid-cols-2 gap-2.5 pt-3 sm:grid-cols-4">
                 {heroCapabilityHighlights.map((item) => (
                   <div
                     key={item.k}
@@ -597,7 +599,9 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
                     <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
                       {item.k}
                     </div>
-                    <div className="mt-0.5 text-xs font-semibold text-slate-100">{item.v}</div>
+                    <div className="mt-0.5 text-[11.5px] font-semibold text-slate-100 whitespace-nowrap">
+                      {item.v}
+                    </div>
                   </div>
                 ))}
               </div>
