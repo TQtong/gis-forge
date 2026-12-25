@@ -145,15 +145,15 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
   const gpuBudgetRatio = Math.min(100, Math.round((snapshot.memoryMb / 512) * 100));
 
   return (
-    <main className="h-full w-full overflow-y-auto bg-[var(--bg-primary)] text-[var(--text-primary)]">
+    <main className="orbital-mesh-bg h-full w-full overflow-y-auto bg-[var(--bg-primary)] text-[var(--text-primary)]">
       <div className="mx-auto max-w-6xl space-y-8 px-5 py-10 sm:px-8">
         {/* 顶头 */}
         <header className="flex flex-col justify-between gap-4 border-b border-[var(--border)] pb-6 md:flex-row md:items-end">
           <div>
-            <p className="text-xs font-semibold text-[var(--accent)]">
+            <span className="inline-flex items-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-1 font-mono text-[11px] font-semibold text-[var(--accent)]">
               {locale === 'en' ? 'GPU Diagnostics' : '引擎监控台'}
-            </p>
-            <h1 className="mt-2 font-display text-2xl font-semibold sm:text-3xl">
+            </span>
+            <h1 className="mt-3 font-display text-2xl font-bold sm:text-3xl">
               {locale === 'en'
                 ? 'Live WebGPU Telemetry & Frame Budget'
                 : '实时 WebGPU 性能与渲染管线诊断'}
@@ -170,10 +170,10 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
               type="button"
               aria-pressed={probeActive}
               onClick={() => setProbeActive((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-[12.5px] font-semibold transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-bold transition-colors ${
                 probeActive
                   ? 'border border-[var(--error)]/45 bg-[var(--error)]/12 text-[var(--error)]'
-                  : 'bg-[var(--accent)] text-[var(--accent-ink)] hover:opacity-92'
+                  : 'btn-photonic'
               }`}
             >
               {probeActive ? (
@@ -194,7 +194,7 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
             <button
               type="button"
               onClick={() => props.onOpenWorkbench('huashan')}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-active)] bg-[var(--bg-panel)] px-3.5 py-2 text-[12.5px] font-medium transition-colors hover:border-[var(--accent)]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-active)] bg-[var(--bg-panel)] px-4 py-2 text-[12.5px] font-semibold transition-colors hover:border-[var(--accent)]"
             >
               <span>{locale === 'en' ? 'Inspect in Studio' : '进入在线工作台'}</span>
               <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />

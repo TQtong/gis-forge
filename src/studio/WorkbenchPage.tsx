@@ -1545,7 +1545,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         {/* 悬浮顶中 2D / 2.5D / 3D 无缝维度切换胶囊 */}
         <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex items-center justify-between px-3">
           {/* 左上场景标识 */}
-          <div className="pointer-events-auto hidden items-center gap-2 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 px-3 py-1.5 backdrop-blur-md sm:flex">
+          <div className="pointer-events-auto hidden items-center gap-2 rounded-full border border-[var(--border-active)] bg-[var(--bg-toolbar)]/88 px-3.5 py-1.5 shadow-lg backdrop-blur-xl sm:flex">
             <Sparkles aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span className="text-[12px] font-semibold text-[var(--text-primary)]">
               {locale === 'en' ? scene.nameEn : scene.nameZh}
@@ -1556,7 +1556,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           <div
             role="group"
             aria-label={locale === 'en' ? 'Switch projection mode' : '切换投影维度'}
-            className="pointer-events-auto mx-auto flex items-center gap-0.5 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 p-0.5 shadow-lg backdrop-blur-md sm:mx-0"
+            className="pointer-events-auto mx-auto flex items-center gap-0.5 rounded-full border border-[var(--border-active)] bg-[var(--bg-toolbar)]/88 p-1 shadow-[0_12px_32px_-12px_var(--accent-glow)] backdrop-blur-xl sm:mx-0"
           >
             {(['2d', '25d', '3d'] as const).map((m) => {
               const active = viewMode === m;
@@ -1566,9 +1566,9 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                   type="button"
                   aria-pressed={active}
                   onClick={() => handleSwitchMode(m)}
-                  className={`rounded px-3.5 py-1 font-mono text-[12px] font-semibold transition-colors ${
+                  className={`rounded-full px-3.5 py-1 font-mono text-[12px] font-semibold transition-colors ${
                     active
-                      ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-[0_0_16px_-4px_var(--accent-glow)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -1586,7 +1586,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                 setRightOpen(true);
                 setInspectorTab('code');
               }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] backdrop-blur-md transition-colors hover:border-[var(--accent)]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-active)] bg-[var(--bg-toolbar)]/88 px-3.5 py-1.5 text-[12px] font-semibold text-[var(--text-primary)] shadow-lg backdrop-blur-xl transition-colors hover:border-[var(--accent)]"
             >
               <Code2 aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span className="hidden md:inline">{t.workbench.viewCode}</span>
@@ -1597,7 +1597,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                 onClick={() => setRightOpen(true)}
                 title={locale === 'en' ? 'Open inspector' : '展开右侧检查器'}
                 aria-label={locale === 'en' ? 'Open inspector' : '展开右侧检查器'}
-                className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-active)] bg-[var(--bg-toolbar)]/88 text-[var(--text-secondary)] backdrop-blur-xl transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
               >
                 <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
               </button>

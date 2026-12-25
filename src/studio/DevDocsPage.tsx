@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { StudioLocale, StudioSceneId } from './types.ts';
+import { HighlightedCodeBlock } from './home/InteractiveBentoWidgets.tsx';
 
 /** 开发者中心 Props 契约。 */
 export interface DevDocsPageProps {
@@ -299,15 +300,15 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
   };
 
   return (
-    <main className="h-full w-full overflow-y-auto bg-[var(--bg-primary)] text-[var(--text-primary)]">
+    <main className="orbital-mesh-bg h-full w-full overflow-y-auto bg-[var(--bg-primary)] text-[var(--text-primary)]">
       <div className="mx-auto max-w-6xl space-y-14 px-5 py-10 sm:px-8">
         {/* 页头 */}
         <header className="flex flex-col justify-between gap-4 border-b border-[var(--border)] pb-7 md:flex-row md:items-end">
           <div className="max-w-2xl">
-            <p className="text-xs font-semibold text-[var(--accent)]">
+            <span className="inline-flex items-center rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-1 font-mono text-[11px] font-semibold text-[var(--accent)]">
               {locale === 'en' ? 'Developer Documentation' : '开发者中心'}
-            </p>
-            <h1 className="mt-2 font-display text-2xl font-semibold tracking-tight sm:text-3xl">
+            </span>
+            <h1 className="mt-3 font-display text-2xl font-bold tracking-tight sm:text-3xl">
               {locale === 'en'
                 ? 'Build Native WebGPU GIS Apps in Minutes'
                 : '选型、架构边界与扩展接入指南'}
@@ -323,7 +324,7 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
             <button
               type="button"
               onClick={props.onOpenExamples}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
+              className="btn-photonic inline-flex items-center gap-1.5 rounded-full px-5 py-2.5 text-[13px] font-bold"
             >
               <span>{locale === 'en' ? 'Open Examples Lab' : '打开功能实验室'}</span>
               <ArrowRight aria-hidden="true" className="h-4 w-4" />
@@ -431,9 +432,9 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
               </div>
             </div>
 
-            <pre className="overflow-x-auto bg-[var(--bg-code)] p-5 font-mono text-[12px] leading-relaxed text-slate-100">
-              <code>{selectedPreset.snippet}</code>
-            </pre>
+            <div className="bg-[var(--bg-code)]">
+              <HighlightedCodeBlock code={selectedPreset.snippet} />
+            </div>
           </div>
         </section>
 
@@ -606,9 +607,9 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
               </button>
             </div>
 
-            <pre className="overflow-x-auto bg-[var(--bg-code)] p-5 font-mono text-[12px] leading-relaxed text-slate-100">
-              <code>{selectedEp.snippet}</code>
-            </pre>
+            <div className="bg-[var(--bg-code)]">
+              <HighlightedCodeBlock code={selectedEp.snippet} />
+            </div>
           </div>
 
           {/* 引擎 4 大底层硬契约（细线分栏） */}
