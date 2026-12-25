@@ -87,7 +87,7 @@ export function AmbientDynamicBg(): ReactElement {
     <div
       ref={layerRef}
       aria-hidden="true"
-      className="ambient-dynamic-layer pointer-events-none fixed inset-0 z-0 overflow-hidden"
+      className="ambient-dynamic-layer pointer-events-none fixed inset-x-0 top-[56px] bottom-0 z-0 overflow-hidden"
     >
       {/* 1. 三组大尺度有机漂移极光星云球 */}
       <div className="ambient-orb ambient-orb-1" />

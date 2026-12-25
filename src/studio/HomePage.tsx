@@ -1,8 +1,8 @@
 /**
  * @file 第一界面：GIS-Forge 交互式产品官网首页（Home Portal）。
- * 与第二屏真实 WebGPU GIS 业务引擎解耦，围绕“交互式 Web 体验”彻底重构六幕结构：
- * 1. 全屏原生 WebGPU+WGSL 粒子/波场/矩阵交互首屏（拖拽旋转、点击释放冲击波、切换视觉形态与光谱色系）；
- * 2. 动态技术跑马灯与滚动触发的数字跳动工程指标带；
+ * 与第二屏真实 WebGPU GIS 业务引擎解耦，围绕“全宽动感交互式 Web 体验”构建六幕结构：
+ * 1. 全宽原生 WebGPU+WGSL 10 种三维形态 × 10 套光谱随机自动演变首屏（全宽星尘与极光背景、拖拽旋转、点击冲击波、双击切换，无笨重底部切换栏）；
+ * 2. 动态技术跑马灯与滚动触发的数字跳动工程指标带（覆盖于全页流动星云与地形光波动态背景之上）；
  * 3. 可亲手把玩的 Bento 微交互实验室（2D/2.5D/3D 变形器、Reversed-Z 精度对比滑块、FrameGraph 流水线、Split-Double 防抖、包体仪表）；
  * 4. 3D 视差倾斜的第二屏 GIS 工作台场景传送门；
  * 5. 交互式行业解决方案切换台与架构技术对照表；
@@ -28,11 +28,10 @@ import {
   Globe2,
   Layers,
   Mountain,
-  Pause,
-  Play,
   Sparkles,
   Zap,
 } from 'lucide-react';
+import { AmbientDynamicBg } from './home/AmbientDynamicBg.tsx';
 import {
   ExplodedArchitectureStack,
   FrameGraphPipelineWidget,
@@ -46,9 +45,9 @@ import {
 } from './home/InteractiveBentoWidgets.tsx';
 import {
   WebGPUHeroFX,
-  type HeroFxMode,
-  type HeroFxPalette,
+  type HeroFxTelemetry,
 } from './home/WebGPUHeroFX.tsx';
+import { HERO_PALETTES, HERO_SHAPES, TOTAL_HERO_PARTICLES } from './home/hero-shapes.ts';
 import { getStudioMessages } from './i18n.ts';
 import { STUDIO_SCENES } from './scenes.ts';
 import type {
@@ -298,11 +297,19 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
   const isEn = locale === 'en';
   const scrollRootRef = useRef<HTMLElement | null>(null);
 
-  // 首屏 WebGPU 视觉交互状态
-  const [fxMode, setFxMode] = useState<HeroFxMode>('globe');
-  const [fxPalette, setFxPalette] = useState<HeroFxPalette>('cyan');
-  const [fxPaused, setFxPaused] = useState(false);
-  const [fxStats, setFxStats] = useState({ fps: 60, particles: 4096, webgpu: true });
+  // 首屏 WebGPU 10 态自动轮播实时遥测
+  const [fxTelemetry, setFxTelemetry] = useState<HeroFxTelemetry>(() => ({
+    fps: 60,
+    particles: TOTAL_HERO_PARTICLES,
+    webgpu: true,
+    shapeId: HERO_SHAPES[0]!.id,
+    shapeZh: HERO_SHAPES[0]!.labelZh,
+    shapeEn: HERO_SHAPES[0]!.labelEn,
+    paletteId: HERO_PALETTES[0]!.id,
+    paletteZh: HERO_PALETTES[0]!.labelZh,
+    paletteEn: HERO_PALETTES[0]!.labelEn,
+    accentHex: HERO_PALETTES[0]!.accentHex,
+  }));
 
   // 行业方案交互页签 & 代码台状态
   const [industry, setIndustry] = useState<IndustryKey>('city');
@@ -461,204 +468,160 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
     },
   ];
 
-  const fxModeChoices: readonly { readonly id: HeroFxMode; readonly zh: string; readonly en: string }[] = [
-    { id: 'globe', zh: '星云粒子球', en: 'Particle Globe' },
-    { id: 'terrain', zh: '地形能量波', en: 'Terrain Wave' },
-    { id: 'matrix', zh: '城市光柱阵', en: 'City Matrix' },
-  ];
-
-  const fxPaletteChoices: readonly {
-    readonly id: HeroFxPalette;
-    readonly labelZh: string;
-    readonly labelEn: string;
-    readonly swatch: string;
-  }[] = [
-    { id: 'cyan', labelZh: '深海极光青', labelEn: 'Aurora Cyan', swatch: '#00e5ff' },
-    { id: 'violet', labelZh: '量子星云紫', labelEn: 'Quantum Violet', swatch: '#a855f7' },
-    { id: 'solar', labelZh: '日冕脉冲琥珀', labelEn: 'Solar Amber', swatch: '#f59e0b' },
-  ];
+  const heroCapabilityHighlights = isEn
+    ? [
+        { k: 'Unified Surface', v: '2D / 2.5D / 3D Morph' },
+        { k: 'Depth Precision', v: 'Finite Reversed-Z' },
+        { k: 'Engine Runtime', v: '0 External Deps' },
+        { k: 'Client GIS', v: '9 Built-in Analyses' },
+      ]
+    : [
+        { k: '单画布融合', v: '2D / 2.5D / 3D 无缝变形' },
+        { k: '轨道级深度', v: '强制有限 Reversed-Z' },
+        { k: '纯净内核', v: '0 外部运行时依赖' },
+        { k: '内置空间分析', v: '9 类纯前端自研算法' },
+      ];
 
   return (
     <main
       ref={scrollRootRef}
-      className="orbital-mesh-bg flex-1 overflow-y-auto scroll-smooth bg-[var(--bg-primary)] text-[var(--text-primary)]"
+      className="orbital-mesh-bg relative flex-1 overflow-y-auto scroll-smooth bg-[var(--bg-primary)] text-[var(--text-primary)]"
     >
+      {/* 全页滚动动态流光星云、流动地形光波与星尘底层（替代单调静态网格） */}
+      <AmbientDynamicBg />
+
       {/* ════════════════════════════════════════════════════════════════
-          第一幕：全屏原生 WebGPU + WGSL 炫酷视觉交互首屏（非 GIS 业务引擎）
+          第一幕：全宽原生 WebGPU 10 态自动变形交互首屏（无底部切换栏、全宽构图）
          ════════════════════════════════════════════════════════════════ */}
       <section
         aria-label={isEn ? 'GIS-Forge Interactive WebGPU Hero' : 'GIS-Forge WebGPU 交互式首屏'}
-        className="relative flex min-h-[600px] h-[calc(100dvh-56px)] max-h-[880px] w-full flex-col justify-between overflow-hidden bg-[#03050a] text-slate-50"
+        className="relative z-10 flex min-h-[620px] h-[calc(100dvh-56px)] max-h-[940px] w-full flex-col justify-between overflow-hidden bg-[#03050a] text-slate-50"
       >
-        {/* 原生 WebGPU WGSL 实时交互视觉特效画布（4,096 粒子 + 28 条飞弧 + 点击冲击波） */}
-        <WebGPUHeroFX
-          mode={fxMode}
-          palette={fxPalette}
-          paused={fxPaused}
-          onStats={setFxStats}
-        />
+        {/* 原生 WebGPU WGSL 10 态随机定时变形画布（4,096 主体粒子 + 1,024 全宽星尘 + 28 条飞弧） */}
+        <WebGPUHeroFX cycleIntervalMs={4800} onTelemetry={setFxTelemetry} />
 
-        {/* 左侧文字区柔化阅读暗角（pointer-events-none 放行整屏画布拖拽与冲击波点击） */}
+        {/* 柔和局部文字可读渐变，放行左侧全宽极光星尘与整屏拖拽/冲击波交互 */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#03050a]/92 via-[#03050a]/55 to-transparent lg:via-[#03050a]/35"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_52%_68%_at_22%_50%,rgba(3,5,10,0.68),rgba(3,5,10,0.22)_58%,transparent_84%)]"
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#03050a] via-[#03050a]/60 to-transparent"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[var(--bg-primary)]/90 via-[#03050a]/40 to-transparent"
         />
 
-        {/* 右上实时 WGSL Shader 遥测徽标 */}
-        <div className="pointer-events-none relative z-10 mx-auto flex w-full max-w-6xl items-center justify-between px-5 pt-5 sm:px-8">
-          <div className="animate-hero-1 inline-flex items-center gap-2 rounded-full border border-cyan-400/35 bg-[#07111f]/75 px-3.5 py-1.5 font-mono text-[11px] text-cyan-200 backdrop-blur-md">
-            <span
-              aria-hidden="true"
-              className="size-2 rounded-full bg-[#00e5ff] shadow-[0_0_10px_#00e5ff] animate-pulse"
-            />
-            <span translate="no">
-              {fxStats.webgpu
-                ? `WebGPU WGSL LIVE · ${fxStats.particles.toLocaleString()} Particles`
-                : 'WebGPU Ready Engine'}
-            </span>
-          </div>
-
-          <div
-            translate="no"
-            className="hidden items-center gap-3 rounded-full border border-white/12 bg-[#070d1a]/75 px-3.5 py-1.5 font-mono text-[11px] text-slate-300 backdrop-blur-md tabular-nums md:inline-flex"
-          >
-            <span className="text-emerald-400 font-semibold">{fxStats.fps || 60}&nbsp;FPS</span>
-            <span className="text-white/25">|</span>
-            <span>{fxMode.toUpperCase()} SHADER</span>
-          </div>
-        </div>
-
-        {/* 中部左对齐电影级主标题与核心行动入口 */}
-        <div className="pointer-events-none relative z-10 mx-auto flex w-full max-w-6xl flex-1 items-center px-5 py-6 sm:px-8">
-          <div className="max-w-[38rem] space-y-6">
-            <h1 className="animate-hero-2 font-display text-[36px] font-bold leading-[1.08] tracking-[-0.03em] sm:text-[52px] lg:text-[62px]">
-              <span className="text-white">{isEn ? 'Next-Gen Native WebGPU' : '下一代原生 WebGPU'}</span>
-              <br />
-              <span className="text-photonic-gradient">
-                {isEn ? '2D / 2.5D / 3D GIS Engine' : '全维度地理空间引擎'}
-              </span>
-            </h1>
-
-            <p className="animate-hero-3 max-w-[48ch] text-[15px] leading-[1.7] text-slate-300 sm:text-[16.5px]">
-              {t.home.subtitle}
-            </p>
-
-            <div className="animate-hero-4 pointer-events-auto flex flex-wrap items-center gap-3 pt-1">
-              <a
-                href="#workbench?scene=huashan"
-                onClick={(ev) => handleLink(ev, 'workbench', { scene: 'huashan' })}
-                className="btn-photonic inline-flex h-12 items-center gap-2 rounded-full px-6 text-[14px] font-bold"
-              >
-                <span>{t.home.ctaWorkbench}</span>
-                <ArrowRight aria-hidden="true" className="size-4" />
-              </a>
-              <a
-                href="#examples"
-                onClick={(ev) => handleLink(ev, 'examples')}
-                className="inline-flex h-12 items-center gap-2 rounded-full border border-white/20 bg-white/6 px-5 text-[14px] font-semibold text-white backdrop-blur-md transition-colors hover:border-cyan-400/55 hover:bg-white/12"
-              >
-                <span>{t.home.ctaExamples}</span>
-              </a>
-              <button
-                type="button"
-                onClick={handleScrollToLab}
-                className="inline-flex h-12 items-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium text-slate-300 transition-colors hover:text-cyan-300"
-              >
-                <span>{isEn ? 'Explore Capabilities' : '探索互动能力'}</span>
-                <ArrowDown aria-hidden="true" className="size-4 animate-bounce" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* 底部悬浮 WebGPU 交互控制台：现场变形粒子形态、切换光谱与暂停动效 */}
-        <div className="pointer-events-none relative z-10 mx-auto w-full max-w-6xl px-5 pb-6 sm:px-8">
-          <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/14 bg-[#070d1a]/80 px-4 py-3 shadow-[0_20px_50px_-20px_rgba(0,229,255,0.35)] backdrop-blur-xl">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="hidden text-xs text-slate-400 md:inline">
-                {isEn ? 'WGSL Stage:' : '实时 WebGPU 视觉：'}
-              </span>
-              <div
-                role="group"
-                aria-label={isEn ? 'Switch Hero WebGPU visual mode' : '切换首屏 WebGPU 视觉形态'}
-                className="inline-flex items-center rounded-full border border-white/12 bg-black/40 p-1"
-              >
-                {fxModeChoices.map((choice) => {
-                  const active = fxMode === choice.id;
-                  return (
-                    <button
-                      key={choice.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setFxMode(choice.id)}
-                      className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#00e5ff] text-[#021318] shadow-[0_0_18px_-4px_rgba(0,229,255,0.8)]'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {isEn ? choice.en : choice.zh}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              {/* 光谱色系点选 */}
-              <div
-                role="group"
-                aria-label={isEn ? 'Choose shader spectrum' : '切换特效光谱色系'}
-                className="flex items-center gap-1.5"
-              >
-                {fxPaletteChoices.map((p) => {
-                  const active = fxPalette === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      aria-pressed={active}
-                      aria-label={isEn ? p.labelEn : p.labelZh}
-                      title={isEn ? p.labelEn : p.labelZh}
-                      onClick={() => setFxPalette(p.id)}
-                      className={`size-5 rounded-full border-2 transition-transform ${
-                        active ? 'scale-115 border-white shadow-md' : 'border-white/20 opacity-75 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: p.swatch }}
-                    />
-                  );
-                })}
-              </div>
-
-              <span aria-hidden="true" className="hidden h-4 w-px bg-white/15 sm:inline-block" />
-
-              <span className="hidden text-xs text-slate-400 lg:inline">
-                {isEn ? 'Drag to orbit · Click for WGSL shockwave' : '拖拽旋转画布 · 点击释放能量冲击波'}
-              </span>
-
-              <button
-                type="button"
-                onClick={() => setFxPaused((p) => !p)}
-                aria-pressed={fxPaused}
-                aria-label={fxPaused ? (isEn ? 'Resume WebGPU motion' : '恢复动画') : (isEn ? 'Pause WebGPU motion' : '暂停动画')}
-                title={fxPaused ? (isEn ? 'Resume animation' : '恢复动画') : (isEn ? 'Pause animation' : '暂停动画')}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/15 bg-white/6 px-3 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-400/50 hover:text-white"
-              >
-                {fxPaused ? (
-                  <Play aria-hidden="true" className="size-3 text-cyan-300" />
-                ) : (
-                  <Pause aria-hidden="true" className="size-3 text-cyan-300" />
-                )}
-                <span className="hidden sm:inline">
-                  {fxPaused ? (isEn ? 'Play' : '播放') : (isEn ? 'Pause' : '暂停')}
+        {/* 全宽宽屏适配主体内容：锚定左侧视觉重心，右侧完整开放给 WebGPU 10 态粒子雕塑 */}
+        <div className="pointer-events-none relative z-10 mx-auto flex w-full max-w-[1640px] flex-1 items-center px-6 py-10 sm:px-10 lg:px-14 xl:px-20">
+          <div className="grid w-full grid-cols-1 items-center gap-8 lg:grid-cols-12">
+            <div className="space-y-6 lg:col-span-7 xl:col-span-6">
+              {/* 轻量实时 WebGPU 自动演变状态胶囊（跟随当前随机形态与色系同步微光） */}
+              <div className="animate-hero-1 flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-[#07111f]/70 px-3.5 py-1.5 font-mono text-[11px] text-slate-100 backdrop-blur-md">
+                  <span
+                    aria-hidden="true"
+                    className="size-2 rounded-full animate-pulse"
+                    style={{
+                      backgroundColor: fxTelemetry.accentHex,
+                      boxShadow: `0 0 12px ${fxTelemetry.accentHex}`,
+                    }}
+                  />
+                  <span translate="no">
+                    {fxTelemetry.webgpu
+                      ? `WebGPU LIVE · ${fxTelemetry.particles.toLocaleString()} Particles`
+                      : 'WebGPU Ready Engine'}
+                  </span>
                 </span>
-              </button>
+
+                <span
+                  aria-live="polite"
+                  className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 font-mono text-[11px] text-slate-300 backdrop-blur-md tabular-nums"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 rounded-full"
+                    style={{ backgroundColor: fxTelemetry.accentHex }}
+                  />
+                  <span>{isEn ? fxTelemetry.shapeEn : fxTelemetry.shapeZh}</span>
+                  <span className="text-white/25">·</span>
+                  <span translate="no" className="text-emerald-400">
+                    {fxTelemetry.fps || 60}&nbsp;FPS
+                  </span>
+                </span>
+              </div>
+
+              <h1 className="animate-hero-2 font-display text-[38px] font-bold leading-[1.06] tracking-[-0.03em] sm:text-[54px] lg:text-[62px] xl:text-[68px]">
+                <span className="text-white">{isEn ? 'Next-Gen Native WebGPU' : '下一代原生 WebGPU'}</span>
+                <br />
+                <span className="text-photonic-gradient">
+                  {isEn ? '2D / 2.5D / 3D GIS Engine' : '全维度地理空间引擎'}
+                </span>
+              </h1>
+
+              <p className="animate-hero-3 max-w-[52ch] text-[15px] leading-[1.72] text-slate-300 sm:text-[16.5px]">
+                {t.home.subtitle}
+              </p>
+
+              <div className="animate-hero-4 pointer-events-auto flex flex-wrap items-center gap-3 pt-1">
+                <a
+                  href="#workbench?scene=huashan"
+                  onClick={(ev) => handleLink(ev, 'workbench', { scene: 'huashan' })}
+                  className="btn-photonic inline-flex h-12 items-center gap-2 rounded-full px-6 text-[14px] font-bold"
+                >
+                  <span>{t.home.ctaWorkbench}</span>
+                  <ArrowRight aria-hidden="true" className="size-4" />
+                </a>
+                <a
+                  href="#examples"
+                  onClick={(ev) => handleLink(ev, 'examples')}
+                  className="inline-flex h-12 items-center gap-2 rounded-full border border-white/20 bg-white/7 px-5 text-[14px] font-semibold text-white backdrop-blur-md transition-colors hover:border-cyan-400/55 hover:bg-white/12"
+                >
+                  <span>{t.home.ctaExamples}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleScrollToLab}
+                  className="inline-flex h-12 items-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium text-slate-300 transition-colors hover:text-cyan-300"
+                >
+                  <span>{isEn ? 'Explore Capabilities' : '探索互动能力'}</span>
+                  <ArrowDown aria-hidden="true" className="size-4 animate-bounce" />
+                </button>
+              </div>
+
+              {/* 左侧轻量玻璃态架构锚点条：平衡超宽屏左侧视觉比重并直击核心差异 */}
+              <div className="animate-hero-4 grid max-w-[40rem] grid-cols-2 gap-2.5 pt-3 sm:grid-cols-4">
+                {heroCapabilityHighlights.map((item) => (
+                  <div
+                    key={item.k}
+                    className="rounded-xl border border-white/10 bg-[#081020]/60 px-3 py-2.5 backdrop-blur-md"
+                  >
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                      {item.k}
+                    </div>
+                    <div className="mt-0.5 text-xs font-semibold text-slate-100">{item.v}</div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
+        </div>
+
+        {/* 极简底部互动微提示与下滑锚点（彻底移除笨重手动切换栏） */}
+        <div className="pointer-events-none relative z-10 mx-auto flex w-full max-w-[1640px] items-center justify-between px-6 pb-5 sm:px-10 lg:px-14 xl:px-20">
+          <span className="hidden font-mono text-[11px] text-slate-400/90 sm:inline">
+            {isEn
+              ? 'Drag to orbit · Click for shockwave · Double-click to morph · Auto-cycling 10 shapes × 10 spectra'
+              : '拖拽旋转画布 · 点击释放冲击波 · 双击立即变形 · 10 种三维形态与光谱随机自动演变'}
+          </span>
+
+          <button
+            type="button"
+            onClick={handleScrollToLab}
+            aria-label={isEn ? 'Scroll to interactive lab' : '向下滚动至互动能力实验室'}
+            className="pointer-events-auto mx-auto inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-[#070d1a]/55 px-3.5 py-1.5 text-[11px] font-medium text-slate-300 backdrop-blur-md transition-colors hover:border-cyan-400/45 hover:text-cyan-200 sm:mx-0"
+          >
+            <span>{isEn ? 'Scroll to Explore' : '向下探索'}</span>
+            <ArrowDown aria-hidden="true" className="size-3.5" />
+          </button>
         </div>
       </section>
 
@@ -667,7 +630,7 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
          ════════════════════════════════════════════════════════════════ */}
       <div
         aria-hidden="true"
-        className="overflow-hidden border-y border-[var(--border)] bg-[var(--bg-toolbar)]/90 py-3"
+        className="relative z-10 overflow-hidden border-y border-[var(--border)] bg-[var(--bg-toolbar)]/75 py-3 backdrop-blur-md"
       >
         <div className="animate-orbital-marquee items-center gap-8">
           {[...MARQUEE_ITEMS, ...MARQUEE_ITEMS].map((label, idx) => (
@@ -685,9 +648,9 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
 
       <section
         aria-label={isEn ? 'Engine Benchmarks' : '核心工程指标'}
-        className="border-b border-[var(--border)] bg-[var(--bg-panel)]/55 backdrop-blur-sm"
+        className="relative z-10 border-b border-[var(--border)] bg-[var(--bg-panel)]/45 backdrop-blur-md"
       >
-        <div className="mx-auto grid max-w-6xl grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+        <div className="mx-auto grid max-w-[1400px] grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
           {[
             { target: 47, prefix: '', suffix: '', label: isEn ? 'Native Engine Packages' : '原生架构模块包' },
             { target: 0, prefix: '', suffix: '', label: isEn ? 'External Runtime Engine Deps' : '外部运行时引擎依赖' },
@@ -704,7 +667,7 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
         </div>
       </section>
 
-      <div className="mx-auto max-w-6xl space-y-24 px-5 py-16 sm:px-8 sm:py-24">
+      <div className="relative z-10 mx-auto max-w-[1400px] space-y-24 px-6 py-16 sm:px-10 sm:py-24 lg:px-12">
         {/* ════════════════════════════════════════════════════════════════
             第三幕：交互式核心能力 Bento 实验网格（每张卡片都可实时动手操作）
            ════════════════════════════════════════════════════════════════ */}
