@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { STUDIO_EXAMPLES } from '../../src/studio/ExamplesPage.tsx';
 import {
   DEFAULT_STUDIO_ROUTE,
   formatStudioHash,
@@ -70,5 +71,9 @@ describe('Studio router, i18n, and telemetry store', () => {
     } finally {
       unsub();
     }
+  });
+
+  it('keeps the Examples Lab catalog cleared to 0 cases until new cases are added', () => {
+    expect(STUDIO_EXAMPLES).toHaveLength(0);
   });
 });

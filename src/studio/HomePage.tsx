@@ -76,7 +76,6 @@ const QUICK_CODE_SNIPPETS: Record<
   {
     readonly labelZh: string;
     readonly labelEn: string;
-    readonly exampleId: string;
     readonly fileName: string;
     readonly code: string;
   }
@@ -84,7 +83,6 @@ const QUICK_CODE_SNIPPETS: Record<
   mapfull: {
     labelZh: '多维 MapFull',
     labelEn: 'MapFull Morph',
-    exampleId: 'morph-2d-25d-3d',
     fileName: 'morph-scene.ts',
     code: `import { MapFull } from '@gis-forge/preset-full';
 
@@ -102,7 +100,6 @@ map.setMode('25d', { duration: 700, zoom: 15.2, pitch: 52 });`,
   analysis: {
     labelZh: '自研空间分析',
     labelEn: 'Spatial Analysis',
-    exampleId: 'analysis-buffer',
     fileName: 'spatial-ops.ts',
     code: `import { BufferOps, BooleanOps, GridOps } from '@gis-forge/analysis';
 
@@ -122,7 +119,6 @@ map.addLayer({ id: 'analysis-fill', type: 'fill', source: 'analysis-out' });`,
   globe: {
     labelZh: '物理地球 Globe3D',
     labelEn: 'Globe3D',
-    exampleId: 'globe-atmosphere',
     fileName: 'orbital-globe.ts',
     code: `import { Globe3D } from '@gis-forge/preset-3d';
 
@@ -139,7 +135,6 @@ globe.setEffects({ clouds: { enabled: true, coverage: 0.35 }, shadows: { enabled
   extension: {
     labelZh: 'WGSL 着色器扩展',
     labelEn: 'WGSL Hook',
-    exampleId: 'harbor-extrusion',
     fileName: 'custom-hook.ts',
     code: `import { ShaderAssembler } from '@gis-forge/gpu';
 
@@ -969,10 +964,8 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
                     <span aria-live="polite">{copied ? t.home.copied : t.home.copyCode}</span>
                   </button>
                   <a
-                    href={`#examples?example=${activeSnippet.exampleId}`}
-                    onClick={(ev) =>
-                      handleLink(ev, 'examples', { exampleId: activeSnippet.exampleId })
-                    }
+                    href="#examples"
+                    onClick={(ev) => handleLink(ev, 'examples')}
                     className="inline-flex items-center gap-1 rounded-full bg-[#00e5ff] px-3 py-1 text-xs font-bold text-[#021318] transition-opacity hover:opacity-90"
                   >
                     <span>{t.home.runInLab}</span>
