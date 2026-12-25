@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildDualGrid, type DualGridOptions } from '../../src/packages/core/src/algorithm/dual-grid.ts';
+import {
+  POLAR_CAP_RINGS,
+  buildDualGrid,
+  type DualGridOptions,
+} from '../../src/packages/core/src/algorithm/dual-grid.ts';
 import { WGS84_A, WGS84_B } from '../../src/packages/core/src/geo/ellipsoid.ts';
 
 /** The unified render pipeline uses an 80-byte vertex. */
@@ -140,4 +144,90 @@ describe('Unified geographic and Mercator raster grid', () => {
       expect(() => buildDualGrid({ ...root, segments: 1, heights }))
         .toThrow(expect.objectContaining({ code: 'DATA_TILE_DECODE' }));
     });
+
+  it('extends Web Mercator polar boundary tiles smoothly to ±90° with clamped UVs, zero planar area, and watertight pole convergence', () => {
+    const segments = 4;
+    // z=0 Web Mercator tile touches BOTH North and South poles.
+    const z0 = buildDualGrid({
+      z: 0, x: 0, y: 0, geographic: false, segments, extendPoles: true,
+      northPoleHeight: 12, southPoleHeight: 2800,
+    });
+    expect(z0).toHaveLength((segments + 2 * POLAR_CAP_RINGS) * segments * 6 * STRIDE);
+
+    // Every first-row triangle vertex on the North cap apex must converge bit-for-bit to (0, 0, WGS84_B + 12)
+    // with UV v === 0 and Mercator Y clamped to +WGS84_A * Math.PI (zero 2D/2.5D area).
+    const cellsPerRow = segments * 6 * STRIDE;
+    for (let col = 0; col < segments; col++) {
+      const base = col * 6 * STRIDE;
+      const nwX = z0[base + 4] + z0[base + 7];
+      const nwY = z0[base + 5] + z0[base + 8];
+      const nwZ = z0[base + 6] + z0[base + 9];
+      expect(nwX).toBe(0);
+      expect(nwY).toBe(0);
+      expect(nwZ).toBeCloseTo(WGS84_B + 12, 6);
+      expect(z0[base + 17]).toBe(0);
+      expect(z0[base + 1] + z0[base + 3]).toBeCloseTo(WGS84_A * Math.PI, 6);
+      expect(z0[base + 11]).toBe(1);
+    }
+
+    // All polar cap bands clamp Mercator Y to ±HALF_WORLD so flat 2D/2.5D triangles collapse to zero area.
+    for (let band = 0; band < POLAR_CAP_RINGS; band++) {
+      for (let col = 0; col < segments; col++) {
+        const base = (band * segments + col) * 6 * STRIDE;
+        for (let v = 0; v < 6; v++) {
+          const off = base + v * STRIDE;
+          expect(z0[off + 1] + z0[off + 3]).toBeCloseTo(WGS84_A * Math.PI, 5);
+          expect(z0[off + 17]).toBe(0);
+        }
+      }
+      const southBandOffset = ((POLAR_CAP_RINGS + segments + band) * segments) * 6 * STRIDE;
+      for (let col = 0; col < segments; col++) {
+        const base = southBandOffset + col * 6 * STRIDE;
+        for (let v = 0; v < 6; v++) {
+          const off = base + v * STRIDE;
+          expect(z0[off + 1] + z0[off + 3]).toBeCloseTo(-WGS84_A * Math.PI, 5);
+          expect(z0[off + 17]).toBe(1);
+        }
+      }
+    }
+
+    // Final South cap row converges bit-for-bit to (0, 0, -(WGS84_B + 2800)).
+    const lastRowBase = (POLAR_CAP_RINGS + segments + POLAR_CAP_RINGS - 1) * cellsPerRow;
+    for (let col = 0; col < segments; col++) {
+      // SW vertex of the last band is index 1 inside the 6-vertex cell.
+      const sw = lastRowBase + col * 6 * STRIDE + STRIDE;
+      expect(z0[sw + 4] + z0[sw + 7]).toBe(0);
+      expect(z0[sw + 5] + z0[sw + 8]).toBe(0);
+      expect(z0[sw + 6] + z0[sw + 9]).toBeCloseTo(-(WGS84_B + 2800), 5);
+      expect(z0[sw + 17]).toBe(1);
+    }
+
+    // Interior Web Mercator tile (z=2, y=1) adds ZERO polar rows even when extendPoles=true.
+    const interior = buildDualGrid({ z: 2, x: 1, y: 1, geographic: false, segments, extendPoles: true });
+    expect(interior).toHaveLength(segments * segments * 6 * STRIDE);
+
+    // Adjacent North boundary tiles (z=2, x=0/1, y=0) weld bit-for-bit along their shared polar meridian
+    // and match the exact +MAX_LATITUDE surface seam of a non-extended build.
+    const n0 = buildDualGrid({ z: 2, x: 0, y: 0, geographic: false, segments, extendPoles: true });
+    const n1 = buildDualGrid({ z: 2, x: 1, y: 0, geographic: false, segments, extendPoles: true });
+    const plain = buildDualGrid({ z: 2, x: 0, y: 0, geographic: false, segments, extendPoles: false });
+    expect(n0).toHaveLength((segments + POLAR_CAP_RINGS) * segments * 6 * STRIDE);
+    // Surface slice of n0 starts right after the north cap bands and matches plain bit-for-bit.
+    expect(n0.subarray(POLAR_CAP_RINGS * cellsPerRow)).toEqual(plain);
+    // East edge of n0 (NE vertex of last col) equals west edge of n1 (NW vertex of col 0) at every cap ring.
+    for (let band = 0; band < POLAR_CAP_RINGS; band++) {
+      const eastVert = (band * segments + (segments - 1)) * 6 * STRIDE + 5 * STRIDE;
+      const westVert = (band * segments + 0) * 6 * STRIDE;
+      expect(Array.from(n0.subarray(eastVert + 4, eastVert + 10)))
+        .toEqual(Array.from(n1.subarray(westVert + 4, westVert + 10)));
+    }
+
+    // Reject non-finite polar elevations cleanly.
+    expect(() => buildDualGrid({
+      z: 1, x: 0, y: 0, geographic: false, segments: 2, extendPoles: true, northPoleHeight: NaN,
+    })).toThrow(expect.objectContaining({ code: 'DATA_TILE_DECODE' }));
+    expect(() => buildDualGrid({
+      z: 1, x: 0, y: 1, geographic: false, segments: 2, extendPoles: true, southPoleHeight: Infinity,
+    })).toThrow(expect.objectContaining({ code: 'DATA_TILE_DECODE' }));
+  });
 });

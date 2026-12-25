@@ -1,10 +1,17 @@
 import { WGS84_A, WGS84_E2, geodeticToECEF } from '../geo/ellipsoid.ts';
 import { Geographic } from '../geo/geographic-tiling-scheme.ts';
-import { lngLatToMercator } from '../geo/mercator.ts';
+import { MAX_LATITUDE, lngLatToMercator } from '../geo/mercator.ts';
 import { WebMercator } from '../geo/web-mercator-tiling-scheme.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../infra/errors.ts';
 import { UNIFIED_VERTEX_FLOATS } from './unified-geometry.ts';
 
+/**
+ * Number of latitude rings subdividing each Web Mercator polar cap (±85.051° → ±90°).
+ * Keeps WGS84 ellipsoid chord sag under ~93 m (vs ~5.9 km for a single fan) while
+ * keeping vertex counts compact across both CPU dual-grid and GPU terrain pipelines.
+ * @stability internal
+ */
+export const POLAR_CAP_RINGS = 8;
 /** The common tile schemes use signed shifts. Geographic has two columns at zoom 0. */
 const MAX_LEVEL = 29;
 /** Two triangles per grid cell. */
@@ -15,6 +22,8 @@ const MAX_SEGMENTS = 512;
 const RASTER_KIND = 2;
 /** Convert tiling scheme degrees to WGS84 radians. */
 const RAD = Math.PI / 180;
+/** Exact geodetic pole latitude in degrees. */
+const POLE_LATITUDE = 90;
 
 /** XYZ tile and optional sampled heights supplied by the tile worker. */
 export interface DualGridOptions {
@@ -38,6 +47,16 @@ export interface DualGridOptions {
   readonly light?: readonly [number, number, number];
   /** Diffuse ambient fraction, zero to one, default 0.3. */
   readonly ambient?: number;
+  /**
+   * Extend north/south boundary Web Mercator tiles (`y === 0` / `y === numY(z) - 1`)
+   * from `±MAX_LATITUDE` to `±90°` on the WGS84 ellipsoid using clamped edge UVs (`v = 0` / `v = 1`).
+   * Mercator XY clamps at `±HALF_WORLD` so 2D/2.5D polar triangles have zero area. Default false.
+   */
+  readonly extendPoles?: boolean;
+  /** Shared ellipsoid height at the North Pole (+90°) in metres when `extendPoles` is true, default 0. */
+  readonly northPoleHeight?: number;
+  /** Shared ellipsoid height at the South Pole (-90°) in metres when `extendPoles` is true, default 0. */
+  readonly southPoleHeight?: number;
 }
 
 /**
@@ -96,7 +115,22 @@ export function buildDualGrid(options: DualGridOptions): Float32Array {
   if (!Number.isFinite(lightLength) || !(lightLength > 0) || !Number.isFinite(ambient) || ambient < 0 || ambient > 1) {
     throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Invalid relief light.', { ambient });
   }
-  const result = new Float32Array(segments * segments * VERTICES_PER_CELL * UNIFIED_VERTEX_FLOATS);
+  const northPoleHeight = options.northPoleHeight ?? 0;
+  const southPoleHeight = options.southPoleHeight ?? 0;
+  if (!Number.isFinite(northPoleHeight) || !Number.isFinite(southPoleHeight)) {
+    throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED, 'Non-finite polar cap elevation.', {
+      z, x, y, northPoleHeight, southPoleHeight,
+    });
+  }
+
+  // Only Web Mercator boundary rows require polar cap geometry; Geographic matrices already reach ±90°.
+  const extendPoles = Boolean(options.extendPoles) && !geographic;
+  const northBands = extendPoles && y === 0 ? POLAR_CAP_RINGS : 0;
+  const southBands = extendPoles && y === scheme.numY(z) - 1 ? POLAR_CAP_RINGS : 0;
+  const totalCellRows = northBands + segments + southBands;
+  const totalVertexRows = totalCellRows + 1;
+
+  const result = new Float32Array(totalCellRows * segments * VERTICES_PER_CELL * UNIFIED_VERTEX_FLOATS);
   let previous = new Float32Array(nodes * UNIFIED_VERTEX_FLOATS);
   let current = new Float32Array(previous.length);
   const xy = new Float64Array(2), xyz = new Float64Array(3);
@@ -105,29 +139,74 @@ export function buildDualGrid(options: DualGridOptions): Float32Array {
   // world copy independently can stretch a triangle across the antimeridian.
   const centreX = lngLatToMercator(xy, scheme.xLng(x + 0.5, z), 0)[0];
   let cursor = 0;
-  for (let row = 0; row < nodes; row++) {
-    const v = row / segments;
-    const lat = scheme.yLat(y + v, z);
-    // Adjacent meshes share both sides of the normal stencil. Unpadded
-    // inputs retain a one-sided gradient at their outer boundary.
-    const top = Math.max(-padding, row - 1), bottom = Math.min(segments + padding, row + 1);
-    const d = 1 - WGS84_E2 * Math.sin(lat * RAD) ** 2;
-    const radius = WGS84_A / Math.sqrt(d);
-    const dx = (2 * Math.PI / (scheme.numX(z) * segments)) * radius * Math.cos(lat * RAD);
-    const dy = (scheme.yLat(y + top / segments, z) - scheme.yLat(y + bottom / segments, z)) *
-      RAD * radius * (1 - WGS84_E2) / d;
+  for (let meshRow = 0; meshRow < totalVertexRows; meshRow++) {
+    const isNorthCap = meshRow < northBands;
+    const isSouthCap = meshRow >= northBands + nodes;
+    const isCapRow = isNorthCap || isSouthCap;
+
+    // Resolve geodetic latitude, texture V, and polar blend fraction per row.
+    // North cap rows descend from +90° (meshRow = 0) into row 0 (+MAX_LATITUDE).
+    // South cap rows descend from row = segments (-MAX_LATITUDE) into -90°.
+    let row = 0;
+    let v = 0;
+    let lat = 0;
+    let poleFrac = 0;
+    let edgeRow = 0;
+    let poleHeight = 0;
+    let top = 0;
+    let bottom = 0;
+    let dx = 0;
+    let dy = 0;
+
+    if (isNorthCap) {
+      poleFrac = 1 - meshRow / POLAR_CAP_RINGS;
+      lat = meshRow === 0 ? POLE_LATITUDE : MAX_LATITUDE + (POLE_LATITUDE - MAX_LATITUDE) * poleFrac;
+      v = 0;
+      edgeRow = 0;
+      poleHeight = northPoleHeight;
+    } else if (isSouthCap) {
+      const southStep = meshRow - (northBands + segments);
+      poleFrac = southStep / POLAR_CAP_RINGS;
+      lat = southStep === POLAR_CAP_RINGS
+        ? -POLE_LATITUDE
+        : -MAX_LATITUDE - (POLE_LATITUDE - MAX_LATITUDE) * poleFrac;
+      v = 1;
+      edgeRow = segments;
+      poleHeight = southPoleHeight;
+    } else {
+      row = meshRow - northBands;
+      v = row / segments;
+      lat = scheme.yLat(y + v, z);
+      // Adjacent meshes share both sides of the normal stencil. Unpadded
+      // inputs retain a one-sided gradient at their outer boundary.
+      top = Math.max(-padding, row - 1);
+      bottom = Math.min(segments + padding, row + 1);
+      const d = 1 - WGS84_E2 * Math.sin(lat * RAD) ** 2;
+      const radius = WGS84_A / Math.sqrt(d);
+      dx = (2 * Math.PI / (scheme.numX(z) * segments)) * radius * Math.cos(lat * RAD);
+      dy = (scheme.yLat(y + top / segments, z) - scheme.yLat(y + bottom / segments, z)) *
+        RAD * radius * (1 - WGS84_E2) / d;
+    }
+
     for (let col = 0; col < nodes; col++) {
       const u = col / segments, lon = scheme.xLng(x + u, z);
-      const sample = (row + padding) * stride + col + padding;
-      const height = heights ? heights[sample] : 0;
-      if (!Number.isFinite(height)) {
-        throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED, 'Non-finite terrain height.', { z, x, y, row, col });
+      const sampleRow = isCapRow ? edgeRow : row;
+      const sample = (sampleRow + padding) * stride + col + padding;
+      const sampleHeight = heights ? heights[sample] : 0;
+      if (!Number.isFinite(sampleHeight)) {
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_DECODE_FAILED, 'Non-finite terrain height.', {
+          z, x, y, row: sampleRow, col,
+        });
       }
+      // Blend polar cap heights linearly from the boundary row to a single shared pole apex
+      // so adjacent meridians converge watertight without craters or spikes.
+      const height = isCapRow ? sampleHeight * (1 - poleFrac) + poleHeight * poleFrac : sampleHeight;
 
-      // Only the flat branch clamps latitude. The ellipsoid retains both poles.
+      // Only the flat branch clamps latitude (giving zero-area polar triangles in 2D/2.5D).
+      // The WGS84 ellipsoid retains exact polar geometry all the way to ±90°.
       lngLatToMercator(xy, lon, lat);
       geodeticToECEF(xyz, lon * RAD, lat * RAD, height);
-      if (Math.abs(lat) === 90) xyz[0] = xyz[1] = 0;
+      if (Math.abs(lat) === POLE_LATITUDE) xyz[0] = xyz[1] = 0;
       if (Math.abs(lon) === 180) xyz[1] = 0;
 
       // Subtract the rounded f32 high part, not the original Float64 value.
@@ -141,7 +220,7 @@ export function buildDualGrid(options: DualGridOptions): Float32Array {
       // reserved non-feature ID so foreground geometry always owns its pick.
       current[i + 10] = height;
       let shade = 1;
-      if (heights && light && Math.abs(lat) < 90 && dx > 0 && dy > 0) {
+      if (!isCapRow && heights && light && Math.abs(lat) < POLE_LATITUDE && dx > 0 && dy > 0) {
         const west = Math.max(-padding, col - 1), east = Math.min(segments + padding, col + 1);
         const nx = (heights[sample + west - col] - heights[sample + east - col]) / ((east - west) * dx);
         const ny = (heights[sample + (bottom - row) * stride] - heights[sample + (top - row) * stride]) / dy;
@@ -155,7 +234,7 @@ export function buildDualGrid(options: DualGridOptions): Float32Array {
       current[i + 15] = 0;
       current[i + 16] = (column + u) / span; current[i + 17] = (line + v) / span;
       current[i + 18] = RASTER_KIND; current[i + 19] = centreX;
-      if (row === 0 || col === 0) continue;
+      if (meshRow === 0 || col === 0) continue;
 
       // Counterclockwise when seen from above: NW, SW, SE and NW, SE, NE.
       // Shared edge vertices are copied bit-for-bit to both triangles.
