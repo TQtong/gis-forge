@@ -1,16 +1,16 @@
 /**
  * @file 第一界面：GIS-Forge 产品官网首页（Home Portal）。
- * 面向决策者、终端体验用户与集成开发者：
- * - Hero 首屏搭载真实原生 WebGPU MapFull 可交互迷你预览（支持直接点 2D/2.5D/3D 无缝变形）；
- * - 完整呈现产品介绍、六大技术优势、四大在线场景直达、典型行业方案、主流引擎能力对比表与 3 行极速开发代码。
+ * 遵循测绘仪器与编辑排版美学（frontend-design + web-design-guidelines）：
+ * - Hero 首屏采用全幅真实原生 WebGPU `MapFull` 实时画布作为核心视觉舞台，支持直接拖拽旋转与 3D/2.5D/2D 无缝变形；
+ * - 首屏之下采用克制的细线分隔、非对称编辑双栏与定制测绘图形板，完整呈现架构动机、核心技术能力、四大在线场景、行业方案、对比矩阵与开发代码。
  */
 
 import * as React from 'react';
 import {
   ArrowRight,
+  ArrowUpRight,
   Box,
   Check,
-  CheckCircle2,
   Code2,
   Compass,
   Copy,
@@ -18,9 +18,7 @@ import {
   Globe,
   Layers,
   Mountain,
-  Play,
   ShieldCheck,
-  Sparkles,
   Zap,
 } from 'lucide-react';
 import { MapFull } from '../packages/preset-full/src/index.ts';
@@ -52,11 +50,16 @@ type QuickCodeKey = 'mapfull' | 'analysis' | 'globe' | 'extension';
 
 const QUICK_CODE_SNIPPETS: Record<
   QuickCodeKey,
-  { readonly labelZh: string; readonly labelEn: string; readonly exampleId: string; readonly code: string }
+  {
+    readonly labelZh: string;
+    readonly labelEn: string;
+    readonly exampleId: string;
+    readonly code: string;
+  }
 > = {
   mapfull: {
-    labelZh: '统一多维 MapFull',
-    labelEn: 'Unified MapFull',
+    labelZh: '多维 MapFull',
+    labelEn: 'MapFull Morph',
     exampleId: 'view-morph',
     code: `import { MapFull } from '@gis-forge/preset-full';
 
@@ -68,16 +71,16 @@ const map = new MapFull({
 });
 await map.ready();
 
-// 单画布 700ms 丝滑切换至 2.5D 倾斜视角（图层与缓存零重建）
+// 单画布 700ms 丝滑变形至 2.5D 倾斜视角，图层与瓦片缓存零重建
 map.setMode('25d', { duration: 700, zoom: 15.2, pitch: 52 });`,
   },
   analysis: {
-    labelZh: '纯自研空间分析',
-    labelEn: 'Zero-Dep Analysis',
+    labelZh: '自研空间分析',
+    labelEn: 'Spatial Analysis',
     exampleId: 'analysis-buffer',
     code: `import { BufferOps, BooleanOps, GridOps } from '@gis-forge/analysis';
 
-// 零第三方依赖：WGS84 Vincenty 椭球缓冲 + Martinez 扫描线布尔交集
+// 零外部依赖：WGS84 Vincenty 缓冲 + Martinez 多边形布尔交集
 const zone = BufferOps.pointBuffer(poiFeature, 800, 64);
 const overlap = BooleanOps.martinezBoolean(zone, parcelPolygon, 'intersection');
 const hexes = GridOps.hexGrid({ west: 116.37, south: 39.89, east: 116.43, north: 39.93 }, 0.008);
@@ -87,8 +90,8 @@ map.addLayer({ id: 'analysis-fill', type: 'fill', source: 'analysis-out' });`,
   },
   globe: {
     labelZh: '物理地球 Globe3D',
-    labelEn: 'Physical Globe3D',
-    exampleId: 'globe-effects',
+    labelEn: 'Globe3D',
+    exampleId: 'globe-atmosphere',
     code: `import { Globe3D } from '@gis-forge/preset-3d';
 
 const globe = new Globe3D({
@@ -97,40 +100,141 @@ const globe = new Globe3D({
   altitude: 16_000_000,
   atmosphere: true,
   skybox: true,
+  imagery: { url: '/NaturalEarthII/{z}/{x}/{y}.jpg', scheme: 'geographic', tmsFlipY: true, maximumLevel: 2 },
 });
 await globe.ready();
-globe.setEffects({ clouds: { enabled: true, coverage: 0.42 }, shadows: { enabled: true } });`,
+globe.setEffects({ clouds: { enabled: true, coverage: 0.35 }, shadows: { enabled: true } });`,
   },
   extension: {
-    labelZh: 'WGSL 扩展点 EP3',
-    labelEn: 'WGSL Hook (EP3)',
-    exampleId: 'shader-hook',
+    labelZh: 'WGSL 扩展点',
+    labelEn: 'WGSL Hook',
+    exampleId: 'view-morph',
     code: `import { ShaderAssembler } from '@gis-forge/gpu';
 
-// 模块化 WGSL 组装（禁止单体 Shader），所有扩展通过 ExtensionLifecycle 错误隔离
+// 模块化 WGSL 注入，所有扩展回调经 ExtensionLifecycle 自动熔断隔离
 assembler.registerHook('fragment_color_after_style', \`
-  let pulse = 0.15 * sin(frame.time * 3.0);
-  color = vec4<f32>(color.rgb + vec3<f32>(0.0, pulse, pulse), color.a);
+  let pulse = 0.14 * sin(frame.time * 3.0);
+  color = vec4<f32>(color.rgb + vec3<f32>(0.0, pulse, pulse * 0.8), color.a);
 \`);`,
   },
 };
 
 /**
- * 首页 Hero 右侧嵌入的真实 WebGPU `MapFull` 迷你交互预览组件。
- * 用户可在首屏直接拖动地球、滚动缩放并一键点击 `2D` / `2.5D` / `3D` 体验单画布无缝切换。
+ * 判断点击是否携带修饰键（Cmd/Ctrl/Shift/Alt 或非主按键），以便保留浏览器新开标签行为。
  *
- * @param props - 界面语言及点击全屏体验回调
- * @returns 实时 WebGPU 预览卡片
- * @example <HeroLivePreview locale="zh" onOpenFull={openWb} />
+ * @param event - 链接点击事件
+ * @returns 是否放行浏览器原生导航
  */
-function HeroLivePreview({
+function isModifiedClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
+}
+
+/**
+ * 为四大在线场景渲染专属测绘线描示意图（装饰性 SVG，对辅助技术隐藏）。
+ *
+ * @param props - 场景 ID
+ * @returns 极简测绘图形板
+ */
+function SceneCartographicPlate({ sceneId }: { readonly sceneId: StudioSceneId }): React.ReactElement {
+  if (sceneId === 'huashan') {
+    // 等高线山脊地形示意图
+    return (
+      <svg
+        viewBox="0 0 240 88"
+        className="h-20 w-full text-[var(--accent)]"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M8 74 C44 62, 66 28, 108 32 C142 36, 166 14, 204 30 C218 36, 228 50, 236 62"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeOpacity="0.85"
+        />
+        <path
+          d="M14 78 C54 68, 76 42, 112 46 C144 50, 170 28, 204 42 C216 48, 224 58, 232 68"
+          stroke="currentColor"
+          strokeWidth="1.1"
+          strokeOpacity="0.48"
+        />
+        <path
+          d="M24 82 C62 74, 86 56, 118 58 C148 60, 174 44, 204 54 C214 58, 222 66, 228 74"
+          stroke="currentColor"
+          strokeWidth="1"
+          strokeOpacity="0.26"
+        />
+        <circle cx="172" cy="24" r="3" fill="currentColor" />
+        <line x1="172" y1="27" x2="172" y2="78" stroke="currentColor" strokeDasharray="2 3" strokeOpacity="0.4" />
+      </svg>
+    );
+  }
+  if (sceneId === 'harbor') {
+    // 轴测城市建筑群与斜拉桥线描
+    return (
+      <svg
+        viewBox="0 0 240 88"
+        className="h-20 w-full text-[var(--accent)]"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path d="M10 72 L230 72" stroke="currentColor" strokeOpacity="0.28" strokeWidth="1" />
+        <rect x="28" y="42" width="18" height="30" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1.2" />
+        <rect x="52" y="28" width="20" height="44" stroke="currentColor" strokeOpacity="0.6" strokeWidth="1.2" />
+        <rect x="78" y="14" width="24" height="58" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.4" />
+        <rect x="108" y="34" width="18" height="38" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.2" />
+        <path d="M140 72 L168 24 L196 72" stroke="currentColor" strokeWidth="1.3" strokeOpacity="0.85" />
+        <path d="M168 24 L152 72 M168 24 L184 72 M168 24 L216 72" stroke="currentColor" strokeWidth="0.9" strokeOpacity="0.38" />
+      </svg>
+    );
+  }
+  if (sceneId === 'globe') {
+    // WGS84 椭球经纬格网与大气弧光
+    return (
+      <svg
+        viewBox="0 0 240 88"
+        className="h-20 w-full text-[var(--accent)]"
+        fill="none"
+        aria-hidden="true"
+      >
+        <circle cx="120" cy="44" r="32" stroke="currentColor" strokeWidth="1.4" strokeOpacity="0.85" />
+        <circle cx="120" cy="44" r="37" stroke="currentColor" strokeWidth="0.9" strokeDasharray="3 4" strokeOpacity="0.32" />
+        <ellipse cx="120" cy="44" rx="14" ry="32" stroke="currentColor" strokeWidth="1" strokeOpacity="0.48" />
+        <ellipse cx="120" cy="44" rx="32" ry="12" stroke="currentColor" strokeWidth="1" strokeOpacity="0.42" />
+        <line x1="88" y1="44" x2="152" y2="44" stroke="currentColor" strokeWidth="1" strokeOpacity="0.35" />
+      </svg>
+    );
+  }
+  // 空间分析：同心缓冲与 Voronoi 划分
+  return (
+    <svg
+      viewBox="0 0 240 88"
+      className="h-20 w-full text-[var(--accent)]"
+      fill="none"
+      aria-hidden="true"
+    >
+      <polygon points="48,22 102,14 128,46 92,74 42,60" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.42" />
+      <polygon points="102,14 176,18 196,58 128,46" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.58" />
+      <polygon points="128,46 196,58 158,78 92,74" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.38" />
+      <circle cx="128" cy="46" r="16" fill="currentColor" fillOpacity="0.12" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="128" cy="46" r="28" stroke="currentColor" strokeDasharray="3 3" strokeWidth="1" strokeOpacity="0.5" />
+      <circle cx="128" cy="46" r="3" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * 全幅原生 WebGPU Hero 舞台：完整铺展 `MapFull` 画布，左侧叠排编辑级主标题与操作按钮，
+ * 底部悬浮 3D / 2.5D / 2D 无缝投影切换条，画布主体区域可直接鼠标拖拽与滚轮缩放。
+ *
+ * @param props - 语言设置与跳转回调
+ * @returns 首屏全幅交互式 Hero 区块
+ */
+function FullBleedWebGPUHero({
   locale,
-  onOpenFull,
-}: {
-  readonly locale: StudioLocale;
-  readonly onOpenFull: (scene: StudioSceneId) => void;
-}): React.ReactElement {
+  onNavigate,
+}: HomePageProps): React.ReactElement {
   const t = getStudioMessages(locale);
+  const isEn = locale === 'en';
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const mapRef = React.useRef<MapFull | null>(null);
   const [mode, setMode] = React.useState<StudioViewMode>('3d');
@@ -143,9 +247,9 @@ function HeroLivePreview({
     if (!container) return;
     if (typeof navigator !== 'undefined' && !navigator.gpu) {
       setGpuError(
-        locale === 'en'
-          ? 'WebGPU is unavailable in this browser. Use Chromium/Edge with hardware acceleration.'
-          : '当前浏览器未开启 WebGPU，请使用支持 WebGPU 的 Chrome / Edge 浏览实时渲染。',
+        isEn
+          ? 'WebGPU is unavailable in this browser. Enable hardware acceleration in Chromium or Edge to inspect the live viewport.'
+          : '当前浏览器未开启 WebGPU，请使用支持 WebGPU 的 Chrome 或 Edge 浏览器查看实时渲染。',
       );
       return;
     }
@@ -153,23 +257,23 @@ function HeroLivePreview({
     const scope = new AbortController();
     let owner: MapFull | undefined;
 
-    // 延迟一个微任务再创建 WebGPU Surface，避免 React StrictMode 预挂载占用额外设备上下文。
+    // 延迟一个微任务再创建 WebGPU Surface，避免 StrictMode 预挂载阶段占用额外设备上下文
     void Promise.resolve()
       .then(async () => {
         if (scope.signal.aborted) return;
         const map = new MapFull({
           container,
           mode: '3d',
-          center: [121.495, 31.24],
-          zoom: 2.05,
+          // 经度略偏西，让旋转中的地球重心自然落在视口中右侧，与左侧大标题形成视觉平衡
+          center: [88, 28],
+          zoom: 2.15,
           pitch: 0,
           bearing: 0,
-          accessibleTitle: 'GIS-Forge Hero WebGPU Preview',
+          accessibleTitle: 'GIS-Forge Live Native WebGPU Viewport',
         });
         owner = map;
         mapRef.current = map;
 
-        // 挂载离线内置 Natural Earth II 影像与江湾港 3D 建筑群，确保离线/弱网首帧毫秒出图。
         addLocalEarth(map, import.meta.env.BASE_URL);
         map.addSource('hero-ground', {
           type: 'geojson',
@@ -207,7 +311,7 @@ function HeroLivePreview({
             const measured = Math.round((frameCount * 1000) / dt);
             setFps(measured);
             publishTelemetry({
-              sourceName: 'Home Hero WebGPU Preview',
+              sourceName: 'Home Hero WebGPU Stage',
               mode: map.currentMode,
               fps: measured,
               frameTimeMs: measured > 0 ? Number((1000 / measured).toFixed(1)) : 0,
@@ -243,13 +347,12 @@ function HeroLivePreview({
       mapRef.current = null;
       owner?.remove();
     };
-  }, [locale]);
+  }, [isEn]);
 
   const switchMode = (target: StudioViewMode): void => {
     const map = mapRef.current;
     if (!map || !ready) return;
     setMode(target);
-    // 2.5D 自动拉近展示真实 3D 拉伸建筑群，3D 返回全景地球，2D 展示正交平面地图。
     if (target === '25d') {
       map.setMode('25d', {
         duration: 850,
@@ -269,89 +372,180 @@ function HeroLivePreview({
     } else {
       map.setMode('3d', {
         duration: 900,
-        center: [121.495, 31.24],
-        zoom: 2.05,
+        center: [88, 28],
+        zoom: 2.15,
         pitch: 0,
         bearing: 0,
       });
     }
   };
 
+  const modeChoices: ReadonlyArray<{
+    readonly id: StudioViewMode;
+    readonly labelZh: string;
+    readonly labelEn: string;
+  }> = [
+    { id: '3d', labelZh: '3D 真地球', labelEn: '3D Globe' },
+    { id: '25d', labelZh: '2.5D 建筑群', labelEn: '2.5D Extrusion' },
+    { id: '2d', labelZh: '2D 正交平面', labelEn: '2D Ortho' },
+  ];
+
+  const handleAnchor = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    page: StudioPageId,
+    opts?: { scene?: StudioSceneId; rail?: WorkbenchRailId },
+  ): void => {
+    if (isModifiedClick(event)) return;
+    event.preventDefault();
+    onNavigate(page, opts);
+  };
+
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-active)] bg-[var(--bg-panel)] shadow-2xl">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-xs">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={`size-2 shrink-0 rounded-full ${
-              gpuError ? 'bg-[var(--error)]' : ready ? 'bg-[var(--success)]' : 'bg-[var(--warning)]'
-            }`}
-          />
-          <span className="truncate font-semibold text-[var(--text-primary)]">{t.home.previewTitle}</span>
-          {fps > 0 && (
-            <span className="hidden rounded bg-[var(--bg-input)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--success)] sm:inline">
-              {fps} FPS
-            </span>
-          )}
-        </div>
+    <section
+      aria-label={isEn ? 'GIS-Forge Live Hero Stage' : 'GIS-Forge 实时首屏舞台'}
+      className="relative flex min-h-[560px] h-[calc(100vh-52px)] max-h-[820px] w-full flex-col justify-between overflow-hidden bg-[#06090f] text-slate-50"
+    >
+      {/* 底层全幅原生 WebGPU 真实画布（完整响应拖拽旋转与滚轮缩放） */}
+      <div
+        ref={hostRef}
+        className="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing"
+      />
+
+      {/* 左侧定向阅读渐变遮罩（仅增强文字可读性，pointer-events-none 放行画布拖拽） */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#06090f]/92 via-[#06090f]/60 to-[#06090f]/10 lg:via-[#06090f]/45 lg:to-transparent"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#06090f]/95 via-[#06090f]/55 to-transparent"
+      />
+
+      {/* WebGPU 初始化过渡或无 GPU 提示 */}
+      {!ready && !gpuError && (
         <div
-          role="group"
-          aria-label={locale === 'en' ? 'Hero preview projection switch' : '首页实时预览维度切换'}
-          className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--bg-input)] p-0.5"
+          aria-live="polite"
+          className="pointer-events-none absolute right-6 top-6 z-10 inline-flex items-center gap-2 rounded-md border border-white/15 bg-[#070b12]/80 px-3 py-1.5 font-mono text-xs text-slate-200 backdrop-blur-sm"
         >
-          {(['2d', '25d', '3d'] as const).map((m) => {
-            const active = mode === m;
-            return (
-              <button
-                key={m}
-                type="button"
-                disabled={!ready}
-                aria-pressed={active}
-                onClick={() => switchMode(m)}
-                className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors disabled:opacity-50 ${
-                  active
-                    ? 'bg-[var(--accent)] text-white'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
+          <span
+            aria-hidden="true"
+            className="size-2 animate-pulse rounded-full bg-[#2dd4bf]"
+          />
+          <span>{isEn ? 'Initializing WebGPU…' : '正在初始化 WebGPU 画布…'}</span>
+        </div>
+      )}
+
+      {gpuError && (
+        <div className="pointer-events-none absolute inset-x-6 top-6 z-10 flex justify-end">
+          <div className="pointer-events-auto flex max-w-sm items-start gap-2.5 rounded-lg border border-amber-400/35 bg-[#0a0f18]/90 px-3.5 py-2.5 text-xs text-slate-200 backdrop-blur-md">
+            <Globe aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-amber-400" />
+            <p className="leading-relaxed">{gpuError}</p>
+          </div>
+        </div>
+      )}
+
+      {/* 中部前景：克制的编辑级左对齐主标题与行动入口 */}
+      <div className="pointer-events-none relative z-10 mx-auto flex w-full max-w-6xl flex-1 items-center px-5 py-10 sm:px-8">
+        <div className="max-w-[36rem] space-y-6">
+          <h1 className="font-display text-[34px] font-semibold leading-[1.1] tracking-[-0.025em] text-white sm:text-[48px] lg:text-[54px]">
+            {t.home.headlineLine1}
+            <br />
+            {t.home.headlineLine2}
+          </h1>
+
+          <p className="max-w-[50ch] text-[15px] leading-[1.7] text-slate-300 sm:text-[16px]">
+            {t.home.subtitle}
+          </p>
+
+          <div className="pointer-events-auto flex flex-wrap items-center gap-3 pt-1">
+            <a
+              href="#workbench?scene=huashan"
+              onClick={(ev) => handleAnchor(ev, 'workbench', { scene: 'huashan' })}
+              className="inline-flex h-11 items-center gap-2 rounded-md bg-[#2dd4bf] px-5 text-[14px] font-semibold text-[#04211e] transition-opacity hover:opacity-92"
+            >
+              <span>{t.home.ctaWorkbench}</span>
+              <ArrowRight aria-hidden="true" className="size-4" />
+            </a>
+            <a
+              href="#examples"
+              onClick={(ev) => handleAnchor(ev, 'examples')}
+              className="inline-flex h-11 items-center gap-2 rounded-md border border-white/22 bg-[#0b1019]/70 px-4 text-[14px] font-medium text-white backdrop-blur-sm transition-colors hover:border-white/40 hover:bg-[#141d2b]/85"
+            >
+              <span>{t.home.ctaExamples}</span>
+            </a>
+            <a
+              href="#docs"
+              onClick={(ev) => handleAnchor(ev, 'docs')}
+              className="inline-flex h-11 items-center px-2.5 text-[14px] font-medium text-slate-300 underline-offset-4 transition-colors hover:text-white hover:underline"
+            >
+              {t.home.ctaDocs}
+            </a>
+          </div>
+        </div>
+      </div>
+
+      {/* 底部沉浸式维度控制台：直接操纵全幅 WebGPU 视口在 3D / 2.5D / 2D 间变形 */}
+      <div className="pointer-events-none relative z-10 border-t border-white/10 bg-[#06090f]/75 backdrop-blur-md">
+        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-3 sm:px-8">
+          <div className="flex items-center gap-3 text-xs text-slate-300">
+            <span
+              aria-hidden="true"
+              className={`size-2 shrink-0 rounded-full ${
+                gpuError ? 'bg-rose-400' : ready ? 'bg-[#2dd4bf]' : 'bg-amber-400'
+              }`}
+            />
+            <span>{t.home.previewBadge}</span>
+            {fps > 0 && (
+              <span
+                translate="no"
+                className="hidden rounded border border-white/12 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-[#2dd4bf] tabular-nums sm:inline"
               >
-                {m === '25d' ? '2.5D' : m.toUpperCase()}
-              </button>
-            );
-          })}
+                {fps}&nbsp;FPS
+              </span>
+            )}
+          </div>
+
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label={isEn ? 'Switch Hero projection' : '切换首屏地图投影维度'}
+              className="inline-flex items-center rounded-md border border-white/15 bg-[#0b111b]/90 p-0.5"
+            >
+              {modeChoices.map((choice) => {
+                const active = mode === choice.id;
+                return (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    disabled={!ready}
+                    aria-pressed={active}
+                    onClick={() => switchMode(choice.id)}
+                    className={`rounded px-3 py-1 text-xs font-medium transition-colors disabled:opacity-45 ${
+                      active
+                        ? 'bg-[#2dd4bf] font-semibold text-[#04211e]'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {isEn ? choice.labelEn : choice.labelZh}
+                  </button>
+                );
+              })}
+            </div>
+
+            <a
+              href={mode === '25d' ? '#workbench?scene=harbor' : '#workbench?scene=huashan'}
+              onClick={(ev) =>
+                handleAnchor(ev, 'workbench', { scene: mode === '25d' ? 'harbor' : 'huashan' })
+              }
+              className="hidden items-center gap-1 rounded-md border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-[#2dd4bf]/60 hover:text-white sm:inline-flex"
+            >
+              <span>{t.home.previewFullscreen}</span>
+              <ArrowUpRight aria-hidden="true" className="size-3.5" />
+            </a>
+          </div>
         </div>
       </div>
-
-      <div className="relative h-[300px] w-full bg-[#06101f] sm:h-[340px]">
-        <div ref={hostRef} className="h-full w-full" />
-
-        {!ready && !gpuError && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#06101f]/80 text-xs text-slate-300">
-            <span className="size-5 animate-spin rounded-full border-2 border-[var(--accent)] border-t-transparent" />
-            <span>{locale === 'en' ? 'Initializing WebGPU Surface…' : '正在初始化原生 WebGPU 画布…'}</span>
-          </div>
-        )}
-
-        {gpuError && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--bg-input)] p-4 text-center text-xs text-[var(--text-secondary)]">
-            <Globe className="size-8 text-[var(--accent)]" />
-            <p className="max-w-xs leading-relaxed">{gpuError}</p>
-          </div>
-        )}
-
-        <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-wrap items-center justify-between gap-2">
-          <span className="rounded-lg border border-white/15 bg-black/65 px-2.5 py-1 font-mono text-[11px] text-slate-100 backdrop-blur-xs">
-            {t.home.previewBadge}
-          </span>
-          <button
-            type="button"
-            onClick={() => onOpenFull(mode === '25d' ? 'harbor' : 'huashan')}
-            className="pointer-events-auto inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white shadow-md transition-opacity hover:opacity-90"
-          >
-            <span>{t.home.previewFullscreen}</span>
-            <ArrowRight className="size-3.5" />
-          </button>
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }
 
@@ -370,146 +564,122 @@ export function HomePage({ locale, onNavigate }: HomePageProps): React.ReactElem
   const [copied, setCopied] = React.useState(false);
 
   const metrics = [
-    { value: '47', label: isEn ? 'Native Engine Packages' : '原生引擎模块包', tone: 'text-[var(--accent)]' },
-    { value: '0 deps', label: isEn ? 'Zero External Runtime Deps' : '零外部运行时依赖', tone: 'text-[var(--success)]' },
-    { value: '~120 KB', label: isEn ? '2D Target Gzip Bundle' : '2D 核心 gzip 体积', tone: 'text-[var(--text-primary)]' },
-    { value: '60 FPS', label: isEn ? 'Reversed-Z Frame Budget' : 'Reversed-Z 帧预算', tone: 'text-[var(--text-primary)]' },
+    { value: '47', label: isEn ? 'Engine Workspace Packages' : '原生引擎模块包' },
+    { value: '0', label: isEn ? 'External Runtime Engine Deps' : '外部运行时引擎依赖' },
+    { value: '~120\u00A0KB', label: isEn ? '2D Target Gzip Bundle' : '2D 目标 gzip 包体积' },
+    { value: '60\u00A0FPS', label: isEn ? 'Reversed-Z Frame Budget' : '有限 Reversed-Z 帧预算' },
   ];
 
-  const painPoints = [
-    {
-      title: isEn ? 'One Engine for 2D, 2.5D & 3D' : '一套引擎打通 2D / 2.5D / 3D',
-      desc: isEn
-        ? 'Stop maintaining two disconnected stacks (MapLibre for 2D + Cesium for 3D). GIS-Forge shares one scene graph, style contract, and tile cache across all dimensions.'
-        : '告别同时维护 2D 地图库与 3D 地球引擎的割裂成本。GIS-Forge 通过统一场景图与连续投影变换，让平面、倾斜建筑与全球椭球共享同一套图层与缓存。',
-    },
-    {
-      title: isEn ? 'Native WebGPU from Day One' : '纯原生 WebGPU 释放硬件算力',
-      desc: isEn
-        ? 'No legacy WebGL state machine or Canvas 2D fallback. Built around RenderGraph, WGSL ShaderAssembler, Compute culling, and GPU vertex-displacement terrain.'
-        : '彻底告别 WebGL 状态机与 Canvas 2D 回退，围绕 RenderGraph、模块化 WGSL ShaderAssembler、Compute 剔除与全 GPU 顶点位移地形构建现代渲染管线。',
-    },
-    {
-      title: isEn ? 'Self-Contained & Tree-Shakable' : '全链路自研算法，轻量且完全可控',
-      desc: isEn
-        ? 'Float64 geodesy, Earcut, Delaunay, Hilbert R-Tree, and 9 spatial analysis modules implemented from scratch with strict L0–L6 boundaries and zero engine npm deps.'
-        : '从 Float64 测地学、Earcut/Delaunay、Hilbert R-Tree 到 9 大前端空间分析全部零依赖自研，严格 L0–L6 七层边界，支持 ESM Tree-Shaking 按需打包。',
-    },
-  ];
-
-  const advantages = [
+  const capabilities = [
     {
       icon: Zap,
-      badge: 'WebGPU Native',
-      title: isEn ? 'Pure Native WebGPU Pipeline' : '纯原生 WebGPU 渲染管线',
+      title: isEn ? 'Pure Native WebGPU & WGSL' : '原生 WebGPU 与模块化 WGSL',
       desc: isEn
-        ? 'Modular WGSL shaders via ShaderAssembler, async PipelineCache warmup, StagingRing triple-buffered uploads, and GPU Compute passes.'
-        : '所有地图、瓦片、矢量与交互图形全部由 WGSL 与 GPUBuffer 绘制，支持异步管线预热、三重缓冲 StagingRing 上传与 GPU Compute 剔除。',
+        ? 'Every tile, mesh, label, and overlay renders via GPUBuffer and ShaderAssembler with async pipeline warmup and triple-buffered StagingRing uploads.'
+        : '所有瓦片、建筑网格、标注与交互辅助图形均由 GPUBuffer 与 ShaderAssembler 模块化装配绘制，无 WebGL 或 Canvas 2D 回退。',
     },
     {
       icon: Compass,
-      badge: '2D ↔ 2.5D ↔ 3D',
-      title: isEn ? 'Seamless Single-Surface Morph' : '单画布无缝维度变形',
+      title: isEn ? 'Continuous 2D, 2.5D & 3D Morph' : '单画布连续维度变形',
       desc: isEn
-        ? 'Smooth 700ms transitions between orthographic 2D, tilted 2.5D perspective, and WGS84 3D ellipsoid with zero layer reconstruction.'
-        : '通过统一相机模型在 2D 正交、2.5D 透视与 3D 椭球之间 700ms 丝滑过渡，切换维度不销毁 GPU 资源、不重载瓦片缓存。',
+        ? 'Interpolate seamlessly between orthographic 2D, tilted perspective 2.5D, and a true WGS84 ellipsoid without recreating layers or dropping tile caches.'
+        : '在同一相机与场景图内完成正交 2D、倾斜 2.5D 与 WGS84 椭球 3D 的丝滑过渡，切换维度无需销毁 GPU 资源或重载图层。',
     },
     {
       icon: Mountain,
-      badge: 'GPU Terrain',
       title: isEn ? 'GPU Vertex-Displacement Terrain' : 'GPU 顶点位移真实地形',
       desc: isEn
-        ? 'Quantized-Mesh streaming elevation with real-time vertex displacement, live 4-neighbor hillshade, exaggeration control, and terrain-clamped markers.'
-        : 'Quantized-Mesh 高程流式解码，顶点着色器实时高程位移与法线山影计算，支持 0–3× 动态夸张、碰撞防穿模与贴地圆点标注。',
+        ? 'Stream Quantized-Mesh elevation into vertex shaders for real-time height displacement, four-neighbor hillshade, dynamic exaggeration, and ground-clamped markers.'
+        : 'Quantized-Mesh 高程流式解码并在顶点着色器实时位移与计算法线山影，支持 0–3× 动态夸张倍数与精准贴地标注。',
     },
     {
       icon: ShieldCheck,
-      badge: 'Reversed-Z + RTC',
-      title: isEn ? 'Large-Scale Precision Guarantee' : '有限远平面 Reversed-Z + Split-Double',
+      title: isEn ? 'Finite Reversed-Z & Split-Double RTC' : '有限远平面 Reversed-Z 与双精度坐标',
       desc: isEn
-        ? 'Mandatory finite far-plane Reversed-Z depth prevents Z-fighting across global-to-street scales; Split-Double + RTC eliminates high-zoom jitter.'
-        : '全链路强制有限远平面 Reversed-Z 深度契约杜绝闪烁穿模；ECEF 与高缩放墨卡托采用 Split-Double + RTC 消除亿级坐标抖动。',
+        ? 'Mandatory finite far-plane Reversed-Z prevents Z-fighting across planetary scales while Split-Double and relative-to-center coordinates eliminate street-level jitter.'
+        : '全管线强制有限远平面 Reversed-Z 深度策略杜绝远景闪烁，结合 Split-Double 与相对中心坐标消除高倍率缩放抖动。',
     },
     {
       icon: Cpu,
-      badge: '9 Analysis Modules',
-      title: isEn ? 'Built-in Zero-Dep Spatial Analysis' : '内置 9 大纯自研空间分析',
+      title: isEn ? 'Nine Self-Developed Spatial Analyses' : '内置九类纯自研空间分析',
       desc: isEn
-        ? 'Vincenty geodesic buffers, Martinez polygon booleans, Marching Squares contours, Voronoi/Hex grids, viewshed, slope, hillshade, Jenks & aggregation.'
-        : '开箱即用缓冲区、Martinez 布尔裁剪、等高线、Voronoi/六角网格、视域通视、坡度山影、Jenks 自然断点与空间聚合，零第三方库依赖。',
+        ? 'Run Vincenty geodesic buffers, Martinez polygon booleans, contours, Voronoi/hex grids, viewshed, Horn slope, Jenks breaks, and aggregation directly in the browser.'
+        : '零第三方库内置测地线缓冲、Martinez 布尔裁剪、等高线、Voronoi 与六角网格、视域通视、坡度、Jenks 断点与空间聚合。',
     },
     {
       icon: Box,
-      badge: 'EP1–EP6 Ecosystem',
-      title: isEn ? 'Fault-Isolated Extension Architecture' : 'L0–L6 七层架构与 EP1–EP6 扩展',
+      title: isEn ? 'Strict L0–L6 Layers & EP1–EP6 Isolation' : '严格 L0–L6 分层与扩展故障隔离',
       desc: isEn
-        ? 'Extend projections, layers, WGSL hooks, interactions, post-processing, and data sources with automatic circuit breaking after 5 errors.'
-        : '清晰划分 L0–L6 单向依赖边界，提供 6 大标准扩展点与 ExtensionLifecycle 异常隔离熔断机制，扩展崩溃绝不影响主渲染循环。',
+        ? 'Automated dependency checks enforce unidirectional L0–L6 boundaries, while ExtensionLifecycle isolates extension faults with a five-error circuit breaker.'
+        : '依赖脚本强约束单向 L0–L6 分层边界，六大扩展点回调均受异常隔离保护，单个扩展故障绝不拖垮主帧循环。',
     },
   ];
 
   const useCases = [
     {
-      icon: Layers,
-      title: isEn ? 'Smart City & Digital Twins' : '智慧城市与数字孪生',
+      title: isEn ? 'Urban Digital Twins' : '智慧城市与建筑孪生',
       desc: isEn
-        ? '2.5D/3D building extrusions, 3D Tiles meshes, async GPU Color-ID feature picking, and real-time solar shadows.'
-        : '2.5D/3D 城市建筑拉伸、3D Tiles 网格流式加载、GPU 像素级要素拾取与日照阴影分析。',
+        ? 'Tilted 2.5D building extrusions, 3D bridge meshes, asynchronous GPU Color-ID feature picking, and solar shadow simulation.'
+        : '倾斜城市建筑拉伸、立体桥梁网格、异步 GPU Color-ID 像素级要素拾取与日照阴影分析。',
     },
     {
-      icon: Mountain,
-      title: isEn ? 'Natural Resources & Terrain' : '自然资源与地形测绘',
+      title: isEn ? 'Terrain & Natural Resources' : '地形测绘与自然资源',
       desc: isEn
-        ? 'Quantized-Mesh streaming DEM, slope/aspect, hillshade, contour extraction, and line-of-sight viewshed.'
-        : 'Quantized-Mesh 真实高程位移、坡度坡向、山体阴影、等高线提取与视域通视在线计算。',
+        ? 'Streaming Quantized-Mesh DEM, live exaggeration control, Horn slope risk cells, contour extraction, and 360° viewshed.'
+        : 'Quantized-Mesh 真实高程位移、坡度风险识别、等高线提取与 360° 地形通视视域计算。',
     },
     {
-      icon: Globe,
-      title: isEn ? 'Global Weather & Aerospace' : '全球气象与空天地球',
+      title: isEn ? 'Planetary & Weather Visualization' : '全球气象与空天地球',
       desc: isEn
-        ? 'True WGS84 ellipsoid, ray-marched physical atmosphere, volumetric clouds, seamless poles, and solar clock.'
-        : 'WGS84 真椭球、物理大气散射、体积云层、南北极无缝补面与实时太阳星历光照模拟。',
+        ? 'True WGS84 ellipsoid with ray-marched physical atmosphere, volumetric cloud coverage, seamless polar caps, and solar clock.'
+        : 'WGS84 椭球体结合物理大气散射、体积云覆盖、无缝极区覆盖与星历太阳光照模拟。',
     },
     {
-      icon: Sparkles,
-      title: isEn ? 'Lightweight Embedded GIS' : '轻量业务系统嵌入式 GIS',
+      title: isEn ? 'Embedded Web GIS Applications' : '轻量业务系统嵌入式地图',
       desc: isEn
-        ? 'Tree-shake down to ~120 KB gzip Map2D preset with built-in geospatial analytics and zero runtime dependencies.'
-        : '按需引入 120KB 级 Map2D 预设与内置空间分析能力，零依赖极速集成至各类 Web 业务中台。',
+        ? 'Tree-shake down to the ~120 KB gzip Map2D preset with zero runtime engine dependencies and MapLibre-compatible style specs.'
+        : '按需裁切至 ~120 KB gzip 级 Map2D 预设，零外部运行时依赖并兼容 MapLibre 样式规范。',
     },
   ];
 
   const comparisons = [
     {
-      dim: isEn ? 'Rendering Backend' : '渲染后端',
-      gf: isEn ? 'Pure Native WebGPU + WGSL Compute' : '纯原生 WebGPU + WGSL Compute',
-      m2d: isEn ? 'WebGL 1/2 primary' : 'WebGL 1/2 为主',
-      m3d: isEn ? 'WebGL 2 primary' : 'WebGL 2 为主',
+      dim: isEn ? 'Rendering Pipeline' : '底层渲染管线',
+      gf: isEn ? 'Native WebGPU + WGSL Compute' : '纯原生 WebGPU 与 WGSL Compute',
+      m2d: isEn ? 'WebGL 1 / 2' : 'WebGL 1 / 2',
+      m3d: isEn ? 'WebGL 2' : 'WebGL 2',
     },
     {
-      dim: isEn ? '2D / 2.5D / 3D Unification' : '多维一体化',
-      gf: isEn ? 'Single surface morph, zero cache rebuild' : '单画布连续变形，缓存与图层零重建',
-      m2d: isEn ? 'Planar / pseudo-globe only' : '偏平面/伪球面，无真椭球地形',
-      m3d: isEn ? 'Heavy 3D-first architecture' : '3D 为主，2D 轻量场景负担重',
+      dim: isEn ? '2D / 2.5D / 3D Continuity' : '多维度统一性',
+      gf: isEn ? 'Single surface morph, shared cache' : '单画布无缝变形，图层与缓存共享',
+      m2d: isEn ? 'Planar or pseudo-globe only' : '偏平面或伪球面，缺少真椭球地形',
+      m3d: isEn ? '3D-first, heavy for 2D apps' : '重 3D 架构，轻量 2D 业务负担较高',
     },
     {
-      dim: isEn ? 'Depth Precision' : '大尺度深度精度',
-      gf: isEn ? 'Finite Reversed-Z + Split-Double RTC' : '强制有限远平面 Reversed-Z + Split-Double',
-      m2d: isEn ? 'Standard depth buffer' : '常规深度缓冲',
-      m3d: isEn ? 'Multi-frustum / log depth' : '多视锥 / 对数深度（额外片元开销）',
+      dim: isEn ? 'Large-Scale Depth Accuracy' : '大尺度深度精度',
+      gf: isEn ? 'Finite Reversed-Z + Split-Double RTC' : '有限远平面 Reversed-Z + Split-Double',
+      m2d: isEn ? 'Standard 24-bit depth' : '标准 24 位深度缓冲',
+      m3d: isEn ? 'Multi-frustum or log depth' : '多视锥或对数深度（额外片元开销）',
     },
     {
-      dim: isEn ? 'Frontend Spatial Analysis' : '前端空间分析',
-      gf: isEn ? '9 built-in self-developed modules' : '内置 9 大纯自研分析模块',
-      m2d: isEn ? 'Requires Turf.js + extra libs' : '需额外引入 Turf.js 等多库',
-      m3d: isEn ? 'Relies on backend or external libs' : '依赖服务端或第三方几何库',
+      dim: isEn ? 'Client-Side Spatial Analysis' : '浏览器端空间分析',
+      gf: isEn ? '9 built-in zero-dep modules' : '内置 9 类纯自研分析模块',
+      m2d: isEn ? 'Requires Turf.js and add-ons' : '需外部组合 Turf.js 等多套依赖',
+      m3d: isEn ? 'External geometry libraries' : '依赖服务端或第三方几何库',
     },
     {
-      dim: isEn ? 'Dependencies & Bundle Size' : '外部依赖与体积',
-      gf: isEn ? '0 engine deps · 2D ~120 KB gzip' : '0 外部引擎依赖 · 2D ~120 KB gzip',
-      m2d: isEn ? 'Moderate with third-party deps' : '中等，含若干第三方运行时依赖',
-      m3d: isEn ? 'Large monolithic bundle (>1 MB)' : '全量包体较大（> 1 MB）',
+      dim: isEn ? 'Runtime Dependencies' : '引擎外部依赖与体积',
+      gf: isEn ? '0 engine deps (~120 KB 2D gzip)' : '0 外部依赖（2D 目标 ~120 KB gzip）',
+      m2d: isEn ? 'Moderate third-party tree' : '含若干第三方运行时包',
+      m3d: isEn ? 'Large monolithic bundle (>1 MB)' : '全量构建体积较大（>1 MB）',
     },
+  ];
+
+  const presets = [
+    { name: 'Map2D', size: '~120\u00A0KB', note: isEn ? 'Orthographic 2D planar maps' : '正交二维平面与轻量专题制图' },
+    { name: 'Map25D', size: '~155\u00A0KB', note: isEn ? 'Tilted 3D buildings & GPU picking' : '倾斜透视建筑拉伸与 GPU 拾取' },
+    { name: 'Globe3D', size: '~195\u00A0KB', note: isEn ? 'WGS84 ellipsoid, atmosphere & clouds' : '真三维椭球、物理大气与体积云' },
+    { name: 'MapFull', size: '~350\u00A0KB', note: isEn ? 'Unified 2D/2.5D/3D morph & terrain' : '全维度单画布融合与 GPU 地形' },
   ];
 
   const activeSnippet = QUICK_CODE_SNIPPETS[codeTab];
@@ -517,259 +687,222 @@ export function HomePage({ locale, onNavigate }: HomePageProps): React.ReactElem
   const handleCopyCode = (): void => {
     void navigator.clipboard?.writeText(activeSnippet.code).catch(() => undefined);
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1400);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  const handleLink = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    page: StudioPageId,
+    options?: { scene?: StudioSceneId; rail?: WorkbenchRailId; exampleId?: string },
+  ): void => {
+    if (isModifiedClick(event)) return;
+    event.preventDefault();
+    onNavigate(page, options);
   };
 
   return (
-    <main className="flex-1 overflow-y-auto bg-[var(--bg-primary)]">
-      <div className="mx-auto max-w-6xl space-y-14 px-4 py-8 sm:px-6 sm:py-12">
-        {/* 1. Hero 首屏 */}
-        <section className="grid grid-cols-1 items-center gap-8 lg:grid-cols-[1.08fr_0.92fr]">
-          <div className="space-y-5">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-active)] bg-[var(--bg-panel)] px-3 py-1 text-xs">
-              <span className="size-2 rounded-full bg-[var(--success)]" />
-              <span className="font-medium text-[var(--text-primary)]">{t.home.badge}</span>
-            </div>
+    <main className="flex-1 overflow-y-auto bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      {/* 1. 首屏：全幅实时 WebGPU 地球与交互维度控制台 */}
+      <FullBleedWebGPUHero locale={locale} onNavigate={onNavigate} />
 
-            <h1 className="text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-5xl sm:leading-[1.15]">
-              {t.home.headlineLine1}
-              <br />
-              <span className="text-[var(--accent)]">{t.home.headlineLine2}</span>
-            </h1>
-
-            <p className="max-w-xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-base">
-              {t.home.subtitle}
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => onNavigate('workbench', { scene: 'huashan' })}
-                className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-2.5 text-sm font-semibold text-white shadow-md transition-opacity hover:opacity-90"
-              >
-                <Play className="size-4 fill-current" />
-                <span>{t.home.ctaWorkbench}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('examples')}
-                className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-active)] bg-[var(--bg-panel)] px-4 py-2.5 text-sm font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
-              >
-                <Code2 className="size-4 text-[var(--accent)]" />
-                <span>{t.home.ctaExamples}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('docs')}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-4 py-2.5 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
-              >
-                <span>{t.home.ctaDocs}</span>
-                <ArrowRight className="size-4" />
-              </button>
-            </div>
-
-            {/* 核心硬核指标 */}
-            <div className="grid grid-cols-2 gap-3 pt-3 sm:grid-cols-4">
-              {metrics.map((m) => (
-                <div
-                  key={m.label}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-3.5 py-3"
-                >
-                  <div className={`font-mono text-lg font-bold ${m.tone}`}>{m.value}</div>
-                  <div className="mt-0.5 text-xs text-[var(--text-secondary)]">{m.label}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <HeroLivePreview
-            locale={locale}
-            onOpenFull={(scene) => onNavigate('workbench', { scene })}
-          />
-        </section>
-
-        {/* 2. 产品介绍：为什么选择 GIS-Forge */}
-        <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 sm:p-7">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <div className="font-mono text-xs font-semibold tracking-wider text-[var(--accent)]">
-                {t.home.whyEyebrow}
-              </div>
-              <h2 className="mt-1 text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
-                {t.home.whyTitle}
-              </h2>
-            </div>
-            <span className="text-xs text-[var(--text-secondary)]">{t.home.whyTagline}</span>
-          </div>
-
-          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
-            {painPoints.map((item) => (
+      {/* 2. 紧贴首屏的精密工程指标带（细线分栏，非悬浮卡片） */}
+      <section
+        aria-label={isEn ? 'Key Engine Metrics' : '核心引擎指标'}
+        className="border-b border-[var(--border)] bg-[var(--bg-toolbar)]"
+      >
+        <div className="mx-auto grid max-w-6xl grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          {metrics.map((m) => (
+            <div key={m.label} className="px-5 py-6 sm:px-7">
               <div
-                key={item.title}
-                className="rounded-xl border border-[var(--border)] bg-[var(--bg-input)] p-4"
+                translate="no"
+                className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)] tabular-nums sm:text-[28px]"
               >
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">{item.title}</h3>
-                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">{item.desc}</p>
+                {m.value}
               </div>
-            ))}
-          </div>
-        </section>
-
-        {/* 3. 六大核心特点与技术优势 */}
-        <section className="space-y-5">
-          <div>
-            <div className="font-mono text-xs font-semibold tracking-wider text-[var(--accent)]">
-              {t.home.advEyebrow}
+              <div className="mt-1 text-xs text-[var(--text-secondary)]">{m.label}</div>
             </div>
-            <h2 className="mt-1 text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
-              {t.home.advTitle}
+          ))}
+        </div>
+      </section>
+
+      <div className="mx-auto max-w-6xl space-y-24 px-5 py-16 sm:px-8 sm:py-24">
+        {/* 3. 非对称编辑双栏：架构动机 + 六大核心能力矩阵 */}
+        <section className="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-12">
+          <div className="space-y-4 lg:col-span-4">
+            <p className="text-xs font-semibold text-[var(--accent)]">{t.home.whyEyebrow}</p>
+            <h2 className="font-display text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">
+              {t.home.whyTitle}
             </h2>
+            <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+              {t.home.whyTagline}
+            </p>
+            <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+              {isEn
+                ? 'Teams no longer split engineering effort between a 2D map library and a separate 3D globe engine. GIS-Forge compiles one scene graph and style layer onto native WebGPU.'
+                : '团队不必再同时维护平面地图库与三维地球两套割裂架构。从底层的测地学数学、空间索引到着色器组装，全部在一个原生 WebGPU 工程中协同工作。'}
+            </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {advantages.map((adv) => {
-              const Icon = adv.icon;
+          <div className="grid grid-cols-1 border-t border-[var(--border)] sm:grid-cols-2 lg:col-span-8">
+            {capabilities.map((cap, index) => {
+              const Icon = cap.icon;
               return (
                 <article
-                  key={adv.badge}
-                  className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 transition-colors hover:border-[var(--accent)]"
+                  key={cap.title}
+                  className={`border-b border-[var(--border)] py-6 ${
+                    index % 2 === 0 ? 'sm:pr-7 sm:border-r' : 'sm:pl-7'
+                  }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex size-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                      <Icon className="size-4" />
-                    </span>
-                    <span className="rounded-md bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--accent)]">
-                      {adv.badge}
-                    </span>
+                  <div className="flex items-center gap-2.5">
+                    <Icon aria-hidden="true" className="size-4 shrink-0 text-[var(--accent)]" />
+                    <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                      {cap.title}
+                    </h3>
                   </div>
-                  <h3 className="mt-3.5 text-sm font-semibold text-[var(--text-primary)]">{adv.title}</h3>
-                  <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">{adv.desc}</p>
+                  <p className="mt-2.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                    {cap.desc}
+                  </p>
                 </article>
               );
             })}
           </div>
         </section>
 
-        {/* 4. 四大在线体验场景直达（进入第二界面） */}
-        <section className="space-y-5">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <div className="font-mono text-xs font-semibold tracking-wider text-[var(--accent)]">
-                {t.home.showcaseEyebrow}
-              </div>
-              <h2 className="mt-1 text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
+        {/* 4. 四大在线体验实景板（定制测绘线描图形 + 直达第二屏工作台） */}
+        <section className="space-y-8">
+          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-5">
+            <div className="max-w-2xl space-y-2">
+              <p className="text-xs font-semibold text-[var(--accent)]">{t.home.showcaseEyebrow}</p>
+              <h2 className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
                 {t.home.showcaseTitle}
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('workbench', { scene: 'huashan' })}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] hover:underline"
+            <a
+              href="#workbench?scene=huashan"
+              onClick={(ev) => handleLink(ev, 'workbench', { scene: 'huashan' })}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--accent)] underline-offset-4 hover:underline"
             >
               <span>{t.home.showcaseAll}</span>
-              <ArrowRight className="size-3.5" />
-            </button>
+              <ArrowRight aria-hidden="true" className="size-4" />
+            </a>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {STUDIO_SCENES.map((scene) => (
-              <button
-                key={scene.id}
-                type="button"
-                onClick={() => onNavigate('workbench', { scene: scene.id, rail: scene.defaultRail })}
-                className="group flex flex-col justify-between gap-4 rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 text-left transition-all hover:border-[var(--accent)] hover:bg-[var(--bg-panel-hover)]"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)]">
-                      {scene.defaultMode === '25d' ? '2.5D' : scene.defaultMode.toUpperCase()}
-                    </span>
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                      {scene.engine === 'globe-3d' ? 'Globe3D' : 'MapFull'}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                    {isEn ? scene.nameEn : scene.nameZh}
-                  </h3>
-                  <div className="font-mono text-[11px] text-[var(--accent)]">{scene.tag}</div>
-                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                    {isEn ? scene.descEn : scene.descZh}
-                  </p>
-                </div>
-                <div className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent)] group-hover:translate-x-0.5 transition-transform">
-                  <span>{t.home.showcaseEnter}</span>
-                  <ArrowRight className="size-3.5" />
-                </div>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* 5. 适用场景与行业方案 */}
-        <section className="space-y-5">
-          <div>
-            <div className="font-mono text-xs font-semibold tracking-wider text-[var(--accent)]">
-              {t.home.useCaseEyebrow}
-            </div>
-            <h2 className="mt-1 text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
-              {t.home.useCaseTitle}
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {useCases.map((item) => {
-              const Icon = item.icon;
+          <div className="grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--border)] md:grid-cols-2">
+            {STUDIO_SCENES.map((scene) => {
+              const href = `#workbench?scene=${scene.id}&rail=${scene.defaultRail}`;
               return (
-                <div
-                  key={item.title}
-                  className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-4"
+                <a
+                  key={scene.id}
+                  href={href}
+                  onClick={(ev) =>
+                    handleLink(ev, 'workbench', { scene: scene.id, rail: scene.defaultRail })
+                  }
+                  className="group flex flex-col justify-between gap-5 bg-[var(--bg-panel)] p-6 transition-colors hover:bg-[var(--bg-panel-hover)]"
                 >
-                  <Icon className="size-5 text-[var(--accent)]" />
-                  <h3 className="mt-3 text-sm font-semibold text-[var(--text-primary)]">{item.title}</h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">{item.desc}</p>
-                </div>
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <span
+                        translate="no"
+                        className="font-mono text-xs text-[var(--text-muted)]"
+                      >
+                        {scene.engine === 'globe-3d' ? 'Globe3D' : 'MapFull'} /{' '}
+                        {scene.defaultMode === '25d' ? '2.5D' : scene.defaultMode.toUpperCase()}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)]">
+                        <span>{t.home.showcaseEnter}</span>
+                        <ArrowUpRight
+                          aria-hidden="true"
+                          className="size-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                        />
+                      </span>
+                    </div>
+
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-4 py-3">
+                      <SceneCartographicPlate sceneId={scene.id} />
+                    </div>
+
+                    <div>
+                      <h3 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                        {isEn ? scene.nameEn : scene.nameZh}
+                      </h3>
+                      <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                        {isEn ? scene.descEn : scene.descZh}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="font-mono text-[11.5px] text-[var(--text-muted)]">
+                    {scene.tag}
+                  </div>
+                </a>
               );
             })}
           </div>
         </section>
 
-        {/* 6. 引擎能力维度对比表 */}
-        <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6">
-          <div>
-            <div className="font-mono text-xs font-semibold tracking-wider text-[var(--accent)]">
-              {t.home.compareEyebrow}
-            </div>
-            <h2 className="mt-1 text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
+        {/* 5. 典型行业与适用场景（无盒化四列精密排版） */}
+        <section className="space-y-8">
+          <div className="max-w-2xl space-y-2">
+            <p className="text-xs font-semibold text-[var(--accent)]">{t.home.useCaseEyebrow}</p>
+            <h2 className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
+              {t.home.useCaseTitle}
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 lg:grid-cols-4">
+            {useCases.map((item) => (
+              <div key={item.title} className="border-t border-[var(--border-active)] pt-5">
+                <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">{item.title}</h3>
+                <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                  {item.desc}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* 6. 引擎技术对照矩阵（平铺专业规格表） */}
+        <section className="space-y-6">
+          <div className="max-w-2xl space-y-2">
+            <p className="text-xs font-semibold text-[var(--accent)]">{t.home.compareEyebrow}</p>
+            <h2 className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
               {t.home.compareTitle}
             </h2>
           </div>
 
-          <div className="mt-5 overflow-x-auto">
-            <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+          <div className="overflow-x-auto border-y border-[var(--border)]">
+            <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
               <thead>
-                <tr className="border-b border-[var(--border-active)] text-[var(--text-muted)]">
-                  <th className="py-3 pr-4 font-semibold">{isEn ? 'Dimension' : '能力维度'}</th>
-                  <th className="px-4 py-3 font-semibold text-[var(--accent)]">GIS-Forge v1.0</th>
-                  <th className="px-4 py-3 font-semibold">
-                    {isEn ? 'Legacy 2D/2.5D Libraries' : '传统 2D / 2.5D 地图引擎'}
+                <tr className="border-b border-[var(--border-active)] text-xs text-[var(--text-muted)]">
+                  <th className="py-3.5 pr-4 font-medium">
+                    {isEn ? 'Capability' : '技术维度'}
                   </th>
-                  <th className="px-4 py-3 font-semibold">
-                    {isEn ? 'Legacy 3D Globe Engines' : '传统 3D 地球引擎'}
+                  <th
+                    translate="no"
+                    className="bg-[var(--accent-soft)]/50 px-4 py-3.5 font-semibold text-[var(--accent)]"
+                  >
+                    GIS-Forge 1.0
+                  </th>
+                  <th className="px-4 py-3.5 font-medium">
+                    {isEn ? 'WebGL 2D / 2.5D Libraries' : '传统 WebGL 2D / 2.5D 地图库'}
+                  </th>
+                  <th className="px-4 py-3.5 font-medium">
+                    {isEn ? 'WebGL 3D Globe Engines' : '传统 WebGL 3D 地球引擎'}
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
                 {comparisons.map((row) => (
                   <tr key={row.dim}>
-                    <td className="py-3 pr-4 font-medium text-[var(--text-primary)]">{row.dim}</td>
-                    <td className="px-4 py-3 font-medium text-[var(--success)]">
-                      <span className="inline-flex items-center gap-1.5">
-                        <CheckCircle2 className="size-3.5 shrink-0" />
+                    <td className="py-3.5 pr-4 font-medium text-[var(--text-primary)]">{row.dim}</td>
+                    <td className="bg-[var(--accent-soft)]/30 px-4 py-3.5 font-medium text-[var(--text-primary)]">
+                      <span className="inline-flex items-center gap-2">
+                        <Check aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]" />
                         <span>{row.gf}</span>
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-[var(--text-secondary)]">{row.m2d}</td>
-                    <td className="px-4 py-3 text-[var(--text-secondary)]">{row.m3d}</td>
+                    <td className="px-4 py-3.5 text-[var(--text-secondary)]">{row.m2d}</td>
+                    <td className="px-4 py-3.5 text-[var(--text-secondary)]">{row.m3d}</td>
                   </tr>
                 ))}
               </tbody>
@@ -777,19 +910,16 @@ export function HomePage({ locale, onNavigate }: HomePageProps): React.ReactElem
           </div>
         </section>
 
-        {/* 7. 开发者 3 行代码极速上手 */}
-        <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="font-mono text-xs font-semibold tracking-wider text-[var(--accent)]">
-                {t.home.quickstartEyebrow}
-              </div>
-              <h2 className="mt-1 text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
+        {/* 7. 开发者极速上手与 L6 预设包阶梯 */}
+        <section className="space-y-8">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div className="max-w-2xl space-y-2">
+              <p className="text-xs font-semibold text-[var(--accent)]">{t.home.quickstartEyebrow}</p>
+              <h2 className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
                 {t.home.quickstartTitle}
               </h2>
             </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)]">
               {(Object.keys(QUICK_CODE_SNIPPETS) as QuickCodeKey[]).map((key) => {
                 const active = codeTab === key;
                 const entry = QUICK_CODE_SNIPPETS[key];
@@ -797,133 +927,176 @@ export function HomePage({ locale, onNavigate }: HomePageProps): React.ReactElem
                   <button
                     key={key}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setCodeTab(key)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`relative px-3 py-2 text-xs font-medium transition-colors ${
                       active
-                        ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                        : 'border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        ? 'text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     {isEn ? entry.labelEn : entry.labelZh}
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-1 bottom-0 h-[2px] bg-[var(--accent)]"
+                      />
+                    )}
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="mt-5 grid grid-cols-1 items-stretch gap-4 lg:grid-cols-[1.25fr_0.75fr]">
-            <div className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-code)] p-4">
-              <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-[var(--text-primary)]">
-                <code>{activeSnippet.code}</code>
-              </pre>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-xs">
-                <span className="text-[var(--text-muted)]">
-                  {isEn
-                    ? 'Strict TypeScript contracts · Tree-Shakable ESM'
-                    : '严格 TypeScript 契约 · 全量命名导出支持 Tree-Shaking'}
+          <div className="grid grid-cols-1 items-stretch gap-8 lg:grid-cols-12">
+            {/* 代码控制台（深浅主题均保持深底高对比代码区） */}
+            <div className="flex flex-col justify-between overflow-hidden rounded-xl border border-[var(--border-active)] bg-[var(--bg-code)] text-slate-100 lg:col-span-7">
+              <div className="flex items-center justify-between border-b border-white/10 px-4 py-2.5 text-xs">
+                <span className="inline-flex items-center gap-2 font-mono text-slate-300">
+                  <Code2 aria-hidden="true" className="size-3.5 text-[#2dd4bf]" />
+                  <span translate="no">TypeScript · ESM</span>
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={handleCopyCode}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-active)] bg-[var(--bg-panel)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                    className="inline-flex items-center gap-1.5 rounded border border-white/15 bg-white/5 px-2.5 py-1 text-xs text-slate-200 transition-colors hover:border-[#2dd4bf]/60 hover:text-white"
                   >
-                    {copied ? <Check className="size-3.5 text-[var(--success)]" /> : <Copy className="size-3.5" />}
-                    <span>{copied ? t.home.copied : t.home.copyCode}</span>
+                    {copied ? (
+                      <Check aria-hidden="true" className="size-3.5 text-[#34d399]" />
+                    ) : (
+                      <Copy aria-hidden="true" className="size-3.5" />
+                    )}
+                    <span aria-live="polite">{copied ? t.home.copied : t.home.copyCode}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('examples', { exampleId: activeSnippet.exampleId })}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white hover:opacity-90"
+                  <a
+                    href={`#examples?example=${activeSnippet.exampleId}`}
+                    onClick={(ev) =>
+                      handleLink(ev, 'examples', { exampleId: activeSnippet.exampleId })
+                    }
+                    className="inline-flex items-center gap-1 rounded bg-[#2dd4bf] px-3 py-1 text-xs font-semibold text-[#04211e] transition-opacity hover:opacity-90"
                   >
                     <span>{t.home.runInLab}</span>
-                    <ArrowRight className="size-3.5" />
-                  </button>
+                    <ArrowUpRight aria-hidden="true" className="size-3.5" />
+                  </a>
                 </div>
               </div>
+
+              <pre className="flex-1 overflow-x-auto p-5 font-mono text-[12.5px] leading-[1.7] text-slate-100">
+                <code>{activeSnippet.code}</code>
+              </pre>
             </div>
 
-            <div className="flex flex-col justify-between gap-4 rounded-xl border border-[var(--border)] bg-[var(--bg-input)] p-4 text-xs">
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                  {isEn ? 'Complete Developer Workflow' : '让开发知道怎么开发：完整支持体系'}
+            {/* L6 按需预设包阶梯与开发工具入口 */}
+            <div className="flex flex-col justify-between gap-6 lg:col-span-5">
+              <div>
+                <h3 className="text-base font-semibold text-[var(--text-primary)]">
+                  {isEn ? 'Choose Your L6 Preset by Footprint' : '按业务维度挑选 L6 预设包'}
                 </h3>
-                <ul className="space-y-2.5 leading-relaxed text-[var(--text-secondary)]">
-                  <li>
-                    <strong className="text-[var(--text-primary)]">① L6 四档预设选型：</strong>
-                    {isEn
-                      ? 'Pick Map2D, Map25D, Globe3D, or MapFull by bundle size and dimension.'
-                      : '按项目维度与体积要求选择 Map2D / Map25D / Globe3D / MapFull。'}
-                  </li>
-                  <li>
-                    <strong className="text-[var(--text-primary)]">② 工作台实时代码联动：</strong>
-                    {isEn
-                      ? 'Every layer tweak or analysis run in Live Studio outputs exact TypeScript code.'
-                      : '在在线体验中每调整一次图层或运行空间分析，右侧即时生成标准 TS 代码。'}
-                  </li>
-                  <li>
-                    <strong className="text-[var(--text-primary)]">③ L0–L6 七层架构边界：</strong>
-                    {isEn
-                      ? 'Zero upward or skip-layer imports enforced by automated check:deps.'
-                      : '仓库内建依赖检查脚本，确保跨层扩展与二次开发长期清晰可维护。'}
-                  </li>
-                  <li>
-                    <strong className="text-[var(--text-primary)]">④ 实时 WebGPU 监控台：</strong>
-                    {isEn
-                      ? 'Inspect real FPS, tile counts, memory estimates, and Reversed-Z health.'
-                      : '透明观测实时 FPS、可见瓦片数、缓存显存估算与 Reversed-Z 管线状态。'}
-                  </li>
-                </ul>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  {isEn
+                    ? 'Every preset uses named exports with zero side effects so bundlers ship only the layers you import.'
+                    : '全部模块采用命名导出且无顶层副作用，可随项目需求从 120 KB 二维平面平滑扩展至全维度平台。'}
+                </p>
+
+                <dl className="mt-5 divide-y divide-[var(--border)] border-y border-[var(--border)]">
+                  {presets.map((preset) => (
+                    <div
+                      key={preset.name}
+                      className="flex items-baseline justify-between gap-3 py-3 text-[13px]"
+                    >
+                      <div className="min-w-0">
+                        <dt translate="no" className="font-mono font-semibold text-[var(--text-primary)]">
+                          {preset.name}
+                        </dt>
+                        <dd className="mt-0.5 text-xs text-[var(--text-secondary)]">{preset.note}</dd>
+                      </div>
+                      <span
+                        translate="no"
+                        className="shrink-0 font-mono text-xs text-[var(--accent)] tabular-nums"
+                      >
+                        {preset.size}
+                      </span>
+                    </div>
+                  ))}
+                </dl>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('docs')}
-                  className="rounded-lg border border-[var(--border-active)] bg-[var(--bg-panel)] py-2 font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+
+              <div className="grid grid-cols-2 gap-3">
+                <a
+                  href="#docs"
+                  onClick={(ev) => handleLink(ev, 'docs')}
+                  className="inline-flex items-center justify-between rounded-md border border-[var(--border-active)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
                 >
-                  {t.nav.docs} →
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('telemetry')}
-                  className="rounded-lg border border-[var(--border-active)] bg-[var(--bg-panel)] py-2 font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+                  <span>{t.nav.docs}</span>
+                  <ArrowRight aria-hidden="true" className="size-3.5 text-[var(--accent)]" />
+                </a>
+                <a
+                  href="#telemetry"
+                  onClick={(ev) => handleLink(ev, 'telemetry')}
+                  className="inline-flex items-center justify-between rounded-md border border-[var(--border-active)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
                 >
-                  {t.nav.telemetry} →
-                </button>
+                  <span>{t.nav.telemetry}</span>
+                  <Layers aria-hidden="true" className="size-3.5 text-[var(--accent)]" />
+                </a>
               </div>
             </div>
           </div>
         </section>
 
-        {/* 8. 页脚 */}
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-6 pb-4 text-xs text-[var(--text-secondary)]">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-[var(--text-primary)]">GIS-Forge v1.0</span>
-            <span>·</span>
+        {/* 8. 极简页脚 */}
+        <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border)] pt-8 pb-6 text-xs text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-3">
+            <span translate="no" className="font-display font-semibold text-[var(--text-primary)]">
+              GIS-Forge 1.0
+            </span>
             <span>
               {isEn
                 ? 'Unified 2D / 2.5D / 3D Native WebGPU GIS Engine'
-                : '统一 2D / 2.5D / 3D 原生 WebGPU GIS 引擎'}
+                : '统一 2D / 2.5D / 3D 原生 WebGPU 地理空间引擎'}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <button type="button" onClick={() => onNavigate('workbench')} className="hover:text-[var(--accent)]">
+
+          <div className="flex flex-wrap items-center gap-5">
+            <a
+              href="#workbench"
+              onClick={(ev) => handleLink(ev, 'workbench')}
+              className="transition-colors hover:text-[var(--accent)]"
+            >
               {t.nav.workbench}
-            </button>
-            <button type="button" onClick={() => onNavigate('examples')} className="hover:text-[var(--accent)]">
+            </a>
+            <a
+              href="#examples"
+              onClick={(ev) => handleLink(ev, 'examples')}
+              className="transition-colors hover:text-[var(--accent)]"
+            >
               {t.nav.examples}
-            </button>
-            <button type="button" onClick={() => onNavigate('docs')} className="hover:text-[var(--accent)]">
+            </a>
+            <a
+              href="#docs"
+              onClick={(ev) => handleLink(ev, 'docs')}
+              className="transition-colors hover:text-[var(--accent)]"
+            >
               {t.nav.docs}
-            </button>
-            <button type="button" onClick={() => onNavigate('telemetry')} className="hover:text-[var(--accent)]">
+            </a>
+            <a
+              href="#telemetry"
+              onClick={(ev) => handleLink(ev, 'telemetry')}
+              className="transition-colors hover:text-[var(--accent)]"
+            >
               {t.nav.telemetry}
-            </button>
-            <a href="?harbor" className="text-[var(--text-muted)] hover:text-[var(--accent)]">
+            </a>
+            <a
+              href="?harbor"
+              className="text-[var(--text-muted)] transition-colors hover:text-[var(--accent)]"
+            >
               {isEn ? 'Standalone Harbor' : '独立江湾港视图'}
             </a>
-            <a href="?classic" className="text-[var(--text-muted)] hover:text-[var(--accent)]">
-              {isEn ? 'Classic Route' : '经典独立视图'}
+            <a
+              href="?classic"
+              className="text-[var(--text-muted)] transition-colors hover:text-[var(--accent)]"
+            >
+              {isEn ? 'Classic View' : '经典视图'}
             </a>
           </div>
         </footer>
