@@ -52,11 +52,13 @@
     await until(() => online.getData().level === 3);
     const counters = online.getData();
     check(counters.visibleTiles > 0, 'empty online image');
-    // Sample the actual framebuffer in both polar caps, including the transition at 85°.
+    // Sample the actual framebuffer in both polar caps, including the transition at 85° and direct ±90° zoom.
+    // All polar depth must come from the active Web Mercator online layer alone (zero local Natural Earth II overlay).
     let depths = 0;
     for (const sign of [1, -1]) {
       map.setCenter([107, 62 * sign]);
       await next();
+      check(local.getData().visibleTiles === 0, 'local polar overlay leaked in 3D ' + sign);
       for (const lat of [83, 84.8, 85, 85.05, 85.2, 86, 88, 90]) {
         for (const lon of [45, 107, 158]) {
           const p = map.cartographicToScreen(lon, lat * sign);
@@ -64,6 +66,13 @@
           depths++;
         }
       }
+      map.setCenter([107, 90 * sign]);
+      map.setZoom(4);
+      await next();
+      check((await map.frame.depthAt(535, 375)) > 0, 'missing direct pole zoom ' + sign);
+      map.setZoom(2.25);
+      map.setCenter([107, 62 * sign]);
+      await next();
     }
     const start = map.getCenter(),
       level = map.getZoom();
@@ -75,7 +84,7 @@
         'layer replaced',
       );
       check(map.getZoom() === level && map.getCenter().every((v, i) => v === start[i]), 'camera reset');
-      check((mode === '3d') === local.getData().visibleTiles > 0, 'unexpected local coverage');
+      check(local.getData().visibleTiles === 0, 'unexpected local coverage while online in ' + mode);
       check((await map.frame.depthAt(535, 375)) > 0, 'missing centre ' + mode);
     }
     imagery.setOnline(false);
@@ -83,7 +92,8 @@
     check(!credit.online && local.getData().visibleTiles === 32, 'missing offline matrix');
     imagery.setOnline(true);
     await next();
-    check(credit.online && map.scene.layers.get(AERIAL_LAYER) === online, 'cache discarded');
+    check(credit.online && map.scene.layers.get(AERIAL_LAYER) === online && local.getData().visibleTiles === 0,
+      'cache discarded or local visible');
     window.dispatchEvent(new Event('offline'));
     await next();
     check(!credit.online && !map.getLayer(AERIAL_LAYER) && !map.getSource(AERIAL_LAYER), 'offline retained layer');

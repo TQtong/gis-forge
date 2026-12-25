@@ -72,9 +72,13 @@
 - 修改 `src/packages/scene/src/unified-terrain.ts`：为极边界 Web Mercator 瓦片采样单一规范极点高程（`sampleElevation(0, ±90)`），同时透传至 GPU（含原地 DEM 增量更新同步 `paramsBuffer`）与 CPU `dual-grid` 两条路径。
 - 更新 `tests/scene/unified-terrain-gpu.test.ts` 与 `tests/scene/unified-raster.test.ts`，新增 GPU 极冠拓扑/精度/零平面开销/极点水密汇聚及 360° 双极覆盖单测。
 
-### 阶段 3：工作台在线/离线图层显隐切换（待执行）
+### 阶段 3：工作台在线/离线图层显隐切换（已完成）
 
-- 待同步更新 `src/workbench-imagery.ts`、`tests/app/workbench-imagery.test.ts`、`tests/browser/workbench-imagery.html`。
+- 修改 `src/workbench-imagery.ts`：
+  - 在 `reveal(next)` 中，在线 Web Mercator 影像已能独立覆盖 `±85.051° → ±90°` 双极冠，因此关闭 `EARTH_LAYER` 的 `raster-polar-only` 并将 `EARTH_LAYER` 设为 `visibility: 'none'`（保留其 `UnifiedRaster` 根缓存驻留 VRAM），彻底消除 `NaturalEarthII` 在南北极叠加的异色圆盘。
+  - 在 `cancel(release)` 中同步恢复 `EARTH_LAYER` 为 `visibility: 'visible'`，确保用户手动切换离线、断网事件或在线超时回退时，本地 32 块 `NaturalEarthII` 底图可在下一帧零延迟恢复显示。
+  - 保留引擎底层 `raster-polar-only` 能力以兼容显式调用方，不做破坏性删除。
+- 更新 `tests/app/workbench-imagery.test.ts` 与 `tests/browser/workbench-imagery.html`：验证在线态下 `EARTH_LAYER` 在 `2d`/`25d`/`3d` 三种模式下 `visibleTiles === 0`，同时在线 Web Mercator 单层在南北极 `±83° ~ ±90°` 全部 48 个采样点及直视 `±90° (Z4)` 下均保持 `depth > 0`，离线切换立即恢复 32 块 `NaturalEarthII`。
 
 ## 6. 修复验证与回归
 
@@ -85,6 +89,11 @@
   - `git diff --check`：通过。
 - **阶段 2 验证（已通过）**：
   - `npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`：55/55 全部通过（含 GPU 静态极冠子索引拼接、WGSL 保留字与模块化组装校验、南北极顶点与 `buildDualGrid` 一致性及位级汇聚、2.5D 零额外极冠绘制开销、`unifiedCover` 及非地形 `UnifiedRaster` 360° 双极无漏象限覆盖、缓冲区零泄漏）。
+  - `npx tsc --noEmit`：0 错误。
+  - `npm run check:deps`：405 个 `.ts` 文件，0 分层违例。
+  - `git diff --check`：通过。
+- **阶段 3 验证（已通过）**：
+  - `npx vitest run tests/app/workbench-imagery.test.ts`：3/3 全部通过（验证预热期保持本地底图可见、在线就绪后原子隐藏 `EARTH_LAYER` 且不启用 `raster-polar-only`、断网/超时/手动切换离线立即恢复 `EARTH_LAYER` 可见）。
   - `npx tsc --noEmit`：0 错误。
   - `npm run check:deps`：405 个 `.ts` 文件，0 分层违例。
   - `git diff --check`：通过。

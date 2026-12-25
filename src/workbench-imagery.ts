@@ -52,8 +52,8 @@ export interface WorkbenchImagery {
 }
 
 /**
- * Add the local matrix before map.ready(). It covers the original polar imagery
- * even when the active online source only extends to Web Mercator's limit.
+ * Add the local matrix before map.ready(). It provides instant offline display and
+ * stays warm in cache while online Web Mercator imagery seamlessly covers both poles.
  * @param map Persistent world map.
  * @param base Base URL of the Vite deployment.
  * @example addLocalEarth(map, import.meta.env.BASE_URL)
@@ -115,6 +115,7 @@ export function connectWorkbenchImagery(
     timeout = monitor = undefined;
     active = warming = partial = false;
     map.setPaintProperty(EARTH_LAYER, 'raster-polar-only', false);
+    map.setLayoutProperty(EARTH_LAYER, 'visibility', 'visible');
     if (!map.getLayer(AERIAL_LAYER)) return;
     if (release || !source) {
       map.removeLayer(AERIAL_LAYER);
@@ -152,7 +153,11 @@ export function connectWorkbenchImagery(
     source = next;
     warming = false;
     map.setPaintProperty(AERIAL_LAYER, 'raster-preload', false);
-    map.setPaintProperty(EARTH_LAYER, 'raster-polar-only', true);
+    // Online Web Mercator imagery extends its own boundary texels seamlessly across ±85.051° → ±90°.
+    // Hide the local Natural Earth II matrix (keeping its root cache warm for instant offline fallback)
+    // instead of stamping mismatched circular polar cutouts on top of Bing/OSM imagery.
+    map.setPaintProperty(EARTH_LAYER, 'raster-polar-only', false);
+    map.setLayoutProperty(EARTH_LAYER, 'visibility', 'none');
     map.setLayoutProperty(AERIAL_LAYER, 'visibility', 'visible');
     active = true;
     publish({ ...next.credit, requested, available, online: true, loading: false });

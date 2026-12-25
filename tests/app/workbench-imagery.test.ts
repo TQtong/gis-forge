@@ -17,6 +17,7 @@ async function startWorkbench() {
   const online = { isLoaded: true, whenReady: vi.fn(async () => undefined), getData: () => status };
   const layers = new Map<string, typeof online>();
   const paint = new Map<string, unknown>();
+  const layout = new Map<string, unknown>();
   const credits: WorkbenchCredit[] = [];
   const map = {
     currentMode: '25d',
@@ -25,7 +26,7 @@ async function startWorkbench() {
     removeLayer: (id: string) => layers.delete(id),
     getLayer: (id: string) => layers.get(id),
     setPaintProperty: (id: string, key: string, value: unknown) => paint.set(id + '/' + key, value),
-    setLayoutProperty: vi.fn(),
+    setLayoutProperty: (id: string, key: string, value: unknown) => layout.set(id + '/' + key, value),
     on: events.addEventListener.bind(events),
     off: events.removeEventListener.bind(events),
   };
@@ -38,6 +39,8 @@ async function startWorkbench() {
     controller, status, layers, credits,
     frame: () => events.dispatchEvent(new Event('render')),
     caps: () => paint.get(EARTH_LAYER + '/raster-polar-only'),
+    earthVisibility: () => layout.get(EARTH_LAYER + '/visibility'),
+    aerialVisibility: () => layout.get(AERIAL_LAYER + '/visibility'),
     warming: () => paint.get(AERIAL_LAYER + '/raster-preload'),
   };
 }
@@ -57,16 +60,20 @@ describe('2.5D workbench imagery handoff', () => {
     expect(isRecoverableImageryError(new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, 'gpu', online))).toBe(false);
   });
 
-  it('waits for the draped image and preserves usable terrain across a long partial failure', async () => {
+  it('waits for the draped image, hides local earth cleanly without polar cutouts, and preserves usable terrain across partial failures', async () => {
     const w = await startWorkbench();
     try {
       w.frame();
       expect(w.caps()).toBe(false);
+      expect(w.earthVisibility()).toBe('visible');
       expect(w.warming()).toBe(true);
       expect(w.credits.at(-1)).toMatchObject({ loading: true, online: false });
       w.status.hasTerrainImagery = w.status.surfaceReady = true;
       w.frame();
-      expect(w.caps()).toBe(true);
+      // Online Web Mercator imagery covers ±90° seamlessly; local earth hides cleanly without polar cutouts.
+      expect(w.caps()).toBe(false);
+      expect(w.earthVisibility()).toBe('none');
+      expect(w.aerialVisibility()).toBe('visible');
       expect(w.warming()).toBe(false);
       w.status.visibleTiles = 64;
       w.status.failedTiles = 1;
@@ -78,12 +85,13 @@ describe('2.5D workbench imagery handoff', () => {
       w.status.failedTiles = 0;
       w.frame();
       expect(w.credits.at(-1)?.notice).toBeUndefined();
-      // An actual coverage loss must still start the recovery timer.
+      // An actual coverage loss must still start the recovery timer and restore local earth immediately.
       w.status.failedTiles = 1;
       w.status.hasTerrainImagery = false;
       w.frame();
       vi.advanceTimersByTime(46_000);
       expect(w.caps()).toBe(false);
+      expect(w.earthVisibility()).toBe('visible');
       expect(w.layers.has(AERIAL_LAYER)).toBe(false);
       expect(w.credits.at(-1)?.retry).toBeTypeOf('function');
     } finally { w.controller.dispose(); }
@@ -96,11 +104,14 @@ describe('2.5D workbench imagery handoff', () => {
     w.frame();
     vi.advanceTimersByTime(46_000);
     expect(w.caps()).toBe(false);
+    expect(w.earthVisibility()).toBe('visible');
+    expect(w.aerialVisibility()).toBe('none');
     expect(w.credits.at(-1)).toMatchObject({ requested: false, online: false });
     w.status.surfaceReady = false;
     w.controller.setOnline(true);
     expect(w.warming()).toBe(true);
     vi.advanceTimersByTime(46_000);
+    expect(w.earthVisibility()).toBe('visible');
     expect(w.layers.has(AERIAL_LAYER)).toBe(false);
     expect(w.credits.at(-1)?.notice).toContain('超时');
     const count = w.credits.length;
