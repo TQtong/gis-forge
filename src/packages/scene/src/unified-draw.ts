@@ -7,10 +7,21 @@ import { EARTH_CIRCUMFERENCE } from '../../core/src/geo/mercator.ts';
 import type { Viewport } from '../../core/src/types/index.ts';
 import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import {
+  POLAR_BLEND_END_FRAC,
+  POLAR_HARMONICS_FLOATS,
+  POLAR_INSET_END_FRAC,
+  POLAR_UV_INSET_TEXELS,
+} from './polar-cap-harmonics.ts';
 
-const FLOATS = 56; // mat4 + ten aligned vec4s
+/** Per-frame uniform size: 56 floats (mat4 + 10 vec4s) + 40 floats (North/South polar harmonics). */
+const FLOATS = 56 + POLAR_HARMONICS_FLOATS;
 const KEY = 'unified-geodetic-v1';
 const DRAPED_KEY = 'unified-cartography-v1';
+/** Cosine at the Web Mercator cutoff (~0.08626673833), defining the polar tangent disk radius. */
+const COS_MAX_LAT = 0.08626673833;
+/** Guard against zero-radius division when deriving normalized polar tangent disk coordinates. */
+const INV_COS_MAX_LAT = 1 / COS_MAX_LAT;
 /** WGS84 1 - e² factor converting ECEF position to exact outward geodetic surface normal. */
 const WGS84_ONE_MINUS_E2 = 1 - WGS84_E2;
 /** Camera-to-vertex distance (metres) below which orbital limb scattering fades to zero for crisp mountain/street views. */
@@ -44,6 +55,7 @@ struct VertexOutput {
   @location(1) extra: vec4f,
   @location(2) @interpolate(flat) token: u32,
   @location(3) light: vec2f,
+  @location(4) polarDisk: vec3f,
 }
 {{PROJECTION_MODULE}}
 {{GEOMETRY_MODULE}}
@@ -62,6 +74,16 @@ struct Frame {
   style: vec4f,
   sun: vec4f,
   textureUV: vec4f,
+  polarNorth0: vec4f,
+  polarNorth1: vec4f,
+  polarNorth2: vec4f,
+  polarNorth3: vec4f,
+  polarNorth4: vec4f,
+  polarSouth0: vec4f,
+  polarSouth1: vec4f,
+  polarSouth2: vec4f,
+  polarSouth3: vec4f,
+  polarSouth4: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame:Frame;
 `;
@@ -171,6 +193,9 @@ fn processVertex(i:VertexInput)->VertexOutput {
   let atmoFade=smoothstep(f32(${ATMO_FADE_NEAR_M}),f32(${ATMO_FADE_FAR_M}),eyeDist);
   output.light=vec2f(mix(1.0,0.58+0.55*max(0.0,dot(geoNormal,frame.sun.xyz)),frame.loCurve.w),
     pow(1.0-facing,${ATMO_RIM_EXPONENT})*${ATMO_RIM_STRENGTH}*atmoFade*frame.loCurve.w*frame.style.z);
+  // Normalized polar tangent disk coordinates (X, Y) in [-1, 1] inside ±85.0511° → ±90° and hemisphere sign Z.
+  // Passing continuous Cartesian disk coordinates instead of angles keeps fragment interpolation C∞-smooth across ±180°.
+  output.polarDisk=vec3f(geoNormal.xy*f32(${INV_COS_MAX_LAT}),sign(geoNormal.z));
   return output;
 }
 `;
@@ -188,6 +213,7 @@ struct FragmentInput {
   @location(1) extra: vec4f,
   @location(2) @interpolate(flat) token: u32,
   @location(3) light: vec2f,
+  @location(4) polarDisk: vec3f,
 }
 struct Pixel {
   @location(0) color: vec4f,
@@ -241,7 +267,9 @@ fn cartographicDepth(surface:vec4f)->f32 {
   return min(1.0,clip.z/clip.w*(1.0+bias));
 }
 `;
-const STYLE = `
+const STYLE =
+  FRAME +
+  `
 @group(3) @binding(0) var imagery: texture_2d<f32>;
 @group(3) @binding(1) var linearSampler: sampler;
 fn computeColor(i:FragmentInput)->vec4f {
@@ -259,8 +287,32 @@ fn computeColor(i:FragmentInput)->vec4f {
     // A narrow overlap at the Web Mercator limit absorbs chord differences
     // between the two tiling schemes. Both caps keep their real scene depth.
     if (i.extra.w>0.08665) {discard;}
-    let photo=textureSampleLevel(imagery,linearSampler,uv,0.0);
-    return vec4f(mix(photo.rgb*i.color.rgb*i.light.x,vec3f(0.52,0.82,1.0),i.light.y),photo.a*i.color.a);
+    var sampleUv=uv;
+    let isNorth=i.polarDisk.z>=0.0;
+    let c0=select(frame.polarSouth0,frame.polarNorth0,isNorth);
+    let radial=length(i.polarDisk.xy);
+    var blend=0.0;
+    if (c0.w>0.5 && frame.loCurve.w>0.0 && radial<1.0) {
+      let poleFrac=1.0-radial;
+      let texDims=vec2f(textureDimensions(imagery,0));
+      let insetV=f32(${POLAR_UV_INSET_TEXELS})/max(texDims.y,1.0);
+      let insetStep=smoothstep(0.0,f32(${POLAR_INSET_END_FRAC}),poleFrac)*insetV;
+      sampleUv.y=clamp(select(uv.y-insetStep,uv.y+insetStep,isNorth),0.0,1.0);
+      blend=smoothstep(0.0,f32(${POLAR_BLEND_END_FRAC}),poleFrac);
+    }
+    let photo=textureSampleLevel(imagery,linearSampler,sampleUv,0.0);
+    var baseRgb=photo.rgb;
+    if (blend>0.0) {
+      let a1=select(frame.polarSouth1,frame.polarNorth1,isNorth).rgb;
+      let b1=select(frame.polarSouth2,frame.polarNorth2,isNorth).rgb;
+      let a2=select(frame.polarSouth3,frame.polarNorth3,isNorth).rgb;
+      let b2=select(frame.polarSouth4,frame.polarNorth4,isNorth).rgb;
+      let px=i.polarDisk.x;
+      let py=i.polarDisk.y;
+      let harmonic=clamp(c0.rgb+a1*px+b1*py+a2*(px*px-py*py)+b2*(2.0*px*py),vec3f(0.0),vec3f(1.0));
+      baseRgb=mix(photo.rgb,harmonic,blend);
+    }
+    return vec4f(mix(baseRgb*i.color.rgb*i.light.x,vec3f(0.52,0.82,1.0),i.light.y),photo.a*i.color.a);
   }
   if (i.extra.z>0.5) {
     let d=length(uv);
@@ -349,7 +401,7 @@ export function unifiedPipeline(
         entries: [
           {
             binding: 0,
-            visibility: draped ? GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT : GPUShaderStage.VERTEX,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             buffer: { type: 'uniform', minBindingSize: FLOATS * 4 },
           },
         ],
@@ -447,7 +499,12 @@ export class UnifiedDraw {
       );
       services.uploader.writeUniform(this.selection, this.bits);
       this.texture = bitmap
-        ? services.uploader.uploadTexture(bitmap)
+        ? services.uploader.uploadTexture(bitmap, {
+            usage:
+              GPUTextureUsage.TEXTURE_BINDING |
+              GPUTextureUsage.RENDER_ATTACHMENT |
+              GPUTextureUsage.COPY_SRC,
+          })
         : services.uploader.uploadTextureFromBuffer(new Uint8Array([255, 255, 255, 255]), 1, 1);
       for (const pipeline of pipelines) {
         const uniform = services.bufferPool.acquire(
@@ -507,6 +564,7 @@ export class UnifiedDraw {
    * @param cartography Separate flat thematic overlays at regional scales.
    * @param relief Optional high-resolution geometry borrowing this draw's imagery texture.
    * @param polarOnly Restrict a geographic fallback to the two polar caps.
+   * @param polarHarmonics Optional 40-float degree-2 North/South polar cap harmonic coefficients for Web Mercator imagery.
    * @returns Whether the batch submitted any draw commands.
    * @example batch.encode(pass,style,token,1,false)
    * @stability internal
@@ -521,6 +579,7 @@ export class UnifiedDraw {
     cartography = false,
     relief?: SurfacePatch,
     polarOnly = false,
+    polarHarmonics?: Float32Array,
   ): boolean {
     const item = this.passes[shadow ? 1 : 0];
     if (!item || this.disposed || opacity <= 0 || (marker && !this.visibleMarkers.length)) return false;
@@ -579,6 +638,11 @@ export class UnifiedDraw {
     a[53] = relief?.uv[1] ?? 0;
     a[54] = relief?.uv[2] ?? 0;
     a[55] = first;
+    if (polarHarmonics && polarHarmonics.length >= POLAR_HARMONICS_FLOATS) {
+      for (let i = 0; i < POLAR_HARMONICS_FLOATS; i++) a[56 + i] = polarHarmonics[i];
+    } else {
+      a.fill(0, 56, FLOATS);
+    }
     if (relief && !relief.frame) {
       const uniform = this.services.bufferPool.acquire(FLOATS * 4,
         GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'world-terrain-frame');
@@ -614,6 +678,16 @@ export class UnifiedDraw {
    */
   get textureGroup(): GPUBindGroup | undefined {
     return this.disposed ? undefined : this.passes[0]?.groups[3];
+  }
+
+  /**
+   * Expose the uploaded L1 imagery texture handle for one-time polar boundary strip readback.
+   * @returns Resident L1 texture handle, or undefined if disposed.
+   * @example const tex = draw.imageryTexture
+   * @stability internal
+   */
+  get imageryTexture(): TextureLease | undefined {
+    return this.disposed ? undefined : this.texture;
   }
 
   /** Return every lease, including a partially initialized pass. @example draw.destroy() @stability internal */

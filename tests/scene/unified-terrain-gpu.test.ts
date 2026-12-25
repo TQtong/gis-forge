@@ -142,7 +142,7 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     expect((desc.colorTargets as unknown[]).length).toBe(2);
     const layouts = desc.bindGroupLayouts as Array<{ entries: Array<Record<string, unknown>> }>;
     expect(layouts).toHaveLength(4);
-    expect(layouts[0].entries[0]).toMatchObject({ binding: 0, buffer: { type: 'uniform', minBindingSize: 256 } });
+    expect(layouts[0].entries[0]).toMatchObject({ binding: 0, buffer: { type: 'uniform', minBindingSize: TERRAIN_FRAME_FLOATS * 4 } });
     expect(layouts[1].entries[0]).toMatchObject({ binding: 0, buffer: { type: 'read-only-storage', minBindingSize: 4 } });
     expect(layouts[2].entries[0]).toMatchObject({ binding: 0, buffer: { type: 'uniform', minBindingSize: 128 } });
     // Exact match with UnifiedDraw @group(3) layout so texture bind groups are shared with zero overhead.
@@ -399,7 +399,7 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     expect(pass.drawIndexed).toHaveBeenCalledTimes(2);
     expect(pass.drawIndexed).toHaveBeenCalledWith((32 * 32 + 4 * 32) * 6, 1);
 
-    // Frame 2 (steady UV, live exaggeration changed): ONLY 1 shared TerrainFrame upload (256 B), 0 patch writes!
+    // Frame 2 (steady UV, live exaggeration changed): ONLY 1 shared TerrainFrame upload (416 B), 0 patch writes!
     writes.length = 0;
     terrain.exaggeration = 3.0;
     const drawn2 = renderer.encode(pass, style, 1, patches, () => texGroup);
@@ -873,7 +873,17 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     } as unknown as GPURenderPassEncoder;
 
     // Curved 3D: 3 main draws + 1 North cap + 1 South cap = 5 drawIndexed calls (interior tile adds 0).
-    renderer.encode(pass, style, 1, patches, () => texGroup);
+    // Verify polarHarmonics are forwarded verbatim into TerrainFrame floats 64..103.
+    const harmonics = new Float32Array(40);
+    harmonics[0] = 0.05; harmonics[1] = 0.18; harmonics[2] = 0.25; harmonics[3] = 1;
+    harmonics[20] = 0.92; harmonics[21] = 0.95; harmonics[22] = 0.98; harmonics[23] = 1;
+    const packedWithHarmonics = packTerrainFrameUniform(new Float32Array(TERRAIN_FRAME_FLOATS), style, 1, harmonics);
+    expect(packedWithHarmonics[64]).toBeCloseTo(0.05, 5);
+    expect(packedWithHarmonics[67]).toBe(1);
+    expect(packedWithHarmonics[84]).toBeCloseTo(0.92, 5);
+    expect(packedWithHarmonics[87]).toBe(1);
+
+    renderer.encode(pass, style, 1, patches, () => texGroup, harmonics);
     expect(pass.drawIndexed).toHaveBeenCalledTimes(5);
 
     // Planar 2.5D (curvature === 0): strictly 3 main draws, ZERO polar cap draws.

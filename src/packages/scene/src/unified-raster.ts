@@ -10,6 +10,14 @@ import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
 import { UnifiedTerrain, type SurfacePatch } from './unified-terrain.ts';
 import { UnifiedTerrainRenderer } from './unified-terrain-gpu.ts';
 import { unifiedCover } from './unified-planar-cover.ts';
+import {
+  NORTH_HARMONIC_OFFSET,
+  POLAR_HARMONICS_FLOATS,
+  SOUTH_HARMONIC_OFFSET,
+  fitPolarHarmonics,
+  resolvePolarStripRect,
+  type PolarBoundaryStrip,
+} from './polar-cap-harmonics.ts';
 
 /** Dependencies borrowed from a single map. The layer owns its requests, textures and meshes. */
 export interface UnifiedRasterOptions {
@@ -121,6 +129,10 @@ export class UnifiedRaster {
   private focus?: Tile;
   /** Scratch longitude and latitude for checking the ground immediately in front of the camera. */
   private readonly nearPoint: [number, number] = [0, 0];
+  /** Packed degree-2 North & South polar harmonic coefficients fitted once from Web Mercator root tiles. */
+  private readonly polarHarmonics = new Float32Array(POLAR_HARMONICS_FLOATS);
+  /** Abort controller cancelling any in-flight GPU polar strip readback on rebuild or destroy. */
+  private polarReadback?: AbortController;
 
   /**
    * Choose a small complete world matrix. Bounded sources such as Natural Earth
@@ -331,6 +343,7 @@ export class UnifiedRaster {
       this.visible = visible;
       this.desired = visible;
       this.ready = true;
+      if (!this.options.geographic) this.refreshPolarHarmonics();
     } catch (cause) {
       controller.abort();
       for (const entry of staged.values()) entry.draw.destroy();
@@ -342,6 +355,63 @@ export class UnifiedRaster {
         if (this.ready && !this.disposed) this.options.dirty();
       }
     }
+  }
+
+  /**
+   * Read back a 4-row interior RGBA8 boundary strip from each Web Mercator root tile along
+   * `±85.0511°` via `GPUUploader.readbackTexture` and fit smooth degree-2 harmonic fields
+   * for the North and South polar caps. Runs asynchronously once per root rebuild without
+   * blocking startup or touching Canvas 2D; failures degrade gracefully to direct edge fill.
+   * @example this.refreshPolarHarmonics()
+   */
+  private refreshPolarHarmonics(): void {
+    this.polarReadback?.abort();
+    const readback = this.options.services?.uploader?.readbackTexture;
+    if (typeof readback !== 'function' || !this.roots.length) return;
+    const controller = new AbortController();
+    this.polarReadback = controller;
+    const { signal } = controller;
+    const level = this.roots[0].z;
+    const columns = this.source.scheme.numX(level);
+    const maxY = this.source.scheme.numY(level) - 1;
+
+    const collectPole = async (pole: 'north' | 'south'): Promise<PolarBoundaryStrip[]> => {
+      const targetY = pole === 'north' ? 0 : maxY;
+      const strips: PolarBoundaryStrip[] = [];
+      for (const coord of this.roots) {
+        if (coord.y !== targetY) continue;
+        const texture = this.cache.get(coord.key)?.draw.imageryTexture;
+        if (!texture || texture.width < 1 || texture.height < 1) continue;
+        const rect = resolvePolarStripRect(texture.height, pole);
+        const buffer = await readback(texture, 0, rect.y, texture.width, rect.height, signal);
+        if (signal.aborted || this.disposed) return [];
+        strips.push({
+          tileX: coord.x,
+          columns,
+          width: texture.width,
+          height: rect.height,
+          rgba: new Uint8Array(buffer),
+        });
+      }
+      return strips;
+    };
+
+    void (async () => {
+      try {
+        const [northStrips, southStrips] = await Promise.all([
+          collectPole('north'),
+          collectPole('south'),
+        ]);
+        if (signal.aborted || this.disposed || this.polarReadback !== controller) return;
+        const hasNorth = fitPolarHarmonics(this.polarHarmonics, NORTH_HARMONIC_OFFSET, northStrips);
+        const hasSouth = fitPolarHarmonics(this.polarHarmonics, SOUTH_HARMONIC_OFFSET, southStrips);
+        if (hasNorth || hasSouth) this.options.dirty();
+      } catch {
+        // Fallback cleanly to edge-clamped polar caps when readback is unavailable or cancelled.
+      } finally {
+        if (this.polarReadback === controller) this.polarReadback = undefined;
+      }
+    })();
   }
 
   /**
@@ -803,6 +873,7 @@ export class UnifiedRaster {
     }
     const relief = this.relief;
     const patches = relief?.patches;
+    const harmonics = !this.options.geographic ? this.polarHarmonics : undefined;
     if (relief) {
       // 保留 preload 路径对 bindImagery 的预热，确保图层切换门控在未绘制前即可判定影像就绪。
       const hasPatches = !!patches?.length && this.bindImagery(patches);
@@ -824,11 +895,14 @@ export class UnifiedRaster {
             opacity,
             patches,
             (textureKey) => this.cache.get(textureKey)?.draw.textureGroup,
+            harmonics,
           );
         } else {
           this.drawn = patches.length;
           for (const patch of patches) {
-            this.cache.get(patch.texture)!.draw.encode(pass, style, 0, opacity, false, false, false, patch);
+            this.cache.get(patch.texture)!.draw.encode(
+              pass, style, 0, opacity, false, false, false, patch, false, harmonics,
+            );
           }
         }
         return;
@@ -842,7 +916,7 @@ export class UnifiedRaster {
     for (const coord of this.panParents.size ? this.desired : this.visible) {
       const entry = this.cache.get(coord.key);
       if (entry) {
-        if (entry.draw.encode(pass, style, 0, opacity, false)) this.drawn++;
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) this.drawn++;
       } else {
         const parent = this.panParents.get(coord.key);
         if (parent) this.drawGap(pass, style, opacity, coord, parent);
@@ -959,9 +1033,12 @@ export class UnifiedRaster {
       selected = visibleReady ? this.visible : this.roots;
     }
     // 双网格顶点已内置墨卡托与 WGS84 坐标，单组完整瓦片直接随 curvature/perspective 平滑倾斜与弯曲。
+    const harmonics = !this.options.geographic ? this.polarHarmonics : undefined;
     for (const coord of selected) {
       const entry = this.cache.get(coord.key);
-      if (entry && entry.draw.encode(pass, style, 0, opacity, false)) this.drawn++;
+      if (entry && entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+        this.drawn++;
+      }
     }
   }
 
@@ -1051,6 +1128,9 @@ export class UnifiedRaster {
     if (this.disposed) return;
     this.disposed = true;
     this.generation?.abort();
+    this.polarReadback?.abort();
+    this.polarReadback = undefined;
+    this.polarHarmonics.fill(0);
     this.relief?.destroy();
     this.relief = undefined;
     this.terrainRenderer?.destroy();

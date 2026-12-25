@@ -7,9 +7,15 @@ import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts
 import type { TileCoord } from '../../core/src/types/index.ts';
 import type { RenderResourceServices } from '../../runtime/src/index.ts';
 import type { UnifiedStyle } from './unified-draw.ts';
+import {
+  POLAR_BLEND_END_FRAC,
+  POLAR_HARMONICS_FLOATS,
+  POLAR_INSET_END_FRAC,
+  POLAR_UV_INSET_TEXELS,
+} from './polar-cap-harmonics.ts';
 
-/** Per-frame shared TerrainFrame uniform size in float32 elements (256 bytes, 16-byte aligned). */
-export const TERRAIN_FRAME_FLOATS = 64;
+/** Per-frame shared TerrainFrame uniform size in float32 elements (416 bytes: 256 B frame + 160 B polar harmonics). */
+export const TERRAIN_FRAME_FLOATS = 64 + POLAR_HARMONICS_FLOATS;
 /** Per-patch PatchParams uniform size in float32 elements (128 bytes, 16-byte aligned). */
 export const TERRAIN_PATCH_FLOATS = 32;
 /** ShaderAssembler module and template key for the GPU vertex-displacement terrain pipeline. */
@@ -27,6 +33,8 @@ const MAX_LAT_RAD = MAX_LATITUDE * RAD;
 const SIN_MAX_LAT = Math.sin(MAX_LAT_RAD);
 /** Cosine at the Web Mercator cutoff (~0.08626673833), matching UnifiedDraw polar cap fade. */
 const COS_MAX_LAT = Math.cos(MAX_LAT_RAD);
+/** Reciprocal cosine at the Web Mercator cutoff converting geodetic XY into normalized polar disk coordinates. */
+const INV_COS_MAX_LAT = 1 / COS_MAX_LAT;
 /** Maximum vertex index safely representable in a uint16 WebGPU index buffer. */
 const MAX_UINT16_VERTICES = 65535;
 /** Maximum allowed grid subdivisions per tile edge, aligned with dual-grid limits. */
@@ -143,6 +151,7 @@ struct VertexOutput {
   @location(0) uv: vec2f,
   @location(1) shade: f32,
   @location(2) light: vec2f,
+  @location(3) polarDisk: vec4f,
 }
 {{PROJECTION_MODULE}}
 {{GEOMETRY_MODULE}}
@@ -155,6 +164,7 @@ struct FragmentInput {
   @location(0) uv: vec2f,
   @location(1) shade: f32,
   @location(2) light: vec2f,
+  @location(3) polarDisk: vec4f,
 }
 struct Pixel {
   @location(0) color: vec4f,
@@ -185,6 +195,16 @@ struct TerrainFrame {
   terrainParams: vec4f,
   worldMeta: vec4f,
   padMeta: vec4f,
+  polarNorth0: vec4f,
+  polarNorth1: vec4f,
+  polarNorth2: vec4f,
+  polarNorth3: vec4f,
+  polarNorth4: vec4f,
+  polarSouth0: vec4f,
+  polarSouth1: vec4f,
+  polarSouth2: vec4f,
+  polarSouth3: vec4f,
+  polarSouth4: vec4f,
 }
 @group(0) @binding(0) var<uniform> frame: TerrainFrame;
 fn projectPosition(worldPos: vec3f) -> vec4f { return frame.vp * vec4f(worldPos, 1.0); }
@@ -428,6 +448,15 @@ fn processVertex(i: VertexInput) -> VertexOutput {
     mix(1.0, 0.58 + 0.55 * max(0.0, dot(normal, frame.sun.xyz)), frame.loCurve.w),
     pow(1.0 - facing, ${ATMO_RIM_EXPONENT}) * ${ATMO_RIM_STRENGTH} * atmoFade * frame.loCurve.w * frame.style.y
   );
+  // Continuous Cartesian coordinates on the polar tangent disk (X, Y) in [-1, 1], hemisphere sign Z,
+  // and radial progress W (0 at ±85.0511° → 1 at ±90°) for C∞-smooth harmonic polar fill.
+  let diskScale = cosLat * f32(${INV_COS_MAX_LAT});
+  output.polarDisk = vec4f(
+    diskScale * cosLon,
+    diskScale * sinLon,
+    select(1.0, -1.0, sinLat < 0.0),
+    poleFrac
+  );
   return output;
 }
 `;
@@ -448,14 +477,51 @@ struct TerrainFrameStyle {
   terrainParams: vec4f,
   worldMeta: vec4f,
   padMeta: vec4f,
+  polarNorth0: vec4f,
+  polarNorth1: vec4f,
+  polarNorth2: vec4f,
+  polarNorth3: vec4f,
+  polarNorth4: vec4f,
+  polarSouth0: vec4f,
+  polarSouth1: vec4f,
+  polarSouth2: vec4f,
+  polarSouth3: vec4f,
+  polarSouth4: vec4f,
 }
 @group(0) @binding(0) var<uniform> frameStyle: TerrainFrameStyle;
 @group(3) @binding(0) var imagery: texture_2d<f32>;
 @group(3) @binding(1) var linearSampler: sampler;
 
 fn computeColor(i: FragmentInput) -> vec4f {
-  let photo = textureSampleLevel(imagery, linearSampler, i.uv, 0.0);
-  let shaded = photo.rgb * i.shade * i.light.x;
+  var sampleUv = i.uv;
+  let isNorth = i.polarDisk.z >= 0.0;
+  let c0 = select(frameStyle.polarSouth0, frameStyle.polarNorth0, isNorth);
+  var blend = 0.0;
+  if (i.polarDisk.w > 0.0 && c0.w > 0.5 && frameStyle.loCurve.w > 0.0) {
+    let poleFrac = i.polarDisk.w;
+    let texDims = vec2f(textureDimensions(imagery, 0));
+    let insetV = f32(${POLAR_UV_INSET_TEXELS}) / max(texDims.y, 1.0);
+    let insetStep = smoothstep(0.0, f32(${POLAR_INSET_END_FRAC}), poleFrac) * insetV;
+    sampleUv.y = clamp(select(i.uv.y - insetStep, i.uv.y + insetStep, isNorth), 0.0, 1.0);
+    blend = smoothstep(0.0, f32(${POLAR_BLEND_END_FRAC}), poleFrac);
+  }
+  let photo = textureSampleLevel(imagery, linearSampler, sampleUv, 0.0);
+  var baseRgb = photo.rgb;
+  if (blend > 0.0) {
+    let a1 = select(frameStyle.polarSouth1, frameStyle.polarNorth1, isNorth).rgb;
+    let b1 = select(frameStyle.polarSouth2, frameStyle.polarNorth2, isNorth).rgb;
+    let a2 = select(frameStyle.polarSouth3, frameStyle.polarNorth3, isNorth).rgb;
+    let b2 = select(frameStyle.polarSouth4, frameStyle.polarNorth4, isNorth).rgb;
+    let px = i.polarDisk.x;
+    let py = i.polarDisk.y;
+    let harmonic = clamp(
+      c0.rgb + a1 * px + b1 * py + a2 * (px * px - py * py) + b2 * (2.0 * px * py),
+      vec3f(0.0),
+      vec3f(1.0)
+    );
+    baseRgb = mix(photo.rgb, harmonic, blend);
+  }
+  let shaded = baseRgb * i.shade * i.light.x;
   let rgb = mix(shaded, vec3f(0.52, 0.82, 1.0), i.light.y);
   return vec4f(rgb, photo.a * frameStyle.style.x);
 }
@@ -766,10 +832,11 @@ export function packTerrainPatchParams(
 }
 
 /**
- * Pack the shared per-frame `TerrainFrame` uniform once per frame (`256 bytes`, 64 floats).
- * @param out Destination Float32Array of length >= 64.
+ * Pack the shared per-frame `TerrainFrame` uniform once per frame (`416 bytes`, 104 floats).
+ * @param out Destination Float32Array of length >= `TERRAIN_FRAME_FLOATS`.
  * @param style Current frame camera, projection, and live terrain parameters.
  * @param opacity Layer opacity in [0, 1].
+ * @param polarHarmonics Optional 40-float North/South degree-2 harmonic coefficients for Web Mercator polar caps.
  * @returns The mutated `out` buffer.
  * @example packTerrainFrameUniform(frameBuf, style, 1)
  * @stability internal
@@ -778,11 +845,12 @@ export function packTerrainFrameUniform(
   out: Float32Array,
   style: UnifiedStyle,
   opacity: number,
+  polarHarmonics?: Float32Array,
 ): Float32Array {
   if (out.length < TERRAIN_FRAME_FLOATS) {
     throw new GeoForgeError(
       GeoForgeErrorCode.INVALID_LAYER_SPEC,
-      'TerrainFrame buffer must have at least 64 floats.',
+      `TerrainFrame buffer must have at least ${TERRAIN_FRAME_FLOATS} floats.`,
       { actual: out.length },
     );
   }
@@ -856,6 +924,13 @@ export function packTerrainFrameUniform(
   out[61] = 0;
   out[62] = 0;
   out[63] = 0;
+
+  // vec4 polarNorth0..4 & polarSouth0..4: floats 64..103
+  if (polarHarmonics && polarHarmonics.length >= POLAR_HARMONICS_FLOATS) {
+    for (let i = 0; i < POLAR_HARMONICS_FLOATS; i++) out[64 + i] = polarHarmonics[i];
+  } else {
+    out.fill(0, 64, TERRAIN_FRAME_FLOATS);
+  }
 
   return out;
 }
@@ -1470,6 +1545,7 @@ export class UnifiedTerrainRenderer {
    * @param opacity Layer opacity in [0, 1].
    * @param patches Published relief patches containing GPU height buffers.
    * @param getTextureGroup Resolver returning `@group(3)` imagery bind group for each patch texture key.
+   * @param polarHarmonics Optional 40-float degree-2 North/South polar cap harmonic coefficients.
    * @returns Number of submitted tile draw calls.
    * @example renderer.encode(pass, style, 1, patches, key => cache.get(key)?.draw.textureGroup)
    * @stability internal
@@ -1480,11 +1556,12 @@ export class UnifiedTerrainRenderer {
     opacity: number,
     patches: readonly TerrainGpuDrawablePatch[],
     getTextureGroup: (textureKey: string) => GPUBindGroup | undefined,
+    polarHarmonics?: Float32Array,
   ): number {
     if (this.disposed || opacity <= 0 || !patches.length) return 0;
 
     // Upload TerrainFrame ONCE per frame for all visible terrain patches.
-    packTerrainFrameUniform(this.frameData, style, opacity);
+    packTerrainFrameUniform(this.frameData, style, opacity, polarHarmonics);
     this.services.uploader.writeUniform(this.frameUniform, this.frameData);
 
     pass.setPipeline(this.pipeline);

@@ -11,15 +11,38 @@ import { planarCover, unifiedCover } from '../../src/packages/scene/src/unified-
 import { UnifiedTerrain } from '../../src/packages/scene/src/unified-terrain.ts';
 
 /** Use actual worker and projection code; observe the final GPU allocation/encoding boundary. */
-const gpu = vi.hoisted(() => ({ uploads: 0, releases: 0, draws: [] as string[], elevations: [] as number[] }));
+const gpu = vi.hoisted(() => ({
+  uploads: 0,
+  releases: 0,
+  draws: [] as string[],
+  elevations: [] as number[],
+  lastHarmonics: undefined as Float32Array | undefined,
+}));
 vi.mock('../../src/packages/scene/src/unified-draw.ts', () => ({
   UnifiedDraw: class {
     readonly url: string;
-    constructor(_device: unknown, _services: unknown, vertices: Float32Array, _pipeline: unknown, image: { url: string }) {
+    readonly imageryTexture: { width: number; height: number; url: string };
+    constructor(_device: unknown, _services: unknown, vertices: Float32Array, _pipeline: unknown, image: { url: string; width?: number; height?: number }) {
       gpu.uploads++; gpu.elevations.push(vertices[10]);
       this.url = image.url;
+      this.imageryTexture = { width: image.width ?? 256, height: image.height ?? 256, url: image.url };
     }
-    encode(): boolean { gpu.draws.push(this.url); return true; }
+    encode(
+      _pass?: unknown,
+      _style?: unknown,
+      _token?: unknown,
+      _opacity?: unknown,
+      _shadow?: unknown,
+      _marker?: unknown,
+      _cartography?: unknown,
+      _relief?: unknown,
+      _polarOnly?: unknown,
+      polarHarmonics?: Float32Array,
+    ): boolean {
+      gpu.draws.push(this.url);
+      if (polarHarmonics) gpu.lastHarmonics = new Float32Array(polarHarmonics);
+      return true;
+    }
     destroy(): void { gpu.releases++; }
   },
 }));
@@ -28,6 +51,7 @@ const fixtures: UnifiedRaster[] = [];
 afterEach(() => {
   for (const raster of fixtures.splice(0)) raster.destroy();
   gpu.uploads = gpu.releases = gpu.draws.length = gpu.elevations.length = 0;
+  gpu.lastHarmonics = undefined;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -1204,5 +1228,33 @@ describe('unified raster lifetime', () => {
       const drawn = draw(107, poleLat, 4, 1);
       expect(drawn.length).toBeGreaterThan(0);
     }
+  });
+
+  it('fits North and South polar harmonics once from Web Mercator root textures via readbackTexture', async () => {
+    const { raster, services, dirty, draw } = setup({ geographic: false, tms: false, maxzoom: 12 });
+    const readbackTexture = vi.fn(async (tex: { url: string }, _x: number, y: number, w: number, h: number) => {
+      const rgba = new Uint8Array(w * h * 4);
+      const isNorth = y < 128;
+      for (let i = 0; i < w * h; i++) {
+        rgba[i * 4] = isNorth ? 12 : 240;
+        rgba[i * 4 + 1] = isNorth ? 44 : 245;
+        rgba[i * 4 + 2] = isNorth ? 64 : 252;
+        rgba[i * 4 + 3] = 255;
+      }
+      return rgba.buffer;
+    });
+    (services.uploader as unknown as { readbackTexture: typeof readbackTexture }).readbackTexture = readbackTexture;
+
+    await raster.initialize();
+    await vi.waitFor(() => expect(readbackTexture).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(dirty).toHaveBeenCalled());
+    draw(0, 90, 3, 1);
+    expect(gpu.lastHarmonics).toBeDefined();
+    expect(gpu.lastHarmonics![3]).toBe(1);
+    expect(gpu.lastHarmonics![0]).toBeCloseTo(12 / 255, 2);
+    expect(gpu.lastHarmonics![1]).toBeCloseTo(44 / 255, 2);
+    expect(gpu.lastHarmonics![2]).toBeCloseTo(64 / 255, 2);
+    expect(gpu.lastHarmonics![23]).toBe(1);
+    expect(gpu.lastHarmonics![20]).toBeCloseTo(240 / 255, 2);
   });
 });
