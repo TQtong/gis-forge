@@ -1,74 +1,82 @@
 @import "tailwindcss";
 
-/* ── Bathymetric Graphite Dark Theme (Default) ── */
+/* ── Photonic Orbital Command Dark Theme (Default Flagship) ── */
 :root {
   color-scheme: dark;
-  --bg-canvas: #070a0f;
-  --bg-primary: #0b0f16;
-  --bg-panel: #101620;
-  --bg-panel-hover: #17202e;
-  --bg-hover: #17202e;
-  --bg-elevated: #141c28;
-  --bg-toolbar: #0c1119;
-  --bg-input: #090d14;
-  --bg-code: #080c12;
-  --border: rgba(226, 234, 244, 0.09);
-  --border-active: rgba(226, 234, 244, 0.22);
-  --text-primary: #f0f4f8;
-  --text-secondary: #98a6b8;
-  --text-muted: #6c7a8d;
-  --accent: #2dd4bf;
-  --accent-hover: #14b8a6;
-  --accent-ink: #04211e;
-  --accent-soft: rgba(45, 212, 191, 0.12);
-  --amber: #e5a93c;
-  --highlight: #102a2e;
+  --bg-canvas: #03050a;
+  --bg-primary: #050811;
+  --bg-panel: #0a101d;
+  --bg-panel-hover: #111a2e;
+  --bg-hover: #121c31;
+  --bg-elevated: #0e1627;
+  --bg-toolbar: #070b15;
+  --bg-input: #080d18;
+  --bg-code: #060a13;
+  --border: rgba(148, 179, 219, 0.14);
+  --border-active: rgba(0, 229, 255, 0.34);
+  --text-primary: #f1f6fc;
+  --text-secondary: #98abc4;
+  --text-muted: #647896;
+  --accent: #00e5ff;
+  --accent-hover: #22d3ee;
+  --accent-2: #6366f1;
+  --accent-ink: #021318;
+  --accent-soft: rgba(0, 229, 255, 0.12);
+  --accent-glow: rgba(0, 229, 255, 0.28);
+  --amber: #f59e0b;
+  --highlight: #092434;
   --success: #34d399;
-  --warning: #e5a93c;
-  --error: #f87171;
+  --warning: #f59e0b;
+  --error: #fb7185;
   --toast-success-border: #34d399;
-  --toast-warning-border: #e5a93c;
-  --toast-error-border: #f87171;
-  --drag-overlay: rgba(45, 212, 191, 0.1);
-  --tool-hint-bg: rgba(7, 10, 15, 0.86);
-  --group-header-bg: rgba(226, 234, 244, 0.035);
+  --toast-warning-border: #f59e0b;
+  --toast-error-border: #fb7185;
+  --drag-overlay: rgba(0, 229, 255, 0.12);
+  --tool-hint-bg: rgba(5, 8, 17, 0.88);
+  --group-header-bg: rgba(148, 179, 219, 0.05);
+  --spotlight-color: rgba(0, 229, 255, 0.14);
+  --spotlight-border: rgba(0, 229, 255, 0.42);
   --font-display: 'Space Grotesk', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
   --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* ── Swisstopo Alabaster Atlas Light Theme ── */
+/* ── Photonic Daylight Lab Light Theme ── */
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-canvas: #eef2f6;
-  --bg-primary: #f6f8fa;
+  --bg-canvas: #eaf0f7;
+  --bg-primary: #f4f7fc;
   --bg-panel: #ffffff;
-  --bg-panel-hover: #f0f4f8;
-  --bg-hover: #f0f4f8;
-  --bg-elevated: #f2f5f9;
-  --bg-toolbar: #fafbfd;
-  --bg-input: #f8fafc;
-  --bg-code: #0f1621;
-  --border: rgba(13, 21, 32, 0.1);
-  --border-active: rgba(13, 21, 32, 0.24);
-  --text-primary: #0d1520;
-  --text-secondary: #475567;
-  --text-muted: #697789;
-  --accent: #0d7c73;
-  --accent-hover: #0a635c;
+  --bg-panel-hover: #eef4fb;
+  --bg-hover: #ebf2fa;
+  --bg-elevated: #f1f6fc;
+  --bg-toolbar: #fafcff;
+  --bg-input: #f6f9fd;
+  --bg-code: #080d18;
+  --border: rgba(15, 29, 54, 0.11);
+  --border-active: rgba(2, 132, 199, 0.34);
+  --text-primary: #0b1324;
+  --text-secondary: #43536b;
+  --text-muted: #64748b;
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-2: #4f46e5;
   --accent-ink: #ffffff;
-  --accent-soft: rgba(13, 124, 115, 0.1);
-  --amber: #b7791f;
-  --highlight: #e3f5f2;
-  --success: #0f8a5f;
-  --warning: #b7791f;
-  --error: #dc2626;
-  --toast-success-border: #0f8a5f;
-  --toast-warning-border: #b7791f;
-  --toast-error-border: #dc2626;
-  --drag-overlay: rgba(13, 124, 115, 0.08);
+  --accent-soft: rgba(2, 132, 199, 0.1);
+  --accent-glow: rgba(2, 132, 199, 0.22);
+  --amber: #d97706;
+  --highlight: #e0f2fe;
+  --success: #059669;
+  --warning: #d97706;
+  --error: #e11d48;
+  --toast-success-border: #059669;
+  --toast-warning-border: #d97706;
+  --toast-error-border: #e11d48;
+  --drag-overlay: rgba(2, 132, 199, 0.1);
   --tool-hint-bg: rgba(255, 255, 255, 0.94);
-  --group-header-bg: rgba(13, 21, 32, 0.03);
+  --group-header-bg: rgba(15, 29, 54, 0.035);
+  --spotlight-color: rgba(2, 132, 199, 0.1);
+  --spotlight-border: rgba(2, 132, 199, 0.36);
 }
 
 /* ── Base document rules ── */
@@ -123,19 +131,180 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-/* ── Subtle topographic coordinate grid background helper ── */
-.atlas-grid-bg {
+/* ── Orbital Mesh & Topographic Coordinate Grid ── */
+.orbital-mesh-bg {
   background-image:
+    radial-gradient(ellipse 70% 50% at 15% 0%, rgba(0, 229, 255, 0.09), transparent 62%),
+    radial-gradient(ellipse 60% 45% at 85% 20%, rgba(99, 102, 241, 0.11), transparent 65%),
     linear-gradient(to right, var(--border) 1px, transparent 1px),
     linear-gradient(to bottom, var(--border) 1px, transparent 1px);
-  background-size: 64px 64px;
+  background-size: 100% 100%, 100% 100%, 72px 72px, 72px 72px;
+}
+
+:root[data-theme="light"] .orbital-mesh-bg {
+  background-image:
+    radial-gradient(ellipse 70% 50% at 15% 0%, rgba(2, 132, 199, 0.07), transparent 62%),
+    radial-gradient(ellipse 60% 45% at 85% 20%, rgba(79, 70, 229, 0.07), transparent 65%),
+    linear-gradient(to right, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 72px 72px, 72px 72px;
+}
+
+/* ── Photonic Cursor-Tracking Spotlight Card ── */
+.spotlight-card {
+  position: relative;
+  overflow: hidden;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), border-color 240ms ease, box-shadow 280ms ease;
+}
+
+.spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms ease;
+  background: radial-gradient(
+    420px circle at var(--mx, 50%) var(--my, 50%),
+    var(--spotlight-color),
+    transparent 65%
+  );
+}
+
+.spotlight-card:hover::before {
+  opacity: 1;
+}
+
+.spotlight-card:hover {
+  border-color: var(--spotlight-border);
+  box-shadow: 0 20px 50px -24px var(--accent-glow);
+}
+
+/* ── Animated Gradient Headline Sheen ── */
+@keyframes photonic-shimmer {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.text-photonic-gradient {
+  background: linear-gradient(110deg, #ffffff 10%, #7ef9ff 42%, #818cf8 68%, #ffffff 95%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: photonic-shimmer 7s ease-in-out infinite;
+}
+
+/* ── Hero Staggered Entrance Choreography ── */
+@keyframes hero-rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-hero-1 {
+  animation: hero-rise 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-hero-2 {
+  animation: hero-rise 760ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
+}
+
+.animate-hero-3 {
+  animation: hero-rise 820ms cubic-bezier(0.22, 1, 0.36, 1) 210ms both;
+}
+
+.animate-hero-4 {
+  animation: hero-rise 860ms cubic-bezier(0.22, 1, 0.36, 1) 310ms both;
+}
+
+/* ── Scroll Reveal Utility ── */
+.reveal-section {
+  opacity: 0;
+  transform: translate3d(0, 24px, 0);
+  transition: opacity 640ms cubic-bezier(0.22, 1, 0.36, 1), transform 640ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reveal-section[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+/* ── Animated Telemetry Marquee Ticker ── */
+@keyframes orbital-marquee {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+.animate-orbital-marquee {
+  display: flex;
+  width: max-content;
+  animation: orbital-marquee 34s linear infinite;
+}
+
+.animate-orbital-marquee:hover {
+  animation-play-state: paused;
+}
+
+/* ── Pipeline Signal Pulse & Orbital Ring ── */
+@keyframes signal-dash {
+  from { stroke-dashoffset: 48; }
+  to { stroke-dashoffset: 0; }
+}
+
+.animate-signal-dash {
+  stroke-dasharray: 6 6;
+  animation: signal-dash 1.6s linear infinite;
+}
+
+@keyframes slow-spin-ring {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.animate-slow-ring {
+  transform-origin: center;
+  animation: slow-spin-ring 28s linear infinite;
+}
+
+@keyframes glow-breathe {
+  0%, 100% { opacity: 0.65; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+.animate-glow-breathe {
+  animation: glow-breathe 3.6s ease-in-out infinite;
+}
+
+/* ── Luminous Primary CTA Glow ── */
+.btn-photonic {
+  background: linear-gradient(135deg, var(--accent) 0%, #38bdf8 55%, #818cf8 100%);
+  color: var(--accent-ink);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22) inset, 0 10px 30px -8px var(--accent-glow);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease, filter 200ms ease;
+}
+
+.btn-photonic:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.32) inset, 0 14px 36px -6px var(--accent-glow);
+}
+
+.btn-photonic:active {
+  transform: translateY(0);
 }
 
 /* ── Scrollbar ── */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border-active); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
+::-webkit-scrollbar-thumb:hover { background: var(--accent); }
 
 /* ── Accessible focus ring ── */
 :where(a, button, input, select, textarea, [tabindex]):focus-visible {
@@ -165,12 +334,12 @@ select {
 /* ── High contrast ── */
 @media (prefers-contrast: more) {
   :root {
-    --border: rgba(255, 255, 255, 0.28);
-    --border-active: rgba(255, 255, 255, 0.48);
+    --border: rgba(255, 255, 255, 0.3);
+    --border-active: rgba(0, 229, 255, 0.72);
   }
   :root[data-theme="light"] {
     --border: rgba(0, 0, 0, 0.24);
-    --border-active: rgba(0, 0, 0, 0.45);
+    --border-active: rgba(2, 132, 199, 0.65);
   }
 }
 
@@ -181,5 +350,9 @@ select {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .reveal-section {
+    opacity: 1 !important;
+    transform: none !important;
   }
 }

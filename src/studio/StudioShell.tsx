@@ -1,9 +1,9 @@
 /**
- * @file GIS-Forge 统一门户顶栏壳组件。
- * 遵循 Web Interface Guidelines 与克制的测绘仪器美学：
- * - 提供无障碍跳过导航链接（Skip Link）；
- * - 全部一级导航采用语义 `<a href="#...">`，支持原生新标签打开与键盘聚焦；
- * - 集成 ⌘K 全局命令检索、中英文双语切换、深浅双主题与 30 秒交互指南入口。
+ * @file GIS-Forge 统一门户顶栏壳组件（StudioShell）。
+ * 采用光子玻璃态轨道指挥栏设计：
+ * - 保留无障碍 Skip Link 与语义化 `<a href="#...">` 导航；
+ * - 激活页签提供光子发光胶囊与底部光谱指示线；
+ * - 集成实时 WebGPU 引擎状态脉动徽标、⌘K 命令检索、中英切换、深浅主题与 30 秒操作指南。
  */
 
 import * as React from 'react';
@@ -55,7 +55,7 @@ function isModifiedLinkClick(event: React.MouseEvent<HTMLAnchorElement>): boolea
 }
 
 /**
- * 门户统一外框：52px 精密顶栏 + 全视口内容宿主。
+ * 门户统一外框：56px 光子玻璃态顶栏 + 全视口内容宿主。
  *
  * @param props - 路由、主题、语言及弹窗回调
  * @returns 完整页面外壳
@@ -105,50 +105,76 @@ export function StudioShell({
 
       <header
         role="banner"
-        className="z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-toolbar)]/95 px-3 backdrop-blur-md sm:px-5"
+        className="relative z-30 flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-toolbar)]/85 px-3 backdrop-blur-xl sm:px-5"
         style={{
           paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
           paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
         }}
       >
-        {/* 左侧品牌标识与一级主导航 */}
-        <div className="flex min-w-0 items-center gap-3 sm:gap-6">
+        {/* 顶栏微弱光谱底缘线 */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-[var(--accent)]/40 to-transparent"
+        />
+
+        {/* 左侧品牌徽标与一级轨道导航 */}
+        <div className="flex min-w-0 items-center gap-3 sm:gap-5">
           <a
             href="#home"
             onClick={(ev) => handleLinkClick(ev, 'home')}
-            className="flex shrink-0 items-center gap-2.5 rounded-md py-1 text-left transition-opacity hover:opacity-85"
+            className="group flex shrink-0 items-center gap-2.5 rounded-lg py-1 text-left transition-opacity hover:opacity-90"
             aria-label={locale === 'en' ? 'GIS-Forge Home' : 'GIS-Forge 首页'}
           >
-            {/* 极简经纬十字瞄准徽标（测绘仪器视觉识别） */}
+            {/* 发光轨道地球 SVG 徽标 */}
             <span
               aria-hidden="true"
-              className="relative inline-flex size-7 items-center justify-center rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)]"
+              className="relative inline-flex size-8 items-center justify-center rounded-lg border border-[var(--accent)]/45 bg-gradient-to-br from-[var(--accent)]/20 via-[var(--accent-2)]/15 to-transparent shadow-[0_0_18px_-4px_var(--accent-glow)]"
             >
-              <svg viewBox="0 0 20 20" className="size-4 text-[var(--accent)]" fill="none">
-                <circle cx="10" cy="10" r="6.5" stroke="currentColor" strokeWidth="1.5" />
-                <ellipse cx="10" cy="10" rx="3" ry="6.5" stroke="currentColor" strokeWidth="1.2" />
-                <line x1="3.5" y1="10" x2="16.5" y2="10" stroke="currentColor" strokeWidth="1.2" />
+              <svg viewBox="0 0 24 24" className="size-4.5 text-[var(--accent)]" fill="none">
+                <circle cx="12" cy="12" r="7.5" stroke="currentColor" strokeWidth="1.5" />
+                <ellipse
+                  cx="12"
+                  cy="12"
+                  rx="3.4"
+                  ry="7.5"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeOpacity="0.8"
+                />
+                <ellipse
+                  cx="12"
+                  cy="12"
+                  rx="9.5"
+                  ry="3.2"
+                  transform="rotate(-24 12 12)"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeDasharray="2 2"
+                />
+                <circle cx="19.6" cy="8.6" r="1.6" fill="currentColor" />
               </svg>
             </span>
-            <span className="hidden items-baseline gap-2 sm:flex">
+
+            <span className="hidden items-center gap-2 sm:flex">
               <span
                 translate="no"
-                className="font-display text-[15px] font-semibold tracking-tight text-[var(--text-primary)]"
+                className="font-display text-[15px] font-bold tracking-tight text-[var(--text-primary)]"
               >
                 GIS-Forge
               </span>
               <span
                 translate="no"
-                className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]"
               >
-                1.0
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+                WebGPU
               </span>
             </span>
           </a>
 
           <nav
             aria-label={locale === 'en' ? 'Primary navigation' : '主导航'}
-            className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1"
+            className="flex min-w-0 items-center gap-1 overflow-x-auto rounded-full border border-[var(--border)] bg-[var(--bg-panel)]/70 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -159,43 +185,37 @@ export function StudioShell({
                   href={item.href}
                   aria-current={active ? 'page' : undefined}
                   onClick={(ev) => handleLinkClick(ev, item.id)}
-                  className={`relative flex h-[52px] shrink-0 items-center gap-1.5 px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors sm:px-3 sm:text-[13px] ${
+                  className={`relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium whitespace-nowrap transition-colors sm:text-[12.5px] ${
                     active
-                      ? 'text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      ? 'bg-[var(--accent)] font-semibold text-[var(--accent-ink)] shadow-[0_0_20px_-4px_var(--accent-glow)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Icon
                     aria-hidden={true}
                     className={`size-3.5 shrink-0 ${
-                      active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                      active ? 'text-[var(--accent-ink)]' : 'text-[var(--text-muted)]'
                     }`}
                   />
                   <span>{item.label}</span>
-                  {active && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-[var(--accent)]"
-                    />
-                  )}
                 </a>
               );
             })}
           </nav>
         </div>
 
-        {/* 右侧工具区：⌘K 搜索、语言、主题、指南 */}
+        {/* 右侧控制区：⌘K 全局命令、中英双语、深浅主题、指南 */}
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            className="hidden h-8 items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] md:flex"
+            className="hidden h-8 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg-input)]/90 px-3 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] md:flex"
           >
-            <Search aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
+            <Search aria-hidden="true" className="size-3.5 text-[var(--accent)]" />
             <span>{t.nav.searchPlaceholder}</span>
             <kbd
               translate="no"
-              className="rounded border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
+              className="rounded-full border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
             >
               ⌘&nbsp;K
             </kbd>
@@ -205,9 +225,9 @@ export function StudioShell({
             type="button"
             onClick={onOpenCommandPalette}
             aria-label={t.nav.searchPlaceholder}
-            className="flex size-8 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
+            className="flex size-8 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] md:hidden"
           >
-            <Search aria-hidden="true" className="size-4" />
+            <Search aria-hidden="true" className="size-3.5" />
           </button>
 
           <button
@@ -215,7 +235,7 @@ export function StudioShell({
             onClick={onToggleLocale}
             title={locale === 'en' ? '切换为中文' : 'Switch to English'}
             aria-label={locale === 'en' ? '切换为中文' : 'Switch to English'}
-            className="flex h-8 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
+            className="flex h-8 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-input)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
           >
             <Languages aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
             <span className="font-mono text-[11px]">{t.nav.switchLocale}</span>
@@ -226,7 +246,7 @@ export function StudioShell({
             onClick={onToggleTheme}
             title={theme === 'dark' ? t.nav.themeToLight : t.nav.themeToDark}
             aria-label={theme === 'dark' ? t.nav.themeToLight : t.nav.themeToDark}
-            className="flex size-8 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
+            className="flex size-8 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
           >
             {theme === 'dark' ? (
               <Sun aria-hidden="true" className="size-3.5" />
@@ -238,7 +258,7 @@ export function StudioShell({
           <button
             type="button"
             onClick={onOpenGuide}
-            className="hidden h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] sm:flex"
+            className="hidden h-8 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-input)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] sm:flex"
           >
             <HelpCircle aria-hidden="true" className="size-3.5 text-[var(--accent)]" />
             <span>{t.nav.guide}</span>

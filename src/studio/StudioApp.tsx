@@ -129,7 +129,7 @@ export function StudioApp(): ReactElement {
     document.documentElement.dataset.theme = theme;
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'light' ? '#f6f8fa' : '#070a0f');
+      metaTheme.setAttribute('content', theme === 'light' ? '#f4f7fc' : '#050811');
     }
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
