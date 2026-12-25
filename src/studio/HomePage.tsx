@@ -109,8 +109,13 @@ map.setMode('25d', { duration: 700, zoom: 15.2, pitch: 52 });`,
 
 // 零外部依赖：WGS84 Vincenty 缓冲 + Martinez 多边形布尔交集
 const zone = BufferOps.pointBuffer(poiFeature, 800, 64);
-const overlap = BooleanOps.martinezBoolean(zone, parcelPolygon, 'intersection');
-const hexes = GridOps.hexGrid({ west: 116.37, south: 39.89, east: 116.43, north: 39.93 }, 0.008);
+const overlap = BooleanOps.martinezBoolean(
+  zone, parcelPolygon, 'intersection',
+);
+const hexes = GridOps.hexGrid(
+  { west: 116.37, south: 39.89, east: 116.43, north: 39.93 },
+  0.008,
+);
 
 map.addSource('analysis-out', { type: 'geojson', data: overlap });
 map.addLayer({ id: 'analysis-fill', type: 'fill', source: 'analysis-out' });`,
@@ -575,7 +580,7 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
           <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/14 bg-[#070d1a]/80 px-4 py-3 shadow-[0_20px_50px_-20px_rgba(0,229,255,0.35)] backdrop-blur-xl">
             <div className="flex flex-wrap items-center gap-2">
               <span className="hidden text-xs text-slate-400 md:inline">
-                {isEn ? 'WGSL Stage:' : '实时 WebGPU 特效：'}
+                {isEn ? 'WGSL Stage:' : '实时 WebGPU 视觉：'}
               </span>
               <div
                 role="group"

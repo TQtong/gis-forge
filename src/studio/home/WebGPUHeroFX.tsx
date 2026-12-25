@@ -1,9 +1,9 @@
 /**
- * @file 首页专属原生 WebGPU + WGSL 实时视觉特效引擎（WebGPUHeroFX）。
+ * @file 首页原生 WebGPU + WGSL 交互式视觉画布（WebGPUHeroFX）。
  * 完全基于浏览器原生 WebGPU API（GPUBuffer、ShaderModule、RenderPipeline、Instanced Billboard Quads 与 LineList），
- * 与第二屏 GIS 业务引擎解耦，毫秒级首帧启动并实现三大可实时变形切换的 GPU 视觉特效模式：
- * - `globe`：全息经纬星云粒子球 + 程序化大陆光带 + 大气菲涅尔光晕 + 36 条动态城市飞弧；
- * - `terrain`：96×96 GPU 顶点位移地形能量波场 + 实时等高线发光纹路；
+ * 与第二屏 GIS 业务引擎完全解耦，毫秒级首帧启动并实现三种实时变形切换的交互视觉背景：
+ * - `globe`：全息经纬星云粒子球 + 程序化大陆光带 + 大气菲涅尔光晕 + 28 条动态城市飞弧；
+ * - `terrain`：64×64 GPU 顶点位移地形能量波场 + 实时等高线发光纹路；
  * - `matrix`：空间计算光柱矩阵 + 轨道扫描雷达波。
  * 支持鼠标实时引力/视差交互、自由拖拽旋转、点击释放全屏 WGSL 能量冲击波与实时色系切换。
  */
@@ -151,12 +151,15 @@ fn fs_bg(in : BgOut) -> @location(0) vec4<f32> {
   let dVec = vec2<f32>((in.uv.x - center.x) * aspect, in.uv.y - center.y);
   let r = length(dVec);
 
-  // 深空星云底色与柔和极光光晕
-  var col = vec3<f32>(0.012, 0.018, 0.036);
-  let aurora1 = exp(-r * 1.45) * 0.24;
-  let haloRing = exp(-pow((r - 0.54) * 7.5, 2.0)) * (0.28 + 0.06 * sin(t * 1.7)) * u.modeWeights.x;
-  let outerMist = exp(-pow((r - 0.62) * 3.1, 2.0)) * 0.16 * u.modeWeights.x;
-  let terrainGlow = exp(-pow((in.uv.y + 0.15) * 2.2, 2.0)) * 0.18 * (u.modeWeights.y + u.modeWeights.z);
+  // 深空星云底色与柔和极光光晕（禁止对有符号差值调用 pow，避免 HLSL/D3D12 产生 NaN）
+  var col = vec3<f32>(0.012, 0.020, 0.044);
+  let aurora1 = exp(-r * 1.42) * 0.28;
+  let haloDiff = (r - 0.52) * 7.8;
+  let haloRing = exp(-(haloDiff * haloDiff)) * (0.30 + 0.06 * sin(t * 1.7)) * u.modeWeights.x;
+  let mistDiff = (r - 0.59) * 3.1;
+  let outerMist = exp(-(mistDiff * mistDiff)) * 0.20 * u.modeWeights.x;
+  let horizonDiff = (in.uv.y + 0.14) * 2.1;
+  let terrainGlow = exp(-(horizonDiff * horizonDiff)) * 0.25 * (u.modeWeights.y + u.modeWeights.z);
 
   col += u.colorSecond.rgb * (aurora1 + outerMist);
   col += u.colorPrimary.rgb * (haloRing + terrainGlow);
@@ -164,7 +167,7 @@ fn fs_bg(in : BgOut) -> @location(0) vec4<f32> {
   // 鼠标追踪微弱光子光斑
   let mVec = vec2<f32>((in.uv.x - u.mousePulse.x) * aspect, in.uv.y - u.mousePulse.y);
   let mDist = length(mVec);
-  col += u.colorPrimary.rgb * exp(-mDist * 3.4) * 0.14 * u.extra.x;
+  col += u.colorPrimary.rgb * exp(-mDist * 3.2) * 0.20 * u.extra.x;
 
   // 点击扩散的能量冲击波光环
   let pAge = u.mousePulse.z;
@@ -172,8 +175,9 @@ fn fs_bg(in : BgOut) -> @location(0) vec4<f32> {
   if (pStrength > 0.001 && pAge < 2.2) {
     let pVec = vec2<f32>((in.uv.x - u.pulseShift.x) * aspect, in.uv.y - u.pulseShift.y);
     let pRadius = pAge * 1.35;
-    let ring = exp(-pow((length(pVec) - pRadius) * 24.0, 2.0)) * (1.0 - pAge / 2.2) * pStrength;
-    col += mix(u.colorPrimary.rgb, u.colorHigh.rgb, 0.45) * ring * 0.65;
+    let ringDiff = (length(pVec) - pRadius) * 24.0;
+    let ring = exp(-(ringDiff * ringDiff)) * (1.0 - pAge / 2.2) * pStrength;
+    col += mix(u.colorPrimary.rgb, u.colorHigh.rgb, 0.45) * ring * 0.85;
   }
 
   return vec4<f32>(col, 1.0);
@@ -212,8 +216,9 @@ fn vs_particle(
 
   // 模式 3：空间计算 3D 光柱矩阵与脉冲扫描波
   let radial = length(matrixPos.xz);
-  let scanWave = exp(-pow(fract(radial * 0.45 - t * 0.32) - 0.5, 2.0) * 32.0);
-  let colHeight = matrixPos.y + scanWave * 0.42 + 0.08 * sin(t * 2.5 + matrixPos.w * 9.0);
+  let scanDiff = fract(radial * 0.45 - t * 0.32) - 0.5;
+  let scanWave = exp(-(scanDiff * scanDiff) * 32.0);
+  let colHeight = matrixPos.y + scanWave * 0.46 + 0.08 * sin(t * 2.5 + matrixPos.w * 9.0);
   let pMatrix = vec3<f32>(matrixPos.x, colHeight, matrixPos.z);
 
   // 三态权重平滑混合
@@ -258,21 +263,22 @@ fn vs_particle(
     clamp((elev + 0.35) * 1.45, 0.3, 1.4),
     u.modeWeights.y + u.modeWeights.z,
   );
-  let baseRadius = (0.0095 + 0.0085 * featureWeight + 0.011 * mouseGlow + 0.014 * shockBoost) / max(1.1, projected.w * 0.42);
+  let baseRadius = (0.0086 + 0.0074 * featureWeight + 0.011 * mouseGlow + 0.015 * shockBoost) / max(1.08, projected.w * 0.42);
   let offset = vec2<f32>(corner.x * baseRadius / aspect, corner.y * baseRadius);
 
   // 按大陆/等高线/扫描波混合三色光谱
-  let contourBand = smoothstep(0.84, 0.98, abs(sin((elev + 0.5) * 18.0)));
+  let contourBand = smoothstep(0.82, 0.98, abs(sin((elev + 0.5) * 18.0)));
   let mixRatio = clamp(
     globePos.w * u.modeWeights.x + contourBand * u.modeWeights.y + scanWave * u.modeWeights.z,
     0.0,
     1.0,
   );
-  var col = mix(u.colorSecond.rgb, u.colorPrimary.rgb, clamp(0.28 + mixRatio * 0.72, 0.0, 1.0));
+  var col = mix(u.colorSecond.rgb, u.colorPrimary.rgb, clamp(0.32 + mixRatio * 0.68, 0.0, 1.0));
   let cityBeacon = step(0.92, globePos.w) * u.modeWeights.x;
-  col = mix(col, u.colorHigh.rgb, clamp(cityBeacon * 0.85 + shockBoost * 0.9 + mouseGlow * 0.55, 0.0, 1.0));
+  col = mix(col, u.colorHigh.rgb, clamp(cityBeacon * 0.92 + shockBoost * 0.92 + mouseGlow * 0.55, 0.0, 1.0));
 
-  let alpha = clamp((0.26 + 0.74 * frontMask) * (0.48 + 0.52 * featureWeight) + mouseGlow * 0.45 + shockBoost * 0.7, 0.08, 1.0);
+  // 控制侧面重叠叠加亮度，保留颗粒锐度与飞弧层次
+  let alpha = clamp((0.18 + 0.62 * frontMask) * (0.42 + 0.48 * featureWeight) + mouseGlow * 0.42 + shockBoost * 0.72, 0.08, 0.92);
 
   var out : ParticleOut;
   out.clipPos = vec4<f32>(screenCenter + offset, projected.z, 1.0);
@@ -286,11 +292,12 @@ fn vs_particle(
 fn fs_particle(in : ParticleOut) -> @location(0) vec4<f32> {
   let d = length(in.quadUv);
   if (d > 1.0) { discard; }
-  // 炽热内核 + 柔和光学羽化光晕
-  let core = exp(-d * d * 7.5);
-  let halo = pow(max(0.0, 1.0 - d), 2.2) * 0.55;
+  // 炽热内核 + 柔和光学羽化光晕（纯乘法替代 pow，避免零底数或负底数未定义行为）
+  let core = exp(-d * d * 8.2);
+  let invD = max(0.0, 1.0 - d);
+  let halo = invD * invD * 0.44;
   let intensity = core + halo;
-  return vec4<f32>(in.color * (0.85 + core * 0.85), intensity * in.alpha);
+  return vec4<f32>(in.color * (0.82 + core * 0.72), intensity * in.alpha);
 }
 
 // ── 3. 全息经纬骨架与动态城市飞弧流光管线 ──
@@ -303,7 +310,7 @@ struct LineOut {
 @vertex
 fn vs_line(
   @location(0) position : vec3<f32>,
-  @location(1) meta : vec4<f32>, // x = arcT [0,1], y = speed/phase, z = kind (0=ring, 1=arc), w = seed
+  @location(1) arcMeta : vec4<f32>, // x = arcT [0,1], y = speed/phase, z = kind (0=ring, 1=arc), w = seed
 ) -> LineOut {
   let t = u.timeAspectRot.x;
   let rotM = rotXMat(u.timeAspectRot.w) * rotYMat(u.timeAspectRot.z);
@@ -316,18 +323,19 @@ fn vs_line(
   var col = u.colorPrimary.rgb;
   var alpha = 0.0;
 
-  if (meta.z < 0.5) {
+  if (arcMeta.z < 0.5) {
     // 细腻经纬线网
-    col = mix(u.colorSecond.rgb, u.colorPrimary.rgb, 0.45);
-    alpha = (0.04 + 0.14 * front) * globeVis;
+    col = mix(u.colorSecond.rgb, u.colorPrimary.rgb, 0.52);
+    alpha = (0.06 + 0.22 * front) * globeVis;
   } else {
-    // 动态流光飞弧（光子脉冲沿弧线持续高速穿梭）
-    let head = fract(t * meta.y + meta.w);
-    let distBehind = fract(head - meta.x);
-    let tailGlow = exp(-distBehind * 6.5) * smoothstep(0.0, 0.06, meta.x) * smoothstep(1.0, 0.94, meta.x);
-    let baseArc = 0.09 + 0.85 * tailGlow;
-    col = mix(u.colorPrimary.rgb, u.colorHigh.rgb, tailGlow * 0.82);
-    alpha = baseArc * (0.35 + 0.65 * front) * globeVis;
+    // 动态流光飞弧（WGSL 要求 smoothstep 的 low < high，右端淡出使用 1.0 - smoothstep）
+    let head = fract(t * arcMeta.y + arcMeta.w);
+    let distBehind = fract(head - arcMeta.x);
+    let endFade = smoothstep(0.0, 0.06, arcMeta.x) * (1.0 - smoothstep(0.94, 1.0, arcMeta.x));
+    let tailGlow = exp(-distBehind * 5.8) * endFade;
+    let baseArc = 0.14 + 0.92 * tailGlow;
+    col = mix(u.colorPrimary.rgb, u.colorHigh.rgb, tailGlow * 0.85);
+    alpha = baseArc * (0.42 + 0.58 * front) * globeVis;
   }
 
   var out : LineOut;
@@ -609,6 +617,20 @@ export function WebGPUHeroFX({
           return;
         }
 
+        // 捕获未处理的 WebGPU 校验错误，避免着色器或管线静默黑屏
+        device.addEventListener('uncapturederror', (event) => {
+          if (import.meta.env.DEV) {
+            console.error('[WebGPUHeroFX] Uncaptured WebGPU error:', event.error.message);
+          }
+        });
+
+        void device.lost.then((info) => {
+          if (!cancelled && info.reason !== 'destroyed') {
+            setFallbackCss(true);
+            onStatsRef.current?.({ fps: 0, particles: 0, webgpu: false });
+          }
+        });
+
         const context = canvas.getContext('webgpu');
         if (!context) {
           setFallbackCss(true);
@@ -624,7 +646,12 @@ export function WebGPUHeroFX({
             canvas.width = w;
             canvas.height = h;
           }
-          context.configure({ device: device!, format, alphaMode: 'opaque' });
+          context.configure({
+            device: device!,
+            format,
+            alphaMode: 'opaque',
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+          });
         };
         configureSize();
         resizeObs = new ResizeObserver(configureSize);
@@ -651,7 +678,27 @@ export function WebGPUHeroFX({
         });
         device.queue.writeBuffer(lineBuffer, 0, lineData.buffer, lineData.byteOffset, lineData.byteLength);
 
-        const shaderModule = device.createShaderModule({ code: HERO_FX_WGSL });
+        const shaderModule = device.createShaderModule({
+          label: 'gis-forge-home-hero-fx-wgsl',
+          code: HERO_FX_WGSL,
+        });
+        // 显式检查 WGSL 编译诊断，杜绝无效着色器静默继续提交空指令
+        if (typeof shaderModule.getCompilationInfo === 'function') {
+          const compilationInfo = await shaderModule.getCompilationInfo();
+          if (cancelled) return;
+          const compileErrors = compilationInfo.messages.filter((msg) => msg.type === 'error');
+          if (compileErrors.length > 0) {
+            if (import.meta.env.DEV) {
+              console.error(
+                '[WebGPUHeroFX] WGSL compilation failed:',
+                compileErrors.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join('\n'),
+              );
+            }
+            setFallbackCss(true);
+            onStatsRef.current?.({ fps: 0, particles: 0, webgpu: false });
+            return;
+          }
+        }
         const bindGroupLayout = device.createBindGroupLayout({
           entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
         });
@@ -756,7 +803,7 @@ export function WebGPUHeroFX({
           // 三态模式权重阻尼平滑过渡
           const tW: [number, number, number] =
             st.targetMode === 'globe' ? [1, 0, 0] : st.targetMode === 'terrain' ? [0, 1, 0] : [0, 0, 1];
-          const lerpK = Math.min(1, dt * 5.2);
+          const lerpK = Math.min(1, dt * 7.5);
           st.weights[0] += (tW[0] - st.weights[0]) * lerpK;
           st.weights[1] += (tW[1] - st.weights[1]) * lerpK;
           st.weights[2] += (tW[2] - st.weights[2]) * lerpK;
@@ -770,9 +817,9 @@ export function WebGPUHeroFX({
           const width = Math.max(1, canvas.width);
           const height = Math.max(1, canvas.height);
           const aspect = width / height;
-          // 宽屏时将视觉主体略偏右侧，与左侧大标题形成电影级构图平衡
-          const shiftX = aspect > 1.25 ? 0.29 : 0.0;
-          const zoomScale = aspect > 1.25 ? 1.04 : 0.84;
+          // 宽屏时将视觉主体偏右布置，与左侧大标题留出呼吸空间
+          const shiftX = aspect > 1.25 ? 0.36 : 0.0;
+          const zoomScale = aspect > 1.25 ? 0.98 : 0.82;
           const pal = PALETTE_RGB[st.palette];
 
           // 写入对齐的 128 字节 FrameUniforms
@@ -958,7 +1005,7 @@ export function WebGPUHeroFX({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
-      className="absolute inset-0 h-full w-full cursor-grab active:cursor-grabbing"
+      className="absolute inset-0 h-full w-full touch-pan-y cursor-grab active:cursor-grabbing"
     />
   );
 }
