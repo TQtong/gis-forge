@@ -145,6 +145,27 @@ function buildSolarDate(sunHour: number): Date {
 }
 
 /**
+ * 返回随应用打包的本地 Natural Earth II 地理坐标系影像配置（支持离线与无 CORS 零延迟出图）。
+ *
+ * @returns Globe3D 可直接消费的本地影像层参数
+ */
+function resolveLocalGlobeImagery(): {
+  readonly url: string;
+  readonly scheme: 'geographic';
+  readonly tmsFlipY: true;
+  readonly maximumLevel: 2;
+} {
+  const rawBase = import.meta.env.BASE_URL ?? '/';
+  const basePrefix = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  return {
+    url: `${basePrefix}NaturalEarthII/{z}/{x}/{y}.jpg`,
+    scheme: 'geographic',
+    tmsFlipY: true,
+    maximumLevel: 2,
+  };
+}
+
+/**
  * 幂等替换 MapFull 上的单个动态 GeoJSON 图层与同名数据源。
  * 通过先删旧图层与旧源、再挂载新源与新图层，确保标绘、分析与上传数据都能零泄漏刷新。
  *
@@ -411,6 +432,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           pitch: -90,
           atmosphere: true,
           skybox: true,
+          // 默认直接绑定内置 Natural Earth II 地理瓦片，确保首帧即有完整陆地/海洋与无缝极区纹理
+          imagery: resolveLocalGlobeImagery(),
           dateTime: buildSolarDate(13.5),
           clockMultiplier: 0,
           enableRotate: true,
@@ -420,8 +443,18 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           accessibleTitle: 'GIS-Forge Studio Globe3D',
         });
         globeRef.current = globe;
-        setLayers([]);
-        setBasemapNotice('Globe3D WGS84 Imagery');
+        setLayers([
+          {
+            id: 'globe-natural-earth',
+            name: 'Natural Earth II 全球影像',
+            nameEn: 'Natural Earth II Imagery',
+            kind: 'raster',
+            visible: true,
+            opacity: 1,
+          },
+        ]);
+        setBasemap('natural-earth');
+        setBasemapNotice('Natural Earth II');
 
         const onRender = (): void => {
           if (!mounted) return;
@@ -969,6 +1002,28 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
   const handleChangeBasemap = (next: BasemapPresetId): void => {
     setBasemap(next);
+    if (globeRef.current) {
+      const globe = globeRef.current;
+      const layerId = `globe-basemap-${Date.now().toString(36)}`;
+      if (next === 'online') {
+        globe.addImageryLayer({
+          id: layerId,
+          url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          scheme: 'webmercator',
+          type: 'xyz',
+          maximumLevel: 19,
+        });
+        setBasemapNotice('OpenStreetMap XYZ');
+      } else {
+        globe.addImageryLayer({
+          id: layerId,
+          ...resolveLocalGlobeImagery(),
+          type: 'xyz',
+        });
+        setBasemapNotice('Natural Earth II');
+      }
+      return;
+    }
     if (imageryRef.current) {
       imageryRef.current.setOnline(next === 'online');
     } else if (mapRef.current && next === 'online') {
@@ -1618,20 +1673,24 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           </div>
         )}
 
-        {/* 底部紧凑状态条 */}
-        <div className="flex h-7 shrink-0 items-center justify-between border-t border-[var(--border)] bg-[var(--bg-toolbar)] px-3 font-mono text-[11px] text-[var(--text-secondary)]">
-          <div className="flex items-center gap-3 overflow-hidden">
+        {/* 底部紧凑状态条（严格单行防换行，适配双侧栏同时展开时的窄视口） */}
+        <div className="flex h-7 shrink-0 items-center justify-between gap-2 overflow-hidden whitespace-nowrap border-t border-[var(--border)] bg-[var(--bg-toolbar)] px-3 font-mono text-[11px] text-[var(--text-secondary)]">
+          <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
             <span className="truncate">{hudStats.cursorLabel}</span>
-            <span className="hidden text-[var(--border)] sm:inline">|</span>
-            <span className="hidden sm:inline">
+            <span className="hidden shrink-0 text-[var(--border)] sm:inline">|</span>
+            <span className="hidden shrink-0 sm:inline">
               Z{camera.zoom.toFixed(2)} · P{camera.pitch.toFixed(0)}° · B{camera.bearing.toFixed(0)}°
             </span>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="hidden text-[var(--text-muted)] lg:inline">{basemapNotice}</span>
-            <span className="text-emerald-400">{hudStats.fps > 0 ? `${hudStats.fps} FPS` : 'WebGPU'}</span>
-            <span>{hudStats.tiles} tiles</span>
-            <span className="hidden sm:inline">{hudStats.memoryMb.toFixed(1)} MB</span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            <span className="hidden max-w-[140px] truncate text-[var(--text-muted)] 2xl:inline">
+              {basemapNotice}
+            </span>
+            <span className="shrink-0 text-emerald-400">
+              {hudStats.fps > 0 ? `${hudStats.fps} FPS` : 'WebGPU'}
+            </span>
+            <span className="shrink-0">{hudStats.tiles} tiles</span>
+            <span className="hidden shrink-0 md:inline">{hudStats.memoryMb.toFixed(1)} MB</span>
           </div>
         </div>
       </div>

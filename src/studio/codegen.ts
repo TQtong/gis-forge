@@ -147,6 +147,11 @@ const globe = new Globe3D({
   altitude: 16_000_000,
   atmosphere: ${state.effects.atmosphere},
   skybox: true,
+  imagery: {
+    url: ${state.basemap === 'online' ? `'https://tile.openstreetmap.org/{z}/{x}/{y}.png'` : `'/NaturalEarthII/{z}/{x}/{y}.jpg'`},
+    scheme: '${state.basemap === 'online' ? 'webmercator' : 'geographic'}',${state.basemap === 'online' ? '' : '\n    tmsFlipY: true,'}
+    maximumLevel: ${state.basemap === 'online' ? 19 : 2},
+  },
 });
 await globe.ready();
 

@@ -144,7 +144,8 @@ const ARCHITECTURE_LAYERS = [
     packages: '@gis-forge/preset-2d, preset-25d, preset-3d, preset-full',
     ruleZh: '唯一组合根，仅通过各层公开入口组装 L0–L5，对外提供开箱即用的 Map2D / Map25D / Globe3D / MapFull。',
     ruleEn: 'Composition root assembling L0–L5 via public entrypoints into Map2D, Map25D, Globe3D, and MapFull.',
-    highlights: ['按需 Tree-Shaking', '零破坏性公共 API', '2D/2.5D/3D 单画布融合'],
+    highlightsZh: ['按需 Tree-Shaking', '零破坏性公共 API', '2D/2.5D/3D 单画布融合'],
+    highlightsEn: ['On-Demand Tree-Shaking', 'Stable Public API', 'Unified 2D/2.5D/3D Surface'],
   },
   {
     level: 'L5',
@@ -153,7 +154,8 @@ const ARCHITECTURE_LAYERS = [
     packages: '@gis-forge/extensions, interaction-draw/measure/select, postprocess-bloom/ssao/shadow, source-wmts/wms/wfs/pmtiles',
     ruleZh: '提供 EP1～EP6 六大扩展点，所有回调经 ExtensionLifecycle.safeExecute() 隔离错误（连续 5 次自动熔断禁用）。',
     ruleEn: 'Hosts EP1–EP6 extension points with automatic 5-fault circuit breaker isolation via ExtensionLifecycle.',
-    highlights: ['EP1 自定义图层', 'EP5 后处理链', '故障自动熔断隔离'],
+    highlightsZh: ['EP1 自定义图层', 'EP5 后处理链', '故障自动熔断隔离'],
+    highlightsEn: ['EP1 Custom Layers', 'EP5 Post-Process Chain', 'Auto Fault Circuit-Breaker'],
   },
   {
     level: 'L4',
@@ -162,7 +164,8 @@ const ARCHITECTURE_LAYERS = [
     packages: '@gis-forge/scene, layer-tile-raster/vector, layer-geojson/terrain/3dtiles/heatmap/pointcloud, globe',
     ruleZh: '管理 SceneGraph、LayerManager、StyleEngine、MSDF 标注、FeatureState、反子午线裁剪与空间查询。',
     ruleEn: 'Manages SceneGraph, StyleEngine, MSDF labels, FeatureState, anti-meridian handling, and spatial queries.',
-    highlights: ['UnifiedLayer 统一绘制', 'Quantized-Mesh GPU 地形', 'MapLibre v8 样式兼容'],
+    highlightsZh: ['UnifiedLayer 统一绘制', 'Quantized-Mesh GPU 地形', 'MapLibre v8 样式兼容'],
+    highlightsEn: ['UnifiedLayer Pipeline', 'Quantized-Mesh GPU Terrain', 'MapLibre v8 Style Spec'],
   },
   {
     level: 'L3',
@@ -171,7 +174,8 @@ const ARCHITECTURE_LAYERS = [
     packages: '@gis-forge/runtime, camera-2d/25d/3d, view-morph',
     ruleZh: '驱动 60 FPS FrameScheduler、SSE LOD 瓦片调度、WorkerPool 并行解码、双轨显存/内存预算与设备丢失恢复。',
     ruleEn: 'Drives FrameScheduler, SSE LOD tile scheduling, WorkerPool parallel decode, dual memory budgets, and GPU recovery.',
-    highlights: ['WorkerPool 并行解码', '指数退避重试', 'ViewMorph 无缝投影插值'],
+    highlightsZh: ['WorkerPool 并行解码', '指数退避重试', 'ViewMorph 无缝投影插值'],
+    highlightsEn: ['WorkerPool Parallel Decode', 'Exponential Backoff Retry', 'ViewMorph Smooth Morphing'],
   },
   {
     level: 'L2',
@@ -180,7 +184,8 @@ const ARCHITECTURE_LAYERS = [
     packages: '@gis-forge/gpu/l2, wgsl/{projection,geometry,style,feature,compute}',
     ruleZh: '模块化 ShaderAssembler 组装投影/几何/样式 WGSL、强制有限远平面 Reversed-Z 深度、RenderGraph 与 GPU Color-ID Picking。',
     ruleEn: 'Assembles modular WGSL shaders, enforces finite Reversed-Z depth, compiles FrameGraph passes, and runs GPU picking.',
-    highlights: ['模块化 ShaderAssembler', '有限远平面 Reversed-Z', 'Compute 剔除/排序/碰撞'],
+    highlightsZh: ['模块化 ShaderAssembler', '有限远平面 Reversed-Z', 'Compute 剔除/排序/碰撞'],
+    highlightsEn: ['Modular ShaderAssembler', 'Finite Reversed-Z Depth', 'Compute Cull / Sort / Collide'],
   },
   {
     level: 'L1',
@@ -189,7 +194,8 @@ const ARCHITECTURE_LAYERS = [
     packages: '@gis-forge/gpu/l1 (DeviceManager, SurfaceManager, BufferPool, TextureManager, GPUUploader)',
     ruleZh: '统一托管全部 GPUBuffer / GPUTexture 生命周期与三重缓冲 StagingRing（4MB×3），上层禁止直接调用 device.createBuffer。',
     ruleEn: 'Centralizes all GPUBuffer/GPUTexture pools, 4MB×3 StagingRing uploads, and GPU memory tracking.',
-    highlights: ['BufferPool 零泄漏池化', '动态纹理图集', '驱动差异 Workaround 探测'],
+    highlightsZh: ['BufferPool 零泄漏池化', '动态纹理图集', '驱动差异 Workaround 探测'],
+    highlightsEn: ['Zero-Leak BufferPool', 'Dynamic Texture Atlases', 'Driver Workaround Probing'],
   },
   {
     level: 'L0',
@@ -198,7 +204,8 @@ const ARCHITECTURE_LAYERS = [
     packages: '@gis-forge/core, @gis-forge/analysis',
     ruleZh: '零外部运行时依赖：Column-Major 矩阵、Split-Double + RTC 高精度、WGS84 椭球测地线、R-Tree/Quadtree/KD-Tree 与 9 大空间分析算法。',
     ruleEn: 'Zero runtime deps: Column-Major math, Split-Double + RTC, WGS84 geodesics, spatial trees, and 9 analysis ops.',
-    highlights: ['热路径 fn(out,a,b) 零分配', 'Split-Double + RTC 防抖动', '全套自研空间分析'],
+    highlightsZh: ['热路径 fn(out,a,b) 零分配', 'Split-Double + RTC 防抖动', '全套自研空间分析'],
+    highlightsEn: ['Zero-Alloc fn(out,a,b) Math', 'Split-Double + RTC Precision', '9 Built-in Analysis Modules'],
   },
 ] as const;
 
@@ -479,7 +486,7 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
                   {locale === 'en' ? selectedLayer.ruleEn : selectedLayer.ruleZh}
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {selectedLayer.highlights.map((tag) => (
+                  {(locale === 'en' ? selectedLayer.highlightsEn : selectedLayer.highlightsZh).map((tag) => (
                     <span
                       key={tag}
                       className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)]"
@@ -544,7 +551,15 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
                 className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px]"
               >
                 {copiedId === 'ep' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copiedId === 'ep' ? '已复制' : '复制'}</span>
+                <span>
+                  {copiedId === 'ep'
+                    ? locale === 'en'
+                      ? 'Copied'
+                      : '已复制'
+                    : locale === 'en'
+                      ? 'Copy'
+                      : '复制'}
+                </span>
               </button>
             </div>
 

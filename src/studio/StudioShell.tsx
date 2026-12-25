@@ -105,7 +105,7 @@ export function StudioShell({
 
           <nav
             aria-label={locale === 'en' ? 'Primary navigation' : '主导航'}
-            className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5"
+            className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -116,17 +116,17 @@ export function StudioShell({
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => onPageChange(item.id)}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  className={`flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs ${
                     active
                       ? 'bg-[var(--accent)] text-white shadow-xs'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <Icon className="size-3.5 shrink-0" />
+                  <Icon className="size-3 shrink-0 sm:size-3.5" />
                   <span>{item.label}</span>
                   {item.badge ? (
                     <span
-                      className={`rounded px-1 font-mono text-[10px] ${
+                      className={`hidden rounded px-1 font-mono text-[10px] sm:inline ${
                         active ? 'bg-white/20 text-white' : 'bg-[var(--bg-input)] text-[var(--text-muted)]'
                       }`}
                     >

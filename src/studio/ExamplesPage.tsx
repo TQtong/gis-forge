@@ -218,6 +218,12 @@ const globe = new Globe3D({
   altitude: 20_000_000,
   atmosphere: true,
   skybox: true,
+  imagery: {
+    url: '/NaturalEarthII/{z}/{x}/{y}.jpg',
+    scheme: 'geographic',
+    tmsFlipY: true,
+    maximumLevel: 2,
+  },
 });
 await globe.ready();
 globe.setEffects({ atmosphere: { enabled: true }, clouds: { enabled: true, coverage: 0.25 } });`,
@@ -245,6 +251,12 @@ const globe = new Globe3D({
   altitude: 8_000,
   bearing: 300,
   pitch: -5,
+  imagery: {
+    url: '/NaturalEarthII/{z}/{x}/{y}.jpg',
+    scheme: 'geographic',
+    tmsFlipY: true,
+    maximumLevel: 2,
+  },
 });
 await globe.ready();
 globe.setDateTime(new Date('2026-06-21T11:35:00Z'));
@@ -519,6 +531,8 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
       if (activeExample.engine === 'globe-3d') {
         const preset =
           GLOBE_PRESETS.find((p) => p.id === activeExample.globePresetId) ?? GLOBE_PRESETS[0]!;
+        const rawBase = import.meta.env.BASE_URL ?? '/';
+        const basePrefix = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
         globe = new Globe3D({
           container: host,
           center: [activeExample.center[0], activeExample.center[1]],
@@ -527,6 +541,13 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
           pitch: preset.camera.pitch,
           atmosphere: true,
           skybox: true,
+          // 绑定内置 Natural Earth II 影像，确保球体首帧即具备完整地理纹理
+          imagery: {
+            url: `${basePrefix}NaturalEarthII/{z}/{x}/{y}.jpg`,
+            scheme: 'geographic',
+            tmsFlipY: true,
+            maximumLevel: 2,
+          },
           dateTime: new Date(preset.date),
           clockMultiplier: 0,
           maxPixelRatio: 2,
