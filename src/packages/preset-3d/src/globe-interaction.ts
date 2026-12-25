@@ -1624,10 +1624,10 @@ export function createGlobeMouseHandlers(
             } else {
                 state.spinStartECEF = null;
             }
-        } else if (e.button === 1 && opts.enableTilt) {
+        } else if ((e.button === 1 || e.button === 2) && opts.enableTilt) {
             // 中键：tilt（对标 Cesium MIDDLE_DRAG → tilt3D）
             state.isDragging = true;
-            state.dragButton = 1;
+            state.dragButton = e.button;
             state.tiltLastScreenX = sx;
             state.tiltLastScreenY = sy;
             state.tiltStartScreenX = sx;
@@ -1649,7 +1649,7 @@ export function createGlobeMouseHandlers(
             spin3D(camera3D, state, sx, sy, pickGlobe, getViewport);
             state.spinLastScreenX = sx;
             state.spinLastScreenY = sy;
-        } else if (state.dragButton === 1) {
+        } else if (state.dragButton === 1 || state.dragButton === 2) {
             // 中键 tilt（对标 Cesium MIDDLE_DRAG → tilt3D）
             tilt3D(camera3D, state,
                    state.tiltLastScreenX, state.tiltLastScreenY,

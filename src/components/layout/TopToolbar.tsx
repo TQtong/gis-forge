@@ -24,6 +24,18 @@ export function TopToolbar({ viewMode, onViewModeChange, onFlyTo }: TopToolbarPr
     const [splitViewEnabled, setSplitViewEnabled] = React.useState(false);
     const [settingsOpen, setSettingsOpen] = React.useState(false);
 
+    React.useEffect(() => {
+        if (!settingsOpen) { return; }
+        const onKeyDown = (event: KeyboardEvent): void => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                setSettingsOpen(false);
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [settingsOpen]);
+
     return (
         <>
             <header

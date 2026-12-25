@@ -61,6 +61,12 @@ const BEARING_SENSITIVITY_DEG = 0.5;
 /** 鼠标中键编号（MouseEvent.button）。 */
 const MIDDLE_BUTTON = 1;
 
+/** 鼠标右键编号（MouseEvent.button），与中键共同触发 2.5D/3D 倾斜与旋转。 */
+const RIGHT_BUTTON = 2;
+
+/** 区分右键点击（保留上下文菜单）与右键拖拽（抑制上下文菜单）的最小总位移阈值（CSS 像素）。 */
+const RIGHT_DRAG_SUPPRESS_PX = 2;
+
 /**
  * 与 MapLibre 风格对齐的默认全局光照（与 core/types/style-spec LightSpec 一致）。
  */
@@ -334,11 +340,13 @@ export class Map25D extends Map2D {
   // ==================== 2.5D 交互 ====================
 
   /**
-   * 安装 2.5D 专属交互手势——鼠标中键（滚轮按钮）拖拽控制 pitch / bearing。
+   * 安装 2.5D/3D 姿态交互手势——鼠标中键或右键拖拽控制 pitch / bearing。
    *
    * 手势映射：
-   * - **垂直拖拽（dy）→ pitch**：向上拖 → pitch 增大（趋向地平线），向下拖 → pitch 减小（趋向俯视）
-   * - **水平拖拽（dx）→ bearing**：向左拖 → 顺时针旋转，向右拖 → 逆时针旋转
+   * - **垂直拖拽（dy）→ pitch**：向下拖 → pitch 增大（趋向地平线），向上拖 → pitch 减小（趋向俯视）
+   * - **水平拖拽（dx）→ bearing**：向右拖 → 顺时针旋转，向左拖 → 逆时针旋转
+   * - **2D 模式保护**：当有效最大俯仰角 `this._maxPitchRadians <= 0` 时直接忽略，保持正交 2D `bearing=0, pitch=0`
+   * - **右键菜单兼容**：仅在右键产生拖拽或按住期间阻止 `contextmenu`，普通右键单击保留默认行为
    *
    * 内部通过 `jumpTo({ pitch, bearing })` 更新 Map2D 权威状态，
    * 下一帧 `_computeCameraState` 会自动拾取新值并生成对应的透视 VP 矩阵。
@@ -347,22 +355,52 @@ export class Map25D extends Map2D {
    */
   private _install25DInteractions(): void {
     const canvas = this._canvas;
+    let dragButton = -1;
+    let dragDistancePx = 0;
+    let suppressNextContextMenu = false;
 
-    // 中键按下 → 启动拖拽
-    const onMiddleDown = (e: MouseEvent): void => {
-      if (e.button !== MIDDLE_BUTTON) { return; }
-      // 阻止默认滚动行为（部分浏览器中键点击触发自动滚动）
-      e.preventDefault();
+    const endDrag = (): void => {
+      this._pitchDragActive = false;
+      this._pitchDragLastPt = null;
+      dragButton = -1;
+      window.removeEventListener('mousemove', onDragMove);
+      window.removeEventListener('mouseup', onDragEnd);
+      window.removeEventListener('blur', endDrag);
+    };
+
+    // 中键或右键按下 → 启动倾斜/旋转拖拽
+    const onRotateDown = (e: MouseEvent): void => {
+      if (e.button !== MIDDLE_BUTTON && e.button !== RIGHT_BUTTON) { return; }
+      // 与当前模式的实际俯仰上限对齐（例如 MapFull 2D 模式返回 0，禁止旋转/倾斜）
+      const maxPitchDeg = this._maxPitchRadians * RAD2DEG;
+      if (!Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) { return; }
+
+      if (e.button === MIDDLE_BUTTON) {
+        // 阻止浏览器中键点击触发自动滚动
+        e.preventDefault();
+      } else {
+        // 新一次右键按下时清零旧抑制标志，避免拖出画布释放后误吞后续普通右键点击
+        dragDistancePx = 0;
+        suppressNextContextMenu = false;
+      }
+
       this._pitchDragActive = true;
       this._pitchDragLastPt = [e.clientX, e.clientY];
-      // 在 window 上监听，确保拖出 canvas 外仍跟踪
+      dragButton = e.button;
+      // 在 window 上监听，确保拖出 canvas 外或窗口失焦时仍能正确跟踪与收尾
       window.addEventListener('mousemove', onDragMove);
       window.addEventListener('mouseup', onDragEnd);
+      window.addEventListener('blur', endDrag);
     };
 
     // 拖拽中 → 增量更新 pitch / bearing
     const onDragMove = (e: MouseEvent): void => {
       if (!this._pitchDragActive || this._pitchDragLastPt === null) { return; }
+      const maxPitchDeg = this._maxPitchRadians * RAD2DEG;
+      if (!Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) {
+        endDrag();
+        return;
+      }
 
       const dx = e.clientX - this._pitchDragLastPt[0];
       const dy = e.clientY - this._pitchDragLastPt[1];
@@ -371,10 +409,15 @@ export class Map25D extends Map2D {
       // 无有效增量时跳过（避免触发无意义的 move 事件）
       if (dx === 0 && dy === 0) { return; }
 
+      dragDistancePx += Math.hypot(dx, dy);
+      if (dragButton === RIGHT_BUTTON && dragDistancePx >= RIGHT_DRAG_SUPPRESS_PX) {
+        suppressNextContextMenu = true;
+      }
+
       // dy > 0 (drag down) → pitch 增大（趋向地平线）；dy < 0 (drag up) → pitch 减小
       const newPitchDeg = clampPitchDeg(
         this.getPitch() + dy * PITCH_SENSITIVITY_DEG,
-        this._maxPitch,
+        maxPitchDeg,
       );
 
       // dx > 0 (drag right) → bearing 增大（顺时针）；dx < 0 → bearing 减小
@@ -389,23 +432,31 @@ export class Map25D extends Map2D {
       });
     };
 
-    // 中键释放 → 结束拖拽
+    // 对应按键释放 → 结束拖拽
     const onDragEnd = (e: MouseEvent): void => {
-      if (e.button !== MIDDLE_BUTTON) { return; }
-      this._pitchDragActive = false;
-      this._pitchDragLastPt = null;
-      window.removeEventListener('mousemove', onDragMove);
-      window.removeEventListener('mouseup', onDragEnd);
+      if (e.button !== dragButton) { return; }
+      endDrag();
     };
 
-    canvas.addEventListener('mousedown', onMiddleDown);
+    // 右键拖拽期间或刚完成右键拖拽时阻止浏览器上下文菜单，普通右键单击不阻止
+    const onContextMenu = (e: Event): void => {
+      const rightDragging = this._pitchDragActive && dragButton === RIGHT_BUTTON;
+      if (suppressNextContextMenu || rightDragging) {
+        e.preventDefault();
+        suppressNextContextMenu = false;
+      }
+    };
+
+    canvas.addEventListener('mousedown', onRotateDown);
+    canvas.addEventListener('contextmenu', onContextMenu);
 
     // 存储清理函数，供 remove() 销毁时调用
     this._pitchDragCleanup = (): void => {
-      canvas.removeEventListener('mousedown', onMiddleDown);
+      canvas.removeEventListener('mousedown', onRotateDown);
+      canvas.removeEventListener('contextmenu', onContextMenu);
+      suppressNextContextMenu = false;
       // 若拖拽中被销毁，也需移除 window 监听
-      window.removeEventListener('mousemove', onDragMove);
-      window.removeEventListener('mouseup', onDragEnd);
+      endDrag();
     };
   }
 

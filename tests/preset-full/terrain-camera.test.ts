@@ -814,4 +814,40 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
       map.remove();
     }
   });
+
+  it('locks bearing/pitch against middle and right drag in 2D mode while enabling right-drag tilt/rotate in 2.5D and 3D', async () => {
+    const { map, canvas } = await createFullMap({
+      mode: '2d',
+      center: VALLEY,
+      zoom: 12,
+      bearing: 0,
+      pitch: 0,
+    });
+    const drag = (button: number, x0: number, y0: number, x1: number, y1: number) => {
+      canvas.dispatchEvent(Object.assign(new Event('mousedown', { cancelable: true }), { button, clientX: x0, clientY: y0 }));
+      window.dispatchEvent(Object.assign(new Event('mousemove', { cancelable: true }), { button, clientX: x1, clientY: y1 }));
+      window.dispatchEvent(Object.assign(new Event('mouseup', { cancelable: true }), { button, clientX: x1, clientY: y1 }));
+    };
+    try {
+      // 2D 模式应严格锁定 bearing=0、pitch=0，忽略中键和右键拖动。
+      drag(1, 600, 400, 680, 460);
+      drag(2, 600, 400, 680, 460);
+      expect(map.getBearing()).toBe(0);
+      expect(map.getPitch()).toBe(0);
+
+      // 切换 2.5D 后右键拖动应正常倾斜并旋转，且俯仰角受 85° 平面上限约束。
+      map.setMode('25d', { pitch: 30, bearing: 0 });
+      drag(2, 600, 400, 640, 430);
+      expect(map.getBearing()).toBeCloseTo(20, 4);
+      expect(map.getPitch()).toBeCloseTo(39, 4);
+
+      // 切换 3D 后右键拖动同样控制倾斜与旋转。
+      map.setMode('3d', { pitch: 20, bearing: 0 });
+      drag(2, 600, 400, 650, 440);
+      expect(map.getBearing()).toBeCloseTo(25, 4);
+      expect(map.getPitch()).toBeCloseTo(32, 4);
+    } finally {
+      map.remove();
+    }
+  });
 });
