@@ -25,7 +25,7 @@ import type {
 } from './types.ts';
 
 /** 样式面板可选主色调色板。 */
-const STYLE_SWATCHES = ['#38bdf8', '#22c55e', '#f59e0b', '#a855f7', '#ef4444', '#14b8a6'] as const;
+const STYLE_SWATCHES = ['#2dd4bf', '#38bdf8', '#34d399', '#e5a93c', '#f97316', '#f87171'] as const;
 
 /** 工作台右侧检查器 Props 契约。 */
 export interface WorkbenchRightInspectorProps {
@@ -86,24 +86,26 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
   };
 
   const tabs: readonly { readonly id: InspectorTabId; readonly label: string; readonly icon: ReactElement }[] = [
-    { id: 'attributes', label: t.workbench.tabAttributes, icon: <Info className="h-3.5 w-3.5" /> },
-    { id: 'style', label: t.workbench.tabStyle, icon: <Palette className="h-3.5 w-3.5" /> },
-    { id: 'code', label: t.workbench.tabCode, icon: <Code2 className="h-3.5 w-3.5" /> },
+    { id: 'attributes', label: t.workbench.tabAttributes, icon: <Info aria-hidden="true" className="h-3.5 w-3.5" /> },
+    { id: 'style', label: t.workbench.tabStyle, icon: <Palette aria-hidden="true" className="h-3.5 w-3.5" /> },
+    { id: 'code', label: t.workbench.tabCode, icon: <Code2 aria-hidden="true" className="h-3.5 w-3.5" /> },
   ];
 
   return (
     <aside className="z-20 flex h-full w-[320px] shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-panel)]">
       {/* 顶部页签切换条 */}
       <div className="flex items-center justify-between border-b border-[var(--border)] px-2.5 py-2">
-        <div className="flex items-center gap-1">
+        <div role="tablist" aria-label={locale === 'en' ? 'Inspector panels' : '检查器页签'} className="flex items-center gap-1">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => props.onSelectTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -118,15 +120,16 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
         <button
           type="button"
           onClick={props.onClose}
-          title="关闭右侧面板"
-          className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          title={locale === 'en' ? 'Close inspector' : '关闭右侧面板'}
+          aria-label={locale === 'en' ? 'Close inspector' : '关闭右侧面板'}
+          className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          <X className="h-4 w-4" />
+          <X aria-hidden="true" className="h-4 w-4" />
         </button>
       </div>
 
       {/* 主体内容 */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+      <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-3.5">
         {/* 页签 1：属性与 GPU 拾取详情 */}
         {activeTab === 'attributes' && (
           <>
@@ -151,22 +154,22 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-1.5">
+                  <div className="grid grid-cols-2 gap-1.5 tabular-nums">
+                    <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-1.5">
                       <div className="text-[10px] text-[var(--text-muted)]">WGS84 Lon / Lat</div>
                       <div className="font-mono text-[11px] text-[var(--text-primary)]">
                         {props.selectedFeature.coordinates[0].toFixed(4)},{' '}
                         {props.selectedFeature.coordinates[1].toFixed(4)}
                       </div>
                     </div>
-                    <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-1.5">
+                    <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-1.5">
                       <div className="text-[10px] text-[var(--text-muted)]">
                         {locale === 'en' ? 'Elevation' : '地表高程'}
                       </div>
-                      <div className="font-mono text-[11px] font-semibold text-emerald-400">
+                      <div className="font-mono text-[11px] font-semibold text-[var(--success)]">
                         {props.selectedFeature.elevation !== null
-                          ? `${props.selectedFeature.elevation.toFixed(1)} m`
-                          : '0.0 m'}
+                          ? `${props.selectedFeature.elevation.toFixed(1)}\u00A0m`
+                          : '0.0\u00A0m'}
                       </div>
                     </div>
                   </div>
@@ -196,30 +199,30 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
             </div>
 
             {/* 相机姿态实时状态 */}
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
               <div className="mb-2 flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-                <Compass className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <Compass aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
                 <span>{locale === 'en' ? 'Live Camera Pose' : '实时相机姿态'}</span>
               </div>
-              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
-                <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-1.5">
-                  <div className="text-[9.5px] text-[var(--text-muted)]">LON / LAT</div>
+              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums">
+                <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-1.5">
+                  <div className="text-[10px] text-[var(--text-muted)]">Lon / Lat</div>
                   <div className="text-[var(--text-primary)]">
                     {props.camera.center[0].toFixed(3)}, {props.camera.center[1].toFixed(3)}
                   </div>
                 </div>
-                <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-1.5">
-                  <div className="text-[9.5px] text-[var(--text-muted)]">MODE / ZOOM</div>
+                <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-1.5">
+                  <div className="text-[10px] text-[var(--text-muted)]">Mode / Zoom</div>
                   <div className="text-[var(--accent)]">
-                    {props.viewMode.toUpperCase()} · Z{props.camera.zoom.toFixed(2)}
+                    {props.viewMode.toUpperCase()} Z{props.camera.zoom.toFixed(2)}
                   </div>
                 </div>
-                <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-1.5">
-                  <div className="text-[9.5px] text-[var(--text-muted)]">PITCH</div>
+                <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-1.5">
+                  <div className="text-[10px] text-[var(--text-muted)]">Pitch</div>
                   <div className="text-[var(--text-primary)]">{props.camera.pitch.toFixed(1)}°</div>
                 </div>
-                <div className="rounded-lg bg-[var(--bg-panel)] px-2.5 py-1.5">
-                  <div className="text-[9.5px] text-[var(--text-muted)]">BEARING</div>
+                <div className="rounded-md bg-[var(--bg-panel)] px-2.5 py-1.5">
+                  <div className="text-[10px] text-[var(--text-muted)]">Bearing</div>
                   <div className="text-[var(--text-primary)]">{props.camera.bearing.toFixed(1)}°</div>
                 </div>
               </div>
@@ -240,11 +243,12 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
                     <button
                       key={hex}
                       type="button"
+                      aria-pressed={props.styleState.primaryColor === hex}
                       onClick={() => props.onChangeStyle({ primaryColor: hex })}
-                      aria-label={hex}
-                      className={`h-7 w-7 rounded-full border-2 transition ${
+                      aria-label={locale === 'en' ? `Set layer color ${hex}` : `设置图层主色 ${hex}`}
+                      className={`h-7 w-7 rounded-full border-2 transition-transform ${
                         props.styleState.primaryColor === hex
-                          ? 'scale-110 border-white shadow-md'
+                          ? 'scale-110 border-[var(--text-primary)] shadow-md'
                           : 'border-transparent opacity-80 hover:opacity-100'
                       }`}
                       style={{ backgroundColor: hex }}
@@ -255,14 +259,15 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
 
               <div>
                 <div className="flex items-center justify-between text-[11.5px]">
-                  <span className="text-[var(--text-primary)]">
+                  <label htmlFor="wb-style-opacity" className="text-[var(--text-primary)]">
                     {locale === 'en' ? 'Vector Opacity' : '主图层不透明度'}
-                  </span>
-                  <span className="font-mono text-[var(--accent)]">
+                  </label>
+                  <span className="font-mono text-[var(--accent)] tabular-nums">
                     {Math.round(props.styleState.opacity * 100)}%
                   </span>
                 </div>
                 <input
+                  id="wb-style-opacity"
                   type="range"
                   min={0.15}
                   max={1}
@@ -276,14 +281,15 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
               {props.supportsExtrusion && (
                 <div>
                   <div className="flex items-center justify-between text-[11.5px]">
-                    <span className="text-[var(--text-primary)]">
+                    <label htmlFor="wb-style-extrusion" className="text-[var(--text-primary)]">
                       {locale === 'en' ? 'Extrusion Height' : '建筑拉伸高度覆盖'}
-                    </span>
-                    <span className="font-mono text-[var(--accent)]">
-                      {Math.round(props.styleState.extrusionHeight)} m
+                    </label>
+                    <span className="font-mono text-[var(--accent)] tabular-nums">
+                      {Math.round(props.styleState.extrusionHeight)}&nbsp;m
                     </span>
                   </div>
                   <input
+                    id="wb-style-extrusion"
                     type="range"
                     min={24}
                     max={300}
@@ -300,14 +306,15 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
               {props.supportsTerrain && (
                 <div>
                   <div className="flex items-center justify-between text-[11.5px]">
-                    <span className="text-[var(--text-primary)]">
+                    <label htmlFor="wb-style-terrain" className="text-[var(--text-primary)]">
                       {locale === 'en' ? 'Terrain Exaggeration' : '地形高程夸张倍数'}
-                    </span>
-                    <span className="font-mono text-[var(--accent)]">
+                    </label>
+                    <span className="font-mono text-[var(--accent)] tabular-nums">
                       {props.styleState.terrainExaggeration.toFixed(1)}×
                     </span>
                   </div>
                   <input
+                    id="wb-style-terrain"
                     type="range"
                     min={0}
                     max={3}
@@ -340,32 +347,32 @@ export function WorkbenchRightInspector(props: WorkbenchRightInspectorProps): Re
               <button
                 type="button"
                 onClick={() => void handleCopyCode()}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
                 {copied ? (
                   <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>{t.home.copied}</span>
+                    <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--success)]" />
+                    <span aria-live="polite">{t.home.copied}</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy aria-hidden="true" className="h-3.5 w-3.5" />
                     <span>{t.home.copyCode}</span>
                   </>
                 )}
               </button>
             </div>
 
-            <pre className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--bg-code)] p-3 font-mono text-[11px] leading-relaxed text-sky-100">
+            <pre className="overflow-x-auto rounded-lg border border-[var(--border)] bg-[var(--bg-code)] p-3 font-mono text-[11px] leading-relaxed text-slate-100">
               <code>{props.liveCode}</code>
             </pre>
 
             <button
               type="button"
               onClick={props.onOpenExamples}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 py-2 text-[11.5px] font-semibold text-[var(--accent)] hover:opacity-90"
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 py-2 text-[11.5px] font-semibold text-[var(--accent)] transition-opacity hover:opacity-90"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
               <span>{t.home.runInLab}</span>
             </button>
           </div>

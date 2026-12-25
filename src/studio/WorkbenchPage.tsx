@@ -1542,25 +1542,30 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         {/* 悬浮顶中 2D / 2.5D / 3D 无缝维度切换胶囊 */}
         <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex items-center justify-between px-3">
           {/* 左上场景标识 */}
-          <div className="pointer-events-auto hidden items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-toolbar)]/90 px-3 py-1.5 backdrop-blur-md sm:flex">
-            <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <div className="pointer-events-auto hidden items-center gap-2 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 px-3 py-1.5 backdrop-blur-md sm:flex">
+            <Sparkles aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span className="text-[12px] font-semibold text-[var(--text-primary)]">
               {locale === 'en' ? scene.nameEn : scene.nameZh}
             </span>
           </div>
 
           {/* 居中维度胶囊 */}
-          <div className="pointer-events-auto mx-auto flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-toolbar)]/92 p-1 shadow-lg backdrop-blur-md sm:mx-0">
+          <div
+            role="group"
+            aria-label={locale === 'en' ? 'Switch projection mode' : '切换投影维度'}
+            className="pointer-events-auto mx-auto flex items-center gap-0.5 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 p-0.5 shadow-lg backdrop-blur-md sm:mx-0"
+          >
             {(['2d', '25d', '3d'] as const).map((m) => {
               const active = viewMode === m;
               return (
                 <button
                   key={m}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => handleSwitchMode(m)}
-                  className={`rounded-full px-3.5 py-1 text-[12px] font-semibold transition ${
+                  className={`rounded px-3.5 py-1 font-mono text-[12px] font-semibold transition-colors ${
                     active
-                      ? 'bg-[var(--accent)] text-slate-950 shadow'
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -1578,71 +1583,78 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                 setRightOpen(true);
                 setInspectorTab('code');
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-toolbar)]/92 px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] backdrop-blur-md transition hover:border-[var(--accent)]"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 px-3 py-1.5 text-[12px] font-medium text-[var(--text-primary)] backdrop-blur-md transition-colors hover:border-[var(--accent)]"
             >
-              <Code2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <Code2 aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span className="hidden md:inline">{t.workbench.viewCode}</span>
             </button>
             {!rightOpen && (
               <button
                 type="button"
                 onClick={() => setRightOpen(true)}
-                title="展开右侧检查器"
-                className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-toolbar)]/92 text-[var(--text-secondary)] backdrop-blur-md hover:text-[var(--text-primary)]"
+                title={locale === 'en' ? 'Open inspector' : '展开右侧检查器'}
+                aria-label={locale === 'en' ? 'Open inspector' : '展开右侧检查器'}
+                className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
               >
-                <PanelRightOpen className="h-4 w-4" />
+                <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
               </button>
             )}
           </div>
         </div>
 
         {/* 右下角迷你地图缩放与指北控件 */}
-        <div className="absolute bottom-14 right-3 z-10 flex flex-col gap-1.5">
+        <div className="absolute bottom-14 right-3 z-10 flex flex-col gap-1">
           <button
             type="button"
             onClick={() => handleZoomStep(1)}
-            title="放大"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-toolbar)]/90 text-[var(--text-primary)] backdrop-blur hover:border-[var(--accent)]"
+            title={locale === 'en' ? 'Zoom in' : '放大'}
+            aria-label={locale === 'en' ? 'Zoom in' : '放大'}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 text-[var(--text-primary)] backdrop-blur-md transition-colors hover:border-[var(--accent)]"
           >
-            <Plus className="h-4 w-4" />
+            <Plus aria-hidden="true" className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={() => handleZoomStep(-1)}
-            title="缩小"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-toolbar)]/90 text-[var(--text-primary)] backdrop-blur hover:border-[var(--accent)]"
+            title={locale === 'en' ? 'Zoom out' : '缩小'}
+            aria-label={locale === 'en' ? 'Zoom out' : '缩小'}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 text-[var(--text-primary)] backdrop-blur-md transition-colors hover:border-[var(--accent)]"
           >
-            <Minus className="h-4 w-4" />
+            <Minus aria-hidden="true" className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={handleResetNorth}
             title={t.workbench.resetNorth}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-toolbar)]/90 text-[var(--accent)] backdrop-blur hover:border-[var(--accent)]"
+            aria-label={t.workbench.resetNorth}
+            className="flex h-8 w-8 items-center justify-center rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 text-[var(--accent)] backdrop-blur-md transition-colors hover:border-[var(--accent)]"
           >
-            <Compass className="h-4 w-4" />
+            <Compass aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
 
         {/* 可关闭的轻量新手提示条 */}
         {showOnboarding && engineStatus === 'ready' && (
-          <div className="pointer-events-auto absolute bottom-10 left-3 z-10 hidden max-w-xl items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-toolbar)]/90 px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] backdrop-blur-md md:flex">
+          <div className="pointer-events-auto absolute bottom-10 left-3 z-10 hidden max-w-xl items-center gap-2 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] backdrop-blur-md md:flex">
             <span>{t.workbench.onboardingHint}</span>
             <button
               type="button"
               onClick={() => setShowOnboarding(false)}
-              className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
               <span>{t.workbench.dismiss}</span>
-              <X className="h-3 w-3" />
+              <X aria-hidden="true" className="h-3 w-3" />
             </button>
           </div>
         )}
 
         {/* 初始化加载遮罩 */}
         {engineStatus === 'loading' && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[#060b16]/85 backdrop-blur-sm">
-            <LoaderCircle className="h-8 w-8 animate-spin text-[var(--accent)]" />
+          <div
+            aria-live="polite"
+            className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-[#06090f]/85 backdrop-blur-sm"
+          >
+            <LoaderCircle aria-hidden="true" className="h-7 w-7 animate-spin text-[#2dd4bf]" />
             <div className="text-[13px] font-medium text-slate-200">
               {locale === 'en'
                 ? `Initializing WebGPU Surface (${scene.nameEn})…`
@@ -1653,9 +1665,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
         {/* 错误回退面板 */}
         {engineStatus === 'error' && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#060b16]/90 p-6">
-            <div className="max-w-md rounded-2xl border border-rose-500/40 bg-[var(--bg-panel)] p-5 text-center">
-              <div className="text-[14px] font-semibold text-rose-400">WebGPU 初始化提示</div>
+          <div role="alert" className="absolute inset-0 z-20 flex items-center justify-center bg-[#06090f]/90 p-6">
+            <div className="max-w-md rounded-xl border border-[var(--error)]/40 bg-[var(--bg-panel)] p-5 text-center">
+              <div className="text-[14px] font-semibold text-[var(--error)]">
+                {locale === 'en' ? 'WebGPU Initialization Issue' : 'WebGPU 初始化提示'}
+              </div>
               <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                 {engineError}
               </p>
@@ -1665,32 +1679,32 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
         {/* 拖拽上传 GeoJSON 视觉蒙层 */}
         {dragHover && (
-          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-panel)]/85 backdrop-blur-sm">
-            <Upload className="h-10 w-10 text-[var(--accent)]" />
+          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-panel)]/88 backdrop-blur-sm">
+            <Upload aria-hidden="true" className="h-9 w-9 text-[var(--accent)]" />
             <div className="text-[15px] font-semibold text-[var(--text-primary)]">
               {locale === 'en' ? 'Drop .geojson file to render on WebGPU' : '松开鼠标即可将 .geojson 叠加渲染至 WebGPU 画布'}
             </div>
           </div>
         )}
 
-        {/* 底部紧凑状态条（严格单行防换行，适配双侧栏同时展开时的窄视口） */}
-        <div className="flex h-7 shrink-0 items-center justify-between gap-2 overflow-hidden whitespace-nowrap border-t border-[var(--border)] bg-[var(--bg-toolbar)] px-3 font-mono text-[11px] text-[var(--text-secondary)]">
+        {/* 底部紧凑状态条（严格单行防换行，数字等宽 tabular-nums） */}
+        <div className="flex h-7 shrink-0 items-center justify-between gap-2 overflow-hidden whitespace-nowrap border-t border-[var(--border)] bg-[var(--bg-toolbar)] px-3 font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
           <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
             <span className="truncate">{hudStats.cursorLabel}</span>
-            <span className="hidden shrink-0 text-[var(--border)] sm:inline">|</span>
+            <span aria-hidden="true" className="hidden shrink-0 text-[var(--border-active)] sm:inline">|</span>
             <span className="hidden shrink-0 sm:inline">
-              Z{camera.zoom.toFixed(2)} · P{camera.pitch.toFixed(0)}° · B{camera.bearing.toFixed(0)}°
+              Z{camera.zoom.toFixed(2)} P{camera.pitch.toFixed(0)}° B{camera.bearing.toFixed(0)}°
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-3">
             <span className="hidden max-w-[140px] truncate text-[var(--text-muted)] 2xl:inline">
               {basemapNotice}
             </span>
-            <span className="shrink-0 text-emerald-400">
-              {hudStats.fps > 0 ? `${hudStats.fps} FPS` : 'WebGPU'}
+            <span className="shrink-0 font-medium text-[var(--success)]">
+              {hudStats.fps > 0 ? `${hudStats.fps}\u00A0FPS` : 'WebGPU'}
             </span>
-            <span className="shrink-0">{hudStats.tiles} tiles</span>
-            <span className="hidden shrink-0 md:inline">{hudStats.memoryMb.toFixed(1)} MB</span>
+            <span className="shrink-0">{hudStats.tiles}&nbsp;tiles</span>
+            <span className="hidden shrink-0 md:inline">{hudStats.memoryMb.toFixed(1)}&nbsp;MB</span>
           </div>
         </div>
       </div>
