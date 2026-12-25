@@ -7,7 +7,7 @@ import { LeftPanel } from './components/layout/LeftPanel';
 import { RightPanel } from './components/layout/RightPanel';
 import { MapViewport } from './components/layout/MapViewport';
 import { StatusBar } from './components/layout/StatusBar';
-import type { MapViewMode } from './components/toolbar/ViewModeSwitch';
+import { normalizeViewMode, type MapViewMode } from './components/toolbar/ViewModeSwitch';
 import { createSearchNavigation, type SearchNavigation } from './search-navigation.ts';
 import { addLocalEarth, connectWorkbenchImagery, isRecoverableImageryError, type WorkbenchCredit } from './workbench-imagery.ts';
 
@@ -88,9 +88,10 @@ export function UnifiedWorkbench(): React.ReactElement {
   const selectMode = React.useCallback((next: MapViewMode): void => {
     const map = mapRef.current;
     if (!map || status !== 'ready') return;
-    const target = next === '2.5d' ? '25d' : next === '3d' ? '3d' : '2d';
+    const canonical = normalizeViewMode(next);
+    const target = canonical === '2.5d' ? '25d' : canonical;
     map.setMode(target, { duration: 700, pitch: target === '25d' ? 45 : target === '3d' ? 0 : 0 });
-    setMode(next);
+    setMode(canonical);
   }, [status]);
   if (typeof navigator !== 'undefined' && !navigator.gpu) return <WebGPUError />;
   return <>

@@ -267,6 +267,8 @@ export interface GlobeRendererStats {
     readonly tilesRendered: number;
     /** `tileCache` `Map` 当前 size */
     readonly tilesCached: number;
+    /** 已就绪的影像瓦片纹理在显存中占用的估算字节数（RGBA8：width × height × 4） */
+    readonly tileCacheBytes: number;
     /** Actual draw commands, including EP5 and observed bundles; dispatches are separate. */
     readonly drawCalls: number;
     /** False if externally created opaque bundles prevent an exact count. */

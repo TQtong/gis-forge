@@ -16,7 +16,7 @@ import { LeftPanel } from '@/components/layout/LeftPanel';
 import { RightPanel } from '@/components/layout/RightPanel';
 import { MapViewport } from '@/components/layout/MapViewport';
 import { StatusBar } from '@/components/layout/StatusBar';
-import type { MapViewMode } from '@/components/toolbar/ViewModeSwitch';
+import { isGlobeViewMode, normalizeViewMode, type MapViewMode } from '@/components/toolbar/ViewModeSwitch';
 import {
     addPlanarBasemap, connectGlobeImagery, selectHomeImagery, watchAerialTiles,
     type BasemapCredit, type HomeImagery,
@@ -190,6 +190,20 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
             ctx.setZoomLabel(`Z${z}  P${p}°  B${b}°  Alt${altKm}km`);
         };
 
+        const canvas = globe.getCanvas();
+        const onPointerMove = (ev: MouseEvent): void => {
+            const rect = canvas.getBoundingClientRect();
+            const hit = globe.screenToCartographic(ev.clientX - rect.left, ev.clientY - rect.top);
+            if (hit && Number.isFinite(hit[0]) && Number.isFinite(hit[1])) {
+                ctx.setCursorLabel(`${hit[0].toFixed(4)}, ${hit[1].toFixed(4)}`);
+            } else {
+                ctx.setCursorLabel('天空');
+            }
+        };
+        const onPointerLeave = (): void => {
+            ctx.setCursorLabel('—');
+        };
+
         let fpsSecondStart = performance.now();
         let fpsCountInSecond = 0;
 
@@ -202,12 +216,19 @@ function bootGlobe(ctx: BootContext): { engine: Globe3D; teardown: () => void } 
                 fpsCountInSecond = 0;
                 fpsSecondStart = now;
             }
+            const stats = globe.renderer;
+            ctx.setTileCountLabel(String(stats.tilesRendered));
+            ctx.setMemLabel((stats.tileCacheBytes / (1024 * 1024)).toFixed(1));
         };
 
         // 等本轮 ready 兑现后再挂载图源。加载中切走的场景不会留下网络监听和图层请求。
         const disconnectImagery = connectGlobeImagery(globe, ctx.publishCredit, import.meta.env, ctx.imagery);
+        canvas.addEventListener('mousemove', onPointerMove);
+        canvas.addEventListener('mouseleave', onPointerLeave);
         teardownEvents = (): void => {
             disconnectImagery();
+            canvas.removeEventListener('mousemove', onPointerMove);
+            canvas.removeEventListener('mouseleave', onPointerLeave);
             globe.off('move', onViewChange);
             globe.off('render', onRender);
         };
@@ -418,7 +439,8 @@ export function App(): React.ReactElement {
     const leftPanelRef = React.useRef<ImperativePanelHandle>(null);
     const rightPanelRef = React.useRef<ImperativePanelHandle>(null);
 
-    const [viewMode, setViewMode] = React.useState<MapViewMode>('globe');
+    // 使用规范 key `'3d'`，避免与 ViewModeSwitch 的 `['2d', '2.5d', '3d']` 失配导致初始无高亮或重复重建。
+    const [viewMode, setViewMode] = React.useState<MapViewMode>('3d');
     const [activeGlobe, setActiveGlobe] = React.useState<Globe3D | null>(null);
     const [credit, setCredit] = React.useState<BasemapCredit | null>(null);
 
@@ -443,7 +465,8 @@ export function App(): React.ReactElement {
      * 2. 再更新 viewMode（触发 useEffect 重建引擎）
      */
     const handleViewModeChange = React.useCallback((next: MapViewMode) => {
-        if (next === viewMode) { return; }
+        const canonical = normalizeViewMode(next);
+        if (canonical === normalizeViewMode(viewMode)) { return; }
         setEngineStatus('loading');
         setEngineProgress(0);
         setEngineSteps(createInitialEngineSteps());
@@ -452,7 +475,7 @@ export function App(): React.ReactElement {
         setTileCountLabel('—');
         setFpsLabel('—');
         setMemLabel('—');
-        setViewMode(next);
+        setViewMode(canonical);
     }, [viewMode]);
 
     React.useEffect(() => {
@@ -480,7 +503,8 @@ export function App(): React.ReactElement {
         };
 
         // 先取得公开图源，再创建场景。快速切换模式不会令已退出的视图抢占画布。
-        void selectHomeImagery(viewMode === 'globe', import.meta.env, signal).then(imagery => {
+        // 统一通过 isGlobeViewMode 判断 3D 模式，保证从 2D/2.5D 切回 3D 时仍执行地球底图选择逻辑。
+        void selectHomeImagery(isGlobeViewMode(viewMode), import.meta.env, signal).then(imagery => {
             if (signal.aborted) return;
             if (imagery.notice) window.addEventListener('online', retryImagery, { once: true, signal });
             const ctx: BootContext = {

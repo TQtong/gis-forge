@@ -731,9 +731,19 @@ export class Globe3D {
      */
     get renderer(): GlobeRendererStats {
         const frame = this._gpuRefs.frameRenderer?.renderStats.currentFrame;
+        // 统计已就绪影像瓦片纹理的 RGBA8 显存占用，避免把未解码或失败条目算入缓存体积。
+        const RGBA8_BYTES_PER_PIXEL = 4;
+        let tileCacheBytes = 0;
+        for (const entry of this._tileState.tileCache.values()) {
+            const handle = entry.textureHandle;
+            if (entry.textureReady && handle) {
+                tileCacheBytes += handle.width * handle.height * RGBA8_BYTES_PER_PIXEL;
+            }
+        }
         return {
             tilesRendered: this._statsTilesRendered,
             tilesCached: this._tileState.tileCache.size,
+            tileCacheBytes,
             drawCalls: frame?.drawCallCount ?? 0,
             drawCallsComplete: frame?.drawCallsComplete ?? true,
             effectDrawCalls: frame?.passes.reduce((count, pass) => count +
