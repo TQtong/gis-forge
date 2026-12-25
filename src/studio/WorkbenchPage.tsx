@@ -1,7 +1,7 @@
 /**
  * @file GIS-Forge 第二界面：完整在线体验工作台（WorkbenchPage）。
- * 托管真实原生 WebGPU `MapFull`（华山 3D 地形 / 江湾港 3D 建筑 / 空间分析沙箱）与 `Globe3D`（物理大气体积云地球），
- * 完整打通：单画布 2D/2.5D/3D 无缝切换、图层管理与本地 GeoJSON 拖拽叠加、WGS84 标绘与测地线量测、
+ * 默认启动纯净原生 WebGPU `MapFull` 基础地球画布（所有预置案例已按需求清空），
+ * 完整打通：单画布 2D/2.5D/3D 无缝切换、底图与图层管理、本地 GeoJSON 拖拽叠加、WGS84 标绘与测地线量测、
  * 9 大 `@gis-forge/analysis` 算法在线运行、异步 GPU Color-ID 要素拾取、样式实时编辑与 TypeScript 代码同步生成。
  */
 
@@ -26,8 +26,6 @@ import {
   X,
 } from 'lucide-react';
 import { GLOBE_PRESETS, resolveGlobePresetEffects } from '../components/layout/effects-presets.ts';
-import { harborData } from '../native-scene/harbor-data.ts';
-import { regionData } from '../native-scene/region-data.ts';
 import type { Feature, FeatureCollection } from '../packages/core/src/types/index.ts';
 import { Globe3D } from '../packages/preset-3d/src/globe-3d.ts';
 import { MapFull } from '../packages/preset-full/src/index.ts';
@@ -41,13 +39,7 @@ import {
 import { getAnalysisSpec, runSpatialAnalysis } from './analysis-runner.ts';
 import { generateLiveWorkbenchCode } from './codegen.ts';
 import { getStudioMessages } from './i18n.ts';
-import {
-  getStudioScene,
-  HUASHAN_LANDMARKS,
-  SANDBOX_PARCELS,
-  SANDBOX_SAMPLE_POINTS,
-  UGIS_TERRAIN_URL,
-} from './scenes.ts';
+import { DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
 import { probeWebGPUAdapterInfo, publishTelemetry } from './telemetry-store.ts';
 import type {
   ActiveStyleState,
@@ -195,87 +187,11 @@ function replaceGeoJSONLayer(
 }
 
 /**
- * 挂载江湾港/陆家嘴 7 层三维建筑、立体桥梁与水系矢量图层（复用 harbor-data / region-data 资产）。
- *
- * @param map - MapFull 实例
- * @returns 注册好的受管图层元数据列表
- */
-function mountHarborSceneLayers(map: MapFull): ManagedLayerItem[] {
-  const regionPairs = [
-    ['region-land', 'land', 'fill'],
-    ['region-routes', 'routes', 'line'],
-    ['region-places', 'places', 'circle'],
-  ] as const;
-
-  for (const [id, key, type] of regionPairs) {
-    map.addSource(id, {
-      type: 'geojson',
-      data: { type: 'FeatureCollection', features: regionData[key] },
-    });
-    map.addLayer({
-      id,
-      type,
-      source: id,
-      minzoom: 6.25,
-      paint: { 'cartographic-offset': true },
-    });
-  }
-
-  const harborDefs = [
-    ['ground', '滨江街区', 'District Ground', 'fill'],
-    ['water', '水系航道', 'Waterways', 'fill'],
-    ['parks', '滨水绿地', 'Waterfront Parks', 'fill'],
-    ['roads', '城市干道', 'Road Network', 'line'],
-    ['buildings', '3D 拉伸建筑群', '3D Buildings', 'fill-extrusion'],
-    ['mesh', '斜拉立体桥梁', '3D Bridge Meshes', 'mesh'],
-    ['points', '核心地标', 'Landmarks', 'circle'],
-  ] as const;
-
-  const managed: ManagedLayerItem[] = [
-    {
-      id: EARTH_LAYER,
-      name: '全球基础底图',
-      nameEn: 'Global Base Earth',
-      kind: 'raster',
-      visible: true,
-      opacity: 1,
-    },
-  ];
-
-  for (const [id, name, nameEn, kind] of harborDefs) {
-    map.addSource(id, {
-      type: 'geojson',
-      data: { type: 'FeatureCollection', features: harborData[id] },
-    });
-    map.addLayer({
-      id,
-      type: kind,
-      source: id,
-      minzoom: 11.2,
-      paint: id === 'buildings' ? { 'selection-marker': true } : undefined,
-    });
-    managed.push({
-      id,
-      name,
-      nameEn,
-      kind,
-      visible: true,
-      opacity: 1,
-      sourceId: id,
-    });
-  }
-
-  // 默认高亮主地标塔楼，直观展示 FeatureState 联动
-  map.setFeatureState({ source: 'buildings', id: 'beacon' }, { selected: true });
-  return managed;
-}
-
-/**
  * 渲染第二界面在线体验工作台。
  *
  * @param props - 路由驱动的场景、抽屉与搜索定位属性
  * @returns 完整交互式 WebGPU GIS 工作台
- * @example <WorkbenchPage locale="zh" sceneId="huashan" rail="scenes" ... />
+ * @example <WorkbenchPage locale="zh" sceneId="default" rail="scenes" ... />
  * @stability internal
  */
 export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
@@ -543,131 +459,16 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
         addLocalEarth(map, import.meta.env.BASE_URL ?? '/');
 
-        let initialManaged: ManagedLayerItem[] = [
+        const initialManaged: ManagedLayerItem[] = [
           {
             id: EARTH_LAYER,
-            name: '全球底图矩阵',
+            name: '全球基础底图',
             nameEn: 'Global Base Imagery',
             kind: 'raster',
             visible: true,
             opacity: 1,
           },
         ];
-
-        if (scene.hasTerrain) {
-          map.addSource('huashan-dem', {
-            type: 'cesium-terrain',
-            url: UGIS_TERRAIN_URL,
-          });
-          map.addLayer({
-            id: 'huashan-terrain',
-            type: 'cesium-terrain',
-            source: 'huashan-dem',
-            paint: { 'terrain-exaggeration': 1.8 },
-          });
-          map.addSource('huashan-landmarks', {
-            type: 'geojson',
-            data: HUASHAN_LANDMARKS,
-          });
-          map.addLayer({
-            id: 'huashan-landmarks',
-            type: 'circle',
-            source: 'huashan-landmarks',
-            paint: { 'circle-color': '#38bdf8', 'circle-radius': 6.5 },
-          });
-          initialManaged = [
-            ...initialManaged,
-            {
-              id: 'huashan-terrain',
-              name: '华山 Quantized-Mesh 地形',
-              nameEn: 'Mt. Hua Quantized-Mesh DEM',
-              kind: 'cesium-terrain',
-              visible: true,
-              opacity: 1,
-              sourceId: 'huashan-dem',
-            },
-            {
-              id: 'huashan-landmarks',
-              name: '华山主峰贴地地标',
-              nameEn: 'Mt. Hua Peak Markers',
-              kind: 'circle',
-              visible: true,
-              opacity: 1,
-              sourceId: 'huashan-landmarks',
-            },
-          ];
-        } else if (scene.hasHarborBuildings) {
-          initialManaged = mountHarborSceneLayers(map);
-          const beacon = harborData.buildings.find((f) => f.id === 'beacon');
-          if (beacon) {
-            setSelectedFeature({
-              title: String(beacon.properties?.name ?? '主地标塔楼'),
-              layerId: 'buildings',
-              sourceId: 'buildings',
-              coordinates: [121.495, 31.24],
-              elevation: Number(beacon.properties?.height ?? 274),
-              properties: (beacon.properties ?? {}) as Record<string, unknown>,
-              raw: beacon,
-            });
-          }
-        } else if (scene.hasAnalysisSandbox) {
-          map.addSource('sandbox-parcels', {
-            type: 'geojson',
-            data: SANDBOX_PARCELS,
-          });
-          map.addLayer({
-            id: 'sandbox-parcels-fill',
-            type: 'fill',
-            source: 'sandbox-parcels',
-            paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.24 },
-          });
-          map.addLayer({
-            id: 'sandbox-parcels-line',
-            type: 'line',
-            source: 'sandbox-parcels',
-            paint: { 'line-color': '#7dd3fc', 'line-width': 2 },
-          });
-          map.addSource('sandbox-points', {
-            type: 'geojson',
-            data: SANDBOX_SAMPLE_POINTS,
-          });
-          map.addLayer({
-            id: 'sandbox-points',
-            type: 'circle',
-            source: 'sandbox-points',
-            paint: { 'circle-color': '#f59e0b', 'circle-radius': 6 },
-          });
-          initialManaged = [
-            ...initialManaged,
-            {
-              id: 'sandbox-parcels-fill',
-              name: '城市规划地块（面）',
-              nameEn: 'Urban Parcels (Fill)',
-              kind: 'fill',
-              visible: true,
-              opacity: 0.24,
-              sourceId: 'sandbox-parcels',
-            },
-            {
-              id: 'sandbox-parcels-line',
-              name: '规划地块边界（线）',
-              nameEn: 'Parcel Outlines',
-              kind: 'line',
-              visible: true,
-              opacity: 1,
-              sourceId: 'sandbox-parcels',
-            },
-            {
-              id: 'sandbox-points',
-              name: '城市观测站样本点',
-              nameEn: 'Urban Sensor Points',
-              kind: 'circle',
-              visible: true,
-              opacity: 1,
-              sourceId: 'sandbox-points',
-            },
-          ];
-        }
 
         setLayers(initialManaged);
 
@@ -786,9 +587,9 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                 }
               } else if (tool === 'select-pick') {
                 setSelectedFeature({
-                  title: locale === 'en' ? 'Terrain / Surface Point' : '地表高程采样点',
-                  layerId: scene.hasTerrain ? 'huashan-terrain' : EARTH_LAYER,
-                  sourceId: scene.hasTerrain ? 'huashan-dem' : EARTH_LAYER,
+                  title: locale === 'en' ? 'Surface Coordinate Sample' : '地表坐标高程采样点',
+                  layerId: EARTH_LAYER,
+                  sourceId: EARTH_LAYER,
                   coordinates: [coord[0], coord[1]],
                   elevation: Number.isFinite(elev) ? elev : null,
                   properties: {
@@ -901,17 +702,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           .then(() => {
             if (!mounted || abort.signal.aborted) return;
             setEngineStatus('ready');
-            // 仅在非 Harbor 场景自动接入在线高清影像（Harbor 自带高精矢量街区与 Natural Earth 背景）
-            if (!scene.hasHarborBuildings) {
-              imageryRef.current = connectWorkbenchImagery(map, import.meta.env, (credit) => {
-                if (!mounted) return;
-                setBasemap(credit.online ? 'online' : 'natural-earth');
-                setBasemapNotice(credit.notice ?? credit.attribution);
-              });
-            } else {
-              setBasemap('natural-earth');
-              setBasemapNotice('Natural Earth II + Harbor 3D');
-            }
+            imageryRef.current = connectWorkbenchImagery(map, import.meta.env, (credit) => {
+              if (!mounted) return;
+              setBasemap(credit.online ? 'online' : 'natural-earth');
+              setBasemapNotice(credit.notice ?? credit.attribution);
+            });
           })
           .catch((err) => {
             if (!mounted || abort.signal.aborted) return;
@@ -969,8 +764,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
   const handleSwitchMode = (nextMode: StudioViewMode): void => {
     if (scene.engine === 'globe-3d') {
       if (nextMode !== '3d') {
-        // Globe3D 仅支持真 3D 球体；用户点击 2D/2.5D 时自动引导切换至统一 MapFull 场景
-        props.onChangeScene('huashan');
+        // Globe3D 仅支持真 3D 球体；用户点击 2D/2.5D 时自动切换至统一 MapFull 默认工作台
+        props.onChangeScene(DEFAULT_WORKBENCH_SCENE.id);
       }
       return;
     }
@@ -1386,9 +1181,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         }
         const targetFill = map.getLayer('studio-analysis-fill')
           ? 'studio-analysis-fill'
-          : map.getLayer('sandbox-parcels-fill')
-            ? 'sandbox-parcels-fill'
-            : null;
+          : null;
         if (targetFill) {
           if (patch.primaryColor !== undefined) {
             map.setPaintProperty(targetFill, 'fill-color', next.primaryColor);
@@ -1720,7 +1513,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         activeTab={inspectorTab}
         onSelectTab={setInspectorTab}
         viewMode={viewMode}
-        supportsExtrusion={scene.hasHarborBuildings}
+        supportsExtrusion={scene.hasExtrusionBuildings}
         supportsTerrain={scene.hasTerrain}
         camera={camera}
         selectedFeature={selectedFeature}

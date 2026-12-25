@@ -8,8 +8,8 @@ import type { Feature } from '../packages/core/src/types/feature.ts';
 /** 顶栏 5 大一级页面标识。 */
 export type StudioPageId = 'home' | 'workbench' | 'examples' | 'docs' | 'telemetry';
 
-/** 内置 4 大在线精选场景标识。 */
-export type StudioSceneId = 'huashan' | 'harbor' | 'globe' | 'analysis';
+/** 工作台场景标识（`'default'` 表示无预置案例时的纯净基础工作台）。 */
+export type StudioSceneId = string;
 
 /** 工作台左侧 5 组功能抽屉标识。 */
 export type WorkbenchRailId = 'scenes' | 'layers' | 'tools' | 'analysis' | 'effects';

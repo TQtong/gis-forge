@@ -4,7 +4,7 @@
  * 实时生成可直接复制运行的 GIS-Forge SDK 代码，真正实现“所调即所得”。
  */
 
-import { getStudioScene, UGIS_TERRAIN_URL } from './scenes.ts';
+import { getStudioScene } from './scenes.ts';
 import type {
   ActiveStyleState,
   AnalysisRunRecord,
@@ -192,27 +192,32 @@ console.log('Picked geodetic:', pos);`;
     `map.addLayer({ id: 'basemap-layer', type: 'raster', source: 'basemap' });`,
   ];
 
-  if (scene.hasTerrain) {
+  const hasTerrainLayer =
+    scene.hasTerrain || state.layers.some((layer) => layer.kind === 'cesium-terrain');
+  if (hasTerrainLayer) {
     lines.push(
       ``,
       `// 真实 Quantized-Mesh 地形（GPU 顶点位移 + 法线山影）`,
       `map.addSource('dem', {`,
       `  type: 'cesium-terrain',`,
-      `  url: '${UGIS_TERRAIN_URL}',`,
+      `  url: 'https://your-terrain-service/tiles/',`,
       `});`,
       `map.addLayer({ id: 'terrain-mesh', type: 'cesium-terrain', source: 'dem' });`,
       `map.setTerrainExaggeration(${state.style.terrainExaggeration.toFixed(1)});`,
     );
   }
 
-  if (scene.hasHarborBuildings) {
+  const hasExtrusionLayer =
+    scene.hasExtrusionBuildings ||
+    state.layers.some((layer) => layer.kind === 'fill-extrusion');
+  if (hasExtrusionLayer) {
     lines.push(
       ``,
       `// 三维拉伸建筑群 + GPU Color-ID 异步拾取`,
       `map.addLayer({`,
-      `  id: 'harbor-buildings',`,
+      `  id: 'buildings-extrusion',`,
       `  type: 'fill-extrusion',`,
-      `  source: 'harbor-buildings',`,
+      `  source: 'buildings-source',`,
       `  paint: {`,
       `    'fill-extrusion-color': '${state.style.primaryColor}',`,
       `    'fill-extrusion-height': ${Math.round(state.style.extrusionHeight)},`,

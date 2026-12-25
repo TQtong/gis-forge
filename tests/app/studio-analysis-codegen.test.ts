@@ -120,16 +120,16 @@ describe('GIS-Forge Studio geodesic tools and GeoJSON upload', () => {
 });
 
 describe('GIS-Forge Studio live code generator', () => {
-  it('generates synchronized MapFull code including terrain and latest analysis', () => {
+  it('generates synchronized MapFull code for the clean default workbench including terrain layer and analysis', () => {
     const analysis = runSpatialAnalysis({
       taskId: 'buffer',
-      center: [110.08, 34.485],
+      center: [108.0, 34.0],
       paramValue: 1200,
     });
     const code = generateLiveWorkbenchCode({
-      sceneId: 'huashan',
+      sceneId: 'default',
       mode: '3d',
-      camera: { center: [110.08, 34.485], zoom: 13.6, pitch: 52, bearing: 18 },
+      camera: { center: [108.0, 34.0], zoom: 4.5, pitch: 35, bearing: 18 },
       basemap: 'online',
       layers: [{ id: 'terrain-mesh', name: '地形', nameEn: 'Terrain', kind: 'cesium-terrain', visible: true, opacity: 1 }],
       style: { primaryColor: '#38bdf8', opacity: 0.85, extrusionHeight: 140, terrainExaggeration: 1.8 },
@@ -144,19 +144,21 @@ describe('GIS-Forge Studio live code generator', () => {
     expect(code).toContain('queryRenderedFeatures');
   });
 
-  it('generates Globe3D code when globe scene is active', () => {
+  it('generates clean base MapFull code without optional terrain or analysis blocks when none are active', () => {
     const code = generateLiveWorkbenchCode({
-      sceneId: 'globe',
-      mode: '3d',
-      camera: { center: [116.3974, 39.9093], zoom: 2.3, pitch: 0, bearing: 0 },
-      basemap: 'online',
+      sceneId: 'default',
+      mode: '25d',
+      camera: { center: [116.3974, 39.9093], zoom: 5.2, pitch: 45, bearing: 0 },
+      basemap: 'natural-earth',
       layers: [],
       style: { primaryColor: '#38bdf8', opacity: 0.9, extrusionHeight: 0, terrainExaggeration: 1.0 },
-      effects: { atmosphere: true, clouds: true, cloudCoverage: 0.45, shadows: false, sunHour: 10.5 },
+      effects: { atmosphere: true, clouds: false, cloudCoverage: 0.25, shadows: false, sunHour: 10.5 },
       activeTool: 'pan',
       lastAnalysis: null,
     });
-    expect(code).toContain("import { Globe3D } from '@gis-forge/preset-3d'");
-    expect(code).toContain('coverage: 0.45');
+    expect(code).toContain("import { MapFull } from '@gis-forge/preset-full'");
+    expect(code).toContain("mode: '25d'");
+    expect(code).toContain('/natural-earth-2k.png');
+    expect(code).not.toContain('setTerrainExaggeration');
   });
 });

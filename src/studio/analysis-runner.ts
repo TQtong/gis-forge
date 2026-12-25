@@ -23,11 +23,59 @@ import type {
   PolygonGeometry,
   Position,
 } from '../packages/core/src/types/index.ts';
-import {
-  SANDBOX_PARCELS,
-  SANDBOX_SAMPLE_POINTS,
-} from './scenes.ts';
 import type { AnalysisRunRecord, AnalysisTaskId } from './types.ts';
+
+/** 空间分析工具默认参考样本点集（执行时按当前视口中心实时平移，不绑定特定预置案例）。 */
+const DEFAULT_ANALYSIS_POINTS: FeatureCollection<PointGeometry> = {
+  type: 'FeatureCollection',
+  features: [
+    { type: 'Feature', id: 'poi-1', geometry: { type: 'Point', coordinates: [116.3974, 39.9093] }, properties: { name: '中心采样点', value: 92, elevation: 54, population: 18500, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-2', geometry: { type: 'Point', coordinates: [116.379, 39.918] }, properties: { name: '西北采样点', value: 68, elevation: 62, population: 12400, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-3', geometry: { type: 'Point', coordinates: [116.418, 39.916] }, properties: { name: '东北采样点', value: 86, elevation: 48, population: 22100, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-4', geometry: { type: 'Point', coordinates: [116.412, 39.896] }, properties: { name: '东南采样点', value: 54, elevation: 44, population: 9800, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-5', geometry: { type: 'Point', coordinates: [116.382, 39.898] }, properties: { name: '西南采样点', value: 41, elevation: 58, population: 6200, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-6', geometry: { type: 'Point', coordinates: [116.396, 39.927] }, properties: { name: '北侧采样点', value: 77, elevation: 67, population: 14900, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-7', geometry: { type: 'Point', coordinates: [116.426, 39.905] }, properties: { name: '东侧采样点', value: 63, elevation: 45, population: 11200, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-8', geometry: { type: 'Point', coordinates: [116.372, 39.907] }, properties: { name: '西侧采样点', value: 95, elevation: 56, population: 24300, color: '#38bdf8' } },
+  ],
+};
+
+/** 布尔叠加分析默认参考多边形对（执行时按当前视口中心实时平移）。 */
+const DEFAULT_ANALYSIS_PARCELS: FeatureCollection<PolygonGeometry> = {
+  type: 'FeatureCollection',
+  features: [
+    {
+      type: 'Feature',
+      id: 'parcel-a',
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[
+          [116.381, 39.898],
+          [116.408, 39.898],
+          [116.408, 39.920],
+          [116.381, 39.920],
+          [116.381, 39.898],
+        ]],
+      },
+      properties: { name: '分析多边形 A', zone: 'ZoneA', color: '#38bdf8' },
+    },
+    {
+      type: 'Feature',
+      id: 'parcel-b',
+      geometry: {
+        type: 'Polygon',
+        coordinates: [[
+          [116.394, 39.903],
+          [116.422, 39.903],
+          [116.422, 39.925],
+          [116.394, 39.925],
+          [116.394, 39.903],
+        ]],
+      },
+      properties: { name: '分析多边形 B', zone: 'ZoneB', color: '#22c55e' },
+    },
+  ],
+};
 
 /** 单个空间分析任务的界面配置与参数约束元数据。 */
 export interface AnalysisTaskSpec {
@@ -464,7 +512,7 @@ function buildLocalizedPoints(
   const baseCenter = [116.3974, 39.9093] as const;
   const dLon = center[0] - baseCenter[0];
   const dLat = center[1] - baseCenter[1];
-  const shifted: Feature<PointGeometry>[] = SANDBOX_SAMPLE_POINTS.features.map((f, idx) => ({
+  const shifted: Feature<PointGeometry>[] = DEFAULT_ANALYSIS_POINTS.features.map((f, idx) => ({
     type: 'Feature',
     id: f.id ?? `loc-poi-${idx}`,
     geometry: {
@@ -523,8 +571,8 @@ function buildLocalizedParcels(
   });
 
   return [
-    shiftPoly(SANDBOX_PARCELS.features[0]!),
-    shiftPoly(SANDBOX_PARCELS.features[1]!),
+    shiftPoly(DEFAULT_ANALYSIS_PARCELS.features[0]!),
+    shiftPoly(DEFAULT_ANALYSIS_PARCELS.features[1]!),
   ];
 }
 

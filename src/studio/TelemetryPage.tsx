@@ -32,7 +32,7 @@ export interface TelemetryPageProps {
   /** 当前界面语言。 */
   readonly locale: StudioLocale;
   /** 跳转至在线体验工作台。 */
-  readonly onOpenWorkbench: (sceneId: StudioSceneId) => void;
+  readonly onOpenWorkbench: (sceneId?: StudioSceneId) => void;
 }
 
 /** FrameGraph 标准帧生命周期阶段说明。 */
@@ -193,7 +193,7 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
             </button>
             <button
               type="button"
-              onClick={() => props.onOpenWorkbench('huashan')}
+              onClick={() => props.onOpenWorkbench()}
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-active)] bg-[var(--bg-panel)] px-4 py-2 text-[12.5px] font-semibold transition-colors hover:border-[var(--accent)]"
             >
               <span>{locale === 'en' ? 'Inspect in Studio' : '进入在线工作台'}</span>

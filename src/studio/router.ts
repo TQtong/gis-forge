@@ -4,6 +4,7 @@
  * 支持携带 `scene`、`rail`、`example` 参数，保证页面刷新与分享链接不丢失上下文。
  */
 
+import { DEFAULT_WORKBENCH_SCENE, STUDIO_SCENES } from './scenes.ts';
 import type {
   StudioPageId,
   StudioRouteState,
@@ -20,14 +21,6 @@ const VALID_PAGES: ReadonlySet<string> = new Set<StudioPageId>([
   'telemetry',
 ]);
 
-/** 允许的精选场景集合。 */
-const VALID_SCENES: ReadonlySet<string> = new Set<StudioSceneId>([
-  'huashan',
-  'harbor',
-  'globe',
-  'analysis',
-]);
-
 /** 允许的工作台左侧抽屉集合。 */
 const VALID_RAILS: ReadonlySet<string> = new Set<WorkbenchRailId>([
   'scenes',
@@ -37,20 +30,32 @@ const VALID_RAILS: ReadonlySet<string> = new Set<WorkbenchRailId>([
   'effects',
 ]);
 
-/** 默认路由状态：首屏永远进入产品官网首页。 */
+/** 默认路由状态：首屏永远进入产品官网首页，工作台默认指向纯净基础画布。 */
 export const DEFAULT_STUDIO_ROUTE: StudioRouteState = {
   page: 'home',
-  scene: 'huashan',
+  scene: DEFAULT_WORKBENCH_SCENE.id,
   rail: 'scenes',
 };
 
 /**
- * 将浏览器 `location.hash` 解析为受校验的 {@link StudioRouteState}。
- * 非法或缺失字段会自动回退到默认值，避免无效路由导致白屏。
+ * 判断传入的场景 ID 是否为已注册的有效场景。
  *
- * @param rawHash - 原始哈希字符串（例如 `#workbench?scene=harbor&rail=analysis` 或空串）
+ * @param sceneId - 待校验的场景标识
+ * @returns 合法时返回 true，否则返回 false
+ */
+function isRegisteredSceneId(sceneId: string): boolean {
+  if (!sceneId) return false;
+  if (sceneId === DEFAULT_WORKBENCH_SCENE.id) return true;
+  return STUDIO_SCENES.some((scene) => scene.id === sceneId);
+}
+
+/**
+ * 将浏览器 `location.hash` 解析为受校验的 {@link StudioRouteState}。
+ * 非法、已移除或缺失字段会自动回退到默认值，避免无效路由导致白屏。
+ *
+ * @param rawHash - 原始哈希字符串（例如 `#workbench?rail=analysis` 或空串）
  * @returns 规范化后的路由状态对象
- * @example parseStudioHash('#workbench?scene=harbor')
+ * @example parseStudioHash('#workbench?rail=layers')
  * @stability internal
  */
 export function parseStudioHash(rawHash: string): StudioRouteState {
@@ -66,12 +71,12 @@ export function parseStudioHash(rawHash: string): StudioRouteState {
     : 'home';
 
   const params = new URLSearchParams(rawQuery);
-  const sceneParam = params.get('scene') ?? '';
-  const railParam = params.get('rail') ?? '';
+  const sceneParam = params.get('scene')?.trim() ?? '';
+  const railParam = params.get('rail')?.trim() ?? '';
   const exampleParam = params.get('example')?.trim();
 
-  const scene: StudioSceneId = VALID_SCENES.has(sceneParam)
-    ? (sceneParam as StudioSceneId)
+  const scene: StudioSceneId = isRegisteredSceneId(sceneParam)
+    ? sceneParam
     : DEFAULT_STUDIO_ROUTE.scene;
   const rail: WorkbenchRailId = VALID_RAILS.has(railParam)
     ? (railParam as WorkbenchRailId)
@@ -87,17 +92,17 @@ export function parseStudioHash(rawHash: string): StudioRouteState {
 
 /**
  * 将 {@link StudioRouteState} 序列化为简洁、可读的 URL Hash。
- * 首页且无额外参数时返回 `#home`；工作台与实验室保留必要上下文参数。
+ * 首页且无额外参数时返回 `#home`；工作台在默认场景下省略冗余 `scene` 参数。
  *
  * @param route - 目标路由状态
  * @returns 以 `#` 开头的规范化哈希字符串
- * @example formatStudioHash({ page: 'workbench', scene: 'harbor', rail: 'layers' })
+ * @example formatStudioHash({ page: 'workbench', scene: 'default', rail: 'layers' })
  * @stability internal
  */
 export function formatStudioHash(route: StudioRouteState): string {
   const params = new URLSearchParams();
   if (route.page === 'workbench') {
-    if (route.scene !== DEFAULT_STUDIO_ROUTE.scene) {
+    if (route.scene && route.scene !== DEFAULT_STUDIO_ROUTE.scene) {
       params.set('scene', route.scene);
     }
     if (route.rail !== DEFAULT_STUDIO_ROUTE.rail) {

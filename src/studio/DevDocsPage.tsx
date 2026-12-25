@@ -23,7 +23,7 @@ export interface DevDocsPageProps {
   /** 当前界面语言。 */
   readonly locale: StudioLocale;
   /** 点击快速体验按钮进入在线工作台。 */
-  readonly onOpenWorkbench: (sceneId: StudioSceneId) => void;
+  readonly onOpenWorkbench: (sceneId?: StudioSceneId) => void;
   /** 点击进入功能实验室。 */
   readonly onOpenExamples: () => void;
 }
@@ -38,7 +38,6 @@ interface PresetOption {
   readonly summaryEn: string;
   readonly bestForZh: string;
   readonly bestForEn: string;
-  readonly sceneId: StudioSceneId;
   readonly snippet: string;
 }
 
@@ -52,7 +51,6 @@ const PRESET_OPTIONS: readonly PresetOption[] = [
     summaryEn: 'Orthographic 2D planar projection with minimal Tree-Shakable bundle footprint.',
     bestForZh: '行政区划大屏、专题制图、移动 H5 轻量地图',
     bestForEn: 'Dashboards, thematic choropleths, lightweight mobile maps',
-    sceneId: 'analysis',
     snippet: `import { Map2D } from '@gis-forge/preset-2d';
 
 const map = new Map2D({
@@ -73,7 +71,6 @@ map.addLayer({ id: 'poi-dots', type: 'circle', source: 'poi', paint: { 'circle-c
     summaryEn: 'Perspective tilted camera (0–85° pitch), 3D fill-extrusion buildings, and async GPU picking.',
     bestForZh: '智慧城市建筑群、园区数字孪生、倾斜交通态势',
     bestForEn: 'Smart cities, 3D extruded buildings, tilted urban twins',
-    sceneId: 'harbor',
     snippet: `import { Map25D } from '@gis-forge/preset-25d';
 
 const map = new Map25D({
@@ -95,7 +92,6 @@ const hits = await map.queryRenderedFeatures([400, 300]); // 异步 GPU Color-ID
     summaryEn: 'WGS84 ellipsoid globe with physical atmosphere, volumetric clouds, polar caps, and solar shadows.',
     bestForZh: '航空航天态势、全球气象云图、全球尺度三维地球',
     bestForEn: 'Aerospace tracking, global weather clouds, planetary visualization',
-    sceneId: 'globe',
     snippet: `import { Globe3D } from '@gis-forge/preset-3d';
 
 const globe = new Globe3D({
@@ -118,7 +114,6 @@ globe.setDateTime(new Date('2026-06-21T08:00:00Z'));`,
     summaryEn: 'Single-surface morphing across 2D, 2.5D, and 3D globe with Quantized-Mesh GPU terrain.',
     bestForZh: '全功能 GIS 平台、宏观全球到微观建筑无缝贯通应用',
     bestForEn: 'Full-featured GIS platforms seamlessly spanning globe to street level',
-    sceneId: 'huashan',
     snippet: `import { MapFull } from '@gis-forge/preset-full';
 
 const map = new MapFull({
@@ -423,10 +418,10 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
                 </button>
                 <button
                   type="button"
-                  onClick={() => props.onOpenWorkbench(selectedPreset.sceneId)}
+                  onClick={() => props.onOpenWorkbench()}
                   className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
                 >
-                  <span>{locale === 'en' ? 'Try Live Scene' : '在线体验对应场景'}</span>
+                  <span>{locale === 'en' ? 'Open Live Studio' : '进入在线工作台'}</span>
                   <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
                 </button>
               </div>

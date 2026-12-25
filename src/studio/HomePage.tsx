@@ -345,7 +345,6 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
       readonly summaryZh: string;
       readonly summaryEn: string;
       readonly preset: string;
-      readonly sceneId: StudioSceneId;
       readonly highlightsZh: readonly string[];
       readonly highlightsEn: readonly string[];
       readonly metricValue: string;
@@ -364,7 +363,6 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
       summaryEn:
         'Render roads, waterways, extruded towers, and 3D bridge meshes in one WebGPU pass with async Color-ID picking and real-time shadows.',
       preset: '@gis-forge/preset-25d',
-      sceneId: 'harbor',
       highlightsZh: ['fill-extrusion 批量实例化', '异步 Color-ID 像素拾取', 'Split-Double 街道级零抖动'],
       highlightsEn: ['Instanced fill-extrusion', 'Async Color-ID picking', 'Split-Double zero jitter'],
       metricValue: '60 FPS',
@@ -382,7 +380,6 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
       summaryEn:
         'Decode Quantized-Mesh tiles in workers, displace vertices directly on GPU with 0–3x exaggeration, and run slope, contour & viewshed online.',
       preset: '@gis-forge/preset-full',
-      sceneId: 'huashan',
       highlightsZh: ['GPU 实时法线与山影', '贴地地标自动采样高程', '内置坡度/等高线/视域分析'],
       highlightsEn: ['Real-time GPU hillshade', 'Surface-clamped markers', 'Built-in slope & viewshed'],
       metricValue: '0–3×',
@@ -400,7 +397,6 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
       summaryEn:
         'Mandatory finite Reversed-Z eliminates orbital Z-fighting, paired with seamless polar caps, Rayleigh/Mie sky scattering, and solar ephemeris.',
       preset: '@gis-forge/preset-3d',
-      sceneId: 'globe',
       highlightsZh: ['WGS84 椭球无极点接缝', '强制有限 Reversed-Z 深度', 'EP5 可编程 HDR 后处理链'],
       highlightsEn: ['Seamless polar caps', 'Finite Reversed-Z depth', 'Programmable EP5 HDR passes'],
       metricValue: '20,000 km',
@@ -418,7 +414,6 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
       summaryEn:
         'Named exports with zero side effects keep bundle sizes lean while preserving MapLibre v8 style specs and 9 built-in analysis modules.',
       preset: '@gis-forge/preset-2d',
-      sceneId: 'analysis',
       highlightsZh: ['0 外部运行时引擎依赖', '兼容 MapLibre v8 样式', '内置 9 大纯前端空间分析'],
       highlightsEn: ['0 runtime engine deps', 'MapLibre v8 compatible', '9 built-in analysis modules'],
       metricValue: '~120 KB',
@@ -560,8 +555,8 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
 
               <div className="animate-hero-4 pointer-events-auto flex flex-wrap items-center gap-3 pt-1">
                 <a
-                  href="#workbench?scene=huashan"
-                  onClick={(ev) => handleLink(ev, 'workbench', { scene: 'huashan' })}
+                  href="#workbench"
+                  onClick={(ev) => handleLink(ev, 'workbench')}
                   className="btn-photonic inline-flex h-12 items-center gap-2 rounded-full px-6 text-[14px] font-bold"
                 >
                   <span>{t.home.ctaWorkbench}</span>
@@ -712,8 +707,8 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
               </h2>
             </div>
             <a
-              href="#workbench?scene=huashan"
-              onClick={(ev) => handleLink(ev, 'workbench', { scene: 'huashan' })}
+              href="#workbench"
+              onClick={(ev) => handleLink(ev, 'workbench')}
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-active)] bg-[var(--bg-panel)] px-4 py-2 text-xs font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)]"
             >
               <span>{t.home.showcaseAll}</span>
@@ -721,25 +716,64 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
             </a>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            {STUDIO_SCENES.map((scene) => (
-              <TiltPortalCard
-                key={scene.id}
-                sceneId={scene.id}
-                href={`#workbench?scene=${scene.id}&rail=${scene.defaultRail}`}
-                onClick={(ev) =>
-                  handleLink(ev, 'workbench', { scene: scene.id, rail: scene.defaultRail })
-                }
-                engineLabel={`${scene.engine === 'globe-3d' ? 'Globe3D' : 'MapFull'} · ${
-                  scene.defaultMode === '25d' ? '2.5D' : scene.defaultMode.toUpperCase()
-                }`}
-                title={isEn ? scene.nameEn : scene.nameZh}
-                description={isEn ? scene.descEn : scene.descZh}
-                tag={scene.tag}
-                actionLabel={t.home.showcaseEnter}
-              />
-            ))}
-          </div>
+          {STUDIO_SCENES.length > 0 ? (
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              {STUDIO_SCENES.map((scene) => (
+                <TiltPortalCard
+                  key={scene.id}
+                  sceneId={scene.id}
+                  href={`#workbench?scene=${scene.id}&rail=${scene.defaultRail}`}
+                  onClick={(ev) =>
+                    handleLink(ev, 'workbench', { scene: scene.id, rail: scene.defaultRail })
+                  }
+                  engineLabel={`${scene.engine === 'globe-3d' ? 'Globe3D' : 'MapFull'} · ${
+                    scene.defaultMode === '25d' ? '2.5D' : scene.defaultMode.toUpperCase()
+                  }`}
+                  title={isEn ? scene.nameEn : scene.nameZh}
+                  description={isEn ? scene.descEn : scene.descZh}
+                  tag={scene.tag}
+                  actionLabel={t.home.showcaseEnter}
+                />
+              ))}
+            </div>
+          ) : (
+            <SpotlightCard className="p-6 sm:p-8">
+              <div className="flex flex-col items-start justify-between gap-6 lg:flex-row lg:items-center">
+                <div className="max-w-2xl space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      translate="no"
+                      className="rounded-full border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)]"
+                    >
+                      MapFull · 2D / 2.5D / 3D
+                    </span>
+                    <span className="rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                      {isEn ? '0 Preset Cases' : '当前预置案例：0'}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
+                    {isEn
+                      ? 'Clean Base WebGPU Workbench Ready for Custom Scenes'
+                      : '纯净原生 WebGPU 基础工作台，按需扩展你的业务场景'}
+                  </h3>
+                  <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+                    {isEn
+                      ? 'Preset demo cases have been cleared. Launch the clean second-screen WebGPU workbench directly to explore 2D/2.5D/3D morphing, drop local GeoJSON files, run geodesic tools, and inspect synchronized SDK code.'
+                      : '在线体验预置案例已清空。你可以直接进入第二屏纯净 WebGPU 工作台，体验单画布 2D/2.5D/3D 变形、拖入本地 GeoJSON 数据、测地线标绘量测与实时 TypeScript 代码同步。'}
+                  </p>
+                </div>
+
+                <a
+                  href="#workbench"
+                  onClick={(ev) => handleLink(ev, 'workbench')}
+                  className="btn-photonic inline-flex shrink-0 items-center gap-2 rounded-full px-6 py-3 text-sm font-bold"
+                >
+                  <span>{t.home.showcaseAll}</span>
+                  <ArrowRight aria-hidden="true" className="size-4" />
+                </a>
+              </div>
+            </SpotlightCard>
+          )}
         </RevealSection>
 
         {/* ════════════════════════════════════════════════════════════════
@@ -832,13 +866,11 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
                   </div>
 
                   <a
-                    href={`#workbench?scene=${activeIndustry.sceneId}`}
-                    onClick={(ev) =>
-                      handleLink(ev, 'workbench', { scene: activeIndustry.sceneId })
-                    }
+                    href="#workbench"
+                    onClick={(ev) => handleLink(ev, 'workbench')}
                     className="btn-photonic inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold"
                   >
-                    <span>{isEn ? 'Launch Live Scene' : '在第二屏工作台立即体验'}</span>
+                    <span>{isEn ? 'Open Live Workbench' : '在第二屏工作台立即体验'}</span>
                     <ArrowRight aria-hidden="true" className="size-3.5" />
                   </a>
                 </div>
@@ -1021,13 +1053,13 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
               </h2>
               <p className="text-sm leading-relaxed text-slate-300 sm:text-base">
                 {isEn
-                  ? 'Step into the second-screen Live Studio to fly across real Quantized-Mesh terrain, pick 3D buildings via GPU Color-ID, and run 9 spatial analysis algorithms.'
-                  : '立即进入第二屏在线工作台，亲手漫游华山真实 GPU 地形、拾取三维建筑群，或运行全部 9 类浏览器端空间分析。'}
+                  ? 'Step into the second-screen Live Studio to experience seamless 2D/2.5D/3D morphing, drop local GeoJSON data, and run 9 browser-side spatial analysis algorithms.'
+                  : '立即进入第二屏在线工作台，亲手体验单画布 2D/2.5D/3D 无缝变形、拖入本地 GeoJSON 数据，或运行全部 9 类浏览器端空间分析。'}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <a
-                  href="#workbench?scene=huashan"
-                  onClick={(ev) => handleLink(ev, 'workbench', { scene: 'huashan' })}
+                  href="#workbench"
+                  onClick={(ev) => handleLink(ev, 'workbench')}
                   className="btn-photonic inline-flex h-12 items-center gap-2 rounded-full px-7 text-sm font-bold"
                 >
                   <span>{t.home.ctaWorkbench}</span>
@@ -1086,12 +1118,6 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
               className="transition-colors hover:text-[var(--accent)]"
             >
               {t.nav.telemetry}
-            </a>
-            <a
-              href="?harbor"
-              className="text-[var(--text-muted)] transition-colors hover:text-[var(--accent)]"
-            >
-              {isEn ? 'Standalone Harbor' : '独立江湾港视图'}
             </a>
             <a
               href="?classic"

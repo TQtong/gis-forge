@@ -85,7 +85,7 @@ export interface ExamplesPageProps {
   /** 选中示例时同步回路由。 */
   readonly onSelectExampleId: (exampleId: string) => void;
   /** 在第二界面在线工作台打开对应场景。 */
-  readonly onOpenInWorkbench: (sceneId: StudioSceneId) => void;
+  readonly onOpenInWorkbench: (sceneId?: StudioSceneId) => void;
 }
 
 /**
@@ -482,7 +482,7 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
                 </div>
                 <button
                   type="button"
-                  onClick={() => props.onOpenInWorkbench('huashan')}
+                  onClick={() => props.onOpenInWorkbench()}
                   className="btn-photonic inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold"
                 >
                   <Compass aria-hidden="true" className="size-3.5" />

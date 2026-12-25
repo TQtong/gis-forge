@@ -160,7 +160,7 @@ function SceneHologramArtwork({ sceneId }: { readonly sceneId: StudioSceneId }):
  *
  * @param props - 场景元数据与导航事件
  * @returns 可交互 3D 视差卡片
- * @example <TiltPortalCard sceneId="huashan" ... />
+ * @example <TiltPortalCard sceneId="default" ... />
  * @stability internal
  */
 export function TiltPortalCard(props: TiltPortalCardProps): ReactElement {

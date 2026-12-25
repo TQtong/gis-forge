@@ -27,7 +27,11 @@ import {
 import { GLOBE_PRESETS } from '../components/layout/effects-presets.ts';
 import { ANALYSIS_CATALOG, getAnalysisSpec } from './analysis-runner.ts';
 import { getStudioMessages } from './i18n.ts';
-import { STUDIO_SCENES, type StudioSceneDefinition } from './scenes.ts';
+import {
+  DEFAULT_WORKBENCH_SCENE,
+  STUDIO_SCENES,
+  type StudioSceneDefinition,
+} from './scenes.ts';
 import type {
   AnalysisRunRecord,
   AnalysisTaskId,
@@ -141,17 +145,11 @@ export interface WorkbenchLeftDrawerProps {
   readonly onToggleGlobeDemoScene: (enabled: boolean) => void;
 }
 
-/** 按场景整理的快捷视点书签。 */
-export const WORKBENCH_BOOKMARKS: readonly CameraBookmarkItem[] = [
-  { id: 'hs-south', labelZh: '华山南峰全景', labelEn: 'Mt. Hua South Peak', sceneId: 'huashan', center: [110.08, 34.485], zoom: 13.6, pitch: 52, bearing: 18 },
-  { id: 'hs-canyon', labelZh: '苍龙岭低空俯冲', labelEn: 'Canglong Ridge Close-up', sceneId: 'huashan', center: [110.079, 34.491], zoom: 14.5, pitch: 64, bearing: 145 },
-  { id: 'hb-skyline', labelZh: '江湾天际线 2.5D', labelEn: 'Harbor Skyline 2.5D', sceneId: 'harbor', center: [121.495, 31.24], zoom: 15.2, pitch: 52, bearing: 24 },
-  { id: 'hb-bridge', labelZh: '星湾斜拉桥特写', labelEn: 'Cable-Stayed Bridge', sceneId: 'harbor', center: [121.499, 31.238], zoom: 16.0, pitch: 58, bearing: -42 },
-  { id: 'gb-china', labelZh: '亚太太空视角', labelEn: 'Asia-Pacific Orbit', sceneId: 'globe', center: [116.3974, 39.9093], zoom: 2.3, pitch: -90, bearing: 0 },
-  { id: 'gb-arctic', labelZh: '北极极区巡检', labelEn: 'Arctic Polar Cap', sceneId: 'globe', center: [15, 86], zoom: 2.5, pitch: -90, bearing: 0 },
-  { id: 'gb-south', labelZh: '南半球与南极', labelEn: 'Southern Hemisphere', sceneId: 'globe', center: [135, -35], zoom: 2.3, pitch: -90, bearing: 0 },
-  { id: 'an-center', labelZh: '北京中轴沙箱', labelEn: 'Urban Sandbox Focus', sceneId: 'analysis', center: [116.3974, 39.9093], zoom: 12.6, pitch: 32, bearing: 0 },
-];
+/**
+ * 快捷视点书签注册表。
+ * 随在线体验预置案例同步清空（0 条），后续按需随新场景注册。
+ */
+export const WORKBENCH_BOOKMARKS: readonly CameraBookmarkItem[] = [];
 
 const TOOL_LIST: readonly {
   readonly id: WorkbenchToolId;
@@ -265,8 +263,14 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
               <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
                 {railItems.find((r) => r.id === activeRail)?.label}
               </h2>
-              <p className="truncate text-[11px] text-[var(--text-muted)]">
-                {locale === 'en' ? scene.nameEn : scene.nameZh}
+              <p className="truncate text-[11px] text-[var(--text-muted)] tabular-nums">
+                {activeRail === 'scenes'
+                  ? locale === 'en'
+                    ? `${STUDIO_SCENES.length} preset scenes`
+                    : `共 ${STUDIO_SCENES.length} 个在线体验案例`
+                  : locale === 'en'
+                    ? scene.nameEn
+                    : scene.nameZh}
               </p>
             </div>
             <span
@@ -282,37 +286,56 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
             {/* 1. 精选场景抽屉 */}
             {activeRail === 'scenes' && (
               <>
-                <div className="space-y-2">
-                  {STUDIO_SCENES.map((item) => {
-                    const isCurrent = item.id === scene.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        aria-pressed={isCurrent}
-                        onClick={() => props.onSelectScene(item.id)}
-                        className={`w-full rounded-lg border p-3 text-left transition-colors ${
-                          isCurrent
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                            : 'border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/50'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                            {locale === 'en' ? item.nameEn : item.nameZh}
-                          </span>
-                          {isCurrent && (
-                            <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                          )}
-                        </div>
-                        <div className="mt-1 font-mono text-[10px] text-[var(--accent)]">{item.tag}</div>
-                        <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-                          {locale === 'en' ? item.descEn : item.descZh}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
+                {STUDIO_SCENES.length === 0 ? (
+                  <div
+                    aria-live="polite"
+                    className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[var(--border)] bg-[var(--bg-elevated)]/65 px-4 py-8 text-center"
+                  >
+                    <span className="inline-flex size-10 items-center justify-center rounded-xl border border-[var(--border-active)] bg-[var(--accent-soft)] text-[var(--accent)]">
+                      <Globe2 aria-hidden="true" className="size-4.5" />
+                    </span>
+                    <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      {locale === 'en' ? 'No preset scenes (0)' : '暂无预置案例（0）'}
+                    </span>
+                    <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                      {locale === 'en'
+                        ? 'All preset Workbench scenes have been cleared. You are viewing the clean WebGPU base Earth canvas; new scenes will be added on demand.'
+                        : '在线体验预置案例已全部清空，当前展示纯净 WebGPU 基础地球画布，后续将按需求逐项实现并接入。'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {STUDIO_SCENES.map((item) => {
+                      const isCurrent = item.id === scene.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={isCurrent}
+                          onClick={() => props.onSelectScene(item.id)}
+                          className={`w-full rounded-lg border p-3 text-left transition-colors ${
+                            isCurrent
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                              {locale === 'en' ? item.nameEn : item.nameZh}
+                            </span>
+                            {isCurrent && (
+                              <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                            )}
+                          </div>
+                          <div className="mt-1 font-mono text-[10px] text-[var(--accent)]">{item.tag}</div>
+                          <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                            {locale === 'en' ? item.descEn : item.descZh}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {sceneBookmarks.length > 0 && (
                   <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
@@ -539,10 +562,10 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                     </p>
                     <button
                       type="button"
-                      onClick={() => props.onSelectScene('analysis')}
+                      onClick={() => props.onSelectScene(DEFAULT_WORKBENCH_SCENE.id)}
                       className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
                     >
-                      {locale === 'en' ? 'Switch to Analysis Sandbox' : '切换至空间分析沙箱开始标绘'}
+                      {locale === 'en' ? 'Switch to Default MapFull' : '切换至默认 MapFull 工作台'}
                     </button>
                   </div>
                 ) : (
@@ -671,10 +694,10 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                     </p>
                     <button
                       type="button"
-                      onClick={() => props.onSelectScene('analysis')}
+                      onClick={() => props.onSelectScene(DEFAULT_WORKBENCH_SCENE.id)}
                       className="mt-2.5 inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
                     >
-                      {locale === 'en' ? 'Open Analysis Sandbox' : '进入城市空间分析沙箱'}
+                      {locale === 'en' ? 'Switch to Default MapFull' : '切换至默认 MapFull 工作台'}
                     </button>
                   </div>
                 ) : (
@@ -918,18 +941,6 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                     />
                   </div>
                 </div>
-
-                {scene.engine !== 'globe-3d' && (
-                  <button
-                    type="button"
-                    onClick={() => props.onSelectScene('globe')}
-                    className="w-full rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3 py-2 text-[11.5px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90"
-                  >
-                    {locale === 'en'
-                      ? 'Open Globe3D for Volumetric Clouds & Sunsets'
-                      : '切换至 Globe3D 体验完整体积云与日落预设'}
-                  </button>
-                )}
               </>
             )}
           </div>

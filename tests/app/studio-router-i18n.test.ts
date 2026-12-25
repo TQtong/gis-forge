@@ -5,12 +5,14 @@ import {
   formatStudioHash,
   parseStudioHash,
 } from '../../src/studio/router.ts';
+import { DEFAULT_WORKBENCH_SCENE, getStudioScene, STUDIO_SCENES } from '../../src/studio/scenes.ts';
 import { getStudioMessages } from '../../src/studio/i18n.ts';
 import {
   getTelemetrySnapshot,
   publishTelemetry,
   subscribeTelemetry,
 } from '../../src/studio/telemetry-store.ts';
+import { WORKBENCH_BOOKMARKS } from '../../src/studio/WorkbenchLeftDrawer.tsx';
 
 describe('Studio router, i18n, and telemetry store', () => {
   it('defaults empty or invalid hashes to the Home portal route', () => {
@@ -19,15 +21,20 @@ describe('Studio router, i18n, and telemetry store', () => {
     expect(parseStudioHash('#unknown-page?scene=bad&rail=nope')).toEqual(DEFAULT_STUDIO_ROUTE);
   });
 
-  it('round-trips valid workbench and examples hash routes faithfully', () => {
-    const wb = parseStudioHash('#workbench?scene=harbor&rail=analysis');
-    expect(wb).toEqual({ page: 'workbench', scene: 'harbor', rail: 'analysis' });
-    expect(formatStudioHash(wb)).toBe('#workbench?scene=harbor&rail=analysis');
+  it('round-trips valid workbench and examples hash routes faithfully and falls back removed scenes', () => {
+    const wb = parseStudioHash('#workbench?rail=analysis');
+    expect(wb).toEqual({ page: 'workbench', scene: 'default', rail: 'analysis' });
+    expect(formatStudioHash(wb)).toBe('#workbench?rail=analysis');
+
+    // Removed legacy preset scene IDs must gracefully fall back to default workbench scene
+    const stale = parseStudioHash('#workbench?scene=harbor&rail=layers');
+    expect(stale).toEqual({ page: 'workbench', scene: 'default', rail: 'layers' });
+    expect(formatStudioHash(stale)).toBe('#workbench?rail=layers');
 
     const ex = parseStudioHash('#examples?example=terrain-gpu');
     expect(ex).toEqual({
       page: 'examples',
-      scene: 'huashan',
+      scene: 'default',
       rail: 'scenes',
       exampleId: 'terrain-gpu',
     });
@@ -73,7 +80,11 @@ describe('Studio router, i18n, and telemetry store', () => {
     }
   });
 
-  it('keeps the Examples Lab catalog cleared to 0 cases until new cases are added', () => {
+  it('keeps both Examples Lab and Workbench preset cases cleared to 0 until new cases are added', () => {
     expect(STUDIO_EXAMPLES).toHaveLength(0);
+    expect(STUDIO_SCENES).toHaveLength(0);
+    expect(WORKBENCH_BOOKMARKS).toHaveLength(0);
+    expect(getStudioScene('huashan')).toEqual(DEFAULT_WORKBENCH_SCENE);
+    expect(getStudioScene()).toEqual(DEFAULT_WORKBENCH_SCENE);
   });
 });

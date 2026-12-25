@@ -18,7 +18,7 @@ import { CommandPalette } from './CommandPalette.tsx';
 import { GuideModal } from './GuideModal.tsx';
 import { HomePage } from './HomePage.tsx';
 import { formatStudioHash, parseStudioHash } from './router.ts';
-import { getStudioScene } from './scenes.ts';
+import { DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
 import { StudioShell } from './StudioShell.tsx';
 import { probeWebGPUAdapterInfo } from './telemetry-store.ts';
 import type {
@@ -264,12 +264,13 @@ export function StudioApp(): ReactElement {
             onSelectExampleId={(exampleId) =>
               commitRoute({ ...route, page: 'examples', exampleId })
             }
-            onOpenInWorkbench={(sceneId) =>
+            onOpenInWorkbench={(sceneId) => {
+              const targetScene = sceneId ?? DEFAULT_WORKBENCH_SCENE.id;
               handleNavigate('workbench', {
-                scene: sceneId,
-                rail: getStudioScene(sceneId).defaultRail,
-              })
-            }
+                scene: targetScene,
+                rail: getStudioScene(targetScene).defaultRail,
+              });
+            }}
           />
         </Suspense>
       )}
@@ -278,12 +279,13 @@ export function StudioApp(): ReactElement {
         <Suspense fallback={<RouteFallback locale={locale} />}>
           <LazyDevDocsPage
             locale={locale}
-            onOpenWorkbench={(sceneId) =>
+            onOpenWorkbench={(sceneId) => {
+              const targetScene = sceneId ?? DEFAULT_WORKBENCH_SCENE.id;
               handleNavigate('workbench', {
-                scene: sceneId,
-                rail: getStudioScene(sceneId).defaultRail,
-              })
-            }
+                scene: targetScene,
+                rail: getStudioScene(targetScene).defaultRail,
+              });
+            }}
             onOpenExamples={() => handleNavigate('examples')}
           />
         </Suspense>
@@ -293,12 +295,13 @@ export function StudioApp(): ReactElement {
         <Suspense fallback={<RouteFallback locale={locale} />}>
           <LazyTelemetryPage
             locale={locale}
-            onOpenWorkbench={(sceneId) =>
+            onOpenWorkbench={(sceneId) => {
+              const targetScene = sceneId ?? DEFAULT_WORKBENCH_SCENE.id;
               handleNavigate('workbench', {
-                scene: sceneId,
-                rail: getStudioScene(sceneId).defaultRail,
-              })
-            }
+                scene: targetScene,
+                rail: getStudioScene(targetScene).defaultRail,
+              });
+            }}
           />
         </Suspense>
       )}

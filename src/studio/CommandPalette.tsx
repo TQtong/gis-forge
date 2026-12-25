@@ -10,10 +10,8 @@ import {
   Compass,
   FlaskConical,
   Home,
-  Layers,
   MapPin,
   Search,
-  Sparkles,
   Wrench,
 } from 'lucide-react';
 import { searchLocalPlaces } from '../components/toolbar/local-places.ts';
@@ -155,44 +153,24 @@ export function CommandPalette({
         run: () => onNavigate('home'),
       },
       {
-        id: 'scene-huashan',
-        titleZh: '华山 3D 真实地形（Quantized-Mesh GPU 位移）',
-        titleEn: 'Mount Hua 3D Terrain (Quantized-Mesh GPU)',
-        groupZh: '在线场景',
-        groupEn: 'Live Scenes',
-        keywords: 'huashan 华山 地形 terrain 3d',
+        id: 'go-workbench',
+        titleZh: '进入在线体验工作台（纯净基础地球与多维视图）',
+        titleEn: 'Open Live Studio Workbench (Base Earth & 2D/2.5D/3D)',
+        groupZh: '工作台',
+        groupEn: 'Studio',
+        keywords: 'workbench 在线体验 工作台 地图 地球 2d 2.5d 3d',
         icon: Compass,
-        run: () => onNavigate('workbench', { scene: 'huashan', rail: 'scenes' }),
+        run: () => onNavigate('workbench', { scene: 'default', rail: 'scenes' }),
       },
       {
-        id: 'scene-harbor',
-        titleZh: '江湾港 / 陆家嘴 3D 建筑群与 GPU 拾取',
-        titleEn: 'Harbor / Lujiazui 3D Buildings & GPU Picking',
-        groupZh: '在线场景',
-        groupEn: 'Live Scenes',
-        keywords: 'harbor 陆家嘴 江湾港 建筑 拾取 extrusion picking 2.5d',
-        icon: Layers,
-        run: () => onNavigate('workbench', { scene: 'harbor', rail: 'scenes' }),
-      },
-      {
-        id: 'scene-globe',
-        titleZh: '全球极区无缝物理地球（体积云与大气散射）',
-        titleEn: 'Global Seamless 3D Globe (Atmosphere & Clouds)',
-        groupZh: '在线场景',
-        groupEn: 'Live Scenes',
-        keywords: 'globe 地球 大气 体积云 极区 clouds atmosphere',
-        icon: Sparkles,
-        run: () => onNavigate('workbench', { scene: 'globe', rail: 'effects' }),
-      },
-      {
-        id: 'scene-analysis',
-        titleZh: '打开在线空间分析沙箱（缓冲 / 布尔 / 视域 / 等高线）',
-        titleEn: 'Open Online Spatial Analysis Sandbox (9 Modules)',
+        id: 'go-workbench-analysis',
+        titleZh: '打开工作台空间分析工具（9 大纯自研算法）',
+        titleEn: 'Open Workbench Spatial Analysis Tools (9 Modules)',
         groupZh: '空间分析',
         groupEn: 'Analysis',
         keywords: 'analysis 分析 缓冲 buffer boolean 布尔 voronoi 视域 viewshed 坡度 contour',
         icon: Wrench,
-        run: () => onNavigate('workbench', { scene: 'analysis', rail: 'analysis' }),
+        run: () => onNavigate('workbench', { scene: 'default', rail: 'analysis' }),
       },
       {
         id: 'go-examples',
@@ -268,8 +246,8 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               isEn
-                ? 'Type a place, coordinates (110.08, 34.485), scene or module…'
-                : '输入地名、经纬度（110.08, 34.485）、场景或模块…'
+                ? 'Type a place, coordinates (116.40, 39.91), workbench or module…'
+                : '输入地名、经纬度（116.40, 39.91）、工作台或模块…'
             }
             className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
@@ -296,7 +274,7 @@ export function CommandPalette({
                   type="button"
                   onClick={() => {
                     onNavigate('workbench', {
-                      scene: 'huashan',
+                      scene: 'default',
                       flyTo: [...cand.center],
                       zoom: cand.zoom ?? 12,
                     });
