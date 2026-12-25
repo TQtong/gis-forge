@@ -4,10 +4,96 @@ import { UnifiedDraw, unifiedPipeline, type UnifiedStyle } from './unified-draw.
 import type { UnifiedRaster } from './unified-raster.ts';
 import { unifiedTerrainPipeline } from './unified-terrain-gpu.ts';
 import type { WorkerPool, RenderResourceServices } from '../../runtime/src/index.ts';
-import type { Feature, CameraState, FilterExpression } from '../../core/src/types/index.ts';
+import type { Feature, Geometry, Position, CameraState, FilterExpression } from '../../core/src/types/index.ts';
 import type { UnifiedMeshOptions } from '../../core/src/algorithm/unified-geometry.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
+
+/** Minimum terrain elevation change (metres) that triggers re-clamping a circle layer. */
+const TERRAIN_CLAMP_EPSILON_M = 0.25;
+/** Maximum point anchors tracked per circle layer for live terrain elevation updates. */
+const MAX_TERRAIN_TRACKED_POINTS = 1024;
+/** Recursion guard for nested GeoJSON GeometryCollections when clamping point heights. */
+const MAX_GEOMETRY_NESTING = 64;
+
+/**
+ * Clamp a GeoJSON point position to the exaggerated terrain surface while preserving
+ * any explicit vertical offset (`point[2]`) above ground.
+ * @param point Source `[lon, lat, alt?]` position.
+ * @param sampleTerrain Active exaggerated terrain height sampler, in metres.
+ * @param tracked Flat `[lon, lat, heightOrNaN, ...]` buffer recording sampled anchors.
+ * @returns Clamped position (or original when uncovered) and whether terrain elevation applied.
+ * @example clampPointToTerrain([110.08, 34.485], sampler, tracked)
+ */
+function clampPointToTerrain(
+  point: Position,
+  sampleTerrain: (lon: number, lat: number) => number | null,
+  tracked: number[],
+): { position: Position; clamped: boolean } {
+  if (!Array.isArray(point) || point.length < 2 || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+    return { position: point, clamped: false };
+  }
+  const raw = sampleTerrain(point[0], point[1]);
+  const ground = raw !== null && Number.isFinite(raw) ? raw : Number.NaN;
+  if (tracked.length < MAX_TERRAIN_TRACKED_POINTS * 3) {
+    tracked.push(point[0], point[1], ground);
+  }
+  if (Number.isNaN(ground)) {
+    return { position: point, clamped: false };
+  }
+  // Treat an explicit 3rd coordinate as relative height above the terrain surface.
+  const rawOffset = point[2];
+  const offset = typeof rawOffset === 'number' && Number.isFinite(rawOffset) ? rawOffset : 0;
+  return { position: [point[0], point[1], ground + offset], clamped: true };
+}
+
+/**
+ * Recursively clamp Point / MultiPoint / GeometryCollection coordinates for circle layers
+ * without mutating the source feature objects retained for picking and inspection.
+ * @param geometry Source GeoJSON geometry.
+ * @param sampleTerrain Active exaggerated terrain height sampler, in metres.
+ * @param tracked Flat `[lon, lat, heightOrNaN, ...]` buffer recording sampled anchors.
+ * @param depth Nesting counter guarding against malformed cyclic collections.
+ * @returns Updated geometry (reusing reference when unchanged) and whether any point clamped.
+ * @example clampCircleGeometry(feature.geometry, sampler, tracked)
+ */
+function clampCircleGeometry(
+  geometry: Geometry,
+  sampleTerrain: (lon: number, lat: number) => number | null,
+  tracked: number[],
+  depth = 0,
+): { geometry: Geometry; clamped: boolean } {
+  if (depth > MAX_GEOMETRY_NESTING) return { geometry, clamped: false };
+  if (geometry.type === 'Point') {
+    const res = clampPointToTerrain(geometry.coordinates, sampleTerrain, tracked);
+    return res.clamped
+      ? { geometry: { type: 'Point', coordinates: res.position }, clamped: true }
+      : { geometry, clamped: false };
+  }
+  if (geometry.type === 'MultiPoint') {
+    let anyClamped = false;
+    const coords = geometry.coordinates.map((pt) => {
+      const res = clampPointToTerrain(pt, sampleTerrain, tracked);
+      if (res.clamped) anyClamped = true;
+      return res.position;
+    });
+    return anyClamped
+      ? { geometry: { type: 'MultiPoint', coordinates: coords }, clamped: true }
+      : { geometry, clamped: false };
+  }
+  if (geometry.type === 'GeometryCollection') {
+    let anyClamped = false;
+    const geometries = geometry.geometries.map((part) => {
+      const res = clampCircleGeometry(part, sampleTerrain, tracked, depth + 1);
+      if (res.clamped) anyClamped = true;
+      return res.geometry;
+    });
+    return anyClamped
+      ? { geometry: { type: 'GeometryCollection', geometries }, clamped: true }
+      : { geometry, clamped: false };
+  }
+  return { geometry, clamped: false };
+}
 
 /** Source-specific streaming operations supplied by the composition root. */
 export interface TileFeed {
@@ -41,6 +127,8 @@ export interface WorldLayerOptions {
   /** Dynamic failure reporting. */ report: (cause: unknown) => void;
   /** Invalidate the current frame. */ dirty: () => void;
   /** Persistent application state. */ state: (id: string | number) => Record<string, unknown>;
+  /** Optional exaggerated terrain height sampler (metres) for clamping surface circle markers. */
+  sampleTerrain?: (lon: number, lat: number) => number | null;
 }
 
 /** One immutable mesh generation, also used to resolve pending reads after a data update. */
@@ -48,6 +136,8 @@ export interface WorldBatch {
   /** Inputs in encoded order. */ features: readonly Feature[];
   /** Device-local draw, absent for an empty source. */ draw?: UnifiedDraw;
   /** Keep the offset uniform and shader in sync until the next generation is ready. */ cartography: boolean;
+  /** True when circle elevations align with active terrain and share the ENU targetElevation shift. */
+  terrainClamped: boolean;
 }
 
 /** A common layer contract for raster, vector, extrusion and spatial mesh data. */
@@ -78,6 +168,10 @@ export class UnifiedLayer implements Layer {
   /** Offset allocated only for the current frame, independent of the data generation. */
   pickOffset = 0;
   private job?: AbortController;
+  /** Flat `[lon, lat, sampledHeightOrNaN, ...]` anchors for live terrain re-clamping on circle layers. */
+  private terrainSamples: number[] = [];
+  /** Guards against redundant terrain-clamp refreshes while a worker rebuild is already in flight. */
+  private rebuilding = false;
 
   /** Store the data binding independently of the GPU. @param opts Source and scene. @example new UnifiedLayer(options) @stability internal */
   constructor(opts: WorldLayerOptions) {
@@ -156,18 +250,41 @@ export class UnifiedLayer implements Layer {
     if (kind === 'raster' || !this.device || !this.services || !this.pipeline.length || this.abort.signal.aborted)
       return;
     const revision = ++this.revision;
+    this.rebuilding = true;
     this.job?.abort();
     this.job = new AbortController();
     const features = this.features.filter((f) => matchesGeoJSONFilter(f, this.opts.filter, this.zoom));
     const first = 1;
     const key = kind + '-color';
     const color = String(this.paint[key] ?? '#cedadf');
+    const sampleTerrain = kind === 'circle' ? this.opts.sampleTerrain : undefined;
+    const sampledPoints: number[] = [];
+    let anyPointClamped = false;
     // Preserve IDs and original properties for picking, even if the render style overrides them.
+    // For circle layers on terrain-enabled maps, clamp worker coordinates to live exaggerated DEM height.
     const styled = features.map((f) => {
       const state = f.id === undefined ? undefined : this.opts.state(f.id);
       const override = state?.color ?? this.paint[key];
-      return override === undefined ? f : { ...f, properties: { ...f.properties, color: override } };
+      let geometry = f.geometry;
+      if (sampleTerrain && geometry) {
+        const clamped = clampCircleGeometry(geometry, sampleTerrain, sampledPoints);
+        geometry = clamped.geometry;
+        if (clamped.clamped) anyPointClamped = true;
+      }
+      const needsProperties = override !== undefined;
+      if (!needsProperties && geometry === f.geometry) return f;
+      return {
+        ...f,
+        geometry,
+        properties: needsProperties ? { ...f.properties, color: override } : f.properties,
+      };
     });
+    // Share terrain's targetElevation shift and slope-safe billboard bias whenever terrain is active
+    // or any circle anchor resolved a terrain height, avoiding floating markers during DEM streaming.
+    const terrainClamped =
+      kind === 'circle' &&
+      sampleTerrain !== undefined &&
+      (anyPointClamped || this.opts.style.terrain !== undefined);
     const options: UnifiedMeshOptions = {
       kind,
       firstId: first,
@@ -198,9 +315,11 @@ export class UnifiedLayer implements Layer {
       ]);
       if (this.abort.signal.aborted || revision !== this.revision) return;
       const previous = this.batch;
+      this.terrainSamples = sampledPoints;
       this.batch = {
         features,
         cartography,
+        terrainClamped,
         draw: output.length
           ? new UnifiedDraw(
               this.device,
@@ -217,6 +336,8 @@ export class UnifiedLayer implements Layer {
       this.opts.dirty();
     } catch (cause) {
       if (!this.abort.signal.aborted && revision === this.revision) throw cause;
+    } finally {
+      if (revision === this.revision) this.rebuilding = false;
     }
   }
 
@@ -250,6 +371,39 @@ export class UnifiedLayer implements Layer {
     this.raster?.update(center[0], center[1], zoom, style);
     this.raster?.updateTerrain(center[0], center[1], zoom, style);
     this.stream?.update(center[0], center[1], zoom, style.width, style.height);
+    this.syncTerrainClamp();
+  }
+
+  /**
+   * Re-sample active circle anchors against streaming terrain tiles and rebuild when
+   * DEM availability or surface elevation changes beyond the clamping threshold.
+   * @example this.syncTerrainClamp()
+   */
+  private syncTerrainClamp(): void {
+    const sampleTerrain = this.opts.sampleTerrain;
+    const batch = this.batch;
+    if (this.opts.kind !== 'circle' || !sampleTerrain || this.rebuilding || !batch) return;
+    const terrainActive = this.opts.style.terrain !== undefined;
+    const samples = this.terrainSamples;
+    if (!samples.length) return;
+    let anySampled = false;
+    for (let i = 0; i < samples.length; i += 3) {
+      const raw = sampleTerrain(samples[i], samples[i + 1]);
+      const next = raw !== null && Number.isFinite(raw) ? raw : Number.NaN;
+      const prev = samples[i + 2];
+      if (!Number.isNaN(next)) anySampled = true;
+      if (
+        Number.isNaN(prev) !== Number.isNaN(next) ||
+        (!Number.isNaN(prev) && Math.abs(next - prev) > TERRAIN_CLAMP_EPSILON_M)
+      ) {
+        this.refresh();
+        return;
+      }
+    }
+    const shouldClamp = anySampled || terrainActive;
+    if (shouldClamp !== batch.terrainClamped) {
+      this.refresh();
+    }
   }
   /** Only dispatch visible layers in their declared zoom interval. @returns Drawable flag. @example this.inRange() */
   private inRange(): boolean {
@@ -278,7 +432,19 @@ export class UnifiedLayer implements Layer {
     const draw = this.batch?.draw;
     if (draw && style.shadows && style.perspective > 0 && this.type === 'fill-extrusion')
       draw.encode(pass, style, 0, this.opacity, true);
-    draw?.encode(pass, style, this.pickOffset, this.opacity, false, false, this.batch?.cartography);
+    draw?.encode(
+      pass,
+      style,
+      this.pickOffset,
+      this.opacity,
+      false,
+      false,
+      this.batch?.cartography,
+      undefined,
+      false,
+      undefined,
+      this.batch?.terrainClamped ?? false,
+    );
   }
   /** @inheritdoc */
   onRemove(): void {
@@ -288,6 +454,8 @@ export class UnifiedLayer implements Layer {
     this.raster?.destroy();
     this.batch?.draw?.destroy();
     this.batch = undefined;
+    this.terrainSamples.length = 0;
+    this.rebuilding = false;
     this.features = [];
     this.isLoaded = false;
   }

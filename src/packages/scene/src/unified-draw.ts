@@ -38,6 +38,13 @@ const ATMO_VIEW_EPSILON = 1e-6;
 const ATMO_INV_RANGE_EPSILON = 1e-12;
 /** Fallback ray distance in metres for orthographic frames where invRange is zero. */
 const ATMO_ORTHO_FALLBACK_DIST_M = 1e9;
+/**
+ * Slope-safe reversed-Z billboard depth bias multiplier for terrain-clamped circles.
+ * At radius 8 px / height 800 px (`screen.y * r = 0.02`), `3.5 * 0.02 = 0.07` (~6.5% eye distance)
+ * clears steep 1.8× exaggerated mountain cliffs across the full circle disk while keeping
+ * distant intervening ridges capable of occluding the marker.
+ */
+const TERRAIN_CIRCLE_BIAS_SCALE = 3.5;
 const VERTEX = `
 struct VertexInput {
   @builtin(instance_index) world: u32,
@@ -157,10 +164,12 @@ fn processVertex(i:VertexInput)->VertexOutput {
     clip.x+=i.extra.x*i.extra.w*frame.screen.x*clip.w;
     clip.y+=i.extra.y*i.extra.w*frame.screen.y*clip.w;
     // A screen-facing symbol intersects the near slope of tilted ground.
-    // Bias only the overview annotation by its projected radius in reversed Z.
-    if ((marker || frame.screen.w>0.0) && clip.w>0.0) {
-      let bias=frame.screen.y*i.extra.w*frame.east.w;
-      clip.z=min(clip.w,clip.z*(1.0+bias));
+    // Terrain-clamped circles carry a negative slope-bias scale in frame.north.w
+    // (disjoint from the positive WGS84 prime vertical radius used by draped lines/fills).
+    if ((marker || frame.screen.w > 0.0 || (i.extra.z == 1.0 && frame.north.w < 0.0)) && clip.w > 0.0) {
+      let slopeScale = select(1.0, -frame.north.w, i.extra.z == 1.0 && frame.north.w < 0.0);
+      let bias = slopeScale * frame.screen.y * i.extra.w * frame.east.w;
+      clip.z = min(clip.w, clip.z * (1.0 + bias));
     }
   }
   var output:VertexOutput;
@@ -580,6 +589,7 @@ export class UnifiedDraw {
     relief?: SurfacePatch,
     polarOnly = false,
     polarHarmonics?: Float32Array,
+    terrainClamped = false,
   ): boolean {
     const item = this.passes[shadow ? 1 : 0];
     if (!item || this.disposed || opacity <= 0 || (marker && !this.visibleMarkers.length)) return false;
@@ -614,8 +624,13 @@ export class UnifiedDraw {
     a.set(view.east, 28);
     a[31] = style.perspective;
     a.set(view.north, 32);
-    // Prime vertical radius at the ENU origin. Use the padding slot beside north.
-    a[35] = cartography ? WGS84_A / Math.sqrt(1 - WGS84_E2 * view.up[2] * view.up[2]) : 0;
+    // Prime vertical radius at the ENU origin for draped lines/fills (positive ~6.38e6 m),
+    // or negative slope-bias multiplier for terrain-clamped circle billboards (never draped).
+    a[35] = terrainClamped
+      ? -TERRAIN_CIRCLE_BIAS_SCALE
+      : cartography
+        ? WGS84_A / Math.sqrt(1 - WGS84_E2 * view.up[2] * view.up[2])
+        : 0;
     a.set(view.up, 36);
     // 弯曲帧使用背面接合区宽度，平面帧用同一槽指示是否横向平铺。
     a[39] = style.curvature ? view.rearWidth : view.planarWorldSpan;
@@ -631,7 +646,9 @@ export class UnifiedDraw {
     a[46] = Number(style.atmosphere);
     a[47] = Number(shadow);
     a.set(style.sun, 48);
-    a[51] = relief ? (style.targetElevation ?? 0) * style.perspective : 0;
+    // Relief meshes and terrain-clamped circles share the same ENU target-elevation origin shift
+    // so markers stay locked to the mountain surface when panning or orbiting to other elevations.
+    a[51] = relief || terrainClamped ? (style.targetElevation ?? 0) * style.perspective : 0;
     // The same ancestor texture can be sampled by several siblings in one
     // command buffer. Queue writes to a shared uniform would keep only the last UV.
     a[52] = relief?.uv[0] ?? 1;

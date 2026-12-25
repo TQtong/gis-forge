@@ -4,6 +4,11 @@ import {
   type MapFullOptions,
 } from '../../src/packages/preset-full/src/index.ts';
 import type { TerrainElevationLayer } from '../../src/packages/layer-cesium-terrain/src/index.ts';
+import {
+  handleWorkerMessage,
+  type WorkerInboundMessage,
+  type WorkerOutboundMessage,
+} from '../../src/packages/runtime/src/index.ts';
 import { UnifiedLayer, type UnifiedRaster } from '../../src/packages/scene/src/index.ts';
 import { groundResolution, lngLatToMercator, mercatorToLngLat } from '../../src/packages/core/src/geo/mercator.ts';
 
@@ -145,6 +150,21 @@ async function createFullMap(
   vi.stubGlobal('requestAnimationFrame', vi.fn().mockReturnValue(1));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
   vi.stubGlobal(
+    'Worker',
+    class LocalWorker {
+      onmessage: ((event: MessageEvent<WorkerOutboundMessage>) => void) | null = null;
+      readonly terminate = vi.fn();
+      postMessage(message: WorkerInboundMessage, transfer: Transferable[] = []): void {
+        const job = structuredClone(message, { transfer });
+        queueMicrotask(() => {
+          const result = handleWorkerMessage(job);
+          const data = structuredClone(result, { transfer: result.ok ? result.transferables ?? [] : [] });
+          this.onmessage?.(new MessageEvent('message', { data }));
+        });
+      }
+    },
+  );
+  vi.stubGlobal(
     'fetch',
     vi.fn((_url: string, init?: RequestInit) => {
       if (terrainReady) {
@@ -174,7 +194,7 @@ async function createFullMap(
     ...options,
   });
   await map.ready();
-  return { map, canvas };
+  return { map, canvas, device };
 }
 
 /**
@@ -671,6 +691,125 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
       const afterBounds = map.getBounds();
       expect(afterBounds.east).toBeGreaterThan(afterBounds.west);
       expect(afterBounds.north).toBeGreaterThan(afterBounds.south);
+    } finally {
+      map.remove();
+    }
+  });
+
+  it('clamps circle markers to live terrain elevation, refreshes on DEM streaming, and shares targetElevation shift', async () => {
+    const { map, device } = await createFullMap(
+      {
+        mode: '3d',
+        center: VALLEY,
+        zoom: 15,
+        bearing: 0,
+        pitch: 45,
+      },
+      true,
+    );
+    try {
+      let demMeters: number | null = null;
+      const dem = attachTerrain(map, () => demMeters, 1.8);
+      await vi.waitFor(() => {
+        expect(dem.provider.ready).toBe(true);
+      });
+      // 触发一次 synchronize 以将活动地形写入共享 UnifiedStyle。
+      map.getCameraPosition();
+
+      map.addLayer({
+        id: 'search-marker',
+        type: 'circle',
+        source: {
+          type: 'geojson',
+          data: {
+            type: 'Feature',
+            id: 1,
+            properties: {},
+            geometry: { type: 'Point', coordinates: [...VALLEY] },
+          },
+        },
+        paint: { 'circle-radius': 8, 'circle-color': '#1479ff' },
+      });
+      const layer = map.scene.layers.get('search-marker') as UnifiedLayer;
+      await layer.whenReady();
+
+      // 地形激活但瓦片尚未返回时，标记保持 terrainClamped=true 且未篡改源 GeoJSON 坐标。
+      expect(layer.batch?.terrainClamped).toBe(true);
+      expect((layer.batch?.features[0]?.geometry as { coordinates: number[] }).coordinates).toEqual([...VALLEY]);
+
+      // 模拟华山 DEM 瓦片到达（原始高程 1200 m × 1.8 夸张 = 2160 m）。
+      demMeters = 1200;
+      map.getCameraPosition();
+      const writeCallsBefore = device.queue.writeBuffer.mock.calls.length;
+      const cameraState = {
+        center: [...VALLEY] as [number, number],
+        zoom: 15,
+        bearing: 0,
+        pitch: 45 * RAD,
+      } as Parameters<UnifiedLayer['onUpdate']>[1];
+      layer.onUpdate(0.016, cameraState);
+      await layer.whenReady();
+
+      /** Extract the first uploaded buffer matching a target Float32 element length. */
+      const findFloatUpload = (fromIndex: number, minFloats: number, exactFloats?: number): Float32Array | undefined => {
+        for (const call of device.queue.writeBuffer.mock.calls.slice(fromIndex)) {
+          const raw = call[2];
+          let view: Float32Array | undefined;
+          if (raw instanceof ArrayBuffer && raw.byteLength % 4 === 0) {
+            const offset = typeof call[3] === 'number' ? call[3] : 0;
+            const len = typeof call[4] === 'number' ? call[4] : raw.byteLength - offset;
+            view = new Float32Array(raw, offset, len / 4);
+          } else if (ArrayBuffer.isView(raw) && raw.byteLength % 4 === 0) {
+            view = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+          }
+          if (!view) continue;
+          if (exactFloats !== undefined ? view.length === exactFloats : view.length >= minFloats) {
+            return view;
+          }
+        }
+        return undefined;
+      };
+
+      // 新上传的顶点缓冲（每顶点 20 float，offset 10 为高程）应已贴合 2160 m 地表。
+      const uploadedVertex = findFloatUpload(writeCallsBefore, 6 * 20, 6 * 20);
+      expect(uploadedVertex).toBeDefined();
+      expect(uploadedVertex![10]).toBeCloseTo(2160, 2);
+
+      // 编码绘制时应同时携带 targetElevation 位移（a[51]）与负向斜坡偏移系数（a[35] = -3.5）。
+      const pass = {
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        draw: vi.fn(),
+      } as unknown as GPURenderPassEncoder;
+      const uniformCallsBefore = device.queue.writeBuffer.mock.calls.length;
+      layer.encode(pass);
+      const uniformData = findFloatUpload(uniformCallsBefore, 56, 96);
+      expect(uniformData).toBeDefined();
+      expect(uniformData![35]).toBeLessThan(0);
+      expect(uniformData![51]).toBeCloseTo(2160, 2);
+
+      // 当更精细的渲染地形网格到达（2340 m）时，onUpdate 自动刷新标记高程。
+      attachRenderedSurface(map, 'imagery', () => 2340);
+      const refineCallsBefore = device.queue.writeBuffer.mock.calls.length;
+      layer.onUpdate(0.016, cameraState);
+      await layer.whenReady();
+      const refinedVertex = findFloatUpload(refineCallsBefore, 6 * 20, 6 * 20);
+      expect(refinedVertex).toBeDefined();
+      expect(refinedVertex![10]).toBeCloseTo(2340, 2);
+
+      // 关闭地形图层后，圆点自动回归椭球面（z=0, terrainClamped=false, a[35]=0, a[51]=0）。
+      map.setLayoutProperty('dem', 'visibility', 'none');
+      map.getCameraPosition();
+      layer.onUpdate(0.016, cameraState);
+      await layer.whenReady();
+      expect(layer.batch?.terrainClamped).toBe(false);
+      const flatCallsBefore = device.queue.writeBuffer.mock.calls.length;
+      layer.encode(pass);
+      const flatUniform = findFloatUpload(flatCallsBefore, 56, 96);
+      expect(flatUniform).toBeDefined();
+      expect(flatUniform![35]).toBe(0);
+      expect(flatUniform![51]).toBe(0);
     } finally {
       map.remove();
     }

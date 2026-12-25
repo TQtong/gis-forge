@@ -687,6 +687,29 @@ export class MapFull extends Map25D {
   }
 
   /**
+   * Sample the exaggerated terrain height at a geographic point for surface-clamped
+   * circle markers. Prefers the currently rendered relief mesh so markers match the
+   * active depth buffer even while finer DEM tiles are still streaming in.
+   * @param lon Geodetic longitude in degrees.
+   * @param lat Geodetic latitude in degrees.
+   * @returns Exaggerated elevation in metres, or null when terrain is inactive or unloaded.
+   * @example this.sampleTerrainElevation(110.08, 34.485)
+   */
+  private sampleTerrainElevation(lon: number, lat: number): number | null {
+    const active = this.pose.terrain;
+    if (active) {
+      const rendered = this.renderedSurfaceElevation(lon, lat);
+      if (rendered !== null && Number.isFinite(rendered)) return rendered;
+      return this.sourceSurfaceElevation(active, lon, lat);
+    }
+    if (this.sample) {
+      const custom = this.sample(lon, lat);
+      return custom !== null && Number.isFinite(custom) ? custom * this.terrainScale : null;
+    }
+    return null;
+  }
+
+  /**
    * Conservative collision floor combining the currently rendered relief mesh and the
    * live DEM source (or custom synchronous elevation callback) so the camera stays above both.
    * @param lon Geodetic longitude in degrees.
@@ -805,6 +828,7 @@ export class MapFull extends Map25D {
       dirty: this.invalidate,
       report: this.report,
       state: (id) => this.getFeatureState({ source, id }),
+      sampleTerrain: kind === 'circle' ? (lon, lat) => this.sampleTerrainElevation(lon, lat) : undefined,
     };
     const record = this._geoSources.get(source);
     if (kind === 'raster' && url && config.type === 'raster') {
