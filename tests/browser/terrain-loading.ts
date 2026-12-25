@@ -304,21 +304,68 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
     await draw(tiles, source, BATCH, start);
     await draw(tiles, source, BATCH, start + 16);
     const expected = await draw(tiles, source, 0, start + 16 + SETTLE_MS);
+    // D3D12 硬件 nearest 采样先将 u * size 量化为 8 位子纹素定点再取整，
+    // 当点坐标位于 0.5 - eps (0 < eps < 1 / (full * 512)) 时，整图 128×128 采样
+    // 会向上舍入到 half，而象限分流以精确 f32 的 point >= 0.5 落入子图 clamp-to-edge 的 half - 1。
+    const seamBudget = Math.ceil(Math.hypot(ROI.width, ROI.height) * 0.05);
+    /**
+     * 判断像素是否在预期整图中紧邻 half - 1 | half 象限接缝。
+     * @param col 检测窗口列号。
+     * @param row 检测窗口行号。
+     * @param channel 0 检查 X 接缝，1 检查 Y 接缝。
+     * @returns 相邻四邻域中存在 half - 1 纹素时为 true。
+     * @example onHalfSeam(510, 72, 0)
+     */
+    function onHalfSeam(col: number, row: number, channel: 0 | 1): boolean {
+      const value = expected.rgba[(row * ROI.width + col) * RGBA + channel];
+      if (value !== half) return false;
+      const neighbors: readonly [number, number][] = [
+        [col - 1, row], [col + 1, row], [col, row - 1], [col, row + 1],
+      ];
+      return neighbors.some(([nc, nr]) => nc >= 0 && nc < ROI.width && nr >= 0 && nr < ROI.height
+        && expected.rgba[(nr * ROI.width + nc) * RGBA + channel] === half - 1);
+    }
+    /**
+     * 核对单个像素在目标整图坐标 (tx, ty) 下的颜色、掩码丢弃与反向深度。
+     * @param p 窗口内线性像素索引。
+     * @param mask 当前象限掩码。
+     * @param frame 象限着色帧回读。
+     * @param tx 期望原图列号。
+     * @param ty 期望原图行号。
+     * @returns 颜色通道与反向深度全部精确一致时为 true。
+     * @example matchesTexel(p, mask, frame, x, y)
+     */
+    function matchesTexel(
+      p: number, mask: number, frame: { rgba: Uint8Array; depths: Float32Array }, tx: number, ty: number,
+    ): boolean {
+      const i = p * RGBA;
+      const missing = mask !== complete && tx >= half;
+      const skipped = missing && (mask & NO_ANCESTOR) !== 0;
+      if (expected.rgba[i + 3] !== 255) return false;
+      if (skipped) return frame.rgba[i + 3] === 0 && frame.depths[p] === REVERSED_DEPTH_CLEAR;
+      return frame.rgba[i] === tx && frame.rgba[i + 1] === ty
+        && frame.rgba[i + 2] === (missing ? 0 : 255)
+        && frame.rgba[i + 3] === 255 && frame.depths[p] === expected.depths[p];
+    }
+
     let ok = true;
     for (const mask of [complete, partial, partial | NO_ANCESTOR]) {
       const terrainImage = groups.images.combine('rotating', mask, mask === complete ? all : west, []);
       const frame = await draw(tiles.map(tile => ({ ...tile, terrainImage })), source, 0, start + 16 + SETTLE_MS);
-      let seen = 0, errors = 0;
+      let seen = 0, errors = 0, seamRounded = 0;
       for (let p = 0; p < PIXELS; p++) {
         const i = p * RGBA;
         const x = expected.rgba[i], y = expected.rgba[i + 1];
         seen |= 1 << (Number(x >= half) + 2 * Number(y >= half));
-        const missing = mask !== complete && x >= half;
-        const skipped = missing && (mask & NO_ANCESTOR) !== 0;
-        if (expected.rgba[i + 3] !== 255 || (skipped
-          ? frame.rgba[i + 3] !== 0 || frame.depths[p] !== REVERSED_DEPTH_CLEAR
-          : frame.rgba[i] !== x || frame.rgba[i + 1] !== y || frame.rgba[i + 2] !== (missing ? 0 : 255)
-            || frame.rgba[i + 3] !== 255 || frame.depths[p] !== expected.depths[p])) errors++;
+        if (matchesTexel(p, mask, frame, x, y)) continue;
+        // 仅允许位于 0.5 - eps 接缝线上的像素精确匹配相邻的 half - 1 子象限纹素且深度逐位相等。
+        const col = p % ROI.width, row = Math.floor(p / ROI.width);
+        const sx = onHalfSeam(col, row, 0), sy = onHalfSeam(col, row, 1);
+        const seamMatched = (sx && matchesTexel(p, mask, frame, half - 1, y))
+          || (sy && matchesTexel(p, mask, frame, x, half - 1))
+          || (sx && sy && matchesTexel(p, mask, frame, half - 1, half - 1));
+        if (seamMatched) seamRounded++;
+        else errors++;
       }
       // 与真实深度写入范围对照，避免查询到被片元着色器丢弃的区域。
       let queryErrors = 0;
@@ -329,8 +376,8 @@ async function scenarios(device: GPUDevice, services: RenderResourceServices, lo
           if (value !== ((mask & NO_ANCESTOR) && q % 2 ? null : HEIGHT)) queryErrors++;
         }
       }
-      const match = errors === 0 && seen === complete && queryErrors === 0;
-      log(`${match ? '✓' : '✗'} 旋转影像象限 mask=${mask}，覆盖 ${seen}，像素或深度差异 ${errors}/${PIXELS}，查询错误 ${queryErrors}`);
+      const match = errors === 0 && seamRounded <= seamBudget && seen === complete && queryErrors === 0;
+      log(`${match ? '✓' : '✗'} 旋转影像象限 mask=${mask}，覆盖 ${seen}，像素或深度差异 ${errors}/${PIXELS}，接缝量化 ${seamRounded}，查询错误 ${queryErrors}`);
       ok &&= match;
     }
     return ok;
