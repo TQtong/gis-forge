@@ -1,7 +1,9 @@
 /**
  * @file GIS-Forge 统一门户顶栏壳组件。
- * 承载品牌回首页入口、5 大一级导航（首页 / 在线体验 / 功能实验室 / 开发者中心 / 引擎监控台）、
- * ⌘K 全局命令搜索、浅/深色主题切换、中英文切换与 30 秒操作指南弹窗。
+ * 遵循 Web Interface Guidelines 与克制的测绘仪器美学：
+ * - 提供无障碍跳过导航链接（Skip Link）；
+ * - 全部一级导航采用语义 `<a href="#...">`，支持原生新标签打开与键盘聚焦；
+ * - 集成 ⌘K 全局命令检索、中英文双语切换、深浅双主题与 30 秒交互指南入口。
  */
 
 import * as React from 'react';
@@ -43,7 +45,17 @@ export interface StudioShellProps {
 }
 
 /**
- * 门户统一外框：固定 52px 顶部导航栏 + 自适应主体视口。
+ * 判断点击是否应交由浏览器原生处理（如按住 Cmd/Ctrl/Shift 或中键新开标签）。
+ *
+ * @param event - 鼠标点击事件
+ * @returns 是否放行浏览器默认导航
+ */
+function isModifiedLinkClick(event: React.MouseEvent<HTMLAnchorElement>): boolean {
+  return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
+}
+
+/**
+ * 门户统一外框：52px 精密顶栏 + 全视口内容宿主。
  *
  * @param props - 路由、主题、语言及弹窗回调
  * @returns 完整页面外壳
@@ -64,92 +76,128 @@ export function StudioShell({
   const t = getStudioMessages(locale);
 
   const navItems: ReadonlyArray<{
-    id: StudioPageId;
-    label: string;
-    icon: React.ComponentType<{ className?: string }>;
-    badge?: string;
+    readonly id: StudioPageId;
+    readonly href: string;
+    readonly label: string;
+    readonly icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
   }> = [
-    { id: 'home', label: t.nav.home, icon: Home },
-    { id: 'workbench', label: t.nav.workbench, icon: Compass },
-    { id: 'examples', label: t.nav.examples, icon: FlaskConical, badge: '10' },
-    { id: 'docs', label: t.nav.docs, icon: BookOpen },
-    { id: 'telemetry', label: t.nav.telemetry, icon: Activity },
+    { id: 'home', href: '#home', label: t.nav.home, icon: Home },
+    { id: 'workbench', href: '#workbench', label: t.nav.workbench, icon: Compass },
+    { id: 'examples', href: '#examples', label: t.nav.examples, icon: FlaskConical },
+    { id: 'docs', href: '#docs', label: t.nav.docs, icon: BookOpen },
+    { id: 'telemetry', href: '#telemetry', label: t.nav.telemetry, icon: Activity },
   ];
+
+  const handleLinkClick = (
+    event: React.MouseEvent<HTMLAnchorElement>,
+    targetPage: StudioPageId,
+  ): void => {
+    if (isModifiedLinkClick(event)) return;
+    event.preventDefault();
+    onPageChange(targetPage);
+  };
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      <a href="#studio-main" className="skip-link">
+        {locale === 'en' ? 'Skip to main content' : '跳至主内容'}
+      </a>
+
       <header
         role="banner"
-        className="z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-panel)] px-3 sm:px-4"
+        className="z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-toolbar)]/95 px-3 backdrop-blur-md sm:px-5"
+        style={{
+          paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+          paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+        }}
       >
-        {/* 左侧品牌 + 5 大主导航 */}
-        <div className="flex min-w-0 items-center gap-2 sm:gap-4">
-          <button
-            type="button"
-            onClick={() => onPageChange('home')}
-            className="flex shrink-0 items-center gap-2 rounded-lg py-1 text-left transition-opacity hover:opacity-90"
-            aria-label="GIS-Forge 首页"
+        {/* 左侧品牌标识与一级主导航 */}
+        <div className="flex min-w-0 items-center gap-3 sm:gap-6">
+          <a
+            href="#home"
+            onClick={(ev) => handleLinkClick(ev, 'home')}
+            className="flex shrink-0 items-center gap-2.5 rounded-md py-1 text-left transition-opacity hover:opacity-85"
+            aria-label={locale === 'en' ? 'GIS-Forge Home' : 'GIS-Forge 首页'}
           >
-            <span className="inline-flex size-7 items-center justify-center rounded-lg bg-[var(--accent)] font-mono text-xs font-bold text-white shadow-xs">
-              GF
+            {/* 极简经纬十字瞄准徽标（测绘仪器视觉识别） */}
+            <span
+              aria-hidden="true"
+              className="relative inline-flex size-7 items-center justify-center rounded-md border border-[var(--accent)]/40 bg-[var(--accent-soft)]"
+            >
+              <svg viewBox="0 0 20 20" className="size-4 text-[var(--accent)]" fill="none">
+                <circle cx="10" cy="10" r="6.5" stroke="currentColor" strokeWidth="1.5" />
+                <ellipse cx="10" cy="10" rx="3" ry="6.5" stroke="currentColor" strokeWidth="1.2" />
+                <line x1="3.5" y1="10" x2="16.5" y2="10" stroke="currentColor" strokeWidth="1.2" />
+              </svg>
             </span>
-            <span className="hidden items-center gap-1.5 sm:flex">
-              <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
+            <span className="hidden items-baseline gap-2 sm:flex">
+              <span
+                translate="no"
+                className="font-display text-[15px] font-semibold tracking-tight text-[var(--text-primary)]"
+              >
                 GIS-Forge
               </span>
-              <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--accent)]">
-                v1.0
+              <span
+                translate="no"
+                className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums"
+              >
+                1.0
               </span>
             </span>
-          </button>
+          </a>
 
           <nav
             aria-label={locale === 'en' ? 'Primary navigation' : '主导航'}
-            className="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = page === item.id;
               return (
-                <button
+                <a
                   key={item.id}
-                  type="button"
+                  href={item.href}
                   aria-current={active ? 'page' : undefined}
-                  onClick={() => onPageChange(item.id)}
-                  className={`flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                  onClick={(ev) => handleLinkClick(ev, item.id)}
+                  className={`relative flex h-[52px] shrink-0 items-center gap-1.5 px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors sm:px-3 sm:text-[13px] ${
                     active
-                      ? 'bg-[var(--accent)] text-white shadow-xs'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)] hover:text-[var(--text-primary)]'
+                      ? 'text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <Icon className="size-3 shrink-0 sm:size-3.5" />
+                  <Icon
+                    aria-hidden={true}
+                    className={`size-3.5 shrink-0 ${
+                      active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                    }`}
+                  />
                   <span>{item.label}</span>
-                  {item.badge ? (
+                  {active && (
                     <span
-                      className={`hidden rounded px-1 font-mono text-[10px] sm:inline ${
-                        active ? 'bg-white/20 text-white' : 'bg-[var(--bg-input)] text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
-                  ) : null}
-                </button>
+                      aria-hidden="true"
+                      className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+                </a>
               );
             })}
           </nav>
         </div>
 
-        {/* 右侧工具：⌘K 搜索、语言、主题、指南 */}
+        {/* 右侧工具区：⌘K 搜索、语言、主题、指南 */}
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            className="hidden items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)] md:flex"
+            className="hidden h-8 items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] md:flex"
           >
-            <Search className="size-3.5 text-[var(--text-muted)]" />
+            <Search aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
             <span>{t.nav.searchPlaceholder}</span>
-            <kbd className="rounded border border-[var(--border-active)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px]">
-              ⌘K
+            <kbd
+              translate="no"
+              className="rounded border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
+            >
+              ⌘&nbsp;K
             </kbd>
           </button>
 
@@ -157,9 +205,9 @@ export function StudioShell({
             type="button"
             onClick={onOpenCommandPalette}
             aria-label={t.nav.searchPlaceholder}
-            className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-panel-hover)] hover:text-[var(--text-primary)] md:hidden"
+            className="flex size-8 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
           >
-            <Search className="size-4" />
+            <Search aria-hidden="true" className="size-4" />
           </button>
 
           <button
@@ -167,10 +215,10 @@ export function StudioShell({
             onClick={onToggleLocale}
             title={locale === 'en' ? '切换为中文' : 'Switch to English'}
             aria-label={locale === 'en' ? '切换为中文' : 'Switch to English'}
-            className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+            className="flex h-8 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
           >
-            <Languages className="size-3.5" />
-            <span className="font-mono">{t.nav.switchLocale}</span>
+            <Languages aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
+            <span className="font-mono text-[11px]">{t.nav.switchLocale}</span>
           </button>
 
           <button
@@ -178,23 +226,29 @@ export function StudioShell({
             onClick={onToggleTheme}
             title={theme === 'dark' ? t.nav.themeToLight : t.nav.themeToDark}
             aria-label={theme === 'dark' ? t.nav.themeToLight : t.nav.themeToDark}
-            className="rounded-lg border border-[var(--border)] bg-[var(--bg-input)] p-1.5 text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+            className="flex size-8 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--bg-input)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
           >
-            {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            {theme === 'dark' ? (
+              <Sun aria-hidden="true" className="size-3.5" />
+            ) : (
+              <Moon aria-hidden="true" className="size-3.5" />
+            )}
           </button>
 
           <button
             type="button"
             onClick={onOpenGuide}
-            className="hidden items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] sm:flex"
+            className="hidden h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-input)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] sm:flex"
           >
-            <HelpCircle className="size-3.5 text-[var(--accent)]" />
+            <HelpCircle aria-hidden="true" className="size-3.5 text-[var(--accent)]" />
             <span>{t.nav.guide}</span>
           </button>
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+      <div id="studio-main" className="flex min-h-0 flex-1 flex-col">
+        {children}
+      </div>
     </div>
   );
 }

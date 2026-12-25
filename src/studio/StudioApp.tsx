@@ -120,9 +120,13 @@ export function StudioApp(): ReactElement {
     void probeWebGPUAdapterInfo();
   }, []);
 
-  // 将主题状态同步至根节点 data-theme（驱动 src/index.css 语义色板）
+  // 将主题状态同步至根节点 data-theme 及浏览器 theme-color 元标签
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'light' ? '#f6f8fa' : '#070a0f');
+    }
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {

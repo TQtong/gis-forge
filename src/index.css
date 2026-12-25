@@ -1,75 +1,133 @@
 @import "tailwindcss";
 
-/* ── Dark theme (default) ── */
+/* ── Bathymetric Graphite Dark Theme (Default) ── */
 :root {
-  --bg-primary: #0d1321;
-  --bg-panel: #131c2e;
-  --bg-panel-hover: #1b2740;
-  --bg-elevated: #172238;
-  --bg-input: #0a101d;
-  --bg-code: #080d18;
-  --border: rgba(255,255,255,0.09);
-  --border-active: rgba(255,255,255,0.2);
-  --text-primary: #edf2f7;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --accent: #38bdf8;
-  --accent-hover: #0ea5e9;
-  --accent-soft: rgba(56,189,248,0.14);
-  --highlight: #0f3460;
-  --success: #22c55e;
-  --warning: #f59e0b;
-  --error: #ef4444;
-  --toast-success-border: #22c55e;
-  --toast-warning-border: #f59e0b;
-  --toast-error-border: #ef4444;
-  --drag-overlay: rgba(56,189,248,0.12);
-  --tool-hint-bg: rgba(8,13,24,0.82);
-  --group-header-bg: rgba(255,255,255,0.04);
+  color-scheme: dark;
+  --bg-canvas: #070a0f;
+  --bg-primary: #0b0f16;
+  --bg-panel: #101620;
+  --bg-panel-hover: #17202e;
+  --bg-hover: #17202e;
+  --bg-elevated: #141c28;
+  --bg-toolbar: #0c1119;
+  --bg-input: #090d14;
+  --bg-code: #080c12;
+  --border: rgba(226, 234, 244, 0.09);
+  --border-active: rgba(226, 234, 244, 0.22);
+  --text-primary: #f0f4f8;
+  --text-secondary: #98a6b8;
+  --text-muted: #6c7a8d;
+  --accent: #2dd4bf;
+  --accent-hover: #14b8a6;
+  --accent-ink: #04211e;
+  --accent-soft: rgba(45, 212, 191, 0.12);
+  --amber: #e5a93c;
+  --highlight: #102a2e;
+  --success: #34d399;
+  --warning: #e5a93c;
+  --error: #f87171;
+  --toast-success-border: #34d399;
+  --toast-warning-border: #e5a93c;
+  --toast-error-border: #f87171;
+  --drag-overlay: rgba(45, 212, 191, 0.1);
+  --tool-hint-bg: rgba(7, 10, 15, 0.86);
+  --group-header-bg: rgba(226, 234, 244, 0.035);
+  --font-display: 'Space Grotesk', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* ── Light theme ── */
+/* ── Swisstopo Alabaster Atlas Light Theme ── */
 :root[data-theme="light"] {
-  --bg-primary: #f4f7fb;
+  color-scheme: light;
+  --bg-canvas: #eef2f6;
+  --bg-primary: #f6f8fa;
   --bg-panel: #ffffff;
-  --bg-panel-hover: #f1f5f9;
-  --bg-elevated: #eef3f9;
+  --bg-panel-hover: #f0f4f8;
+  --bg-hover: #f0f4f8;
+  --bg-elevated: #f2f5f9;
+  --bg-toolbar: #fafbfd;
   --bg-input: #f8fafc;
-  --bg-code: #f1f5f9;
-  --border: rgba(15,23,42,0.1);
-  --border-active: rgba(15,23,42,0.22);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent: #0284c7;
-  --accent-hover: #0369a1;
-  --accent-soft: rgba(2,132,199,0.1);
-  --highlight: #e0f2fe;
-  --success: #16a34a;
-  --warning: #d97706;
+  --bg-code: #0f1621;
+  --border: rgba(13, 21, 32, 0.1);
+  --border-active: rgba(13, 21, 32, 0.24);
+  --text-primary: #0d1520;
+  --text-secondary: #475567;
+  --text-muted: #697789;
+  --accent: #0d7c73;
+  --accent-hover: #0a635c;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(13, 124, 115, 0.1);
+  --amber: #b7791f;
+  --highlight: #e3f5f2;
+  --success: #0f8a5f;
+  --warning: #b7791f;
   --error: #dc2626;
-  --toast-success-border: #16a34a;
-  --toast-warning-border: #d97706;
+  --toast-success-border: #0f8a5f;
+  --toast-warning-border: #b7791f;
   --toast-error-border: #dc2626;
-  --drag-overlay: rgba(2,132,199,0.08);
-  --tool-hint-bg: rgba(255,255,255,0.92);
-  --group-header-bg: rgba(15,23,42,0.03);
+  --drag-overlay: rgba(13, 124, 115, 0.08);
+  --tool-hint-bg: rgba(255, 255, 255, 0.94);
+  --group-header-bg: rgba(13, 21, 32, 0.03);
 }
 
-/* ── Base styles ── */
+/* ── Base document rules ── */
+html {
+  -webkit-tap-highlight-color: transparent;
+  text-rendering: optimizeLegibility;
+}
+
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
 body {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
   font-size: 14px;
+  line-height: 1.55;
   margin: 0;
   padding: 0;
   background: var(--bg-primary);
   color: var(--text-primary);
   overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-code, .font-mono {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 13px;
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+code, pre, kbd, .font-mono {
+  font-family: var(--font-mono);
+}
+
+button, a, input, select, textarea {
+  touch-action: manipulation;
+}
+
+select {
+  background-color: var(--bg-input);
+  color: var(--text-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Subtle topographic coordinate grid background helper ── */
+.atlas-grid-bg {
+  background-image:
+    linear-gradient(to right, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  background-size: 64px 64px;
 }
 
 /* ── Scrollbar ── */
@@ -78,21 +136,40 @@ code, .font-mono {
 ::-webkit-scrollbar-thumb { background: var(--border-active); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
-/* ── Focus ring ── */
-*:focus-visible {
+/* ── Accessible focus ring ── */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: 2px;
+}
+
+/* ── Skip link ── */
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 100;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  font-size: 13px;
+  transition: top 120ms ease;
+}
+
+.skip-link:focus {
+  top: 10px;
 }
 
 /* ── High contrast ── */
 @media (prefers-contrast: more) {
   :root {
-    --border: rgba(255,255,255,0.24);
-    --border-active: rgba(255,255,255,0.4);
+    --border: rgba(255, 255, 255, 0.28);
+    --border-active: rgba(255, 255, 255, 0.48);
   }
   :root[data-theme="light"] {
-    --border: rgba(0,0,0,0.24);
-    --border-active: rgba(0,0,0,0.4);
+    --border: rgba(0, 0, 0, 0.24);
+    --border-active: rgba(0, 0, 0, 0.45);
   }
 }
 
@@ -100,6 +177,8 @@ code, .font-mono {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

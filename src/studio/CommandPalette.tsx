@@ -242,45 +242,53 @@ export function CommandPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-16 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 px-4 pt-16 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? 'Global command palette' : '全局命令面板'}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border-active)] bg-[var(--bg-panel)] shadow-2xl"
+        className="w-full max-w-lg overflow-hidden rounded-xl border border-[var(--border-active)] bg-[var(--bg-panel)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-3">
-          <Search className="size-4 shrink-0 text-[var(--accent)]" />
+        <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-3.5 py-3 focus-within:border-[var(--accent)]">
+          <Search aria-hidden="true" className="size-4 shrink-0 text-[var(--accent)]" />
+          <label htmlFor="studio-command-input" className="sr-only">
+            {isEn ? 'Search places, coordinates, scenes, or modules' : '搜索地点、坐标、场景或模块'}
+          </label>
           <input
+            id="studio-command-input"
             ref={inputRef}
-            type="text"
+            name="studio-command-search"
+            type="search"
+            autoComplete="off"
+            spellCheck={false}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               isEn
                 ? 'Type a place, coordinates (110.08, 34.485), scene or module…'
-                : '输入地名、经纬度（如 110.08, 34.485）、场景或模块…'
+                : '输入地名、经纬度（110.08, 34.485）、场景或模块…'
             }
             className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            aria-label={isEn ? 'Close command palette' : '关闭命令面板'}
+            className="rounded border border-[var(--border)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
           >
-            ESC
+            Esc
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-2 text-xs">
+        <div className="max-h-80 overflow-y-auto overscroll-contain p-2 text-xs">
           {/* 地名与坐标实时候选 */}
           {placeResults.length > 0 && (
             <div className="mb-2">
-              <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                {isEn ? 'Fly to Location / Coordinates' : '飞往地点或坐标（在线体验）'}
+              <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                {isEn ? 'Fly to Location or Coordinates' : '飞往地点或坐标'}
               </div>
               {placeResults.map((cand) => (
                 <button
@@ -294,13 +302,13 @@ export function CommandPalette({
                     });
                     onClose();
                   }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-panel-hover)]"
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <MapPin className="size-4 shrink-0 text-[var(--accent)]" />
+                    <MapPin aria-hidden="true" className="size-4 shrink-0 text-[var(--accent)]" />
                     <span className="truncate font-medium text-[var(--text-primary)]">{cand.name}</span>
                   </span>
-                  <span className="shrink-0 font-mono text-[11px] text-[var(--text-secondary)]">
+                  <span className="shrink-0 font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
                     {cand.region || `${cand.center[0].toFixed(3)}, ${cand.center[1].toFixed(3)}`}
                   </span>
                 </button>
@@ -309,18 +317,20 @@ export function CommandPalette({
           )}
 
           {searching && (
-            <div className="px-2.5 py-1.5 text-[var(--text-secondary)]">
+            <div aria-live="polite" className="px-2.5 py-1.5 text-[var(--text-secondary)]">
               {isEn ? 'Searching places…' : '正在检索全球地名索引…'}
             </div>
           )}
 
           {/* 快捷场景与功能跳转 */}
-          <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-            {isEn ? 'Scenes, Tools & Docs' : '门户与功能直达'}
+          <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+            {isEn ? 'Scenes, Tools & Docs' : '场景与功能直达'}
           </div>
           {filteredActions.length === 0 ? (
-            <div className="px-2.5 py-4 text-center text-[var(--text-secondary)]">
-              {isEn ? 'No matching command or location found.' : '未找到匹配的命令或地点。'}
+            <div aria-live="polite" className="px-2.5 py-4 text-center text-[var(--text-secondary)]">
+              {isEn
+                ? 'No match found. Try coordinates like 116.40, 39.91 or a city name.'
+                : '未找到匹配项。可尝试输入经纬度（如 116.40, 39.91）或城市名。'}
             </div>
           ) : (
             filteredActions.map((item) => {
@@ -333,10 +343,10 @@ export function CommandPalette({
                     item.run();
                     onClose();
                   }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-panel-hover)]"
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <Icon className="size-4 shrink-0 text-[var(--accent)]" />
+                    <Icon aria-hidden="true" className="size-4 shrink-0 text-[var(--accent)]" />
                     <span className="truncate text-[var(--text-primary)]">
                       {isEn ? item.titleEn : item.titleZh}
                     </span>
