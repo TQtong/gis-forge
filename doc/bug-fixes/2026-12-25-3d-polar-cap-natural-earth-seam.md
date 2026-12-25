@@ -2,103 +2,112 @@
 
 ## 1. 问题概述
 
-- **问题标题**：3D 模式开启在线 Web Mercator 影像（如 Bing Maps Aerial）时，北极（`> 85.0511°N`）与南极（`< -85.0511°S`）出现与周围影像色差剧烈的圆形补丁（亮蓝灰北极圆盘、灰青色南极圆盘）
+- **问题标题**：3D 模式开启在线 Web Mercator 影像（如 Bing Maps Aerial / Esri World Imagery）时，北极（`> 85.0511°N`）与南极（`< -85.0511°S`）出现与周围影像色差剧烈的圆形补丁（亮蓝灰北极圆盘、灰青色南极圆盘）
 - **发现日期**：2026-12-25
-- **当前状态**：修复中（已完成核心层 `buildDualGrid` 极冠扩展，待完成 GPU 地形/栅格接入与工作台切换及实机验证）
+- **当前状态**：已修复并验证
 - **影响模块**：
   - `src/packages/core/src/algorithm/dual-grid.ts`
+  - `src/packages/scene/src/polar-cap-harmonics.ts`
+  - `src/packages/scene/src/unified-draw.ts`
   - `src/packages/scene/src/unified-terrain-gpu.ts`
   - `src/packages/scene/src/unified-planar-cover.ts`
   - `src/packages/scene/src/unified-raster.ts`
   - `src/packages/scene/src/unified-terrain.ts`
   - `src/workbench-imagery.ts`
 - **原始反馈**：用户反馈“为什么极点渲染是这样，你看看cesium，是没有的”，并附北极视图截图（`media_1798165154489_cc6e24c2.jpg`）。
-- **预期行为**：在 3D 球体模式下使用 Web Mercator 在线底图（如 Bing Maps Aerial、OSM）时，北极与南极 `±85.0511° → ±90°` 极冠区域与 CesiumJS 一致，由当前在线底图自身边缘像素在精确 WGS84 椭球面上平滑延展无缝闭合，无色差圆盘、无极点空洞、无 2D/2.5D 畸变；切换离线或在线加载失败时仍立即回退至本地 `NaturalEarthII` 地理底图。
+- **预期行为**：在 3D 球体模式下使用 Web Mercator 在线底图（如 Bing Maps Aerial、Esri World Imagery、OSM）时，北极与南极 `±85.0511° → ±90°` 极冠区域与 CesiumJS 一致，由当前在线底图自身在精确 WGS84 椭球面上平滑无缝闭合，无色差圆盘、无放射状星芒条纹、无边界暗线、无极点空洞、无 2D/2.5D 畸变；切换离线或在线加载失败时仍立即回退至本地 `NaturalEarthII` 地理底图。
 - **实际行为**：在深海蓝色的 Bing Maps Aerial 北冰洋中央出现一块边缘锐利的亮蓝灰色圆形 `NaturalEarthII` 海底地形圆盘；在白色 Bing Maps Aerial 南极洲冰盖中央同样出现一块暗灰青色圆形 `NaturalEarthII` 补丁。
 
 ## 2. 复现环境与前置条件
 
 - **修复前基线提交**：`47ead5c`（`master` 分支）
 - **启动命令**：`npm run dev`（访问 `http://localhost:3011/`）
-- **硬件与环境**：Windows 11、Chromium WebGPU、在线网络可用（加载 Cesium ion Bing Maps Aerial Web Mercator 影像，同时默认启用 `terrain-3d` GPU 顶点位移地形）
+- **硬件与环境**：Windows 11、Chromium WebGPU、在线 Web Mercator 卫星影像 + 默认启用 `terrain-3d` GPU 顶点位移地形
 - **相机与场景条件**：
   - 模式：`3d`
   - 视角：拖拽球体使北极（`lat ≈ 90°N`）或南极（`lat ≈ -90°S`）位于视口中央，`zoom ≈ 2.25 ~ 5`
-  - 图层：`AERIAL_LAYER`（Bing Maps Aerial，Web Mercator，上限 `±85.05112878°`）+ `EARTH_LAYER`（`NaturalEarthII`，EPSG:4326）
+  - 图层：`AERIAL_LAYER`（在线 Web Mercator 底图，上限 `±85.05112878°`）+ `EARTH_LAYER`（`NaturalEarthII`，EPSG:4326）
 
 ## 3. 复现步骤与证据
 
 1. 启动开发服务 `npm run dev` 并打开 `http://localhost:3011/`。
-2. 等待右下角来源切换为 `Bing Maps Aerial`（在线影像就绪）。
+2. 等待右下角来源切换为在线 Web Mercator 影像（如 `Bing Maps Aerial`）。
 3. 在 `3D` 模式下向上或向下连续拖拽球体，使北极点（`lat ≈ 90°N`）或南极点（`lat ≈ -90°S`）进入屏幕中心。
 4. **修复前实际现象**：
-   - 北极：`> 85.0511°N` 区域渲染出一个边界极其锋利的亮蓝灰色圆盘，内部带有 `NaturalEarthII` 的洋脊阴影纹理，与周围近乎深黑蓝色的 Bing Maps Aerial 北冰洋形成明显割裂（见用户截图 `media_1798165154489_cc6e24c2.jpg`）。
-   - 南极：`< -85.0511°S` 区域渲染出一块灰青色圆盘，嵌入在纯白色的 Bing Maps Aerial 南极冰盖正中（见先前验证截图 `final_step_67.png`）。
+   - 北极：`> 85.0511°N` 区域渲染出一个边界极其锋利的亮蓝灰色圆盘，内部带有 `NaturalEarthII` 的洋脊阴影纹理，与周围近乎深黑蓝色的北冰洋形成明显割裂（见用户截图 `media_1798165154489_cc6e24c2.jpg`）。
+   - 南极：`< -85.0511°S` 区域渲染出一块灰青色圆盘，嵌入在纯白色南极冰盖正中（见先前验证截图 `final_step_67.png`）。
 
 ## 4. 定位过程与根因
 
-1. **排查 `src/workbench-imagery.ts`**：
+1. **工作台极区叠加不同色彩体系底图（`src/workbench-imagery.ts` + `src/packages/scene/src/unified-draw.ts`）**：
    - `addLocalEarth` 加载本地 `EPSG:4326` 的 `NaturalEarthII` 作为 `EARTH_LAYER`；在线影像 `AERIAL_LAYER`（Web Mercator）通过 `beforeId: EARTH_LAYER` 插入其下方。
-   - 当在线影像就绪并调用 `reveal(next)` 时，代码执行 `map.setPaintProperty(EARTH_LAYER, 'raster-polar-only', true)`，保留 `EARTH_LAYER` 在极区之上覆盖。
-2. **排查 `src/packages/scene/src/unified-draw.ts` 与 `src/packages/scene/src/unified-raster.ts`**：
-   - `UnifiedRaster.encode` 在 `this.caps === true` 时提交 `NaturalEarthII` 的极区瓦片，并在片元着色器中按 `if (i.extra.w > 0.08665) { discard; }`（对应 `cos(85.0511°)`）硬裁剪出两个半径约 `4.95°` 的精确圆形贴片。
-   - `UnifiedDraw` 与 `UnifiedTerrainRenderer` 均采用 `depthCompare: 'greater-equal'`，叠加的 `NaturalEarthII` 圆形贴片与 Bing Maps Aerial 色调完全不同（北冰洋亮蓝灰 vs 深海蓝；南极暗灰青 vs 纯白），导致视觉上出现刺眼的“圆洞/贴纸”。
-3. **对照 CesiumJS 实现**：
-   - CesiumJS 对 Web Mercator 基础影像图层（如 Bing Maps Aerial）采用全域覆盖语义，将其最北行（`v = 0`）和最南行（`v = 1`）边界纹理在精确 WGS84 椭球面上延展闭合至 `±90°`，而非在极点切出另一套不同色彩体系的底图。
-   - 实际上北纬 `85.0511°` 以上全经度均为北冰洋（最北陆地为 83.66°N），南纬 `-85.0511°` 以下全经度均为南极冰盖，将当前 Web Mercator 图层自身边界像素延展到极点可在 `±85.0511°` 与邻接经线上达到像素级零缝衔接。
-4. **识别渲染全链路**：
-   - 本引擎存在三条需要同步闭合极冠的路径：① CPU `buildDualGrid` + `UnifiedDraw`（非地形 3D、2D→3D 桥接与 CPU 地形回退）；② GPU 顶点位移地形 `UnifiedTerrainRenderer`（默认工作台 3D 地形路径）；③ `unifiedCover` / `UnifiedRaster.cover` 视锥剔除与直视极点覆盖。
+   - 在线影像就绪调用 `reveal(next)` 时设置了 `raster-polar-only: true`，使 `UnifiedDraw` 片元着色器按 `if (i.extra.w > 0.08665) { discard; }` 硬裁剪出两个 `NaturalEarthII` 圆形贴片盖在在线影像之上，形成严重色差圆盘。
+2. **三条渲染链路缺少 Web Mercator 极冠几何**：
+   - CPU `buildDualGrid` + `UnifiedDraw`、GPU 顶点位移地形 `UnifiedTerrainRenderer` 以及 `unifiedCover` / `UnifiedRaster.cover` 此前仅构建与覆盖到 `±85.0511°`，因此不能直接隐藏 `NaturalEarthII`。
+3. **初次纯 UV 钳制延展在实机验证中暴露的次生视觉伪影（实机复现 `final_step_51.png`）**：
+   - 仅将 `v = 0 / 1` 边界像素径向拉伸至 `±90°` 时，卫星瓦片沿 `85.0511°N` 的洋底明暗起伏会被拉成收敛于 `90°N` 的放射状“星芒/车辐条纹”；同时部分在线瓦片在 `v = 0` 最边缘 1 像素存在近黑 JPEG 切边压缩伪影，径向拉伸后在西侧 9 点方向形成一条黑线。
+   - 因此需要进一步对 `±85.0511°` 360° 内缩边界像素带执行 2 阶圆谐波（Poisson 调和场）拟合，并在片元着色器中对极冠采样做平滑内缩 + 径向羽化过渡至 `C∞` 光滑谐波场，从根本上消除色差圆盘、星芒条纹与切边暗线。
 
 ## 5. 修复过程
 
-### 阶段 1：核心 `buildDualGrid` 支持 Web Mercator 极冠延展（已完成，待后续阶段接入）
+### 阶段 1：核心 `buildDualGrid` 支持 Web Mercator 极冠延展（提交 `056d6cb`）
 
 - 修改 `src/packages/core/src/algorithm/dual-grid.ts`：
-  - 导出 `POLAR_CAP_RINGS = 8`，在 `±MAX_LATITUDE` 到 `±90°` 之间细分 8 个纬度环，将椭球弦高误差由单三角扇的 ~5.9 km 降至 ~93 m，保持正常光照、地平线曲率与 Reversed-Z 深度精度。
-  - 在 `DualGridOptions` 中新增可选字段 `extendPoles`（默认 `false`，完全向后兼容）、`northPoleHeight`、`southPoleHeight`，对非有限极点高程抛出 `GeoForgeError(TILE_DECODE_FAILED)`。
-  - 当 `!geographic && extendPoles` 时，对北边界瓦片（`y === 0`）前置 8 环北极冠（`+90° → +MAX_LATITUDE`，`v = 0`），对南边界瓦片（`y === numY(z) - 1`）后置 8 环南极冠（`-MAX_LATITUDE → -90°`，`v = 1`）；`z = 0` 同时生成双极冠。
-  - 极冠行在墨卡托分支自然钳制在 `±HALF_WORLD`，保证 2D / 2.5D 平面模式下极冠三角形面积严格为 0；在 WGS84 ECEF 分支按精确椭球面收束并在 `±90°` 处强制 `xyz[0] = xyz[1] = 0`、共用单一极点高程，确保所有经线与相邻瓦片在极点处零缝水密汇聚。
-- 更新 `tests/core/dual-grid.test.ts`：新增极冠单元测试，验证 `z = 0` 双极冠、北极/南极精确收束、UV 钳制、2D 平面零面积、内陆瓦片零额外开销、相邻瓦片共经线位级一致及非法极点高程校验。
+  - 导出 `POLAR_CAP_RINGS = 8`，在 `±MAX_LATITUDE` 到 `±90°` 之间细分 8 个纬度环，将椭球弦高误差由单三角扇的 ~5.9 km 降至 ~93 m，保持光照、地平线曲率与 Reversed-Z 深度精度。
+  - 在 `DualGridOptions` 中新增可选字段 `extendPoles`（默认 `false`）、`northPoleHeight`、`southPoleHeight`，对非有限极点高程抛出 `GeoForgeError(TILE_DECODE_FAILED)`。
+  - 当 `!geographic && extendPoles` 时，对北边界瓦片（`y === 0`）前置 8 环北极冠、南边界瓦片（`y === numY(z) - 1`）后置 8 环南极冠（`z = 0` 双极冠）。2D / 2.5D 平面分支极冠三角形面积严格为 0；3D WGS84 椭球分支在 `±90°` 处严格收束至 `(0, 0, ±(WGS84_B + poleH))` 零缝汇聚。
+- 更新 `tests/core/dual-grid.test.ts` 新增 25 条极冠与回归单测。
 
-### 阶段 2：GPU 顶点位移地形、统一视锥覆盖与栅格调度接入（已完成，待阶段 3 切换工作台图层显隐）
+### 阶段 2：GPU 顶点位移地形、统一视锥覆盖与栅格调度接入（提交 `b0255f7`）
 
 - 修改 `src/packages/scene/src/unified-terrain-gpu.ts`：
-  - 在共享静态索引网格 `buildTerrainGridBuffers(segments)` 末尾追加北极冠（`skirtCode = 5`）与南极冠（`skirtCode = 6`）各 `POLAR_CAP_RINGS = 8` 环顶点与独立索引子区间（`northCapFirstIndex/Count`、`southCapFirstIndex/Count`），其中第 1 环直接复用地表边界行索引（`row = 0` / `row = segments`），确保 `±85.0511°` 接缝位级水密；常规内陆瓦片的 `indexCount` 保持不变（零额外开销）。
-  - 零扩展复用 `PatchParams` 128 字节 ABI：`out[31]`（`textureUV.w`）存放 `polarMask`（bit 0 北极冠、bit 1 南极冠，`z = 0` 为 `3`），`out[21]`（`spanRad.y`，非地理瓦片空闲槽）存放极点高程 `poleElevation`。
-  - 在 `TERRAIN_GEOMETRY_MODULE` WGSL 与 CPU 镜像 `evaluateTerrainVertexCPU` 中支持 `skirtCode = 5/6` 极冠顶点评估：裙边逻辑限定在 `skirtCode ∈ [1, 4]`；极冠环沿精确 WGS84 椭球面过渡至 `±90°`，`vTex` 钳制 `0`/`1`，`shade = 1.0`，并在精确极点采用与瓦片无关的 Split-Double `WGS84_B` 极点坐标，保证跨经度列与跨 LOD 边界零孔洞汇聚。
-  - 在 `UnifiedTerrainRenderer.encode` 中仅当 `style.curvature > 0` 且 `(polarMask & 1/2)` 非零时以零状态切换追加提交极冠索引子区间（2D / 2.5D 零额外 Draw Call）。
-- 修改 `src/packages/scene/src/unified-planar-cover.ts`：在 `candidateCurved` 中将北/南边界瓦片的弯曲包围盒纬度扩展至 `±π/2`，确保相机直视或拉近 `±90°` 时极冠瓦片不被视锥剔除。
-- 修改 `src/packages/scene/src/unified-raster.ts`：Web Mercator 瓦片启用 `extendPoles: true`；3D 弯曲视角靠近极区时路由至 `unifiedCover` 覆盖全部 360° 经度扇区，避免 9 点屏幕反投影漏掉象限；修复 `updateTerrain`/`focusReady` 在 `-90°` 时 `Math.floor(latY)` 未钳制至 `ny - 1` 的越界问题。
-- 修改 `src/packages/scene/src/unified-terrain.ts`：为极边界 Web Mercator 瓦片采样单一规范极点高程（`sampleElevation(0, ±90)`），同时透传至 GPU（含原地 DEM 增量更新同步 `paramsBuffer`）与 CPU `dual-grid` 两条路径。
-- 更新 `tests/scene/unified-terrain-gpu.test.ts` 与 `tests/scene/unified-raster.test.ts`，新增 GPU 极冠拓扑/精度/零平面开销/极点水密汇聚及 360° 双极覆盖单测。
+  - 在共享静态索引网格 `buildTerrainGridBuffers(segments)` 末尾追加北极冠（`skirtCode = 5`）与南极冠（`skirtCode = 6`）各 `POLAR_CAP_RINGS = 8` 环顶点及独立索引子区间（`northCapFirstIndex/Count`、`southCapFirstIndex/Count`），第 1 环直接复用地表边界行索引确保 `±85.0511°` 位级水密；常规内陆瓦片 `indexCount` 不变。
+  - 零扩展复用 `PatchParams` 128 字节 ABI：`out[31]` 存 `polarMask`（bit 0 北、bit 1 南），`out[21]` 存 `poleElevation`。
+  - 在 `TERRAIN_GEOMETRY_MODULE` WGSL 与 CPU 镜像 `evaluateTerrainVertexCPU` 中支持 `skirtCode = 5/6` 极冠顶点评估、精确 WGS84 椭球过渡与跨瓦片无关的 Split-Double `WGS84_B` 极点汇聚。
+  - `UnifiedTerrainRenderer.encode` 仅在 `style.curvature > 0` 且 `(polarMask & 1/2) !== 0` 时追加提交极冠索引子区间（2D / 2.5D 零额外 Draw Call）。
+- 修改 `src/packages/scene/src/unified-planar-cover.ts`：扩展 `candidateCurved` 北/南边界瓦片弯曲包围盒至 `±π/2`。
+- 修改 `src/packages/scene/src/unified-raster.ts`：Web Mercator 启用 `extendPoles: true`，3D 近极视角路由至 `unifiedCover` 覆盖全部 360° 扇区，修复 `-90°` 处 `Math.floor(latY)` 越界钳制。
+- 修改 `src/packages/scene/src/unified-terrain.ts`：为极边界 Web Mercator 瓦片采样单一规范极点高程 `sampleElevation(0, ±90)` 并透传至 GPU（含原地更新）与 CPU 两条路径。
+- 更新 `tests/scene/unified-terrain-gpu.test.ts` 与 `tests/scene/unified-raster.test.ts`。
 
-### 阶段 3：工作台在线/离线图层显隐切换（已完成）
+### 阶段 3：工作台在线/离线图层显隐切换（提交 `f6be194`）
 
 - 修改 `src/workbench-imagery.ts`：
-  - 在 `reveal(next)` 中，在线 Web Mercator 影像已能独立覆盖 `±85.051° → ±90°` 双极冠，因此关闭 `EARTH_LAYER` 的 `raster-polar-only` 并将 `EARTH_LAYER` 设为 `visibility: 'none'`（保留其 `UnifiedRaster` 根缓存驻留 VRAM），彻底消除 `NaturalEarthII` 在南北极叠加的异色圆盘。
-  - 在 `cancel(release)` 中同步恢复 `EARTH_LAYER` 为 `visibility: 'visible'`，确保用户手动切换离线、断网事件或在线超时回退时，本地 32 块 `NaturalEarthII` 底图可在下一帧零延迟恢复显示。
-  - 保留引擎底层 `raster-polar-only` 能力以兼容显式调用方，不做破坏性删除。
-- 更新 `tests/app/workbench-imagery.test.ts` 与 `tests/browser/workbench-imagery.html`：验证在线态下 `EARTH_LAYER` 在 `2d`/`25d`/`3d` 三种模式下 `visibleTiles === 0`，同时在线 Web Mercator 单层在南北极 `±83° ~ ±90°` 全部 48 个采样点及直视 `±90° (Z4)` 下均保持 `depth > 0`，离线切换立即恢复 32 块 `NaturalEarthII`。
+  - `reveal(next)` 中关闭 `EARTH_LAYER` 的 `raster-polar-only` 并将 `EARTH_LAYER` 设为 `visibility: 'none'`（保留根瓦片缓存驻留 VRAM），彻底消除 `NaturalEarthII` 异色圆盘叠加。
+  - `cancel(release)` 中同步恢复 `EARTH_LAYER` 为 `visibility: 'visible'`，确保离线切换、断网或超时回退下一帧零延迟恢复 32 块 `NaturalEarthII`。
+- 更新 `tests/app/workbench-imagery.test.ts` 与 `tests/browser/workbench-imagery.html`。
+
+### 阶段 4：2 阶圆谐波极冠场拟合与片元羽化融合（提交 `4aff326`、`3e8f056`）
+
+- 新增 `src/packages/scene/src/polar-cap-harmonics.ts` 与 `tests/scene/polar-cap-harmonics.test.ts`：
+  - 实现 `resolvePolarStripRect`（跳过最外 2 像素 JPEG 切边带，取内部 4 行像素）、`fitPolarHarmonics`（对 360° 根瓦片边界条带拟合带 Fejér 阻尼的 2 阶圆谐波 `H(X, Y) = c0 + a1·X + b1·Y + a2·(X² - Y²) + b2·(2XY)`，保证无 Gibbs 过冲并在 `±90°` 各经线收敛到同一 `c0`）以及 CPU 镜像 `evaluatePolarHarmonic`。
+- 修改 `src/packages/scene/src/unified-draw.ts`、`src/packages/scene/src/unified-terrain-gpu.ts` 与 `src/packages/scene/src/unified-raster.ts`：
+  - 在 `UnifiedDraw` 上传位图时增加 `GPUTextureUsage.COPY_SRC` 并暴露 `imageryTexture`；`UnifiedRaster.rebuild()` 完成后异步调用 L1 `GPUUploader.readbackTexture` 仅读取根层 4 条 4 行窄条带（全程零 Canvas 2D），拟合南北极 40 浮点谐波系数并触发重绘。
+  - 在 `UnifiedDraw`（Frame Uniform 扩展 160 B）与 `UnifiedTerrainRenderer`（TerrainFrame Uniform 由 256 B 扩展至 416 B）顶点着色器输出连续极区切平面笛卡尔坐标 `polarDisk`，在片元着色器中于极冠前 `12.5%` 平滑内缩 `2.5` 纹素避开 1px 切边黑线，并在前 `35%` 使用 `smoothstep` 无缝羽化至 `C∞` 光滑 2 阶谐波场，彻底消除放射状星芒条纹、边界环和经线接缝。
 
 ## 6. 修复验证与回归
 
-- **阶段 1 验证（已通过）**：
-  - `npx vitest run tests/core/dual-grid.test.ts`：25/25 全部通过（含 `z = 0` 双极冠、北极/南极精确收束 `(0, 0, ±(WGS84_B + h))`、UV 严格钳制 `0`/`1`、2D/2.5D 平面零面积、内陆瓦片零额外开销、相邻瓦片共经线位级一致及非法极点高程拒绝）。
+- **自动化单测与静态检查（全部通过）**：
+  - `npm test -- --maxWorkers=2`：**132 个测试文件全部通过，1,385 条测试用例全部通过**（含 `tests/core/dual-grid.test.ts` 25/25、`tests/scene/polar-cap-harmonics.test.ts` 4/4、`tests/scene/unified-terrain-gpu.test.ts` 18/18、`tests/scene/unified-raster.test.ts` 38/38、`tests/app/workbench-imagery.test.ts` 3/3）。
   - `npx tsc --noEmit`：0 错误。
-  - `npm run check:deps`：405 个 `.ts` 文件，0 分层违例。
+  - `npm run check:deps`：406 个 `.ts` 文件，0 分层违例。
+  - `npm run build`：生产构建通过（1.88s）。
+  - `npm run check:bundle`：TOTAL JS 468.4 KiB gzip，TOTAL CSS 7.8 KiB gzip。
   - `git diff --check`：通过。
-- **阶段 2 验证（已通过）**：
-  - `npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`：55/55 全部通过（含 GPU 静态极冠子索引拼接、WGSL 保留字与模块化组装校验、南北极顶点与 `buildDualGrid` 一致性及位级汇聚、2.5D 零额外极冠绘制开销、`unifiedCover` 及非地形 `UnifiedRaster` 360° 双极无漏象限覆盖、缓冲区零泄漏）。
-  - `npx tsc --noEmit`：0 错误。
-  - `npm run check:deps`：405 个 `.ts` 文件，0 分层违例。
-  - `git diff --check`：通过。
-- **阶段 3 验证（已通过）**：
-  - `npx vitest run tests/app/workbench-imagery.test.ts`：3/3 全部通过（验证预热期保持本地底图可见、在线就绪后原子隐藏 `EARTH_LAYER` 且不启用 `raster-polar-only`、断网/超时/手动切换离线立即恢复 `EARTH_LAYER` 可见）。
-  - `npx tsc --noEmit`：0 错误。
-  - `npm run check:deps`：405 个 `.ts` 文件，0 分层违例。
-  - `git diff --check`：通过。
-- 全量测试、构建、体积检查及实时 WebGPU 浏览器南北极与模式切换验收（待全阶段完成后填入）
+- **实时 WebGPU 浏览器验证（Chromium WebGPU，`http://localhost:3011/`）**：
+  - 说明：本地验证时 `/api/cesium/imagery` 因本机上游网络连接返回 `502 Bad Gateway`（`Cesium ion 影像暂不可用`），因此通过官方 `VITE_GLOBE_IMAGERY_URL` 接入公开 Web Mercator 卫星影像（`Esri World Imagery`）走完全一致的 `AERIAL_LAYER` 渲染管线完成实机验收。
+  - **自动化极区帧缓冲深度测试**（`tests/browser/workbench-imagery.html`）：
+    - 输出：`{"ok":true,"source":"Esri World Imagery","counters":{"visibleTiles":22,"level":3,"cacheBytes":36442668,"pendingTiles":0,"failedTiles":0,"terrainTiles":0,"hasTerrainImagery":false,"surfaceReady":true},"depths":48}`。
+    - 实测 `EARTH_LAYER` 在线时 `2d` / `25d` / `3d` 均为 `visibleTiles === 0`，单层在线 Web Mercator 在南北极 `±83° ~ ±90°` 全部 48 个采样点及直视 `±90° (Z4)` 均有真实深度 `depth > 0`，离线切换立即恢复 32 块 `NaturalEarthII`，控制台与 WebGPU 校验错误均为 0。
+  - **北极 3D 实机画面（`final_step_61.png`，`89.94°N`，`Z3.03`，`⬡ 62`）**：
+    - 亮蓝灰色 `NaturalEarthII` 圆形补丁完全消失；初版出现的放射状星芒条纹与西侧 9 点方向暗线完全消失；北极深海平滑无缝融入格陵兰、斯瓦尔巴群岛与北冰洋周围卫星底图，0 控制台/WebGPU 错误。
+  - **南极 3D 实机画面（`final_step_77.png`，`-88.60°S`，`Z3.01`，`⬡ 62`）**：
+    - 灰青色圆形补丁完全消失；南极大陆冰盖呈现出完全均匀光滑的纯白色，无任何极点空洞、圆环边界或放射状条纹，0 控制台/WebGPU 错误。
+  - **三模式切换回归（`3D → 2.5D → 2D → 3D`）**：
+    - 三种模式间切换流畅无黑屏、无 2D/2.5D 几何畸变、共享 WebGPU 表面与缓存不重建，0 控制台/WebGPU 错误。
 
 ## 7. 结论与后续状态
 
-- 当前处于分步提交阶段 1，待完成阶段 2、阶段 3 及端到端真实 WebGPU 渲染验证后方可标记为“已修复并验证”。
+- **结论**：本问题已通过核心双网格极冠几何 + GPU 顶点位移极冠索引 + 在线态隐藏 `NaturalEarthII` + 2 阶圆谐波极冠场片元羽化四阶段完整修复，并经全量单测、生产构建与 Chromium WebGPU 实机南北极及三模式切换验收通过。
+- **相关提交**：`056d6cb`、`b0255f7`、`f6be194`、`4aff326`、`3e8f056` 及本次验证记录提交。
+- **环境备注**：本地测试期间 `/api/cesium/imagery` 上游返回 502，待 Cesium ion 网络/代理恢复后，Bing Maps Aerial 将复用同一 Web Mercator 极冠与 2 阶谐波融合管线自动生效，无需额外改动。
