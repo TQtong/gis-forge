@@ -1,13 +1,16 @@
 import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
-// The unified workbench is the default. Existing classic and standalone globe routes remain explicit.
+// Default route enters the GIS-Forge Product Home Portal & Studio.
+// Explicit ?harbor, ?classic, and ?legacy-workbench routes remain intact for backward compatibility.
 const query = new URLSearchParams(location.search);
 const Scene = query.has('harbor')
     ? lazy(() => import('./native-scene/HarborScene').then(({ HarborScene: Scene }) => ({ default: Scene })))
     : query.has('classic')
         ? lazy(() => import('./App').then(({ App: Scene }) => ({ default: Scene })))
-        : lazy(() => import('./UnifiedWorkbench').then(({ UnifiedWorkbench: Scene }) => ({ default: Scene })));
+        : query.has('legacy-workbench')
+            ? lazy(() => import('./UnifiedWorkbench').then(({ UnifiedWorkbench: Scene }) => ({ default: Scene })))
+            : lazy(() => import('./studio/StudioApp').then(({ StudioApp: Scene }) => ({ default: Scene })));
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element #root not found');
