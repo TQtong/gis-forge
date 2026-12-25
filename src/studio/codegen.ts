@@ -1,0 +1,256 @@
+/**
+ * @file 实时 TypeScript 代码生成器。
+ * 根据在线体验工作台的当前场景、视图维度、相机状态、图层配置、特效开关与空间分析结果，
+ * 实时生成可直接复制运行的 GIS-Forge SDK 代码，真正实现“所调即所得”。
+ */
+
+import { getStudioScene, UGIS_TERRAIN_URL } from './scenes.ts';
+import type {
+  ActiveStyleState,
+  AnalysisRunRecord,
+  BasemapPresetId,
+  CameraTelemetry,
+  EnvironmentEffectsState,
+  ManagedLayerItem,
+  StudioSceneId,
+  StudioViewMode,
+  WorkbenchToolId,
+} from './types.ts';
+
+/** 代码生成器输入快照。 */
+export interface LiveCodegenState {
+  /** 当前活跃场景 ID。 */
+  readonly sceneId: StudioSceneId;
+  /** 当前活跃视图模式。 */
+  readonly mode: StudioViewMode;
+  /** 当前相机状态。 */
+  readonly camera: CameraTelemetry;
+  /** 底图预设（在线卫星影像或离线自然地球）。 */
+  readonly basemap: BasemapPresetId;
+  /** 受管图层列表。 */
+  readonly layers: readonly ManagedLayerItem[];
+  /** 当前样式调节状态。 */
+  readonly style: ActiveStyleState;
+  /** 当前三维环境特效状态。 */
+  readonly effects: EnvironmentEffectsState;
+  /** 当前激活交互工具。 */
+  readonly activeTool: WorkbenchToolId;
+  /** 最近一次运行的空间分析记录（可选）。 */
+  readonly lastAnalysis: AnalysisRunRecord | null;
+}
+
+/**
+ * 为指定空间分析任务生成对应的 `@gis-forge/analysis` 调用代码片段。
+ *
+ * @param record - 最近一次空间分析记录
+ * @param center - 当前中心经纬度
+ * @returns 可直接运行的分析代码片段
+ */
+function buildAnalysisCodeBlock(
+  record: AnalysisRunRecord,
+  center: readonly [number, number],
+): string {
+  const lon = center[0].toFixed(4);
+  const lat = center[1].toFixed(4);
+  const p = Math.round(record.paramValue);
+
+  switch (record.taskId) {
+    case 'buffer':
+      return `import { BufferOps } from '@gis-forge/analysis';
+
+const ring = BufferOps.pointBuffer(
+  { type: 'Feature', geometry: { type: 'Point', coordinates: [${lon}, ${lat}] }, properties: {} },
+  ${p}, // WGS84 Vincenty 测地线半径（米）
+  64,
+);
+if (ring) {
+  map.addSource('analysis-buf', { type: 'geojson', data: { type: 'FeatureCollection', features: [ring] } });
+  map.addLayer({ id: 'analysis-buf-fill', type: 'fill', source: 'analysis-buf', paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.32 } });
+}`;
+    case 'boolean':
+      return `import { BooleanOps } from '@gis-forge/analysis';
+
+const overlay = BooleanOps.martinezBoolean(parcelA, parcelB, ${['\'intersection\'', '\'union\'', '\'difference\'', '\'xor\''][p % 4]});
+map.addSource('analysis-bool', { type: 'geojson', data: overlay });
+map.addLayer({ id: 'analysis-bool-fill', type: 'fill', source: 'analysis-bool', paint: { 'fill-color': '#a855f7', 'fill-opacity': 0.42 } });`;
+    case 'contour':
+      return `import { RasterOps } from '@gis-forge/analysis';
+
+const contours = RasterOps.contour(demGrid, ${p});
+map.addSource('analysis-contour', { type: 'geojson', data: contours });
+map.addLayer({ id: 'analysis-contour-line', type: 'line', source: 'analysis-contour', paint: { 'line-color': '#4ade80', 'line-width': 2 } });`;
+    case 'voronoi':
+      return `import { GridOps } from '@gis-forge/analysis';
+
+const voronoi = GridOps.voronoi(seedPositions, viewBBox);
+map.addSource('analysis-voronoi', { type: 'geojson', data: voronoi });
+map.addLayer({ id: 'analysis-voronoi-fill', type: 'fill', source: 'analysis-voronoi', paint: { 'fill-color': '#06b6d4', 'fill-opacity': 0.3 } });`;
+    case 'hexgrid':
+      return `import { GridOps, AggregationOps } from '@gis-forge/analysis';
+
+const hex = GridOps.hexGrid(viewBBox, ${(p / 111320).toFixed(4)});
+const density = AggregationOps.count(hex, observationPoints);
+map.addSource('analysis-hex', { type: 'geojson', data: density });
+map.addLayer({ id: 'analysis-hex-fill', type: 'fill', source: 'analysis-hex', paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.36 } });`;
+    case 'viewshed':
+      return `import { RasterOps } from '@gis-forge/analysis';
+
+const vis = RasterOps.viewshed(demGrid, {
+  observerRow: 10,
+  observerCol: 10,
+  observerHeight: ${p}, // 观察者架高（米）
+  maxRadius: 10,
+});`;
+    case 'slope':
+      return `import { RasterOps } from '@gis-forge/analysis';
+
+const slopeDeg = RasterOps.slope(demGrid, 1.0); // Horn 3×3 梯度核
+// 筛选坡度 >= ${p}° 的陡坡风险单元并渲染为 WebGPU 矢量图层`;
+    case 'jenks':
+      return `import { ClassificationOps } from '@gis-forge/analysis';
+
+const breaks = ClassificationOps.jenks(cellScores, ${p}); // Fisher-Jenks 动态规划最优断裂`;
+    case 'aggregate':
+      return `import { GridOps, AggregationOps } from '@gis-forge/analysis';
+
+const zones = GridOps.squareGrid(viewBBox, cellSpan);
+const summary = AggregationOps.avg(AggregationOps.count(zones, points), points, 'value');`;
+  }
+}
+
+/**
+ * 根据当前工作台状态实时生成完整的 TypeScript SDK 代码字符串。
+ *
+ * @param state - 工作台当前场景、相机、图层、特效与分析快照
+ * @returns 可直接复制粘贴的 TypeScript 代码
+ * @example const code = generateLiveWorkbenchCode(state)
+ * @stability internal
+ */
+export function generateLiveWorkbenchCode(state: LiveCodegenState): string {
+  const scene = getStudioScene(state.sceneId);
+  const lon = state.camera.center[0].toFixed(4);
+  const lat = state.camera.center[1].toFixed(4);
+  const zoom = state.camera.zoom.toFixed(2);
+  const pitch = Math.round(state.camera.pitch);
+  const bearing = Math.round(state.camera.bearing);
+
+  // Globe3D 物理地球场景使用 @gis-forge/preset-3d 入口
+  if (scene.engine === 'globe-3d') {
+    const hh = Math.floor(state.effects.sunHour).toString().padStart(2, '0');
+    const mm = Math.round((state.effects.sunHour % 1) * 60).toString().padStart(2, '0');
+    return `// GIS-Forge Globe3D 实时同步代码（纯 WebGPU · 有限 Reversed-Z）
+import { Globe3D } from '@gis-forge/preset-3d';
+
+const globe = new Globe3D({
+  container: document.getElementById('map')!,
+  center: [${lon}, ${lat}],
+  zoom: ${zoom},
+});
+await globe.init();
+
+// 物理大气、体积云与星历太阳光照配置
+globe.setEffects({
+  atmosphere: ${state.effects.atmosphere},
+  clouds: ${state.effects.clouds},
+  cloudCoverage: ${state.effects.cloudCoverage.toFixed(2)},
+  shadows: ${state.effects.shadows},
+  terrainExaggeration: ${state.style.terrainExaggeration.toFixed(1)},
+});
+globe.setDateTime(new Date('2026-06-21T${hh}:${mm}:00+08:00'));
+
+// 屏幕坐标反算 WGS84 经纬度（射线-椭球体精确求交）
+const pos = globe.screenToCartographic(400, 300);
+console.log('Picked geodetic:', pos);`;
+  }
+
+  // MapFull 统一 2D / 2.5D / 3D 场景
+  const hiddenLayers = state.layers.filter((l) => !l.visible);
+  const lines: string[] = [
+    `// GIS-Forge MapFull 实时同步代码（2D / 2.5D / 3D 同画布 · WebGPU）`,
+    `import { MapFull } from '@gis-forge/preset-full';`,
+    ``,
+    `const map = new MapFull({`,
+    `  container: document.getElementById('map')!,`,
+    `  mode: '${state.mode}',`,
+    `  center: [${lon}, ${lat}],`,
+    `  zoom: ${zoom},`,
+    `  pitch: ${pitch},`,
+    `  bearing: ${bearing},`,
+    `});`,
+    `await map.init();`,
+    ``,
+    `// 底图影像配置（当前: ${state.basemap === 'online' ? '在线高清卫星影像' : '离线 Natural Earth 栅格'}）`,
+    `map.addSource('basemap', {`,
+    `  type: 'raster',`,
+    `  tiles: [${state.basemap === 'online' ? `'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'` : `'/natural-earth-2k.png'`}],`,
+    `});`,
+    `map.addLayer({ id: 'basemap-layer', type: 'raster', source: 'basemap' });`,
+  ];
+
+  if (scene.hasTerrain) {
+    lines.push(
+      ``,
+      `// 真实 Quantized-Mesh 地形（GPU 顶点位移 + 法线山影）`,
+      `map.addSource('dem', {`,
+      `  type: 'cesium-terrain',`,
+      `  url: '${UGIS_TERRAIN_URL}',`,
+      `});`,
+      `map.addLayer({ id: 'terrain-mesh', type: 'cesium-terrain', source: 'dem' });`,
+      `map.setTerrainExaggeration(${state.style.terrainExaggeration.toFixed(1)});`,
+    );
+  }
+
+  if (scene.hasHarborBuildings) {
+    lines.push(
+      ``,
+      `// 三维拉伸建筑群 + GPU Color-ID 异步拾取`,
+      `map.addLayer({`,
+      `  id: 'harbor-buildings',`,
+      `  type: 'fill-extrusion',`,
+      `  source: 'harbor-buildings',`,
+      `  paint: {`,
+      `    'fill-extrusion-color': '${state.style.primaryColor}',`,
+      `    'fill-extrusion-height': ${Math.round(state.style.extrusionHeight)},`,
+      `    'fill-extrusion-opacity': ${state.style.opacity.toFixed(2)},`,
+      `  },`,
+      `});`,
+    );
+  }
+
+  if (hiddenLayers.length > 0) {
+    lines.push(``, `// 图层可见性同步`);
+    hiddenLayers.slice(0, 4).forEach((l) => {
+      lines.push(`map.setLayerVisibility('${l.id}', false);`);
+    });
+  }
+
+  lines.push(
+    ``,
+    `// 物理大气与实时光照`,
+    `map.setAtmosphereEnabled(${state.effects.atmosphere});`,
+    `map.setShadowsEnabled(${state.effects.shadows});`,
+  );
+
+  if (state.activeTool === 'select-pick') {
+    lines.push(
+      ``,
+      `// 异步 GPU 渲染要素查询（禁止阻塞主线程）`,
+      `const hits = await map.queryRenderedFeatures([x, y], { radius: 8 });`,
+      `console.log('Picked features:', hits);`,
+    );
+  } else if (state.activeTool === 'measure-distance' || state.activeTool === 'measure-area') {
+    lines.push(
+      ``,
+      `// WGS84 测地线量测（零外部依赖）`,
+      `import { ${state.activeTool === 'measure-distance' ? 'geodesicLength' : 'geodesicArea'} } from '@gis-forge/core/geo';`,
+      `const value = ${state.activeTool === 'measure-distance' ? 'geodesicLength(coords)' : 'geodesicArea(ring)'};`,
+    );
+  }
+
+  if (state.lastAnalysis) {
+    lines.push(``, `// 最近执行的空间分析（${state.lastAnalysis.durationMs} ms）`);
+    lines.push(buildAnalysisCodeBlock(state.lastAnalysis, state.camera.center));
+  }
+
+  return lines.join('\n');
+}
