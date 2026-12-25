@@ -25,7 +25,11 @@ import {
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import { vec3d, hasGeometryDepth } from '../../core/src/math/index.ts';
 import { GeoForgeError as CoreError, GeoForgeErrorCode as CoreErrorCode } from '../../core/src/infra/errors.ts';
-import { createCamera3D, type Camera3D } from '../../camera-3d/src/index.ts';
+import {
+    altitudeFromZoom,
+    createCamera3D,
+    type Camera3D,
+} from '../../camera-3d/src/index.ts';
 import {
     createGlobeTileCover,
     GlobeEntityPoints,
@@ -57,7 +61,6 @@ import {
     MORPH_DEFAULT_DURATION_MS,
     RAD2DEG,
     TILE_URL_TEMPLATE_DEFAULT,
-    ZOOM_ALTITUDE_C,
 } from './globe-constants.ts';
 import {
     computeGlobeCamera,
@@ -908,12 +911,9 @@ export class Globe3D {
      */
     public getZoom(): number {
         this._ensureAlive();
-        // 从相机状态获取 zoom
-        const state = this._lastCamState;
-        if (state) { return state.zoom; }
-        // fallback: 从 altitude 换算
-        const pos = this._camera3D.getPosition();
-        return Math.log2(ZOOM_ALTITUDE_C / Math.max(pos.alt, 1));
+        // 直接从实时 Camera3D 计算，避免 _render() 先发 move 后写 _lastCamState 或同步改相机时读到上一帧的滞后缩放值。
+        const height = this._viewport.height > 1 ? this._viewport.height : undefined;
+        return this._camera3D.getZoom(height);
     }
 
     /**
@@ -1026,14 +1026,16 @@ export class Globe3D {
     }): void {
         this._ensureAlive();
 
-        // 计算目标高度：优先使用 altitude，其次从 zoom 换算
-        let alt = options.altitude;
-        if (alt === undefined && options.zoom !== undefined) {
-            alt = ZOOM_ALTITUDE_C / Math.pow(2, options.zoom);
-        }
-
         const curPos = this._camera3D.getPosition();
         const curOrient = this._camera3D.getOrientation();
+        const targetLat = options.center ? options.center[1] : curPos.lat;
+
+        // 计算目标高度：优先使用 altitude，其次按当前视口高度与 FOV 从 zoom 换算
+        let alt = options.altitude;
+        if (alt === undefined && options.zoom !== undefined) {
+            const height = this._viewport.height > 1 ? this._viewport.height : undefined;
+            alt = altitudeFromZoom(options.zoom, targetLat, height, this._camera3D.state.fov);
+        }
 
         // Camera3D.flyToPosition 需要弧度角度
         this._camera3D.flyToPosition({

@@ -11,7 +11,7 @@ import type { BBox2D } from '../../core/src/types/math-types.ts';
 import type { Vec3d } from '../../core/src/geo/ellipsoid.ts';
 import { geodeticToECEF, ecefToGeodetic, surfaceNormal, WGS84_A } from '../../core/src/geo/ellipsoid.ts';
 import * as mat4 from '../../core/src/math/mat4.ts';
-import { computeGlobeClipPlanes, intersectWGS84Segment } from '../../core/src/geo/index.ts';
+import { clampLatitude, computeGlobeClipPlanes, groundResolution, intersectWGS84Segment } from '../../core/src/geo/index.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
 
 // ─── 常量 ────────────────────────────────────────────────────
@@ -21,10 +21,10 @@ const RAD2DEG = 180 / Math.PI;
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
 
-/** 地球周长（米），与 2D zoom 保持一致 */
-const EARTH_CIRCUMFERENCE = 40075017;
-/** 标准瓦片像素边长 */
-const TILE_SIZE = 256;
+/** 首帧收到真实视口前的默认 CSS 高度（像素），用于无视口时的 zoom ↔ altitude 换算 */
+const DEFAULT_VIEWPORT_HEIGHT = 800;
+/** 用于 zoom 换算的最小有效视线距离（米），避免 0 或负高度导致 log2 发散 */
+const MIN_ZOOM_DISTANCE_M = 1e-3;
 
 /** 默认 zoom 范围 */
 const DEFAULT_MIN_ZOOM = 0;
@@ -255,16 +255,86 @@ const _posF32 = new Float32Array(3);
 const _eyeF32 = new Float32Array(3);
 const _centerF32 = new Float32Array(3);
 const _upF32 = new Float32Array(3);
+/** 复用中心地表交点与连续缩放结果，避免帧循环与 getZoom() 热路径分配。 */
+const _surfaceZoomResult = { centerLon: 0, centerLat: 0, zoom: 0 };
 
 // ─── zoom ↔ altitude 换算 ───────────────────────────────────
 
-function altFromZoom(z: number): number {
-    return EARTH_CIRCUMFERENCE / (Math.pow(2, Math.max(0, z)) * TILE_SIZE);
+/**
+ * 将 Web Mercator 连续缩放级别换算为等效 3D 球面俯视相机高度（米）。
+ *
+ * 与 `src/view-transfer.ts`、`src/search-navigation.ts` 和 2D/2.5D 共用同一套
+ * `groundResolution(clampLatitude(latDeg), zoom) * focalLength(viewportHeight, fovRad)` 尺度契约，
+ * 保证 2D / 2.5D / 3D 切换与状态栏 `zoom` 读数完全一致。
+ *
+ * @param zoom - 连续缩放级别（通常在 `[0, 22]`）
+ * @param latDeg - 目标纬度（度），自动裁剪至 Web Mercator 有效范围 `±85.0511°`
+ * @param viewportHeight - 视口 CSS 高度（像素），缺省或非正时回退至 `800`
+ * @param fovRad - 垂直视场角（弧度），缺省或越界时回退至 `π/4`
+ * @returns 等效相机海拔（米）
+ * @throws {GeoForgeError} 当 `zoom` 非有限数时抛出 `INVALID_PROJECTION`
+ * @stability experimental
+ * @example altitudeFromZoom(15, 39.9093, 800, Math.PI / 4)
+ */
+export function altitudeFromZoom(
+    zoom: number,
+    latDeg = 0,
+    viewportHeight = DEFAULT_VIEWPORT_HEIGHT,
+    fovRad = DEFAULT_FOV,
+): number {
+    if (!Number.isFinite(zoom)) {
+        throw new GeoForgeError(
+            GeoForgeErrorCode.INVALID_PROJECTION,
+            'Camera zoom must be a finite number.',
+            { zoom },
+        );
+    }
+    const safeLat = Number.isFinite(latDeg) ? clampLatitude(latDeg) : 0;
+    const safeHeight = Number.isFinite(viewportHeight) && viewportHeight > 0
+        ? viewportHeight
+        : DEFAULT_VIEWPORT_HEIGHT;
+    const safeFov = Number.isFinite(fovRad) && fovRad > 0 && fovRad < Math.PI
+        ? fovRad
+        : DEFAULT_FOV;
+    const focal = safeHeight / (2 * Math.tan(safeFov * 0.5));
+    return groundResolution(safeLat, zoom) * focal;
 }
 
-function zoomFromAlt(alt: number): number {
-    const a = Math.max(1, alt);
-    return clamp(Math.log2(EARTH_CIRCUMFERENCE / (TILE_SIZE * a)), DEFAULT_MIN_ZOOM, DEFAULT_MAX_ZOOM);
+/**
+ * 将 3D 相机至地表目标的距离（米）换算为连续 Web Mercator 缩放级别。
+ *
+ * @param distanceMeters - 相机至屏幕中心地表交点的斜距（或朝天时退化为相机海拔），单位米
+ * @param latDeg - 屏幕中心地表纬度（度），自动裁剪至 Web Mercator 有效范围 `±85.0511°`
+ * @param viewportHeight - 视口 CSS 高度（像素），缺省或非正时回退至 `800`
+ * @param fovRad - 垂直视场角（弧度），缺省或越界时回退至 `π/4`
+ * @param minZoom - 最小缩放级别下限，默认 `0`
+ * @param maxZoom - 最大缩放级别上限，默认 `22`
+ * @returns 钳制在 `[minZoom, maxZoom]` 内的连续缩放级别
+ * @stability experimental
+ * @example zoomFromAltitude(20_000_000, 39.9093, 800, Math.PI / 4)
+ */
+export function zoomFromAltitude(
+    distanceMeters: number,
+    latDeg = 0,
+    viewportHeight = DEFAULT_VIEWPORT_HEIGHT,
+    fovRad = DEFAULT_FOV,
+    minZoom = DEFAULT_MIN_ZOOM,
+    maxZoom = DEFAULT_MAX_ZOOM,
+): number {
+    const safeDist = Number.isFinite(distanceMeters)
+        ? Math.max(MIN_ZOOM_DISTANCE_M, distanceMeters)
+        : MIN_ZOOM_DISTANCE_M;
+    const safeLat = Number.isFinite(latDeg) ? clampLatitude(latDeg) : 0;
+    const safeHeight = Number.isFinite(viewportHeight) && viewportHeight > 0
+        ? viewportHeight
+        : DEFAULT_VIEWPORT_HEIGHT;
+    const safeFov = Number.isFinite(fovRad) && fovRad > 0 && fovRad < Math.PI
+        ? fovRad
+        : DEFAULT_FOV;
+    const focal = safeHeight / (2 * Math.tan(safeFov * 0.5));
+    const resolution = safeDist / focal;
+    const baseResolution = groundResolution(safeLat, 0);
+    return clamp(Math.log2(baseResolution / resolution), minZoom, maxZoom);
 }
 
 // ─── smoothstep 缓动 ────────────────────────────────────────
@@ -350,6 +420,16 @@ export interface Camera3DOptions {
 export interface Camera3D extends CameraController {
     readonly type: '3d';
     setPosition(lon: number, lat: number, alt: number): void;
+    /**
+     * 根据当前实时 ECEF 位置与视线方向计算连续 Web Mercator 缩放级别。
+     * 即使在调用 setPosition / zoomIn 后、下一帧 update() 运行前，仍返回即时一致的结果。
+     *
+     * @param viewportHeight - 可选视口 CSS 高度（像素），缺省时使用最近一次有效视口高度
+     * @returns 钳制在当前缩放约束范围内的连续缩放级别
+     * @stability experimental
+     * @example camera.getZoom(800)
+     */
+    getZoom(viewportHeight?: number): number;
     getPosition(): { lon: number; lat: number; alt: number };
     setHeadingPitchRoll(heading: number, pitch: number, roll: number): void;
     lookAt(target: [number, number, number], offset?: { heading?: number; bearing?: number; pitch?: number; range?: number }): void;
@@ -526,6 +606,9 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     // 保留最后一次有效值，避免 atan2(浮点噪声, 浮点噪声) 产生随机方位角。
     let _lastValidBearing = opts.bearing ?? 0;
 
+    // 最新视口 CSS 高度（用于在 setZoom / jumpTo / flyTo 时维持与上一帧一致的焦距换算）
+    let _viewportHeight = DEFAULT_VIEWPORT_HEIGHT;
+
     // 最新 CameraState 缓存
     let _cachedState: CameraState;
 
@@ -583,8 +666,9 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
     const initBearing = opts.bearing ?? 0;
     const initPitch = opts.pitch ?? -HALF_PI * 0.5; // 默认 -45 度俯视
     _initFromGeodetic(initPos.lon, initPos.lat, initPos.alt, initBearing, initPitch);
-    // 构造完成后立即建立真实状态，避免首帧读取到尚未初始化的原点矩阵。
-    _cachedState = _makeState({ width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 });
+    // 构造完成后立即建立真实状态，避免首帧读取到尚未初始化的原点矩阵；
+    // 占位视口高度 1 不覆盖默认 800px 焦距，避免首帧前 zoom 读数失真。
+    _cachedState = _makeState({ width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 }, false);
 
     // ─── 旋转原语（对标 Cesium Camera.rotate）────────
 
@@ -757,13 +841,60 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
 
     // ─── CameraState 构建 ─────────────────────────────
 
-    function _makeState(vp: Viewport): CameraState {
+    /**
+     * 基于当前实时 ECEF 位置与视线方向计算中心地表交点及连续缩放级别。
+     * @param lonDeg 相机当前经度（度）
+     * @param latDeg 相机当前纬度（度）
+     * @param alt 相机当前椭球海拔（米）
+     * @param farZ 有限远裁剪平面距离（米）
+     * @param vpHeight 视口 CSS 高度（像素）
+     * @returns 复用对象，包含中心地表经纬度与连续 zoom
+     */
+    function _computeSurfaceZoom(
+        lonDeg: number,
+        latDeg: number,
+        alt: number,
+        farZ: number,
+        vpHeight: number,
+    ): { centerLon: number; centerLat: number; zoom: number } {
+        // CameraState.center is the geodetic point under the current view ray,
+        // not the camera's own longitude/latitude when the view is oblique.
+        // Bound the ray by the same finite far plane used by the projection so
+        // sky directions remain a deterministic camera-position fallback.
+        let centerLon = lonDeg;
+        let centerLat = latDeg;
+        let surfaceDistance = alt;
+        v3ScaleAndAdd(_tmpA, _position, _direction, farZ);
+        if (intersectWGS84Segment(_targetECEF, _position, _tmpA)) {
+            ecefToGeodetic(_geodetic, _targetECEF[0], _targetECEF[1], _targetECEF[2]);
+            centerLon = _geodetic[0] * RAD2DEG;
+            centerLat = _geodetic[1] * RAD2DEG;
+            surfaceDistance = Math.hypot(
+                _position[0] - _targetECEF[0],
+                _position[1] - _targetECEF[1],
+                _position[2] - _targetECEF[2],
+            );
+        }
+
+        // 与 view-transfer / 2D / 2.5D 共用视口焦距与中心地面分辨率，避免高空 zoom 全部归零。
+        _surfaceZoomResult.centerLon = centerLon;
+        _surfaceZoomResult.centerLat = centerLat;
+        _surfaceZoomResult.zoom = zoomFromAltitude(
+            surfaceDistance,
+            centerLat,
+            vpHeight,
+            _fov,
+            _constraints.minZoom,
+            _constraints.maxZoom,
+        );
+        return _surfaceZoomResult;
+    }
+
+    function _makeState(vp: Viewport, useViewportHeight = true): CameraState {
         ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
         const lonDeg = _geodetic[0] * RAD2DEG;
         const latDeg = _geodetic[1] * RAD2DEG;
         const alt = _geodetic[2];
-
-        const zoom = zoomFromAlt(alt);
 
         const { bearing, pitch, roll } = _readOrientation();
 
@@ -771,24 +902,19 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         const w = Math.max(1, vp.width);
         const h = Math.max(1, vp.height);
         const aspect = w / h;
+        if (useViewportHeight && Number.isFinite(vp.height) && vp.height > 0) {
+            _viewportHeight = vp.height;
+        }
 
         // Shared finite reversed depth: public camera and Globe use identical clip distances.
         computeGlobeClipPlanes(_clipDistances, alt);
         const nearZ = _clipDistances[0];
         const farZ = _clipDistances[1];
 
-        // CameraState.center is the geodetic point under the current view ray,
-        // not the camera's own longitude/latitude when the view is oblique.
-        // Bound the ray by the same finite far plane used by the projection so
-        // sky directions remain a deterministic camera-position fallback.
-        let centerLon = lonDeg;
-        let centerLat = latDeg;
-        v3ScaleAndAdd(_tmpA, _position, _direction, farZ);
-        if (intersectWGS84Segment(_targetECEF, _position, _tmpA)) {
-            ecefToGeodetic(_geodetic, _targetECEF[0], _targetECEF[1], _targetECEF[2]);
-            centerLon = _geodetic[0] * RAD2DEG;
-            centerLat = _geodetic[1] * RAD2DEG;
-        }
+        const surface = _computeSurfaceZoom(lonDeg, latDeg, alt, farZ, _viewportHeight);
+        const centerLon = surface.centerLon;
+        const centerLat = surface.centerLat;
+        const zoom = surface.zoom;
 
         mat4.perspectiveReversedZ(_projMat, _fov, aspect, nearZ, farZ);
 
@@ -972,9 +1098,19 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         },
 
         setZoom(zoom: number) {
-            const alt = altFromZoom(clamp(zoom, _constraints.minZoom, _constraints.maxZoom));
+            if (!Number.isFinite(zoom)) {
+                throw new GeoForgeError(
+                    GeoForgeErrorCode.INVALID_PROJECTION,
+                    'Camera zoom must be a finite number.',
+                    { zoom },
+                );
+            }
             ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
-            cam.setPosition(_geodetic[0] * RAD2DEG, _geodetic[1] * RAD2DEG, alt);
+            const lonDeg = _geodetic[0] * RAD2DEG;
+            const latDeg = _geodetic[1] * RAD2DEG;
+            const clamped = clamp(zoom, _constraints.minZoom, _constraints.maxZoom);
+            const alt = altitudeFromZoom(clamped, latDeg, _viewportHeight, _fov);
+            cam.setPosition(lonDeg, latDeg, alt);
         },
 
         setBearing(b: number) {
@@ -992,15 +1128,22 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
             const pos = cam.getPosition();
             const lon = options.center?.[0] ?? pos.lon;
             const lat = options.center?.[1] ?? pos.lat;
-            const alt = options.zoom != null ? altFromZoom(options.zoom) : pos.alt;
+            const alt = options.zoom != null
+                ? altitudeFromZoom(options.zoom, lat, _viewportHeight, _fov)
+                : pos.alt;
             _initFromGeodetic(lon, lat, alt, options.bearing ?? 0, options.pitch ?? -HALF_PI * 0.5);
         },
 
         flyTo(options) {
+            const pos = cam.getPosition();
+            const lon = options.center?.[0] ?? pos.lon;
+            const lat = options.center?.[1] ?? pos.lat;
             return _startFlight({
-                lon: options.center?.[0] ?? cam.getPosition().lon,
-                lat: options.center?.[1] ?? cam.getPosition().lat,
-                alt: options.zoom != null ? altFromZoom(options.zoom) : cam.getPosition().alt,
+                lon,
+                lat,
+                alt: options.zoom != null
+                    ? altitudeFromZoom(options.zoom, lat, _viewportHeight, _fov)
+                    : pos.alt,
                 bearing: options.bearing,
                 pitch: options.pitch,
                 duration: options.duration,
@@ -1094,6 +1237,18 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
         getPosition() {
             ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
             return { lon: _geodetic[0] * RAD2DEG, lat: _geodetic[1] * RAD2DEG, alt: _geodetic[2] };
+        },
+
+        getZoom(viewportHeight?: number) {
+            ecefToGeodetic(_geodetic, _position[0], _position[1], _position[2]);
+            const lonDeg = _geodetic[0] * RAD2DEG;
+            const latDeg = _geodetic[1] * RAD2DEG;
+            const alt = _geodetic[2];
+            computeGlobeClipPlanes(_clipDistances, alt);
+            const effectiveHeight = Number.isFinite(viewportHeight) && (viewportHeight as number) > 0
+                ? (viewportHeight as number)
+                : _viewportHeight;
+            return _computeSurfaceZoom(lonDeg, latDeg, alt, _clipDistances[1], effectiveHeight).zoom;
         },
 
         setHeadingPitchRoll(heading: number, pitch: number, roll: number) {

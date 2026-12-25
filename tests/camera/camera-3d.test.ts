@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createCamera3D } from '../../src/packages/camera-3d/src/Camera3D.ts';
+import { altitudeFromZoom, createCamera3D, zoomFromAltitude } from '../../src/packages/camera-3d/src/Camera3D.ts';
 import { geodeticToECEF } from '../../src/packages/core/src/geo/ellipsoid.ts';
 
 const DEG2RAD = Math.PI / 180;
@@ -175,6 +175,52 @@ describe('Camera3D orientation contract', () => {
     expect(state.vpMatrix.every(Number.isFinite)).toBe(true);
     expect(state.inverseVPMatrix.every(Number.isFinite)).toBe(true);
     expect(state.altitude).toBeCloseTo(2_000_000, 3);
+    // 45° 斜视的视线斜距大于正俯视海拔，因此 zoom 位于合理的中空区间而非 0。
+    expect(state.zoom).toBeGreaterThan(3);
+    expect(state.zoom).toBeLessThan(zoomFromAltitude(2_000_000, 39.9093, 800));
+    camera.destroy();
+  });
+
+  it('maps orbital and street altitudes to continuous Web Mercator zoom levels and round-trips setZoom', () => {
+    const vp800 = { width: 1280, height: 800, physicalWidth: 1280, physicalHeight: 800, pixelRatio: 1 };
+    const camera = createCamera3D({
+      position: { lon: 116.3974, lat: 39.9093, alt: 20_000_000 },
+      pitch: -90 * DEG2RAD,
+    });
+
+    // 与 view-transfer.ts 在 H=800、FOV=45°、北京 20,000 km 处的尺度完全一致（不再被截断为 0）。
+    const orbitalState = camera.update(0, vp800);
+    expect(orbitalState.zoom).toBeCloseTo(1.53552587665, 6);
+
+    // 高度减半时 zoom 严格增加 1 级，且 getZoom() 在 update() 之前就已实时同步。
+    camera.setPosition(116.3974, 39.9093, 10_000_000);
+    expect(camera.getZoom(800) - orbitalState.zoom).toBeCloseTo(1.0, 6);
+    const halfAltState = camera.update(0, vp800);
+    expect(halfAltState.zoom - orbitalState.zoom).toBeCloseTo(1.0, 6);
+    expect(camera.getZoom()).toBeCloseTo(halfAltState.zoom, 6);
+
+    // 滚轮直进（zoomIn）后无需等待下一帧 update()，getZoom() 立即更新。
+    camera.zoomIn(5_000_000);
+    expect(camera.getZoom(800) - halfAltState.zoom).toBeCloseTo(1.0, 6);
+    expect(camera.update(0, vp800).zoom).toBeCloseTo(camera.getZoom(), 6);
+
+    // 全缩放区间内 setZoom -> update -> state.zoom 精确往返。
+    for (const targetZoom of [1.5, 4, 8, 12.5, 15, 18]) {
+      camera.setZoom(targetZoom);
+      const state = camera.update(0, vp800);
+      expect(state.zoom).toBeCloseTo(targetZoom, 5);
+    }
+
+    // 视口高度翻倍时相同高度对应缩放 +1 级；斜视时按地表交点斜距计算缩放。
+    camera.setPosition(116.3974, 39.9093, 20_000_000);
+    const vp1600 = { width: 1280, height: 1600, physicalWidth: 1280, physicalHeight: 1600, pixelRatio: 1 };
+    expect(camera.update(0, vp1600).zoom).toBeCloseTo(2.53552587665, 6);
+
+    // 非有限 zoom 参数抛结构化错误，零/极端高度边界稳定钳制在 [0, 22]。
+    expect(() => altitudeFromZoom(Number.NaN)).toThrow();
+    expect(() => camera.setZoom(Number.POSITIVE_INFINITY)).toThrow();
+    expect(zoomFromAltitude(0, 0, 800)).toBe(22);
+    expect(zoomFromAltitude(1e12, 0, 800)).toBe(0);
     camera.destroy();
   });
 });
