@@ -806,13 +806,23 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
           </div>
 
           <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-muted)]"
+            />
+            <label htmlFor="examples-filter" className="sr-only">
+              {locale === 'en' ? 'Filter examples' : '筛选示例'}
+            </label>
             <input
-              type="text"
+              id="examples-filter"
+              name="examples-filter"
+              type="search"
+              autoComplete="off"
+              spellCheck={false}
               value={filterText}
               onChange={(ev) => setFilterText(ev.target.value)}
               placeholder={locale === 'en' ? 'Filter examples…' : '筛选示例名称或关键词…'}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] py-1.5 pl-8 pr-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]"
             />
           </div>
 
@@ -821,10 +831,11 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
               <button
                 key={cat.id}
                 type="button"
+                aria-pressed={category === cat.id}
                 onClick={() => setCategory(cat.id)}
-                className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                   category === cat.id
-                    ? 'bg-[var(--accent)] text-slate-950'
+                    ? 'bg-[var(--accent)] font-semibold text-[var(--accent-ink)]'
                     : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -834,18 +845,19 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
           </div>
         </div>
 
-        <div className="flex max-h-[210px] gap-2 overflow-x-auto p-2.5 lg:max-h-none lg:flex-1 lg:flex-col lg:overflow-y-auto lg:overflow-x-hidden">
+        <div className="flex max-h-[210px] gap-2 overflow-x-auto overscroll-contain p-2.5 lg:max-h-none lg:flex-1 lg:flex-col lg:overflow-y-auto lg:overflow-x-hidden">
           {filteredExamples.map((item) => {
             const active = item.id === activeExample.id;
             return (
               <button
                 key={item.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => {
                   setSelectedId(item.id);
                   props.onSelectExampleId(item.id);
                 }}
-                className={`w-[220px] shrink-0 rounded-xl border p-2.5 text-left transition lg:w-full ${
+                className={`w-[220px] shrink-0 rounded-lg border p-2.5 text-left transition-colors lg:w-full ${
                   active
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                     : 'border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--accent)]/50'
@@ -855,7 +867,10 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
                   <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
                     {locale === 'en' ? item.titleEn : item.titleZh}
                   </span>
-                  <span className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]">
+                  <span
+                    translate="no"
+                    className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--accent)]"
+                  >
                     {item.engine === 'globe-3d' ? 'Globe3D' : 'MapFull'}
                   </span>
                 </div>
@@ -871,7 +886,7 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
       {/* 右侧：实时 WebGPU 预览舞台 + 代码与控制台 */}
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
         {/* 实时 WebGPU 舞台 */}
-        <div className="relative flex min-h-[300px] flex-col bg-[#060b16] lg:col-span-7">
+        <div className="relative flex min-h-[300px] flex-col bg-[#06090f] lg:col-span-7">
           <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-toolbar)] px-3.5 py-2">
             <div className="min-w-0">
               <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
@@ -882,15 +897,15 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
               </div>
             </div>
             <div className="ml-2 flex shrink-0 items-center gap-1.5">
-              <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] text-emerald-400">
-                {fps > 0 ? `${fps} FPS` : 'WebGPU'}
+              <span className="rounded bg-[var(--success)]/15 px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--success)] tabular-nums">
+                {fps > 0 ? `${fps}\u00A0FPS` : 'WebGPU'}
               </span>
               <button
                 type="button"
                 onClick={() => props.onOpenInWorkbench(activeExample.workbenchScene)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
-                <ExternalLink className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <ExternalLink aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
                 <span>{locale === 'en' ? 'Open in Studio' : '在工作台打开'}</span>
               </button>
             </div>
@@ -899,16 +914,22 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
           <div ref={stageRef} className="relative flex-1 w-full" />
 
           {status === 'loading' && (
-            <div className="absolute inset-0 top-12 z-10 flex flex-col items-center justify-center gap-2 bg-[#060b16]/85">
-              <LoaderCircle className="h-7 w-7 animate-spin text-[var(--accent)]" />
-              <span className="text-[12px] text-slate-300">
+            <div
+              aria-live="polite"
+              className="absolute inset-0 top-12 z-10 flex flex-col items-center justify-center gap-2 bg-[#06090f]/85"
+            >
+              <LoaderCircle aria-hidden="true" className="h-7 w-7 animate-spin text-[#2dd4bf]" />
+              <span className="text-[12px] text-slate-200">
                 {locale === 'en' ? 'Compiling WebGPU pipeline…' : '正在初始化 WebGPU 示例场景…'}
               </span>
             </div>
           )}
 
           {status === 'error' && (
-            <div className="absolute inset-0 top-12 z-10 flex items-center justify-center bg-[#060b16]/90 p-4 text-center text-[12px] text-rose-400">
+            <div
+              role="alert"
+              className="absolute inset-0 top-12 z-10 flex items-center justify-center bg-[#06090f]/90 p-4 text-center text-[12px] text-[var(--error)]"
+            >
               {errorMsg}
             </div>
           )}
@@ -918,53 +939,72 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
         <div className="flex min-h-[280px] flex-col border-t border-[var(--border)] bg-[var(--bg-panel)] lg:col-span-5 lg:border-l lg:border-t-0">
           <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2">
             <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
-              <Code2 className="h-4 w-4 text-[var(--accent)]" />
-              <span>TypeScript SDK</span>
+              <Code2 aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+              <span translate="no">TypeScript SDK</span>
             </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setRunNonce((n) => n + 1)}
-                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-slate-950 hover:opacity-95"
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
               >
-                <Play className="h-3 w-3" />
+                <Play aria-hidden="true" className="h-3 w-3" />
                 <span>{locale === 'en' ? 'Re-run' : '重新运行'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setEditableCode(activeExample.code)}
-                title="重置示例代码"
-                className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                title={locale === 'en' ? 'Reset code' : '重置示例代码'}
+                aria-label={locale === 'en' ? 'Reset code' : '重置示例代码'}
+                className="flex h-7 w-7 items-center justify-center rounded-md border border-[var(--border)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 onClick={() => void handleCopy()}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent)]"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
               >
-                {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copied ? (locale === 'en' ? 'Copied' : '已复制') : (locale === 'en' ? 'Copy' : '复制')}</span>
+                {copied ? (
+                  <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--success)]" />
+                ) : (
+                  <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+                <span aria-live="polite">
+                  {copied
+                    ? locale === 'en'
+                      ? 'Copied'
+                      : '已复制'
+                    : locale === 'en'
+                      ? 'Copy'
+                      : '复制'}
+                </span>
               </button>
             </div>
           </div>
 
           <textarea
+            aria-label={locale === 'en' ? 'Example TypeScript source code' : '示例 TypeScript 源代码'}
             value={editableCode}
             onChange={(ev) => setEditableCode(ev.target.value)}
             spellCheck={false}
-            className="flex-1 resize-none bg-[var(--bg-code)] p-3.5 font-mono text-[11.5px] leading-relaxed text-sky-100 outline-none"
+            className="flex-1 resize-none bg-[var(--bg-code)] p-3.5 font-mono text-[11.5px] leading-relaxed text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
           />
 
           {/* 实时控制台输出 */}
           <div className="h-[170px] shrink-0 border-t border-[var(--border)] bg-[var(--bg-toolbar)] flex flex-col">
             <div className="flex items-center gap-1.5 border-b border-[var(--border)] px-3 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
-              <Terminal className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>{locale === 'en' ? 'Live Engine Console' : '实时引擎运行日志'}</span>
             </div>
-            <div className="flex-1 overflow-y-auto px-3 py-2 font-mono text-[11px] space-y-1">
+            <div
+              aria-live="polite"
+              className="flex-1 overflow-y-auto overscroll-contain px-3 py-2 font-mono text-[11px] space-y-1 tabular-nums"
+            >
               {logs.length === 0 ? (
-                <div className="text-[var(--text-muted)]">等待运行输出…</div>
+                <div className="text-[var(--text-muted)]">
+                  {locale === 'en' ? 'Waiting for engine output…' : '等待运行输出…'}
+                </div>
               ) : (
                 logs.map((entry) => (
                   <div key={entry.id} className="flex items-start gap-2">
@@ -972,9 +1012,9 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
                     <span
                       className={
                         entry.level === 'ok'
-                          ? 'text-emerald-400'
+                          ? 'text-[var(--success)]'
                           : entry.level === 'warn'
-                            ? 'text-amber-400'
+                            ? 'text-[var(--warning)]'
                             : 'text-[var(--text-primary)]'
                       }
                     >

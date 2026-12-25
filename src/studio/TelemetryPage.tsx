@@ -145,114 +145,129 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
   const gpuBudgetRatio = Math.min(100, Math.round((snapshot.memoryMb / 512) * 100));
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-7">
+    <main className="h-full w-full overflow-y-auto bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      <div className="mx-auto max-w-6xl space-y-8 px-5 py-10 sm:px-8">
         {/* 顶头 */}
-        <header className="flex flex-col justify-between gap-4 border-b border-[var(--border)] pb-5 md:flex-row md:items-end">
+        <header className="flex flex-col justify-between gap-4 border-b border-[var(--border)] pb-6 md:flex-row md:items-end">
           <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 font-mono text-[11px] font-semibold text-emerald-400">
-              <Activity className="h-3.5 w-3.5" />
-              <span>WEBGPU ENGINE TELEMETRY</span>
-            </div>
-            <h1 className="mt-3 text-2xl font-bold sm:text-3xl">
+            <p className="text-xs font-semibold text-[var(--accent)]">
+              {locale === 'en' ? 'GPU Diagnostics' : '引擎监控台'}
+            </p>
+            <h1 className="mt-2 font-display text-2xl font-semibold sm:text-3xl">
               {locale === 'en'
-                ? 'Live WebGPU Diagnostics & Frame Budget'
-                : '引擎监控台：实时 WebGPU 性能与渲染管线诊断'}
+                ? 'Live WebGPU Telemetry & Frame Budget'
+                : '实时 WebGPU 性能与渲染管线诊断'}
             </h1>
             <p className="mt-1.5 text-[13px] text-[var(--text-secondary)]">
               {locale === 'en'
                 ? `Active telemetry source: ${snapshot.sourceName}`
-                : `当前遥测数据来源：${snapshot.sourceName} · 深度策略：${snapshot.depthMode}`}
+                : `当前遥测来源：${snapshot.sourceName}，深度契约：${snapshot.depthMode}`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              aria-pressed={probeActive}
               onClick={() => setProbeActive((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12px] font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-[12.5px] font-semibold transition-colors ${
                 probeActive
-                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                  : 'bg-[var(--accent)] text-slate-950'
+                  ? 'border border-[var(--error)]/45 bg-[var(--error)]/12 text-[var(--error)]'
+                  : 'bg-[var(--accent)] text-[var(--accent-ink)] hover:opacity-92'
               }`}
             >
-              {probeActive ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {probeActive ? (
+                <Square aria-hidden="true" className="h-3.5 w-3.5" />
+              ) : (
+                <Play aria-hidden="true" className="h-3.5 w-3.5" />
+              )}
               <span>
                 {probeActive
-                  ? (locale === 'en' ? 'Stop Live Probe' : '停止实时采样探针')
-                  : (locale === 'en' ? 'Start Live WebGPU Probe' : '启动实时 WebGPU 采样探针')}
+                  ? locale === 'en'
+                    ? 'Stop Live Probe'
+                    : '停止实时采样探针'
+                  : locale === 'en'
+                    ? 'Start Live WebGPU Probe'
+                    : '启动实时 WebGPU 采样探针'}
               </span>
             </button>
             <button
               type="button"
               onClick={() => props.onOpenWorkbench('huashan')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] px-3.5 py-2 text-[12px] font-medium hover:border-[var(--accent)]"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-active)] bg-[var(--bg-panel)] px-3.5 py-2 text-[12.5px] font-medium transition-colors hover:border-[var(--accent)]"
             >
               <span>{locale === 'en' ? 'Inspect in Studio' : '进入在线工作台'}</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
           </div>
         </header>
 
-        {/* 核心 KPI 指标卡 */}
-        <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+        {/* 核心 KPI 细线仪表带 */}
+        <section
+          aria-label={locale === 'en' ? 'Key WebGPU Metrics' : '核心 WebGPU 指标'}
+          className="grid grid-cols-2 divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] tabular-nums lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+        >
+          <div className="p-5">
             <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
               <span>{locale === 'en' ? 'Frame Rate' : '实时帧率 (FPS)'}</span>
-              <Gauge className="h-4 w-4 text-emerald-400" />
+              <Gauge aria-hidden="true" className="h-4 w-4 text-[var(--success)]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold text-emerald-400">
+            <div className="mt-2 font-mono text-2xl font-semibold text-[var(--success)]">
               {snapshot.fps > 0 ? `${snapshot.fps}` : '—'}
-              <span className="ml-1 text-[12px] font-normal text-[var(--text-muted)]">/ 60 FPS</span>
+              <span className="ml-1 text-[12px] font-normal text-[var(--text-muted)]">
+                / 60&nbsp;FPS
+              </span>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
               <div
-                className="h-full rounded-full bg-emerald-400 transition-all"
+                className="h-full rounded-full bg-[var(--success)] transition-[width]"
                 style={{ width: `${fpsHealthRatio}%` }}
               />
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+          <div className="p-5">
             <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
               <span>{locale === 'en' ? 'Frame Time' : '单帧耗时'}</span>
-              <Activity className="h-4 w-4 text-[var(--accent)]" />
+              <Activity aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold text-[var(--text-primary)]">
-              {snapshot.frameTimeMs > 0 ? `${snapshot.frameTimeMs} ms` : '—'}
+            <div className="mt-2 font-mono text-2xl font-semibold text-[var(--text-primary)]">
+              {snapshot.frameTimeMs > 0 ? `${snapshot.frameTimeMs}\u00A0ms` : '—'}
             </div>
             <div className="mt-1.5 text-[11px] text-[var(--text-muted)]">
               {locale === 'en' ? 'Budget: ≤ 16.6 ms (GPU ≤ 12 ms)' : '目标预算：≤ 16.6 ms（GPU ≤ 12 ms）'}
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+          <div className="p-5">
             <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
               <span>{locale === 'en' ? 'Visible Tiles / Layers' : '可见瓦片 / 图层数'}</span>
-              <Layers className="h-4 w-4 text-amber-400" />
+              <Layers aria-hidden="true" className="h-4 w-4 text-[var(--amber)]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold text-[var(--text-primary)]">
+            <div className="mt-2 font-mono text-2xl font-semibold text-[var(--text-primary)]">
               {snapshot.visibleTiles}
               <span className="mx-1.5 text-[14px] text-[var(--text-muted)]">/</span>
               <span className="text-[var(--accent)]">{snapshot.layerCount}</span>
             </div>
-            <div className="mt-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+            <div translate="no" className="mt-1.5 font-mono text-[11px] text-[var(--text-muted)]">
               Mode: {snapshot.mode.toUpperCase()}
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-4">
+          <div className="p-5">
             <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
               <span>{locale === 'en' ? 'GPU Cache Usage' : '显存瓦片缓存估算'}</span>
-              <HardDrive className="h-4 w-4 text-purple-400" />
+              <HardDrive aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-bold text-[var(--text-primary)]">
+            <div className="mt-2 font-mono text-2xl font-semibold text-[var(--text-primary)]">
               {snapshot.memoryMb.toFixed(1)}
-              <span className="ml-1 text-[12px] font-normal text-[var(--text-muted)]">MB / 512 MB</span>
+              <span className="ml-1 text-[12px] font-normal text-[var(--text-muted)]">
+                MB / 512&nbsp;MB
+              </span>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
               <div
-                className="h-full rounded-full bg-purple-400 transition-all"
+                className="h-full rounded-full bg-[var(--accent)] transition-[width]"
                 style={{ width: `${Math.max(4, gpuBudgetRatio)}%` }}
               />
             </div>
@@ -260,29 +275,33 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
         </section>
 
         {/* 中部：FPS 历史波形 + 适配器硬件信息（含可选实时探针画布） */}
-        <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 lg:col-span-7 flex flex-col justify-between">
+        <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 lg:col-span-7">
             <div className="flex items-center justify-between">
-              <h2 className="text-[14px] font-bold">
+              <h2 className="text-[14px] font-semibold">
                 {locale === 'en' ? 'Rolling FPS Telemetry (Last 30 Samples)' : '实时 FPS 采样序列（最近 30 次）'}
               </h2>
-              <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                {snapshot.fpsHistory.length} samples
+              <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                {snapshot.fpsHistory.length}&nbsp;samples
               </span>
             </div>
 
-            <div className="mt-4 flex h-[170px] items-end gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+            <div className="mt-4 flex h-[170px] items-end gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
               {snapshot.fpsHistory.length === 0 ? (
-                <div className="flex h-full w-full items-center justify-center text-[12px] text-[var(--text-muted)]">
+                <div className="flex h-full w-full items-center justify-center px-4 text-center text-[12px] text-[var(--text-muted)]">
                   {locale === 'en'
-                    ? 'Click "Start Live WebGPU Probe" or browse Home / Live Studio to collect real FPS samples.'
-                    : '点击上方“启动实时 WebGPU 采样探针”，或浏览首页/在线体验即可实时采集硬件 FPS 曲线。'}
+                    ? 'Click “Start Live WebGPU Probe” or open Live Studio to collect real hardware FPS samples.'
+                    : '点击上方“启动实时 WebGPU 采样探针”，或浏览首页与在线体验即可实时采集硬件 FPS 曲线。'}
                 </div>
               ) : (
                 snapshot.fpsHistory.map((value, idx) => {
                   const pct = Math.max(8, Math.min(100, Math.round((value / 65) * 100)));
                   const color =
-                    value >= 50 ? 'bg-emerald-400' : value >= 30 ? 'bg-amber-400' : 'bg-rose-400';
+                    value >= 50
+                      ? 'bg-[var(--success)]'
+                      : value >= 30
+                        ? 'bg-[var(--warning)]'
+                        : 'bg-[var(--error)]';
                   return (
                     <div
                       key={`${idx}-${value}`}
@@ -290,7 +309,7 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
                       className="flex h-full flex-1 items-end"
                     >
                       <div
-                        className={`w-full rounded-t-sm transition-all ${color}`}
+                        className={`w-full rounded-t-xs transition-[height] ${color}`}
                         style={{ height: `${pct}%` }}
                       />
                     </div>
@@ -300,60 +319,65 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
             </div>
 
             {probeActive && (
-              <div className="mt-4 overflow-hidden rounded-xl border border-[var(--accent)]/40 bg-[#060b16]">
+              <div className="mt-4 overflow-hidden rounded-lg border border-[var(--accent)]/45 bg-[#06090f]">
                 <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-toolbar)] px-3 py-1.5 text-[11px]">
-                  <span className="font-mono text-[var(--accent)]">Live WebGPU Probe Surface</span>
-                  <span className="text-[var(--text-muted)]">MapFull 3D Continuous Orbit</span>
+                  <span translate="no" className="font-mono text-[var(--accent)]">
+                    Live WebGPU Probe Surface
+                  </span>
+                  <span translate="no" className="text-[var(--text-muted)]">
+                    MapFull 3D Continuous Orbit
+                  </span>
                 </div>
                 <div ref={probeContainerRef} className="h-[160px] w-full" />
               </div>
             )}
           </div>
 
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 lg:col-span-5 space-y-4">
+          <div className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 lg:col-span-5">
             <div className="flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-[var(--accent)]" />
-              <h2 className="text-[14px] font-bold">
+              <Cpu aria-hidden="true" className="h-4 w-4 text-[var(--accent)]" />
+              <h2 className="text-[14px] font-semibold">
                 {locale === 'en' ? 'Hardware & Render Contracts' : 'WebGPU 适配器与渲染契约'}
               </h2>
             </div>
 
-            <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] text-[12px]">
+            <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] text-[12px]">
               <div className="flex items-center justify-between px-3 py-2.5">
-                <span className="text-[var(--text-muted)]">WebGPU API</span>
+                <span translate="no" className="text-[var(--text-muted)]">WebGPU API</span>
                 <span
+                  translate="no"
                   className={`font-mono font-semibold ${
-                    snapshot.webgpuAvailable ? 'text-emerald-400' : 'text-rose-400'
+                    snapshot.webgpuAvailable ? 'text-[var(--success)]' : 'text-[var(--error)]'
                   }`}
                 >
-                  {snapshot.webgpuAvailable ? 'ENABLED' : 'UNAVAILABLE'}
+                  {snapshot.webgpuAvailable ? 'Enabled' : 'Unavailable'}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                <span className="shrink-0 text-[var(--text-muted)]">GPU Adapter</span>
+                <span translate="no" className="shrink-0 text-[var(--text-muted)]">GPU Adapter</span>
                 <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
                   {snapshot.adapterLabel}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 px-3 py-2.5">
                 <span className="shrink-0 text-[var(--text-muted)]">Depth Strategy</span>
-                <span className="truncate font-mono text-[11px] text-emerald-400">
+                <span translate="no" className="truncate font-mono text-[11px] text-[var(--success)]">
                   Finite Reversed-Z
                 </span>
               </div>
               <div className="flex items-center justify-between px-3 py-2.5">
-                <span className="text-[var(--text-muted)]">Staging Ring</span>
-                <span className="font-mono text-[11px]">4 MB × 3 (Triple Buffered)</span>
+                <span translate="no" className="text-[var(--text-muted)]">Staging Ring</span>
+                <span className="font-mono text-[11px] tabular-nums">4&nbsp;MB × 3 (Triple Buffered)</span>
               </div>
               <div className="flex items-center justify-between px-3 py-2.5">
-                <span className="text-[var(--text-muted)]">BindGroup Layout</span>
-                <span className="font-mono text-[11px]">0:Frame · 1:Layer · 2:Draw · 3:Tex</span>
+                <span translate="no" className="text-[var(--text-muted)]">BindGroup Layout</span>
+                <span translate="no" className="font-mono text-[11px]">0:Frame / 1:Layer / 2:Draw / 3:Tex</span>
               </div>
             </div>
 
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-              <div className="flex items-center gap-1.5 font-semibold text-emerald-400">
-                <ShieldCheck className="h-4 w-4" />
+            <div className="rounded-lg border border-[var(--success)]/35 bg-[var(--success)]/10 p-3 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+              <div className="flex items-center gap-1.5 font-semibold text-[var(--success)]">
+                <ShieldCheck aria-hidden="true" className="h-4 w-4" />
                 <span>{locale === 'en' ? 'Mandatory Reversed-Z Verified' : '强制有限远平面 Reversed-Z 已启用'}</span>
               </div>
               <p className="mt-1">
@@ -366,55 +390,60 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
         </section>
 
         {/* 底部：FrameGraph 流水线 + 自动降级恢复阶梯 */}
-        <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 space-y-3">
-            <h2 className="text-[14px] font-bold">
+        <section className="grid grid-cols-1 gap-5 pb-6 lg:grid-cols-2">
+          <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-5">
+            <h2 className="text-[14px] font-semibold">
               {locale === 'en' ? 'FrameGraph Pass Pipeline' : 'FrameGraph 单帧渲染流水线'}
             </h2>
-            <div className="space-y-2">
+            <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
               {RENDER_GRAPH_STAGES.map((stage) => (
                 <div
                   key={stage.id}
-                  className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px]"
+                  className="flex items-center justify-between py-2.5 text-[12px]"
                 >
                   <div className="flex items-center gap-2.5">
-                    <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-bold text-[var(--accent)]">
+                    <span
+                      translate="no"
+                      className="rounded bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[var(--accent)]"
+                    >
                       {stage.id}
                     </span>
                     <span className="text-[var(--text-primary)]">
                       {locale === 'en' ? stage.labelEn : stage.labelZh}
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-[var(--text-muted)]">{stage.budget}</span>
+                  <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                    {stage.budget}
+                  </span>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 space-y-3">
-            <h2 className="text-[14px] font-bold">
+          <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-5">
+            <h2 className="text-[14px] font-semibold">
               {locale === 'en'
                 ? 'PerformanceManager Auto-Degradation Ladder'
                 : 'PerformanceManager 自适应降级与恢复阶梯'}
             </h2>
-            <div className="space-y-2">
+            <ol className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
               {DEGRADATION_LADDER.map((item) => (
-                <div
+                <li
                   key={item.step}
-                  className="flex items-center gap-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-2 text-[12px]"
+                  className="flex items-center gap-3 py-2.5 text-[12px]"
                 >
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] font-mono text-[10.5px] font-bold text-[var(--accent)]">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] font-mono text-[10.5px] font-semibold text-[var(--accent)] tabular-nums">
                     {item.step}
                   </span>
                   <span className="text-[var(--text-secondary)]">
                     {locale === 'en' ? item.en : item.zh}
                   </span>
-                </div>
+                </li>
               ))}
-            </div>
+            </ol>
           </div>
         </section>
       </div>
-    </div>
+    </main>
   );
 }

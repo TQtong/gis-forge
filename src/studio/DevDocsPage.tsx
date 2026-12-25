@@ -14,7 +14,6 @@ import {
   Layers,
   Package,
   ShieldCheck,
-  Terminal,
 } from 'lucide-react';
 import type { StudioLocale, StudioSceneId } from './types.ts';
 
@@ -300,21 +299,20 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-10">
+    <main className="h-full w-full overflow-y-auto bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      <div className="mx-auto max-w-6xl space-y-14 px-5 py-10 sm:px-8">
         {/* 页头 */}
-        <header className="flex flex-col justify-between gap-4 border-b border-[var(--border)] pb-6 md:flex-row md:items-end">
-          <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-1 font-mono text-[11px] font-semibold text-[var(--accent)]">
-              <Terminal className="h-3.5 w-3.5" />
-              <span>GIS-FORGE DEVELOPER CENTER</span>
-            </div>
-            <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
+        <header className="flex flex-col justify-between gap-4 border-b border-[var(--border)] pb-7 md:flex-row md:items-end">
+          <div className="max-w-2xl">
+            <p className="text-xs font-semibold text-[var(--accent)]">
+              {locale === 'en' ? 'Developer Documentation' : '开发者中心'}
+            </p>
+            <h1 className="mt-2 font-display text-2xl font-semibold tracking-tight sm:text-3xl">
               {locale === 'en'
                 ? 'Build Native WebGPU GIS Apps in Minutes'
-                : '开发者中心：选型、架构与扩展完全指南'}
+                : '选型、架构边界与扩展接入指南'}
             </h1>
-            <p className="mt-2 max-w-2xl text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+            <p className="mt-2.5 text-[14px] leading-relaxed text-[var(--text-secondary)]">
               {locale === 'en'
                 ? 'Choose the smallest Tree-Shakable L6 preset for your workload, inspect the strict L0–L6 architecture, and extend rendering or data layers safely through EP1–EP6.'
                 : '按业务维度挑选最轻量的 L6 预设包，深入理解受脚本强校验的 L0–L6 七层架构，并通过 EP1–EP6 安全扩展图层、后处理与数据源。'}
@@ -325,47 +323,53 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
             <button
               type="button"
               onClick={props.onOpenExamples}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-[12.5px] font-semibold text-slate-950 hover:opacity-95"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-4 py-2 text-[13px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
             >
               <span>{locale === 'en' ? 'Open Examples Lab' : '打开功能实验室'}</span>
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight aria-hidden="true" className="h-4 w-4" />
             </button>
           </div>
         </header>
 
         {/* 模块 1：L6 预设选型向导 */}
-        <section className="space-y-4">
+        <section className="space-y-5">
           <div className="flex items-center gap-2">
-            <Package className="h-5 w-5 text-[var(--accent)]" />
-            <h2 className="text-lg font-bold">
-              {locale === 'en' ? '1. L6 Preset Selection Wizard' : '1. L6 预设包按需选型向导'}
+            <Package aria-hidden="true" className="h-5 w-5 text-[var(--accent)]" />
+            <h2 className="font-display text-xl font-semibold">
+              {locale === 'en' ? 'L6 Preset Selection Wizard' : 'L6 预设包按需选型'}
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--border)] sm:grid-cols-2 lg:grid-cols-4">
             {PRESET_OPTIONS.map((opt) => {
               const active = opt.id === selectedPreset.id;
               return (
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setSelectedPresetId(opt.id)}
-                  className={`rounded-2xl border p-4 text-left transition ${
+                  className={`p-4 text-left transition-colors ${
                     active
-                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-md'
-                      : 'border-[var(--border)] bg-[var(--bg-panel)] hover:border-[var(--accent)]/50'
+                      ? 'bg-[var(--accent-soft)]'
+                      : 'bg-[var(--bg-panel)] hover:bg-[var(--bg-panel-hover)]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[14px] font-bold text-[var(--text-primary)]">
+                    <span translate="no" className="font-mono text-[14px] font-semibold text-[var(--text-primary)]">
                       {opt.className}
                     </span>
-                    <span className="rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[10.5px] text-emerald-400">
+                    <span
+                      translate="no"
+                      className="font-mono text-[11px] font-medium text-[var(--success)] tabular-nums"
+                    >
                       {opt.gzipTarget}
                     </span>
                   </div>
-                  <div className="mt-1 font-mono text-[11px] text-[var(--accent)]">{opt.pkg}</div>
-                  <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                  <div translate="no" className="mt-1 font-mono text-[11px] text-[var(--accent)]">
+                    {opt.pkg}
+                  </div>
+                  <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                     {locale === 'en' ? opt.summaryEn : opt.summaryZh}
                   </p>
                 </button>
@@ -374,14 +378,17 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
           </div>
 
           {/* 选中预设详情 + 一键复制代码 */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5">
-            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]">
+            <div className="flex flex-col justify-between gap-3 border-b border-[var(--border)] px-5 py-4 sm:flex-row sm:items-center">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-[15px] font-bold text-[var(--accent)]">
+                <div className="flex items-center gap-2.5">
+                  <span translate="no" className="font-mono text-[14px] font-semibold text-[var(--accent)]">
                     {selectedPreset.pkg}
                   </span>
-                  <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] text-emerald-400">
+                  <span
+                    translate="no"
+                    className="rounded bg-[var(--success)]/12 px-2 py-0.5 font-mono text-[11px] text-[var(--success)] tabular-nums"
+                  >
                     {selectedPreset.gzipTarget}
                   </span>
                 </div>
@@ -396,71 +403,90 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
                 <button
                   type="button"
                   onClick={() => void handleCopy('preset', selectedPreset.snippet)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] font-medium hover:border-[var(--accent)]"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-active)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] font-medium transition-colors hover:border-[var(--accent)]"
                 >
                   {copiedId === 'preset' ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--success)]" />
                   ) : (
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy aria-hidden="true" className="h-3.5 w-3.5" />
                   )}
-                  <span>{copiedId === 'preset' ? (locale === 'en' ? 'Copied' : '已复制') : (locale === 'en' ? 'Copy Code' : '复制代码')}</span>
+                  <span aria-live="polite">
+                    {copiedId === 'preset'
+                      ? locale === 'en'
+                        ? 'Copied'
+                        : '已复制'
+                      : locale === 'en'
+                        ? 'Copy Code'
+                        : '复制代码'}
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => props.onOpenWorkbench(selectedPreset.sceneId)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-slate-950"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
                 >
                   <span>{locale === 'en' ? 'Try Live Scene' : '在线体验对应场景'}</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
+                  <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
 
-            <pre className="mt-4 overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--bg-code)] p-4 font-mono text-[12px] leading-relaxed text-sky-100">
+            <pre className="overflow-x-auto bg-[var(--bg-code)] p-5 font-mono text-[12px] leading-relaxed text-slate-100">
               <code>{selectedPreset.snippet}</code>
             </pre>
           </div>
         </section>
 
         {/* 模块 2：L0–L6 七层严格架构浏览器 */}
-        <section className="space-y-4">
+        <section className="space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Layers className="h-5 w-5 text-[var(--accent)]" />
-              <h2 className="text-lg font-bold">
+              <Layers aria-hidden="true" className="h-5 w-5 text-[var(--accent)]" />
+              <h2 className="font-display text-xl font-semibold">
                 {locale === 'en'
-                  ? '2. Strict L0–L6 Seven-Layer Architecture'
-                  : '2. 严格 L0–L6 七层解耦架构图谱'}
+                  ? 'Strict L0–L6 Seven-Layer Architecture'
+                  : '严格 L0–L6 七层解耦架构'}
               </h2>
             </div>
-            <span className="hidden rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] text-emerald-400 sm:inline">
+            <span
+              translate="no"
+              className="hidden rounded border border-[var(--success)]/35 bg-[var(--success)]/10 px-2.5 py-1 font-mono text-[11px] text-[var(--success)] sm:inline"
+            >
               npm run check:deps · 0 violations
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="space-y-1.5 lg:col-span-5">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] lg:col-span-5">
               {ARCHITECTURE_LAYERS.map((layer, idx) => {
                 const active = idx === selectedLayerIdx;
                 return (
                   <button
                     key={layer.level}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setSelectedLayerIdx(idx)}
-                    className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
+                    className={`flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors ${
                       active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                        : 'border-[var(--border)] bg-[var(--bg-panel)] hover:border-[var(--accent)]/40'
+                        ? 'bg-[var(--accent-soft)]'
+                        : 'bg-[var(--bg-panel)] hover:bg-[var(--bg-panel-hover)]'
                     }`}
                   >
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-elevated)] font-mono text-[12px] font-bold text-[var(--accent)]">
+                    <span
+                      translate="no"
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded font-mono text-[12px] font-semibold ${
+                        active
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--accent)]'
+                      }`}
+                    >
                       {layer.level}
                     </span>
                     <div className="min-w-0">
                       <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
                         {locale === 'en' ? layer.nameEn : layer.nameZh}
                       </div>
-                      <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                      <div translate="no" className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
                         {layer.packages}
                       </div>
                     </div>
@@ -469,27 +495,33 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
               })}
             </div>
 
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 lg:col-span-7 flex flex-col justify-between">
-              <div className="space-y-3">
+            <div className="flex flex-col justify-between rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-6 lg:col-span-7">
+              <div className="space-y-4">
                 <div className="flex items-center gap-2.5">
-                  <span className="rounded-lg bg-[var(--accent)] px-2.5 py-1 font-mono text-[13px] font-bold text-slate-950">
+                  <span
+                    translate="no"
+                    className="rounded bg-[var(--accent)] px-2.5 py-0.5 font-mono text-[13px] font-semibold text-[var(--accent-ink)]"
+                  >
                     {selectedLayer.level}
                   </span>
-                  <h3 className="text-[16px] font-bold">
+                  <h3 className="font-display text-[17px] font-semibold">
                     {locale === 'en' ? selectedLayer.nameEn : selectedLayer.nameZh}
                   </h3>
                 </div>
-                <div className="rounded-xl bg-[var(--bg-elevated)] px-3 py-2 font-mono text-[11.5px] text-[var(--accent)]">
+                <div
+                  translate="no"
+                  className="rounded-md bg-[var(--bg-elevated)] px-3 py-2 font-mono text-[11.5px] text-[var(--accent)]"
+                >
                   {selectedLayer.packages}
                 </div>
-                <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                <p className="text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
                   {locale === 'en' ? selectedLayer.ruleEn : selectedLayer.ruleZh}
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {(locale === 'en' ? selectedLayer.highlightsEn : selectedLayer.highlightsZh).map((tag) => (
                     <span
                       key={tag}
-                      className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)]"
+                      className="rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)]"
                     >
                       {tag}
                     </span>
@@ -497,12 +529,12 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
                 </div>
               </div>
 
-              <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3.5 text-[12px] text-[var(--text-secondary)]">
+              <div className="mt-6 border-t border-[var(--border)] pt-4 text-[12.5px] text-[var(--text-secondary)]">
                 <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                  <ShieldCheck aria-hidden="true" className="h-4 w-4 text-[var(--success)]" />
                   <span>{locale === 'en' ? 'Dependency Boundary Rule' : '层级依赖硬规则'}</span>
                 </div>
-                <p className="mt-1 leading-relaxed">
+                <p className="mt-1.5 leading-relaxed">
                   {locale === 'en'
                     ? 'L1–L5 may only import same-layer, immediate lower-layer, or L0 core modules. No upward or circular imports are permitted; L6 composes L0–L5 via public exports only.'
                     : 'L1～L5 仅允许引用同层、直接下一层或 L0 基础包，严禁向上依赖与循环依赖；L0 不依赖任何上层；L6 仅通过各包公开入口组装。'}
@@ -513,45 +545,50 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
         </section>
 
         {/* 模块 3：EP1–EP6 扩展点与硬约束 */}
-        <section className="space-y-4">
+        <section className="space-y-5 pb-6">
           <div className="flex items-center gap-2">
-            <Blocks className="h-5 w-5 text-[var(--accent)]" />
-            <h2 className="text-lg font-bold">
+            <Blocks aria-hidden="true" className="h-5 w-5 text-[var(--accent)]" />
+            <h2 className="font-display text-xl font-semibold">
               {locale === 'en'
-                ? '3. EP1–EP6 Extension Points & Hard Contracts'
-                : '3. EP1–EP6 扩展体系与核心工程契约'}
+                ? 'EP1–EP6 Extension Points & Core Contracts'
+                : 'EP1–EP6 扩展体系与核心工程契约'}
             </h2>
           </div>
 
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--bg-panel)] p-5 space-y-4">
-            <div className="flex flex-wrap gap-1.5">
+          <div className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]">
+            <div className="flex flex-wrap gap-1 border-b border-[var(--border)] bg-[var(--bg-toolbar)] p-2.5">
               {EXTENSION_POINTS.map((ep, idx) => (
                 <button
                   key={ep.id}
                   type="button"
+                  aria-pressed={idx === selectedEpIdx}
                   onClick={() => setSelectedEpIdx(idx)}
-                  className={`rounded-lg px-3 py-1.5 font-mono text-[12px] font-semibold transition ${
+                  className={`rounded-md px-3 py-1.5 font-mono text-[12px] font-medium transition-colors ${
                     idx === selectedEpIdx
-                      ? 'bg-[var(--accent)] text-slate-950'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      ? 'bg-[var(--accent)] font-semibold text-[var(--accent-ink)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {ep.id} · {ep.name}
+                  {ep.id} {ep.name}
                 </button>
               ))}
             </div>
 
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
               <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
                 {locale === 'en' ? selectedEp.descEn : selectedEp.descZh}
               </p>
               <button
                 type="button"
                 onClick={() => void handleCopy('ep', selectedEp.snippet)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-active)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] transition-colors hover:border-[var(--accent)]"
               >
-                {copiedId === 'ep' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>
+                {copiedId === 'ep' ? (
+                  <Check aria-hidden="true" className="h-3.5 w-3.5 text-[var(--success)]" />
+                ) : (
+                  <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+                <span aria-live="polite">
                   {copiedId === 'ep'
                     ? locale === 'en'
                       ? 'Copied'
@@ -563,13 +600,13 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
               </button>
             </div>
 
-            <pre className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--bg-code)] p-4 font-mono text-[12px] leading-relaxed text-sky-100">
+            <pre className="overflow-x-auto bg-[var(--bg-code)] p-5 font-mono text-[12px] leading-relaxed text-slate-100">
               <code>{selectedEp.snippet}</code>
             </pre>
           </div>
 
-          {/* 引擎 4 大底层硬契约卡片 */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {/* 引擎 4 大底层硬契约（细线分栏） */}
+          <div className="grid grid-cols-1 gap-6 pt-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
               {
                 title: 'Finite Reversed-Z',
@@ -592,15 +629,15 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
                 descEn: 'Math, spatial trees, 9 analysis ops, and tile decoders built with zero external engine deps.',
               },
             ].map((item) => (
-              <div
-                key={item.title}
-                className="rounded-xl border border-[var(--border)] bg-[var(--bg-panel)] p-4"
-              >
-                <div className="flex items-center gap-2 font-mono text-[12.5px] font-bold text-[var(--accent)]">
-                  <Cpu className="h-4 w-4" />
+              <div key={item.title} className="border-t border-[var(--border-active)] pt-4">
+                <div
+                  translate="no"
+                  className="flex items-center gap-2 font-mono text-[12.5px] font-semibold text-[var(--accent)]"
+                >
+                  <Cpu aria-hidden="true" className="h-4 w-4" />
                   <span>{item.title}</span>
                 </div>
-                <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                <p className="mt-2 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                   {locale === 'en' ? item.descEn : item.descZh}
                 </p>
               </div>
@@ -608,6 +645,6 @@ export function DevDocsPage(props: DevDocsPageProps): ReactElement {
           </div>
         </section>
       </div>
-    </div>
+    </main>
   );
 }
