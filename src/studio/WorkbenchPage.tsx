@@ -200,6 +200,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
   const scene = useMemo(() => getStudioScene(sceneId), [sceneId]);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const cursorLabelRef = useRef<HTMLSpanElement>(null);
   const mapRef = useRef<MapFull | null>(null);
   const globeRef = useRef<Globe3D | null>(null);
   const imageryRef = useRef<WorkbenchImagery | null>(null);
@@ -262,7 +263,6 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     fps: 0,
     tiles: 0,
     memoryMb: 0,
-    cursorLabel: '—',
   });
 
   useEffect(() => {
@@ -323,6 +323,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     let frameCount = 0;
     let fpsEpoch = performance.now();
     let lastHudPublish = 0;
+    // 光标经纬度直接写入 DOM ref 并合帧到 rAF，彻底避免拖拽期间高频 React 整树重渲染。
+    let cursorRafId: number | null = null;
+    if (cursorLabelRef.current) {
+      cursorLabelRef.current.textContent = '—';
+    }
 
     // 延迟一拍启动，避免 React 19 StrictMode 开发期双挂载竞争 WebGPU 上下文
     const bootTimer = window.setTimeout(() => {
@@ -412,19 +417,30 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         };
 
         const canvas = globe.getCanvas();
+        let pendingClientX = 0;
+        let pendingClientY = 0;
         const onMovePointer = (ev: MouseEvent): void => {
-          const rect = canvas.getBoundingClientRect();
-          const hit = globe.screenToCartographic(ev.clientX - rect.left, ev.clientY - rect.top);
-          if (hit && Number.isFinite(hit[0]) && Number.isFinite(hit[1])) {
-            setHudStats((prev) => ({
-              ...prev,
-              cursorLabel: `${hit[0].toFixed(4)}°, ${hit[1].toFixed(4)}°`,
-            }));
-          }
+          // 鼠标按键按下拖动地球期间跳过光标经纬度采样，避免额外布局回流与主线程抖动。
+          if (ev.buttons !== 0) return;
+          pendingClientX = ev.clientX;
+          pendingClientY = ev.clientY;
+          if (cursorRafId !== null) return;
+          cursorRafId = window.requestAnimationFrame(() => {
+            cursorRafId = null;
+            if (!mounted || !cursorLabelRef.current) return;
+            const rect = canvas.getBoundingClientRect();
+            const hit = globe.screenToCartographic(
+              pendingClientX - rect.left,
+              pendingClientY - rect.top,
+            );
+            if (hit && Number.isFinite(hit[0]) && Number.isFinite(hit[1])) {
+              cursorLabelRef.current.textContent = `${hit[0].toFixed(4)}°, ${hit[1].toFixed(4)}°`;
+            }
+          });
         };
 
         globe.on('render', onRender);
-        canvas.addEventListener('mousemove', onMovePointer);
+        canvas.addEventListener('mousemove', onMovePointer, { passive: true, signal: abort.signal });
 
         void globe
           .ready()
@@ -533,15 +549,26 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           pointerDownPosRef.current = { x: ev.clientX, y: ev.clientY };
         };
 
+        let pendingClientX = 0;
+        let pendingClientY = 0;
         const onPointerMove = (ev: PointerEvent): void => {
-          const rect = canvas.getBoundingClientRect();
-          const coord = map.screenToCartographic(ev.clientX - rect.left, ev.clientY - rect.top);
-          if (coord && Number.isFinite(coord[0]) && Number.isFinite(coord[1])) {
-            setHudStats((prev) => ({
-              ...prev,
-              cursorLabel: `${coord[0].toFixed(4)}°, ${coord[1].toFixed(4)}°`,
-            }));
-          }
+          // 拖拽旋转/缩放/倾斜期间不采样悬浮坐标，并将悬浮读取合并至单帧 rAF 直接写 DOM。
+          if (ev.buttons !== 0) return;
+          pendingClientX = ev.clientX;
+          pendingClientY = ev.clientY;
+          if (cursorRafId !== null) return;
+          cursorRafId = window.requestAnimationFrame(() => {
+            cursorRafId = null;
+            if (!mounted || !cursorLabelRef.current) return;
+            const rect = canvas.getBoundingClientRect();
+            const coord = map.screenToCartographic(
+              pendingClientX - rect.left,
+              pendingClientY - rect.top,
+            );
+            if (coord && Number.isFinite(coord[0]) && Number.isFinite(coord[1])) {
+              cursorLabelRef.current.textContent = `${coord[0].toFixed(4)}°, ${coord[1].toFixed(4)}°`;
+            }
+          });
         };
 
         const onPointerUp = (ev: PointerEvent): void => {
@@ -692,10 +719,10 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           }
         };
 
-        canvas.addEventListener('pointerdown', onPointerDown);
-        canvas.addEventListener('pointermove', onPointerMove);
-        canvas.addEventListener('pointerup', onPointerUp);
-        canvas.addEventListener('dblclick', onDoubleClick);
+        canvas.addEventListener('pointerdown', onPointerDown, { signal: abort.signal });
+        canvas.addEventListener('pointermove', onPointerMove, { passive: true, signal: abort.signal });
+        canvas.addEventListener('pointerup', onPointerUp, { signal: abort.signal });
+        canvas.addEventListener('dblclick', onDoubleClick, { signal: abort.signal });
 
         void map
           .ready()
@@ -723,6 +750,10 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       mounted = false;
       abort.abort();
       window.clearTimeout(bootTimer);
+      if (cursorRafId !== null) {
+        window.cancelAnimationFrame(cursorRafId);
+        cursorRafId = null;
+      }
       imageryRef.current?.dispose();
       imageryRef.current = null;
       if (mapRef.current) {
@@ -1486,7 +1517,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         {/* 底部紧凑状态条（严格单行防换行，数字等宽 tabular-nums） */}
         <div className="flex h-7 shrink-0 items-center justify-between gap-2 overflow-hidden whitespace-nowrap border-t border-[var(--border)] bg-[var(--bg-toolbar)] px-3 font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
           <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
-            <span className="truncate">{hudStats.cursorLabel}</span>
+            <span ref={cursorLabelRef} className="truncate">—</span>
             <span aria-hidden="true" className="hidden shrink-0 text-[var(--border-active)] sm:inline">|</span>
             <span className="hidden shrink-0 sm:inline">
               Z{camera.zoom.toFixed(2)} P{camera.pitch.toFixed(0)}° B{camera.bearing.toFixed(0)}°

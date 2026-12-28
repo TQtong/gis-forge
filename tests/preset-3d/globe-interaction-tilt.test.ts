@@ -353,4 +353,92 @@ describe('Globe3D 左键拖拽南北极万向锁与斜视锚点约束', () => {
       camera.destroy();
     }
   });
+
+  it('在南北极锁位置支持绕极 360° 顺滑旋转、上下侧反向自旋且擦极拖拽不掉纬不产生 NaN', () => {
+    for (const sign of [1, -1] as const) {
+      const camera = createCamera3D({
+        position: { lon: 0, lat: sign * 89.2, alt: 12_000_000 },
+        pitch: -90 * DEG2RAD,
+        bearing: 0,
+      });
+      try {
+        const { handlers } = buildHarness(camera, true);
+        const startFrame = computeGlobeCamera(camera, camera.update(0, VIEWPORT), VIEWPORT);
+        const poleScreen = globeToScreen(0, sign * 90, 0, startFrame);
+        expect(poleScreen).not.toBeNull();
+
+        // 1. 绕极点 R = 100 px 连续画满 360°：不得在 3 点 / 9 点处掉纬度，且总经度变化接近 ±360°。
+        const radius = 100;
+        let totalLon = 0;
+        let minAbsLat = 90;
+        let prevLon = camera.getPosition().lon;
+        const startX = poleScreen![0] + radius;
+        const startY = poleScreen![1];
+        handlers.onMouseDown({ button: 0, clientX: startX, clientY: startY } as MouseEvent);
+        for (let s = 1; s <= 24; s++) {
+          const angle = (s / 24) * Math.PI * 2;
+          const x = poleScreen![0] + radius * Math.cos(angle);
+          const y = poleScreen![1] + radius * Math.sin(angle);
+          handlers.onMouseMove({ button: 0, clientX: x, clientY: y } as MouseEvent);
+          const pos = camera.getPosition();
+          expect(Number.isFinite(pos.lon)).toBe(true);
+          expect(Number.isFinite(pos.lat)).toBe(true);
+          const dLon = ((pos.lon - prevLon + 540) % 360) - 180;
+          totalLon += dLon;
+          minAbsLat = Math.min(minAbsLat, Math.abs(pos.lat));
+          prevLon = pos.lon;
+        }
+        handlers.onMouseUp({ button: 0, clientX: startX, clientY: startY } as MouseEvent);
+
+        expect(Math.abs(totalLon)).toBeGreaterThan(350);
+        expect(Math.abs(totalLon)).toBeLessThan(370);
+        expect(Math.sign(totalLon)).toBe(sign);
+        expect(minAbsLat).toBeGreaterThan(88);
+        assertHorizonLevelAndNorthUp(camera);
+
+        // 2. 在精确极点像素上起拖并垂直滑动，不得产生 NaN 或 180° 突跳。
+        const beforeExactLon = camera.getPosition().lon;
+        handlers.onMouseDown({ button: 0, clientX: poleScreen![0], clientY: poleScreen![1] } as MouseEvent);
+        handlers.onMouseMove({ button: 0, clientX: poleScreen![0], clientY: poleScreen![1] + sign * 24 } as MouseEvent);
+        handlers.onMouseUp({ button: 0, clientX: poleScreen![0], clientY: poleScreen![1] + sign * 24 } as MouseEvent);
+        const afterExact = camera.getPosition();
+        expect(Number.isFinite(afterExact.lon)).toBe(true);
+        expect(Number.isFinite(afterExact.lat)).toBe(true);
+        expect(Math.abs(((afterExact.lon - beforeExactLon + 540) % 360) - 180)).toBeLessThan(5);
+      } finally {
+        camera.destroy();
+      }
+    }
+
+    // 3. 北极上方（极点对侧）与下方（相机同侧）向右拖拽必须沿相反方向旋转。
+    const camAbove = createCamera3D({
+      position: { lon: 0, lat: 88, alt: 12_000_000 },
+      pitch: -90 * DEG2RAD,
+      bearing: 0,
+    });
+    const camBelow = createCamera3D({
+      position: { lon: 0, lat: 88, alt: 12_000_000 },
+      pitch: -90 * DEG2RAD,
+      bearing: 0,
+    });
+    try {
+      const above = buildHarness(camAbove, true);
+      above.handlers.onMouseDown({ button: 0, clientX: 640, clientY: 240 } as MouseEvent);
+      above.handlers.onMouseMove({ button: 0, clientX: 670, clientY: 240 } as MouseEvent);
+      above.handlers.onMouseUp({ button: 0, clientX: 670, clientY: 240 } as MouseEvent);
+
+      const below = buildHarness(camBelow, true);
+      below.handlers.onMouseDown({ button: 0, clientX: 640, clientY: 480 } as MouseEvent);
+      below.handlers.onMouseMove({ button: 0, clientX: 670, clientY: 480 } as MouseEvent);
+      below.handlers.onMouseUp({ button: 0, clientX: 670, clientY: 480 } as MouseEvent);
+
+      const dLonAbove = ((camAbove.getPosition().lon + 540) % 360) - 180;
+      const dLonBelow = ((camBelow.getPosition().lon + 540) % 360) - 180;
+      expect(dLonAbove).toBeGreaterThan(3);
+      expect(dLonBelow).toBeLessThan(-3);
+    } finally {
+      camAbove.destroy();
+      camBelow.destroy();
+    }
+  });
 });

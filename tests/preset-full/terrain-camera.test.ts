@@ -874,4 +874,159 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
       map.remove();
     }
   });
+
+  it('coasts smoothly with Cesium-style 3D inertiaSpin for 500 Hz and 60 Hz mice while enforcing polar lock', async () => {
+    let nowMs = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    let rafCallback: FrameRequestCallback | null = null;
+    const { map, canvas } = await createFullMap({
+      mode: '3d',
+      center: [0, 88.5],
+      zoom: 2.6,
+      bearing: 0,
+      pitch: 0,
+    });
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      vi.fn((cb: FrameRequestCallback) => {
+        rafCallback = cb;
+        return 1;
+      }),
+    );
+
+    try {
+      const moveEnds = vi.fn();
+      map.on('moveend', moveEnds);
+
+      // 模拟 500 Hz 高回报率鼠标在北极点上方（y=260）向右轻拂 12 步（每步 2 ms、10 px）。
+      canvas.dispatchEvent(
+        Object.assign(new Event('mousedown', { cancelable: true }), { button: 0, clientX: 540, clientY: 260 }),
+      );
+      for (let i = 1; i <= 12; i++) {
+        nowMs += 2;
+        window.dispatchEvent(
+          Object.assign(new Event('mousemove', { cancelable: true }), { button: 0, clientX: 540 + i * 10, clientY: 260 }),
+        );
+      }
+      nowMs += 2;
+      window.dispatchEvent(
+        Object.assign(new Event('mouseup', { cancelable: true }), { button: 0, clientX: 660, clientY: 260 }),
+      );
+
+      expect(map.isMoving()).toBe(true);
+      const releaseLon = map.getCenter()[0];
+
+      // 推进渲染帧（60 FPS = 16.67 ms/帧），验证松手后惯性沿同一方向平滑衰减、严格锁极、并最终平稳停靠。
+      const stepDeltas: number[] = [];
+      let prevLon = releaseLon;
+      for (let frame = 0; frame < 120; frame++) {
+        nowMs += 16.67;
+        (map as unknown as { _renderFrame: () => void })._renderFrame();
+        const [lon, lat] = map.getCenter();
+        expect(Math.abs(lat)).toBeLessThanOrEqual(89.5);
+        expect(map.getBearing()).toBe(0);
+        const dLon = ((lon - prevLon + 540) % 360) - 180;
+        if (Math.abs(dLon) > 1e-6) stepDeltas.push(dLon);
+        prevLon = lon;
+        if (!map.isMoving()) break;
+      }
+
+      expect(stepDeltas.length).toBeGreaterThan(8);
+      // 北极上方右拖对应正向经度自旋，惯性阶段方向一致且末段步长单调衰减。
+      expect(stepDeltas[0]).toBeGreaterThan(0);
+      expect(stepDeltas[stepDeltas.length - 1]).toBeGreaterThan(0);
+      expect(stepDeltas[stepDeltas.length - 1]).toBeLessThan(stepDeltas[0]);
+      expect(map.isMoving()).toBe(false);
+      expect(moveEnds).toHaveBeenCalledTimes(1);
+
+      // 拖拽后停稳 90 ms 再松手不应触发惯性滑行。
+      canvas.dispatchEvent(
+        Object.assign(new Event('mousedown', { cancelable: true }), { button: 0, clientX: 600, clientY: 400 }),
+      );
+      nowMs += 16;
+      window.dispatchEvent(
+        Object.assign(new Event('mousemove', { cancelable: true }), { button: 0, clientX: 650, clientY: 400 }),
+      );
+      nowMs += 90;
+      window.dispatchEvent(
+        Object.assign(new Event('mouseup', { cancelable: true }), { button: 0, clientX: 650, clientY: 400 }),
+      );
+      expect(map.isMoving()).toBe(false);
+
+      // 再次甩动触发惯性后，调用 stop() 必须立即终止并派发 moveend。
+      canvas.dispatchEvent(
+        Object.assign(new Event('mousedown', { cancelable: true }), { button: 0, clientX: 560, clientY: 400 }),
+      );
+      for (let i = 1; i <= 4; i++) {
+        nowMs += 16;
+        window.dispatchEvent(
+          Object.assign(new Event('mousemove', { cancelable: true }), { button: 0, clientX: 560 + i * 24, clientY: 400 }),
+        );
+      }
+      nowMs += 4;
+      window.dispatchEvent(
+        Object.assign(new Event('mouseup', { cancelable: true }), { button: 0, clientX: 656, clientY: 400 }),
+      );
+      expect(map.isMoving()).toBe(true);
+      map.stop();
+      expect(map.isMoving()).toBe(false);
+      expect(moveEnds).toHaveBeenCalledTimes(2);
+      void rafCallback;
+    } finally {
+      nowSpy.mockRestore();
+      map.remove();
+    }
+  });
+
+  it('short-circuits Map2D pointer move dispatch when no mousemove listeners exist', async () => {
+    const { map, canvas } = await createFullMap({
+      mode: '3d',
+      center: [108, 34],
+      zoom: 2.6,
+      bearing: 0,
+      pitch: 0,
+    });
+    try {
+      const rectSpy = vi.spyOn(canvas, 'getBoundingClientRect');
+      const unprojectSpy = vi.spyOn(map, 'unproject');
+
+      // 无 mousemove 监听器时，画布悬浮移动完全零回流、零反投影。
+      for (let i = 0; i < 15; i++) {
+        canvas.dispatchEvent(
+          Object.assign(new Event('mousemove', { cancelable: true }), { button: 0, clientX: 400 + i * 5, clientY: 360 }),
+        );
+      }
+      expect(rectSpy).not.toHaveBeenCalled();
+      expect(unprojectSpy).not.toHaveBeenCalled();
+
+      // 拖拽期间每步最多读取一次 getBoundingClientRect（绝不因 _emitPointerEvent 重复回流）。
+      rectSpy.mockClear();
+      canvas.dispatchEvent(
+        Object.assign(new Event('mousedown', { cancelable: true }), { button: 0, clientX: 600, clientY: 400 }),
+      );
+      const afterDownCalls = rectSpy.mock.calls.length;
+      expect(afterDownCalls).toBe(1);
+      for (let i = 1; i <= 10; i++) {
+        window.dispatchEvent(
+          Object.assign(new Event('mousemove', { cancelable: true }), { button: 0, clientX: 600 + i * 4, clientY: 400 }),
+        );
+      }
+      expect(rectSpy.mock.calls.length - afterDownCalls).toBe(10);
+      window.dispatchEvent(
+        Object.assign(new Event('mouseup', { cancelable: true }), { button: 0, clientX: 640, clientY: 400 }),
+      );
+
+      // 一旦用户显式订阅 mousemove，事件必须按原契约正常派发并返回有效经纬度。
+      const onMove = vi.fn();
+      map.on('mousemove', onMove);
+      canvas.dispatchEvent(
+        Object.assign(new Event('mousemove', { cancelable: true }), { button: 0, clientX: 600, clientY: 400 }),
+      );
+      expect(onMove).toHaveBeenCalledTimes(1);
+      expect(Number.isFinite(onMove.mock.calls[0]![0].lngLat[0])).toBe(true);
+      expect(Number.isFinite(onMove.mock.calls[0]![0].lngLat[1])).toBe(true);
+    } finally {
+      map.remove();
+    }
+  });
 });

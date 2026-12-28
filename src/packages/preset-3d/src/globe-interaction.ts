@@ -8,7 +8,7 @@
 import { createCameraAnchorConstraint, eastNorthUpToFixedFrame, type Camera3D, type CameraAnchorConstraint } from '../../camera-3d/src/index.ts';
 import type { GlobeInteractionState, MorphState } from './globe-types.ts';
 import {
-    _panEast, _panPlaneNormal, _panRejA, _panRejB,
+    _panRejA, _panRejB,
     _panTmpA, _panTmpB, _panRotationAxis, _panRefinedECEF, _panBasis1, _panBasis2,
     _zoomDir, _zoomUnitPos,
     _zoomCenterHit,
@@ -318,7 +318,15 @@ function pan3D(
     }
 
     // ─── 默认约束轴分支（constrainedAxis = UNIT_Z）───
-    applyConstrainedPanStep(camera3D, axis, p0, p1);
+    // 使用本步指针位移长度限制贴极自旋角速度，避免在极点 1~3 px 旁擦过时瞬间甩出大角度。
+    const vp = getViewport();
+    const dragPx = Math.hypot(sx - state.spinLastScreenX, sy - state.spinLastScreenY);
+    const maxStepPhiRad = Math.atan(dragPx / PAN_MIN_POLAR_SPIN_LEVER_PX);
+    let remainingPhiRad = maxStepPhiRad;
+
+    applyConstrainedPanStep(camera3D, axis, p0, p1, remainingPhiRad, vp.height, _panStepResult);
+    if (_panStepResult.damped) return;
+    remainingPhiRad = Math.max(0, remainingPhiRad - Math.abs(_panStepResult.deltaPhi));
 
     // 在严格遵守 constrainedAxis（仅 rotateRight / rotateUp）的前提下，
     // 利用实时 Float64 相机射线对 WGS84 椭球斜视耦合残差做最多 3 次精化，
@@ -333,7 +341,9 @@ function pan3D(
 
         const camBefore = camera3D.getPositionECEF();
         const bx = camBefore[0], by = camBefore[1], bz = camBefore[2];
-        applyConstrainedPanStep(camera3D, axis, p0, p1Next);
+        applyConstrainedPanStep(camera3D, axis, p0, p1Next, remainingPhiRad, vp.height, _panStepResult);
+        remainingPhiRad = Math.max(0, remainingPhiRad - Math.abs(_panStepResult.deltaPhi));
+        if (_panStepResult.damped) break;
         const camAfter = camera3D.getPositionECEF();
         const dxPos = camAfter[0] - bx;
         const dyPos = camAfter[1] - by;
@@ -351,112 +361,206 @@ const PAN_REFINE_DOT_CONVERGED = 1.0 - 1e-14;
 /** pan3D 约束轴精化最小位移平方阈值（米²）：相机触及南北极锁时立即终止迭代。 */
 const PAN_REFINE_MIN_MOVE_SQ_M2 = 1e-10;
 
+/** 赤道投影退化阈值（单位球半径）：小于此值视为落在精确南北极点，跳过方位角计算防除零与 NaN。 */
+const PAN_POLE_RHO_EPSILON = 1e-12;
+
+/** 极轴阻尼软核屏幕半径（CSS 像素）：平滑收敛 1~3 px 贴极擦过拖拽的奇异角速度。 */
+const PAN_POLAR_SPINDLE_CORE_PX = 10;
+
+/** 极轴阻尼软核最大角半径（弧度，≈ 2.29°）：防止极高空视角下阻尼核过度扩张。 */
+const PAN_MAX_POLAR_SPINDLE_CORE_RAD = 0.04;
+
+/** 极区自旋最小等效杠杆臂（CSS 像素）：约束单步方位角增量不超过 atan(dragPx / 16)。 */
+const PAN_MIN_POLAR_SPIN_LEVER_PX = 16;
+
+/** 子午面投影平滑退化半径（单位球）：仅在赤道东西边缘局部东轴附近向地心纬差平滑过渡。 */
+const PAN_MERIDIAN_LIMB_BLEND_RADIUS = 0.35;
+
+/** 相机位置赤道投影退化阈值（占相机半径比例）：低于此值时改用 cross(right, axis) 恢复子午面参考轴。 */
+const PAN_MERIDIAN_AXIS_EPSILON = 1e-6;
+
+/** 约束轴单步求解结果复写结构，避免热路径每帧分配临时对象。 */
+const _panStepResult = { deltaPhi: 0, damped: false };
+
 /**
- * 执行一次严格遵守 `constrainedAxis`（默认 `UNIT_Z`）的球面经纬角分解旋转。
+ * 将弧度差包裹至 `(-π, π]` 区间，避免跨越 ±π 经线或子午面象限时产生 360° 突跳。
  *
- * 对标 CesiumJS `ScreenSpaceCameraController.js` `pan3D` 的约束轴分支：
- * 仅调用 `camera3D.rotateRight(deltaPhi)` 与 `camera3D.rotateUp(deltaTheta)`，
- * 由 `Camera3D._rotateUp` 内的 `northParallel` / `southParallel` 与 `angleToAxis - EPSILON4`
- * 保证镜头绝不翻越北极或南极，也不引入无约束 trackball 的滚转漂移。
+ * @param rad - 原始弧度角差
+ * @returns 包裹后的最短有符号弧度角差
+ * @stability internal
+ * @example wrapAngleRad(Math.PI * 1.5)
+ */
+function wrapAngleRad(rad: number): number {
+    let wrapped = (rad + Math.PI) % TWO_PI;
+    if (wrapped <= 0) wrapped += TWO_PI;
+    return wrapped - Math.PI;
+}
+
+/**
+ * 计算当前相机在 `axis` 赤道平面上的单位子午面参考向量（指向相机所在经线方向）。
+ *
+ * 常规纬度下直接取相机位置的赤道投影；当相机位于极点奇异域时，
+ * 依据 `Camera3D._rotateUp` 的离极旋转轴 `right`，使用 `normalize(cross(right, axis))`
+ * 保持与真实离极子午面完全一致。
+ *
+ * @param out - 输出单位参考向量（长度 3，Float64Array）
+ * @param camera3D - ECEF 相机实例
+ * @param axis - 单位约束轴（默认 `UNIT_Z`）
+ * @returns 写入后的 `out` 引用
+ * @stability internal
+ * @example computeMeridianReference(_panRejA, camera3D, axis)
+ */
+function computeMeridianReference(
+    out: Float64Array,
+    camera3D: Camera3D,
+    axis: Float64Array,
+): Float64Array {
+    const camPos = camera3D.getPositionECEF();
+    const camLen = v3Length(camPos);
+    const proj = v3Dot(camPos, axis);
+    out[0] = camPos[0] - proj * axis[0];
+    out[1] = camPos[1] - proj * axis[1];
+    out[2] = camPos[2] - proj * axis[2];
+    const rejLen = v3Length(out);
+    if (camLen > 0 && rejLen > camLen * PAN_MERIDIAN_AXIS_EPSILON) {
+        const inv = 1 / rejLen;
+        out[0] *= inv;
+        out[1] *= inv;
+        out[2] *= inv;
+        return out;
+    }
+    // 相机已精确重合极轴时，沿 Camera3D 离极旋转轴（right）对应的子午面方向求解。
+    v3Cross(out, camera3D.getRight(), axis);
+    v3Normalize(out, out);
+    return out;
+}
+
+/**
+ * 执行一次严格遵守 `constrainedAxis`（默认 `UNIT_Z`）的连续无分支球面经纬角分解旋转。
+ *
+ * 相比旧版按 `side0/side1` 象限硬分支的实现（绕极点 3 点/9 点钟旋转时会误判跨极并瞬间掉纬），
+ * 本实现分两步完成：
+ * 1. 在 `axis` 垂直平面内直接用 `atan2(sinD, cosD)` 求解 `deltaPhi`，结合 C¹ Hermite 对跖阻尼、
+ *    屏幕空间极点软核阻尼与杠杆臂角速上限，确保绕极旋转全向跟手、穿极不反转、精确点极无 NaN；
+ * 2. 将锚点 `p0` 投影到旋后子午面、将当前点 `p1` 投影到旋前子午面，以零分支 `atan2(w, pm)`
+ *    连续求出纬度旋转 `deltaLat`，仅在赤道东西边缘局部东轴附近平滑混合地心纬差，最后经
+ *    `camera3D.rotateUp(-deltaLat)` 应用（保留 `Camera3D` 内置极锁与零滚转）。
  *
  * @param camera3D - ECEF 相机实例
  * @param axis - 单位约束轴（默认 `[0, 0, 1]`）
  * @param p0 - 拖拽锚点 ECEF 坐标（米）
  * @param p1 - 当前指针下椭球交点 ECEF 坐标（米）
+ * @param maxStepPhiRad - 本步允许的最大方位角变化（弧度）
+ * @param viewportHeight - 当前视口 CSS 高度（像素）
+ * @param outResult - 复用的单步输出结构（记录实际 `deltaPhi` 与是否触发极核阻尼）
+ * @returns 写入后的 `outResult` 引用
+ * @stability internal
+ * @example applyConstrainedPanStep(camera3D, axis, p0, p1, 0.5, 720, _panStepResult)
  */
 function applyConstrainedPanStep(
     camera3D: Camera3D,
     axis: Float64Array,
     p0: Float64Array,
     p1: Float64Array,
-): void {
-    // ─── basis0 = constrainedAxis ────────────────
-    // basis1 = mostOrthogonalAxis cross
+    maxStepPhiRad: number,
+    viewportHeight: number,
+    outResult: { deltaPhi: number; damped: boolean },
+): { deltaPhi: number; damped: boolean } {
+    outResult.deltaPhi = 0;
+    outResult.damped = false;
+
+    // 归一化到单位球方向，消除不同海拔/椭球扁率对点积和反三角函数尺度的扰动。
+    v3Normalize(_panTmpA, p0);
+    v3Normalize(_panTmpB, p1);
+
+    // 构造与约束轴匹配的右手正交基 (basis1, basis2, axis)，其中 basis1 × basis2 = axis。
     mostOrthogonalBasis(_panBasis1, axis);
-    // basis2 = cross(basis0, basis1)
     v3Cross(_panBasis2, axis, _panBasis1);
 
-    // ─── p0 球坐标 (theta, phi) ──────────────────
-    const startRho = v3Length(p0);
-    const startDot = v3Dot(axis, p0);
-    const startTheta = Math.acos(clamp(startDot / startRho, -1, 1));
+    const u0 = v3Dot(_panTmpA, _panBasis1);
+    const v0 = v3Dot(_panTmpA, _panBasis2);
+    const w0 = clamp(v3Dot(_panTmpA, axis), -1, 1);
+    const rho0 = Math.hypot(u0, v0);
 
-    // startRej = p0 - startDot * axis
-    v3Scale(_panRejA, axis, startDot);
-    v3Sub(_panRejA, p0, _panRejA);
-    v3Normalize(_panRejA, _panRejA);
+    const u1 = v3Dot(_panTmpB, _panBasis1);
+    const v1 = v3Dot(_panTmpB, _panBasis2);
+    const w1 = clamp(v3Dot(_panTmpB, axis), -1, 1);
+    const rho1 = Math.hypot(u1, v1);
 
-    let startPhi = Math.acos(clamp(v3Dot(_panRejA, _panBasis1), -1, 1));
-    if (v3Dot(_panRejA, _panBasis2) < 0) {
-        startPhi = TWO_PI - startPhi;
-    }
+    // 1. 绕约束轴的连续方位角增量 deltaPhi = wrap(phi(p0) - phi(p1))。
+    let deltaPhi = 0;
+    let poleDamped = false;
+    if (rho0 > PAN_POLE_RHO_EPSILON && rho1 > PAN_POLE_RHO_EPSILON) {
+        const invRho = 1 / (rho0 * rho1);
+        const cosD = clamp((u0 * u1 + v0 * v1) * invRho, -1, 1);
+        const sinD = (v0 * u1 - u0 * v1) * invRho;
+        const rawPhi = Math.atan2(sinD, cosD);
+        let weight = 1;
 
-    // ─── p1 球坐标 (theta, phi) ──────────────────
-    const endRho = v3Length(p1);
-    const endDot = v3Dot(axis, p1);
-    const endTheta = Math.acos(clamp(endDot / endRho, -1, 1));
-
-    v3Scale(_panRejB, axis, endDot);
-    v3Sub(_panRejB, p1, _panRejB);
-    v3Normalize(_panRejB, _panRejB);
-
-    let endPhi = Math.acos(clamp(v3Dot(_panRejB, _panBasis1), -1, 1));
-    if (v3Dot(_panRejB, _panBasis2) < 0) {
-        endPhi = TWO_PI - endPhi;
-    }
-
-    // ─── deltaPhi（水平旋转，包裹至 [-π, π] 防止跨越 0/2π 经线时突跳 360°）───
-    let deltaPhi = startPhi - endPhi;
-    if (deltaPhi > Math.PI) {
-        deltaPhi -= TWO_PI;
-    } else if (deltaPhi < -Math.PI) {
-        deltaPhi += TWO_PI;
-    }
-
-    // ─── 极区同/异侧判断（对标 Cesium SSCC pan3D）───
-    // planeNormal = normalize(cross(axis, east)) 指向背离相机的一侧：
-    //   side < 0 表示与相机同侧；side > 0 表示位于极点对侧。
-    const camPos = camera3D.getPositionECEF();
-    v3Cross(_panEast, axis, camPos);
-    if (v3Length(_panEast) < 1e-10) {
-        v3Copy(_panEast, camera3D.getRight());
-    }
-    v3Cross(_panPlaneNormal, axis, _panEast);
-    v3Normalize(_panPlaneNormal, _panPlaneNormal);
-
-    const side0 = v3Dot(_panPlaneNormal, p0);
-    const side1 = v3Dot(_panPlaneNormal, p1);
-    const northernHemisphere = v3Dot(camPos, axis) >= 0;
-
-    let deltaTheta: number;
-    if (side0 > 0 && side1 > 0) {
-        // 两点均在极点对侧
-        deltaTheta = endTheta - startTheta;
-    } else if (side0 <= 0 && side1 <= 0) {
-        // 两点均在相机同侧（常规中低纬度）
-        deltaTheta = startTheta - endTheta;
-    } else if (side0 > 0 && side1 <= 0) {
-        // 从极点对侧跨越至相机侧：北半球用极距和，南半球用 (π - θ) 极距和
-        deltaTheta = northernHemisphere
-            ? -(startTheta + endTheta)
-            : (Math.PI - startTheta) + (Math.PI - endTheta);
-        // 跨极点瞬间 p0/p1 位于相反经线，抑制 180° 水平自旋
-        if (Math.abs(deltaPhi) > HALF_PI) {
-            deltaPhi = 0;
+        // 当 p0 与 p1 夹角超过 90°（直穿极点）时用 C¹ Hermite 曲线平滑衰减，消除 180° 瞬时反转；
+        // 常规绕极画圆和水平/斜向拖拽（cosD >= 0）完全不衰减。
+        if (cosD < 0) {
+            const s = 1 + cosD;
+            weight *= s * s * (3 - 2 * s);
+            poleDamped = true;
         }
-    } else {
-        // 从相机侧跨越至极点对侧
-        deltaTheta = northernHemisphere
-            ? startTheta + endTheta
-            : -((Math.PI - startTheta) + (Math.PI - endTheta));
-        if (Math.abs(deltaPhi) > HALF_PI) {
-            deltaPhi = 0;
+
+        // 依据当前相机海拔估算屏幕中心地面分辨率，构造随缩放自适应的极轴软核阻尼。
+        const camPos = camera3D.getPositionECEF();
+        const alt = Math.max(1, v3Length(camPos) - WGS84_A);
+        const fov = camera3D.state.fov;
+        const safeHeight = viewportHeight > 0 ? viewportHeight : 720;
+        const metersPerPixel = (2 * alt * Math.tan(fov * 0.5)) / safeHeight;
+        const coreRad = Math.min(
+            PAN_MAX_POLAR_SPINDLE_CORE_RAD,
+            (PAN_POLAR_SPINDLE_CORE_PX * metersPerPixel) / WGS84_A,
+        );
+        const rMin = Math.min(rho0, rho1);
+        if (coreRad > 0 && rMin < coreRad * 2.5) {
+            const ratio = rMin / coreRad;
+            const coreWeight = (ratio * ratio) / (1 + ratio * ratio);
+            weight *= coreWeight;
+            if (coreWeight < 0.85) poleDamped = true;
+        }
+
+        deltaPhi = rawPhi * weight;
+        if (Math.abs(deltaPhi) > maxStepPhiRad) {
+            deltaPhi = Math.sign(deltaPhi) * maxStepPhiRad;
+            poleDamped = true;
         }
     }
 
-    // ─── 应用受约束旋转（rotateUp 内部按 EPSILON2/EPSILON4 强制钳制在南北极内）───
-    camera3D.rotateRight(deltaPhi);
-    camera3D.rotateUp(deltaTheta);
+    // 2. 记录旋前子午面参考轴 mOld，应用 rotateRight(deltaPhi) 后再取旋后子午面 mNew。
+    computeMeridianReference(_panRejA, camera3D, axis);
+    if (deltaPhi !== 0) {
+        camera3D.rotateRight(deltaPhi);
+    }
+    computeMeridianReference(_panRejB, camera3D, axis);
+
+    // 将锚点 p0 投影到旋后子午面 mNew，将当前命中点 p1 投影到旋前子午面 mOld：
+    // 由于 rotateRight(deltaPhi) 已令 p1 的方位角对齐至 p0，atan2(w, pm) 之差在相机同侧、
+    // 极点对侧、跨极拖拽及 3 点/9 点绕极画圆时全程连续无跳变。
+    const p0m = v3Dot(_panTmpA, _panRejB);
+    const p1m = v3Dot(_panTmpB, _panRejA);
+    const rawAlpha = wrapAngleRad(Math.atan2(w0, p0m) - Math.atan2(w1, p1m));
+    const rMerid = Math.min(Math.hypot(p0m, w0), Math.hypot(p1m, w1));
+    let deltaLat = rawAlpha;
+    if (rMerid < PAN_MERIDIAN_LIMB_BLEND_RADIUS) {
+        // 赤道东西边缘是局部东轴旋转的固定点，靠近时以 Hermite 权重向直接地心纬差平滑过渡。
+        const t = rMerid / PAN_MERIDIAN_LIMB_BLEND_RADIUS;
+        const wMerid = t * t * (3 - 2 * t);
+        deltaLat = wMerid * rawAlpha + (1 - wMerid) * (Math.asin(w0) - Math.asin(w1));
+    }
+
+    // Camera3D.rotateUp(angle) 内部令 a = -angle 并沿 +axis 增加纬度 a，
+    // 因此传入 -deltaLat 使相机纬度精确变化 +deltaLat，同时保留南北极锁与零滚转。
+    if (deltaLat !== 0) {
+        camera3D.rotateUp(-deltaLat);
+    }
+
+    outResult.deltaPhi = deltaPhi;
+    outResult.damped = poleDamped;
+    return outResult;
 }
 
 // ═══════════════════════════════════════════════════════════════

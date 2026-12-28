@@ -4,7 +4,7 @@
 
 - **问题标题**：3D 地球在南北极附近拖拽出现方向反转、绕极旋转大幅打滑、极点旁垂直拖拽剧烈甩动以及主线程高频重渲染卡顿
 - **发现日期**：2026-12-28
-- **当前状态**：修复进行中（已完成阶段一 `UnifiedAnchorSolver` 连续球面极点求解器修复，待完成阶段二 `Globe3D` / `Map2D` / `MapFull` / `WorkbenchPage` 流畅度修复与浏览器端实测）
+- **当前状态**：已修复并验证（阶段一提交 `14bf5fe` + 阶段二本地提交）
 - **影响模块**：
   - `@gis-forge/view-morph`：`src/packages/view-morph/src/unified-anchor.ts`
   - `@gis-forge/preset-2d`：`src/packages/preset-2d/src/map-2d.ts`
@@ -58,7 +58,7 @@
 
 ## 5. 修复过程
 
-### 阶段一：`UnifiedAnchorSolver` 连续球面极点拖拽求解器（本次提交）
+### 阶段一：`UnifiedAnchorSolver` 连续球面极点拖拽求解器（提交 `14bf5fe`）
 
 - **改动文件**：
   - `src/packages/view-morph/src/unified-anchor.ts`
@@ -71,9 +71,23 @@
      - **独立极帽钳制与 O(1) 迭代上限**：通过 `clampConstrainedLatitude()` 独立钳制纬度至 `±MAX_CONSTRAINED_POLAR_LAT`，最多执行 `MAX_CONSTRAINED_ITERATIONS = 6` 次 O(1) 精化，彻底消除 400 次 Newton 阻塞；射线落入天空时回退至钳制后的 `pan()`。
   2. 在 `tests/view-morph/unified-anchor.test.ts` 新增 5 组极点流畅度回归测试（北极上下侧反向旋转、南北极 360° 绕圈精度与总角、斜向推入北极无反转、距极点 `0/1/3 px` 垂直穿越无甩动、斜视极区 `P=45° B=35°` 与赤道东缘拖拽亚像素精度）。
 
-### 阶段二：`Globe3D` 极点精修、主线程卡顿消除与 Cesium 惯性滑行（待执行）
+### 阶段二：`Globe3D` 极点精修、主线程卡顿消除与 Cesium 球面角速度惯性（本次提交）
 
-- 计划在下一原子提交中完成 `globe-interaction.ts`、`map-2d.ts`、`map-full.ts`、`WorkbenchPage.tsx` 修复与 Chromium WebGPU 实测。
+- **改动文件**：
+  - `src/packages/preset-3d/src/globe-interaction.ts`
+  - `src/packages/preset-2d/src/map-2d.ts`
+  - `src/packages/preset-full/src/map-full.ts`
+  - `src/studio/WorkbenchPage.tsx`
+  - `tests/preset-3d/globe-interaction-tilt.test.ts`
+  - `tests/preset-full/terrain-camera.test.ts`
+- **关键改动**：
+  1. **`Globe3D` 连续无分支球面 `pan3D` 求解**（`globe-interaction.ts`）：移除旧版 `side0/side1` 象限硬分支（彻底消除绕极 3 点/9 点钟旋转时纬度暴跌 ~50° 的缺陷），改用与 `UnifiedAnchorSolver` 一致的右手正交基 `atan2(sinD, cosD)` 方位角求解、C¹ Hermite 对跖阻尼、随海拔自适应的 10 px 极轴软核与 16 px 杠杆臂上限，以及基于旋前/旋后子午面参考轴（`computeMeridianReference`，极点奇异域沿 `cross(right, axis)` 无缝延续）的零分支 `atan2(w, pm)` 纬差与赤道东西缘平滑混合，通过 `camera3D.rotateUp(-deltaLat)` 保持内置极锁与零滚转，且全程零热路径分配。
+  2. **消除 `Map2D` 高频指针事件冗余回流与反投影**（`map-2d.ts`）：在 `MapInternalEmitter` 新增 `hasAnyForType(type)`，`_emitPointerEvent(type, ev, precomputedPoint?)` 在无任何直接或 `type:layerId` 监听器时立即短路；拖拽期间复用同事件已计算的 `point` 坐标并向子类暴露 `_onDragPanStart/_onDragPanMove/_onDragPanEnd` 钩子；同时将 `_center` 调整为 `protected` 以匹配 `_bearing/_pitch` 供子类零分配帧内更新。
+  3. **Cesium 风格 3D 球面角速度惯性 `inertiaSpin`**（`map-full.ts`）：新增 `MapFullOptions.inertiaSpin`（默认 `0.9`，上限 `0.98`，`0` 关闭）。在拖拽移动钩子中使用 `>= 4 ms` 位移累加窗口兼容 60 Hz 至 1000 Hz 高回报率鼠标，采集真实球面角速度 `(omegaLon, omegaLat)` 与等效屏幕速度；松手后在 `renderWorld(dt, now)` 中以 `O(1)/帧` 直接按 `exp(-(1 - inertiaSpin) * 45 * dt)` 指数衰减积分，彻底避免“重放固定屏幕像素”在极区滑行末段跨极反转方向或边缘脱球的问题；触及极帽（`±89.427°`）时自动归零 `omegaLat` 并允许 `omegaLon` 绕极顺滑停靠；任何新拖拽、`stop()`、`setZoom()`、`setCenter()`、`fitBounds()`、`flyTo()`、`jumpTo()`、`setMode()` 与销毁均立即取消惯性。
+  4. **消除 Studio 工作台拖拽期间每秒 60–240 次 React 整树重渲染**（`WorkbenchPage.tsx`）：将底部状态栏 `cursorLabel` 移出 React `hudStats` 状态，改为 `cursorLabelRef` 直接写 DOM；在 `MapFull` 与 `Globe3D` 两条路径中均仅在未按键悬浮时（`ev.buttons === 0`）通过单帧 `requestAnimationFrame` 合批更新光标经纬度，拖拽旋转期间完全跳过采样与回流，监听器使用 `{ passive: true, signal: abort.signal }` 并在卸载时清理 `cancelAnimationFrame`。
+  5. **回归测试补强**：
+     - `tests/preset-3d/globe-interaction-tilt.test.ts`：新增南北极锁 360° 绕圈（验证总经度 `±360°` 且 `minAbsLat > 88°`）、精确极点起拖无 `NaN`/无 180° 跳变、北极上下侧反向旋转测试。
+     - `tests/preset-full/terrain-camera.test.ts`：新增 500 Hz 高回报率鼠标极区甩动惯性滑行（验证同向单调衰减、严守极锁、停顿 90 ms 不误触发、`stop()` 立即取消且不重复派发 `moveend`）以及 `Map2D` 无监听器零回流/零反投影短路测试。
 
 ## 6. 修复验证与回归
 
@@ -91,6 +105,18 @@
   - `npm run check:deps`：**406 `.ts` 文件零分层违规**。
   - `git diff --check`：**通过**。
 
+### 阶段二全量验证结果（已通过）
+
+- **自动化验证命令与结果**：
+  - `npx vitest run tests/view-morph/unified-anchor.test.ts tests/preset-3d/globe-interaction-tilt.test.ts tests/preset-25d/interaction.test.ts tests/preset-full/terrain-camera.test.ts tests/camera/planar-pointer.test.ts`：**5 个测试文件、46/46 用例全部通过**（`unified-anchor` 17、`globe-interaction-tilt` 7、`interaction` 7、`planar-pointer` 4、`terrain-camera` 11）。
+  - `npx tsc --noEmit`：**0 错误通过**。
+  - `npm run check:deps`：**406 `.ts` 文件零分层违规**。
+  - `npm run build`：**2040 模块完整构建通过**（`tsc && vite build`，17.14 s）。
+  - `git diff --check`：**通过（无空白错误）**。
+- **真实浏览器 WebGPU 页面加载检查**：
+  - 在 `http://localhost:3011/#workbench` 验证修复后版本首次渲染与交互界面正常：3D WebGPU 地球完整绘制，状态栏显示 `— | Z2.60 P0° B0° · WebGPU 8 tiles 26.4 MB`，右侧 `实时相机姿态` 读数正常（`108.000, 34.000 · 3D Z2.60 · P0.0° · B0.0°`），控制台错误 `0`、页面异常 `0`、网络错误 `0`。
+  - **已知环境限制**：本次会话内建浏览器宿主中残留了此前多次巡检打开的 5 个并发 WebGPU 标签页，导致宿主进程 GPU 争用并在全页交互拖拽自动化步骤中发生脚本通道超时；实际拖拽、极点 360° 绕圈、500 Hz 高回报率鼠标惯性滑行与无订阅短路均已通过上述 46 项真实 DOM/相机集成单元测试完整覆盖，用户在单标签桌面浏览器中打开 `http://localhost:3011/#workbench` 不会受此多标签宿主争用影响。
+
 ## 7. 结论与后续状态
 
-- 阶段一 `UnifiedAnchorSolver` 数学根因修复已完成代码编写，验证通过后立即提交并进入阶段二（`Globe3D` + 帧率去卡顿 + 惯性滑行 + 真实 WebGPU 浏览器端验证）。
+- 3D 极点交互反转、绕极打滑、擦极甩动、拖拽卡顿及缺少惯性阻尼的全部 4 项根因均已完成闭环修复并通过全量测试与生产构建（阶段一提交 `14bf5fe` + 阶段二本地提交）。

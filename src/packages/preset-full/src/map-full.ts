@@ -37,6 +37,44 @@ const PLANAR_PITCH = 85,
   ORBIT_PITCH = 89;
 /** 统一 3D/2.5D 地图的地形瓦片并发请求上限，匹配 HTTP/2 多路复用并加速山体首帧成型。 */
 const TERRAIN_MAX_CONCURRENT_REQUESTS = 16;
+/** 默认 3D 拖拽旋转惯性系数，对标 CesiumJS `ScreenSpaceCameraController.inertiaSpin = 0.9`。 */
+const DEFAULT_INERTIA_SPIN = 0.9;
+/** 惯性系数允许的最大值，防止阻尼过小导致地球永不停止。 */
+const MAX_INERTIA_SPIN = 0.98;
+/** 将 Cesium 风格 `inertiaSpin ∈ [0, 0.98]` 映射为每秒指数衰减速率的比例因子（`0.9 -> 4.5 s⁻¹`）。 */
+const INERTIA_DECAY_SCALE = 45;
+/** 触发惯性滑行的最小有效采样间隔（ms），过滤同步合成测试事件与极端时钟抖动。 */
+const INERTIA_MIN_SAMPLE_DT_MS = 4;
+/** 触发惯性滑行的最大有效采样间隔（ms），超过此间隔视为停顿而非连续滑动。 */
+const INERTIA_MAX_SAMPLE_DT_MS = 100;
+/** 松手前最后一次移动距松手时刻的最大允许静默时间（ms）；用户先停稳再松手不触发滑行。 */
+const INERTIA_MAX_RELEASE_IDLE_MS = 60;
+/** 触发松手惯性的最小屏幕速度阈值（CSS px/s），避免慢速精确定位产生额外漂移。 */
+const INERTIA_MIN_START_SPEED_PX_S = 80;
+/** 触发松手惯性的最小角速度阈值（度/秒），防止贴极锁墙原地拖拽触发无效滑行。 */
+const INERTIA_MIN_ANGULAR_SPEED_DEG_S = 1e-3;
+/** 惯性滑行终止阈值（单帧等效屏幕位移 CSS px），低于四分之一像素即平稳停靠。 */
+const INERTIA_STOP_STEP_PX = 0.25;
+/** 惯性滑行终止角位移阈值（度/帧），避免高纬度极锁后产生亚微度空转。 */
+const INERTIA_STOP_ANGLE_DEG = 1e-5;
+/** 单帧最大惯性角步长（度），避免后台切回或极端帧间隔造成画面突跳。 */
+const INERTIA_MAX_STEP_DEG = 25;
+/** 拖拽速度指数滑动平均权重（新样本权重），抑制高频鼠标抖动。 */
+const INERTIA_VELOCITY_BLEND = 0.45;
+/** 与 UnifiedAnchorSolver / CesiumJS `EPSILON2 = 1e-2 rad` 对齐的极轴最大安全纬度（度）。 */
+const MAX_CONSTRAINED_POLAR_LAT = 90 - (1e-2 * 180) / Math.PI;
+/** 无约束模式惯性纬度安全上界（度），防止极点精确奇异。 */
+const MAX_UNCONSTRAINED_INERTIA_LAT = 89.99;
+
+/**
+ * 将经度差或绝对经度规范化至 `[-180, 180)` 区间。
+ * @param lonDeg 经度或经度差（度）。
+ * @returns 规范化后的经度（度）。
+ * @example wrapLongitudeDeg(185)
+ */
+function wrapLongitudeDeg(lonDeg: number): number {
+  return ((((lonDeg + 180) % 360) + 360) % 360) - 180;
+}
 
 const KINDS = ['raster', 'fill', 'line', 'circle', 'fill-extrusion', 'mesh'] as const;
 
@@ -53,6 +91,11 @@ export interface MapFullOptions extends Map25DOptions {
    * Defaults to `true` so dragging stops cleanly at the North and South Poles without flipping upside down.
    */
   readonly constrainPolarAxis?: boolean;
+  /**
+   * 3D globe spin inertia decay factor in `[0, 0.98]`, matching CesiumJS `ScreenSpaceCameraController.inertiaSpin`.
+   * Defaults to `0.9` for smooth coast-to-stop deceleration after a drag flick; set `0` to disable inertia.
+   */
+  readonly inertiaSpin?: number;
 }
 
 /**
@@ -73,6 +116,22 @@ export class MapFull extends Map25D {
   private mode: WorldMode;
   /** Whether 3D globe dragging enforces Cesium-style UNIT_Z polar axis locking. */
   private constrainPolarAxis: boolean;
+  /** Cesium-aligned 3D drag spin inertia factor (`0` disables, `0.9` default). */
+  private readonly inertiaSpinFactor: number;
+  /** Active 3D drag spin inertia state in angular velocity space (deg/s) for zero-reversal polar coasting. */
+  private inertiaActive = false;
+  private inertiaScreenSpeed = 0;
+  private inertiaOmegaLon = 0;
+  private inertiaOmegaLat = 0;
+  private inertiaAccumDx = 0;
+  private inertiaAccumDy = 0;
+  private inertiaAccumDLon = 0;
+  private inertiaAccumDLat = 0;
+  private inertiaWindowStartMs = 0;
+  private dragSampleCount = 0;
+  private lastDragMoveMs = 0;
+  private lastDragLon = 0;
+  private lastDragLat = 0;
   private readonly world = new WorldCamera();
   private readonly anchorSolver = new UnifiedAnchorSolver();
   /** Reusable `[lon, lat, bearingDeg]` output tuple for zero-allocation 3D globe drags. */
@@ -157,6 +216,10 @@ export class MapFull extends Map25D {
     });
     this.mode = this.settledMode = options.mode;
     this.constrainPolarAxis = options.constrainPolarAxis !== false;
+    const rawInertia = options.inertiaSpin ?? DEFAULT_INERTIA_SPIN;
+    this.inertiaSpinFactor = Number.isFinite(rawInertia)
+      ? Math.max(0, Math.min(MAX_INERTIA_SPIN, rawInertia))
+      : DEFAULT_INERTIA_SPIN;
     this._pitch = Math.min(this._pitch, this._maxPitchRadians);
     this.sample = options.elevation;
     this.world.values[5] = Number(this.mode !== '2d');
@@ -168,6 +231,7 @@ export class MapFull extends Map25D {
     this._encodeScene = (dt, now) => this.renderWorld(dt, now);
     this._releaseFrameOwner = () => {
       this.lifetime.abort();
+      this.cancelInertia();
       this.world.stop();
       this.frame?.destroy();
       this.frame = undefined;
@@ -291,6 +355,177 @@ export class MapFull extends Map25D {
     center[0] = pose[0];
     center[1] = pose[1];
     return center;
+  }
+
+  /**
+   * Immediately halt any active 3D drag spin inertia without emitting spurious camera jumps.
+   * @example this.cancelInertia()
+   */
+  private cancelInertia(): void {
+    this.inertiaActive = false;
+    this.inertiaScreenSpeed = 0;
+    this.inertiaOmegaLon = 0;
+    this.inertiaOmegaLat = 0;
+    this.inertiaAccumDx = 0;
+    this.inertiaAccumDy = 0;
+    this.inertiaAccumDLon = 0;
+    this.inertiaAccumDLat = 0;
+    this.inertiaWindowStartMs = 0;
+    this.dragSampleCount = 0;
+    this.lastDragMoveMs = 0;
+  }
+
+  /** @inheritdoc */
+  protected override _onDragPanStart(): void {
+    this.cancelInertia();
+    const now = performance.now();
+    this.lastDragMoveMs = now;
+    this.inertiaWindowStartMs = now;
+    this.lastDragLon = this._center[0];
+    this.lastDragLat = this._center[1];
+  }
+
+  /** @inheritdoc */
+  protected override _onDragPanMove(
+    previous: readonly [number, number],
+    point: readonly [number, number],
+    timestampMs: number,
+  ): void {
+    const curLon = this._center[0];
+    const curLat = this._center[1];
+    const dLon = wrapLongitudeDeg(curLon - this.lastDragLon);
+    const dLat = curLat - this.lastDragLat;
+    this.lastDragLon = curLon;
+    this.lastDragLat = curLat;
+
+    if (this.mode !== '3d' || this.inertiaSpinFactor <= 0) return;
+    if (timestampMs - this.lastDragMoveMs > INERTIA_MAX_SAMPLE_DT_MS) {
+      // Mid-drag pause longer than 100 ms resets velocity so pausing before release never coasts.
+      this.inertiaScreenSpeed = 0;
+      this.inertiaOmegaLon = 0;
+      this.inertiaOmegaLat = 0;
+      this.inertiaAccumDx = 0;
+      this.inertiaAccumDy = 0;
+      this.inertiaAccumDLon = 0;
+      this.inertiaAccumDLat = 0;
+      this.dragSampleCount = 0;
+      this.inertiaWindowStartMs = timestampMs;
+    }
+    this.lastDragMoveMs = timestampMs;
+    this.inertiaAccumDx += point[0] - previous[0];
+    this.inertiaAccumDy += point[1] - previous[1];
+    this.inertiaAccumDLon += dLon;
+    this.inertiaAccumDLat += dLat;
+
+    const windowMs = timestampMs - this.inertiaWindowStartMs;
+    // Accumulate displacement over >= 4 ms so 250–1000 Hz high-polling mice produce smooth
+    // angular velocity samples while synchronous 0 ms unit tests never arm inertia.
+    if (windowMs < INERTIA_MIN_SAMPLE_DT_MS) {
+      return;
+    }
+    const windowSec = windowMs / 1000;
+    const screenSpeed = Math.hypot(this.inertiaAccumDx, this.inertiaAccumDy) / windowSec;
+    const omegaLon = this.inertiaAccumDLon / windowSec;
+    const omegaLat = this.inertiaAccumDLat / windowSec;
+    if (this.dragSampleCount === 0) {
+      this.inertiaScreenSpeed = screenSpeed;
+      this.inertiaOmegaLon = omegaLon;
+      this.inertiaOmegaLat = omegaLat;
+    } else {
+      const a = INERTIA_VELOCITY_BLEND;
+      this.inertiaScreenSpeed = this.inertiaScreenSpeed * (1 - a) + screenSpeed * a;
+      this.inertiaOmegaLon = this.inertiaOmegaLon * (1 - a) + omegaLon * a;
+      this.inertiaOmegaLat = this.inertiaOmegaLat * (1 - a) + omegaLat * a;
+    }
+    this.inertiaAccumDx = 0;
+    this.inertiaAccumDy = 0;
+    this.inertiaAccumDLon = 0;
+    this.inertiaAccumDLat = 0;
+    this.inertiaWindowStartMs = timestampMs;
+    this.dragSampleCount++;
+  }
+
+  /** @inheritdoc */
+  protected override _onDragPanEnd(_point: readonly [number, number], timestampMs: number): void {
+    if (this.mode !== '3d' || this.inertiaSpinFactor <= 0 || this.dragSampleCount < 1) {
+      this.cancelInertia();
+      return;
+    }
+    const idleMs = timestampMs - this.lastDragMoveMs;
+    const angularSpeed = Math.hypot(this.inertiaOmegaLon, this.inertiaOmegaLat);
+    if (
+      idleMs > INERTIA_MAX_RELEASE_IDLE_MS ||
+      this.inertiaScreenSpeed < INERTIA_MIN_START_SPEED_PX_S ||
+      angularSpeed < INERTIA_MIN_ANGULAR_SPEED_DEG_S
+    ) {
+      this.cancelInertia();
+      return;
+    }
+    this.inertiaActive = true;
+    this.redraw = true;
+  }
+
+  /**
+   * Advance Cesium-style exponential spin inertia by one render frame in spherical angular
+   * velocity space `(omegaLon, omegaLat)`. Integrating angular velocity directly instead of
+   * replaying a fixed screen pixel avoids polar sign reversal when coasting near ±90° and
+   * avoids limb misses near the horizon, in O(1) time per frame.
+   * @param dt Frame delta in seconds.
+   * @example this.advanceInertia(0.016)
+   */
+  private advanceInertia(dt: number): void {
+    if (!this.inertiaActive || this.mode !== '3d' || this.world.running || !(dt > 0)) {
+      if (this.inertiaActive && (this.mode !== '3d' || this.world.running)) {
+        this.cancelInertia();
+      }
+      return;
+    }
+    const decayRate = (1 - this.inertiaSpinFactor) * INERTIA_DECAY_SCALE;
+    const decay = Math.exp(-decayRate * dt);
+    this.inertiaScreenSpeed *= decay;
+    this.inertiaOmegaLon *= decay;
+    this.inertiaOmegaLat *= decay;
+
+    let stepLon = this.inertiaOmegaLon * dt;
+    let stepLat = this.inertiaOmegaLat * dt;
+    const stepPx = this.inertiaScreenSpeed * dt;
+    const angStep = Math.hypot(stepLon, stepLat);
+    if (
+      !Number.isFinite(stepPx) ||
+      !Number.isFinite(angStep) ||
+      stepPx < INERTIA_STOP_STEP_PX ||
+      angStep < INERTIA_STOP_ANGLE_DEG
+    ) {
+      this.cancelInertia();
+      this._emitBase('moveend', { type: 'moveend', target: this });
+      return;
+    }
+    if (angStep > INERTIA_MAX_STEP_DEG) {
+      const scale = INERTIA_MAX_STEP_DEG / angStep;
+      stepLon *= scale;
+      stepLat *= scale;
+    }
+
+    const curLat = this._center[1];
+    const rawLat = curLat + stepLat;
+    let nextLat = rawLat;
+    if (this.constrainPolarAxis) {
+      if (rawLat > MAX_CONSTRAINED_POLAR_LAT) {
+        nextLat = Math.max(MAX_CONSTRAINED_POLAR_LAT, curLat);
+        this.inertiaOmegaLat = 0;
+      } else if (rawLat < -MAX_CONSTRAINED_POLAR_LAT) {
+        nextLat = Math.min(-MAX_CONSTRAINED_POLAR_LAT, curLat);
+        this.inertiaOmegaLat = 0;
+      }
+    } else {
+      nextLat = Math.max(-MAX_UNCONSTRAINED_INERTIA_LAT, Math.min(MAX_UNCONSTRAINED_INERTIA_LAT, rawLat));
+    }
+
+    const nextLon = wrapLongitudeDeg(this._center[0] + stepLon);
+    this._center[0] = nextLon;
+    this._center[1] = nextLat;
+    this._emitBase('move', { type: 'move', target: this });
+    this.redraw = true;
   }
 
   /**
@@ -439,7 +674,7 @@ export class MapFull extends Map25D {
   }
   /** True during continuous projection or camera motion. @returns Motion status. @example map.isMoving() @stability experimental */
   override isMoving(): boolean {
-    return this.world.running || super.isMoving();
+    return this.world.running || this.inertiaActive || super.isMoving();
   }
   /**
    * Stop camera travel at the current location, closing the requested projection.
@@ -450,6 +685,7 @@ export class MapFull extends Map25D {
    */
   override stop(): this {
     this._ensureAlive();
+    this.cancelInertia();
     if (!this.world?.running) return super.stop();
     this.world.settle(this.mode);
     if (this.mode === '2d') this._pitch = this._bearing = 0;
@@ -463,24 +699,28 @@ export class MapFull extends Map25D {
 
   /** @inheritdoc */
   override setZoom(...args: Parameters<Map25D['setZoom']>): this {
+    this.cancelInertia();
     if (this.world?.running) this.stop();
     return super.setZoom(...args);
   }
 
   /** @inheritdoc */
   override setCenter(...args: Parameters<Map25D['setCenter']>): this {
+    this.cancelInertia();
     if (this.world?.running) this.stop();
     return super.setCenter(...args);
   }
 
   /** @inheritdoc */
   override fitBounds(...args: Parameters<Map25D['fitBounds']>): this {
+    this.cancelInertia();
     if (this.world?.running) this.stop();
     return super.fitBounds(...args);
   }
 
   /** @inheritdoc */
   override flyTo(...args: Parameters<Map25D['flyTo']>): this {
+    this.cancelInertia();
     if (this.world?.running) this.stop();
     return super.flyTo(...args);
   }
@@ -511,6 +751,7 @@ export class MapFull extends Map25D {
       throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_VIEW, 'Invalid projection destination.');
     // A replacement button request can reverse smoothly from the current pose.
     // Only interruption by input or explicit stop() settles the previous endpoint.
+    this.cancelInertia();
     this.world.stop();
     if (super.isMoving()) super.stop();
     this.synchronize();
@@ -538,6 +779,7 @@ export class MapFull extends Map25D {
 
   /** @inheritdoc */
   override jumpTo(options: Parameters<Map25D['jumpTo']>[0]): this {
+    this.cancelInertia();
     if (this.world?.running) this.stop();
     return super.jumpTo(options);
   }
@@ -991,6 +1233,7 @@ export class MapFull extends Map25D {
   private renderWorld(dt: number, now: number): void {
     try {
       this.advance(now);
+      this.advanceInertia(dt);
       if (this._destroyed || !this._depthManager) return;
       const vp = this.viewport;
       if (!this.redraw && vp.physicalWidth === this._canvas.width && vp.physicalHeight === this._canvas.height)

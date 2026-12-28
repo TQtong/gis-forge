@@ -467,6 +467,28 @@ class MapInternalEmitter {
     }
 
     /**
+     * 检查是否存在指定事件或其图层级复合事件（`type:layerId`）的任意监听器。
+     * 用于在无订阅者时跳过高频指针移动的布局读取与反投影开销。
+     *
+     * @param type - 基础事件名（如 `'mousemove'`）
+     * @returns 是否至少有一个直接或图层级监听器
+     * @example emitter.hasAnyForType('mousemove')
+     * @stability internal
+     */
+    public hasAnyForType(type: string): boolean {
+        if (this._listeners.has(type)) {
+            return true;
+        }
+        const prefix = `${type}:`;
+        for (const key of this._listeners.keys()) {
+            if (key.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 注册事件。
      *
      * @param key - 事件键（含 `type:layerId` 约定）
@@ -676,8 +698,8 @@ export class Map2D {
         return 0;
     }
 
-    /** 当前中心 [lng,lat]。 */
-    private _center: [number, number];
+    /** 当前中心 [lng,lat]（允许 2.5D/3D 子类在零分配帧循环内读取与更新）。 */
+    protected _center: [number, number];
 
     /** 当前缩放级别。 */
     private _zoom: number;
@@ -1158,15 +1180,22 @@ export class Map2D {
 
     /**
      * 派发普通指针事件，并只对实际命中的图层派发复合事件。
+     * 当既无顶层订阅也无 `type:layerId` 图层订阅时直接短路，避免高频拖拽期间
+     * 触发冗余 `getBoundingClientRect()` 与 `unproject()`。
      *
      * @param type - 事件名
      * @param ev - 底层 DOM 事件
+     * @param precomputedPoint - 调用方已换算好的画布 CSS 像素坐标（避免同事件重复回流）
      */
-    private _emitPointerEvent(type: MapEventType, ev: MouseEvent | WheelEvent): void {
-        if (this._destroyed) {
+    private _emitPointerEvent(
+        type: MapEventType,
+        ev: MouseEvent | WheelEvent,
+        precomputedPoint?: [number, number],
+    ): void {
+        if (this._destroyed || !this._emitter.hasAnyForType(type)) {
             return;
         }
-        const point = this._getPointerCanvasPoint(ev);
+        const point = precomputedPoint ?? this._getPointerCanvasPoint(ev);
         const lngLat = this.unproject(point);
         const mouseEv: MapMouseEvent = {
             type,
@@ -1265,6 +1294,36 @@ export class Map2D {
     }
 
     /**
+     * 左键拖拽开始生命周期钩子，供 3D 子类取消残留惯性并初始化速度采样。
+     * @example protected override _onDragPanStart(): void { this.cancelInertia(); }
+     * @stability internal
+     */
+    protected _onDragPanStart(): void {}
+
+    /**
+     * 左键拖拽移动生命周期钩子，供 3D 子类采样实时屏幕拖拽速度。
+     * @param _previous - 上一次指针画布坐标（CSS px）
+     * @param _point - 当前指针画布坐标（CSS px）
+     * @param _timestampMs - 当前单调时间戳（ms）
+     * @example protected override _onDragPanMove(prev, curr, now): void {}
+     * @stability internal
+     */
+    protected _onDragPanMove(
+        _previous: readonly [number, number],
+        _point: readonly [number, number],
+        _timestampMs: number,
+    ): void {}
+
+    /**
+     * 左键拖拽结束生命周期钩子，供 3D 子类触发 Cesium 风格指数衰减惯性滑行。
+     * @param _point - 松手时的最后指针画布坐标（CSS px）
+     * @param _timestampMs - 松手单调时间戳（ms）
+     * @example protected override _onDragPanEnd(last, now): void {}
+     * @stability internal
+     */
+    protected _onDragPanEnd(_point: readonly [number, number], _timestampMs: number): void {}
+
+    /**
      * 绑定画布与窗口上的指针/滚轮监听：拖拽平移、滚轮缩放、双击放大，并派发 MapMouseEvent。
      * 受 {@link Map2DOptions.interactive} / dragPan / scrollZoom / doubleClickZoom 控制。
      */
@@ -1288,11 +1347,13 @@ export class Map2D {
             if (!this._dragPanActive || this._lastDragPoint === null || this._destroyed) {
                 return;
             }
+            const previous = this._lastDragPoint;
             const p = this._getPointerCanvasPoint(e);
-            this._applyGesture(this._lastDragPoint, p);
+            this._applyGesture(previous, p);
+            this._onDragPanMove(previous, p, performance.now());
             // 即便射线移出地面，也让下一次移动从最新位置开始。
             this._lastDragPoint = p;
-            this._emitPointerEvent('mousemove', e);
+            this._emitPointerEvent('mousemove', e, p);
         };
 
         const onWindowMouseUp = (e: MouseEvent): void => {
@@ -1301,11 +1362,16 @@ export class Map2D {
             if (this._destroyed) {
                 return;
             }
-            if (this._dragPanActive) {
-                this._emitPointerEvent('mouseup', e);
-            }
+            const lastPoint = this._lastDragPoint;
+            const wasActive = this._dragPanActive;
             this._dragPanActive = false;
             this._lastDragPoint = null;
+            if (wasActive) {
+                if (lastPoint !== null) {
+                    this._onDragPanEnd(lastPoint, performance.now());
+                }
+                this._emitPointerEvent('mouseup', e);
+            }
         };
 
         const onCanvasMouseDown = (e: MouseEvent): void => {
@@ -1315,13 +1381,15 @@ export class Map2D {
             if (e.button !== 0) {
                 return;
             }
+            const p = this._getPointerCanvasPoint(e);
             if (dragPan && !this._shouldSuppressLeftDragPan(e)) {
                 this._dragPanActive = true;
-                this._lastDragPoint = this._getPointerCanvasPoint(e);
+                this._lastDragPoint = p;
+                this._onDragPanStart();
                 window.addEventListener('mousemove', onWindowMouseMove);
                 window.addEventListener('mouseup', onWindowMouseUp);
             }
-            this._emitPointerEvent('mousedown', e);
+            this._emitPointerEvent('mousedown', e, p);
         };
 
         const onCanvasMouseMove = (e: MouseEvent): void => {
