@@ -7,6 +7,7 @@ import {
 } from '../../src/studio/router.ts';
 import { DEFAULT_WORKBENCH_SCENE, getStudioScene, STUDIO_SCENES } from '../../src/studio/scenes.ts';
 import { getStudioMessages } from '../../src/studio/i18n.ts';
+import { GITHUB_REPO_URL } from '../../src/studio/StudioShell.tsx';
 import {
   getTelemetrySnapshot,
   publishTelemetry,
@@ -48,8 +49,13 @@ describe('Studio router, i18n, and telemetry store', () => {
     const en = getStudioMessages('en');
     expect(zh.nav.home).toBe('首页');
     expect(zh.nav.workbench).toBe('在线体验');
+    expect(zh.nav.github).toBe('GitHub');
+    expect(zh.nav.githubAria).toContain('GitHub');
     expect(en.nav.home).toBe('Home');
     expect(en.nav.workbench).toBe('Live Studio');
+    expect(en.nav.github).toBe('GitHub');
+    expect(en.nav.githubAria).toContain('GitHub');
+    expect(GITHUB_REPO_URL).toBe('https://github.com/TQtong/gis-forge');
     expect(zh.home.headlineLine2.length).toBeGreaterThan(0);
     expect(en.home.headlineLine2.length).toBeGreaterThan(0);
   });

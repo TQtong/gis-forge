@@ -16,6 +16,8 @@ export interface StudioMessages {
     readonly telemetry: string;
     readonly searchPlaceholder: string;
     readonly guide: string;
+    readonly github: string;
+    readonly githubAria: string;
     readonly themeToLight: string;
     readonly themeToDark: string;
     readonly switchLocale: string;
@@ -86,6 +88,8 @@ const ZH_MESSAGES: StudioMessages = {
     telemetry: '引擎监控台',
     searchPlaceholder: '搜索地点、场景或 API…',
     guide: '操作指南',
+    github: 'GitHub',
+    githubAria: '在 GitHub 查看 GIS-Forge 源码仓库',
     themeToLight: '切换至浅色主题',
     themeToDark: '切换至深色主题',
     switchLocale: 'EN',
@@ -154,6 +158,8 @@ const EN_MESSAGES: StudioMessages = {
     telemetry: 'GPU Monitor',
     searchPlaceholder: 'Search places, scenes, or APIs…',
     guide: 'Guide',
+    github: 'GitHub',
+    githubAria: 'View GIS-Forge repository on GitHub',
     themeToLight: 'Switch to light theme',
     themeToDark: 'Switch to dark theme',
     switchLocale: '中文',

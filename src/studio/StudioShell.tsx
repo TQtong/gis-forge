@@ -3,7 +3,7 @@
  * 采用光子玻璃态轨道指挥栏设计：
  * - 保留无障碍 Skip Link 与语义化 `<a href="#...">` 导航；
  * - 激活页签提供光子发光胶囊与底部光谱指示线；
- * - 集成实时 WebGPU 引擎状态脉动徽标、⌘K 命令检索、中英切换、深浅主题与 30 秒操作指南。
+ * - 集成实时 WebGPU 引擎状态脉动徽标、⌘K 命令检索、中英切换、深浅主题、GitHub 仓库跳转与 30 秒操作指南。
  */
 
 import * as React from 'react';
@@ -21,6 +21,28 @@ import {
 } from 'lucide-react';
 import { getStudioMessages } from './i18n.ts';
 import type { StudioLocale, StudioPageId, ThemeMode } from './types.ts';
+
+/** GIS-Forge 官方 GitHub 开源仓库地址（与当前仓库 origin 保持一致）。 */
+export const GITHUB_REPO_URL = 'https://github.com/TQtong/gis-forge';
+
+/**
+ * 渲染标准 GitHub Octocat 矢量图标，避免依赖已废弃的第三方品牌图标导出。
+ *
+ * @param props - 自定义尺寸与颜色类名
+ * @returns 矢量 SVG 元素
+ */
+function GitHubMarkIcon({ className }: { readonly className?: string }): React.ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.52.1.72-.23.72-.5 0-.25-.01-1.07-.01-1.94-2.92.63-3.54-1.24-3.54-1.24-.48-1.22-1.17-1.54-1.17-1.54-.95-.65.07-.64.07-.64 1.06.07 1.61 1.08 1.61 1.08.94 1.61 2.46 1.15 3.06.88.09-.68.37-1.15.67-1.41-2.33-.27-4.78-1.17-4.78-5.19 0-1.15.41-2.09 1.08-2.82-.11-.27-.47-1.34.1-2.78 0 0 .88-.28 2.89 1.08a10.08 10.08 0 0 1 2.63-.35c.89 0 1.79.12 2.63.35 2.01-1.36 2.89-1.08 2.89-1.08.57 1.44.21 2.51.1 2.78.67.73 1.08 1.67 1.08 2.82 0 4.03-2.45 4.92-4.79 5.18.38.33.71.97.71 1.96 0 1.41-.01 2.55-.01 2.9 0 .28.19.61.72.5A10.504 10.504 0 0 0 22.5 12C22.5 6.2 17.8 1.5 12 1.5Z" />
+    </svg>
+  );
+}
 
 /** 顶栏壳组件属性。 */
 export interface StudioShellProps {
@@ -204,7 +226,7 @@ export function StudioShell({
           </nav>
         </div>
 
-        {/* 右侧控制区：⌘K 全局命令、中英双语、深浅主题、指南 */}
+        {/* 右侧控制区：⌘K 全局命令、中英双语、深浅主题、GitHub 仓库与操作指南 */}
         <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
@@ -254,6 +276,20 @@ export function StudioShell({
               <Moon aria-hidden="true" className="size-3.5" />
             )}
           </button>
+
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={t.nav.githubAria}
+            aria-label={t.nav.githubAria}
+            className="flex h-8 items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-input)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          >
+            <GitHubMarkIcon className="size-3.5 shrink-0" />
+            <span translate="no" className="hidden lg:inline">
+              {t.nav.github}
+            </span>
+          </a>
 
           <button
             type="button"
