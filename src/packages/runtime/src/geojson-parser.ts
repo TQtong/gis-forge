@@ -1,6 +1,8 @@
 // L3 Worker 任务。解析时同时建立点到要素的映射，图层无需再遍历坐标树。
-import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/index.ts';
-import type { Feature, FeatureCollection, Geometry, LinearRing, Position } from '../../core/src/index.ts';
+// 直接按子模块导入 L0 错误与共享类型，避免 Worker 启动加载整棵 core 桶文件。
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import type { Feature, FeatureCollection } from '../../core/src/types/feature.ts';
+import type { Geometry, LinearRing, Position } from '../../core/src/types/geometry.ts';
 
 /** 可由 Worker 传回的标准要素集合及圆点图层的双精度点索引。 */
 export interface ParsedGeoJSON extends FeatureCollection {

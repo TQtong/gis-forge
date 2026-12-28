@@ -6,31 +6,25 @@
 // 零 npm 依赖；算法全部来自 `@gis-forge/core`。
 // ============================================================
 
-import {
-  GeoForgeError,
-  GeoForgeErrorCode,
-  bboxOverlap,
-  createRTree,
-  createSpatialHash,
-  douglasPeucker,
-  earcut,
-  pointInPolygon,
-  rayAABB,
-  segmentSegment,
-  splitDouble,
-  splitDoubleArray,
-  visvalingam,
-} from '../../core/src/index.ts';
-
-import { parseGeoJSON } from './geojson-parser.ts';
-import { decodeTiledGeometry } from './tiled-geometry.ts';
+// 直接按子模块路径导入 L0 能力，避免每个 DedicatedWorker 启动时拉起 core/index.ts 全部 48 个模块。
+import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
+import { earcut } from '../../core/src/algorithm/earcut.ts';
+import { douglasPeucker, visvalingam } from '../../core/src/algorithm/simplify.ts';
+import { pointInPolygon } from '../../core/src/algorithm/contain.ts';
+import { bboxOverlap, rayAABB, segmentSegment } from '../../core/src/algorithm/intersect.ts';
+import { createRTree, type RTreeItem } from '../../core/src/index/rtree.ts';
+import { createSpatialHash } from '../../core/src/index/spatial-hash.ts';
+import { splitDouble, splitDoubleArray } from '../../core/src/precision/split-double.ts';
 import { buildDualGrid, type DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
 import {
   collectQuantizedMeshTransferables,
   decodeQuantizedMeshWithIndex,
 } from '../../core/src/algorithm/quantized-mesh.ts';
 import { buildUnifiedMesh, type UnifiedMeshOptions } from '../../core/src/algorithm/unified-geometry.ts';
-import type { BBox2D, RTreeItem } from '../../core/src/index.ts';
+import type { BBox2D } from '../../core/src/types/tile.ts';
+
+import { parseGeoJSON } from './geojson-parser.ts';
+import { decodeTiledGeometry } from './tiled-geometry.ts';
 
 // ---------------------------------------------------------------------------
 // 消息协议（与 WorkerPool 提交的 `WorkerTask` 语义对齐）
