@@ -58,7 +58,7 @@ interface Resident {
 }
 
 /** Limit total concurrent network + decode work across sharded imagery hosts. */
-const CONCURRENCY = 8;
+const CONCURRENCY = 10;
 /** Standard per-host concurrency ceiling aligned with browser HTTP connection budgets. */
 const MAX_PER_HOST = 6;
 /** 32 base tiles + at most 64 visible detail draws, leaving room for overlays. */
@@ -73,16 +73,28 @@ const MISSING_TILE_LIMIT = 4096;
 const FALLBACK_PATCH_LIMIT = 96;
 /** Maximum grid subdivisions for a flat progressive fallback patch (z >= 6 uses 4×4 = 7.6 KiB, < 1 mm chord error). */
 const FALLBACK_MAX_SEGMENTS = 16;
-/** Minimum zoom gap between desired leaf and nearest cached ancestor before preloading a stepping-stone ancestor. */
-const STEPPING_STONE_GAP = 4;
-/** Levels above a focal desired leaf used to pick a single regional stepping-stone covering the screen during rapid zoom. */
-const STEPPING_STONE_OFFSET = 4;
+/** Minimum zoom gap between desired leaf and nearest cached ancestor classified as a severe resolution deficit. */
+const SEVERE_DEFICIT_GAP = 3;
+/** Minimum zoom gap triggering an immediate midpoint stepping-stone even when only 1–2 holes exist. */
+const EXTREME_DEFICIT_GAP = 5;
+/** Minimum count of severe-deficit leaves before preloading shared regional stepping-stone ancestors. */
+const STEPPING_STONE_MIN_HOLES = 3;
 /** Maximum stepping-stone ancestors queued per pump so focal detail downloads are never starved. */
-const STEPPING_STONE_LIMIT = 2;
-/** Maximum child depth reused on slight zoom-out/tilt to avoid detail regressions (Cesium canRenderWithoutLosingDetail). */
-const DESCENDANT_REUSE_DEPTH = 2;
-/** Cap extra retained in-flight ancestor/child tiles during rapid tilt oscillation so fresh focal requests still run. */
-const RETAINED_INFLIGHT_LIMIT = 4;
+const STEPPING_STONE_LIMIT = 3;
+/** Maximum child depth reused on zoom-out in non-terrain perspective mode (partial & full quadrant preservation). */
+const DESCENDANT_REUSE_DEPTH = 3;
+/** Upper bound on expanded disjoint leaves in perspective progressive rendering to cap per-frame draw calls. */
+const PERSPECTIVE_LEAF_CAP = 128;
+/** Maximum child depth held as relief meshes on zoom-out while an uncached coarser parent downloads. */
+const RELIEF_CHILD_HOLD_DEPTH = 2;
+/** Minimum ancestor zoom gap before holding cached child relief meshes on zoom-out (Cesium canRenderWithoutLosingDetail). */
+const RELIEF_HOLD_MIN_GAP = 1;
+/** Upper bound on total relief meshes while temporarily holding cached child tiles on zoom-out. */
+const RELIEF_HOLD_LEAF_CAP = 120;
+/** Cap extra retained in-flight ancestor/child tiles during rapid zoom or tilt oscillation so fresh requests still run. */
+const RETAINED_INFLIGHT_LIMIT = 6;
+/** Regional base pyramid levels above root protected during Pass 1 LRU eviction so zoom-out never drops to z=1. */
+const PYRAMID_PROTECT_SPAN = 4;
 /** Shared empty height array marking flat progressive fallback patches so UnifiedDraw keeps them at elevation 0. */
 const EMPTY_HEIGHTS = new Float32Array(0);
 /** Fallback WebGPU VERTEX buffer usage flag (`GPUBufferUsage.VERTEX === 0x20`) when running under minimal unit stubs. */
@@ -159,6 +171,19 @@ function isAncestorOrNearChild(candidate: Tile, target: Tile): boolean {
   return false;
 }
 
+/**
+ * 从规范缓存键 `z/x/y` 快速解析缩放级别，用于分级 LRU 淘汰优先释放深层叶瓦片。
+ * @param key 规范瓦片键（`z/x/y`）。
+ * @returns 缩放级别整数；无法解析时返回 `Infinity` 以便安全淘汰。
+ * @example parseTileZoom('5/25/12') // 5
+ */
+function parseTileZoom(key: string): number {
+  const slash = key.indexOf('/');
+  if (slash <= 0) return Infinity;
+  const z = Number(key.slice(0, slash));
+  return Number.isFinite(z) ? z : Infinity;
+}
+
 /** Single disjoint draw item resolved by the perspective quadtree progressive planner. */
 type PerspectiveDrawItem =
   | { readonly kind: 'resident'; readonly tile: Tile }
@@ -212,6 +237,8 @@ export class UnifiedRaster {
   /** Set when lazy terrain pipeline compilation fails so subsequent frames fall back cleanly to CPU relief. */
   private terrainPipelineFailed = false;
   private meshTiles: Tile[] = [];
+  /** Coarser relief parents currently held as cached child meshes until their own imagery arrives. */
+  private readonly heldReliefParents = new Set<string>();
   private readonly draped = new Set<string>();
   private bound?: readonly SurfacePatch[];
   /** Highest bound photograph and requested level in the current mesh generation. */
@@ -530,6 +557,7 @@ export class UnifiedRaster {
       this.clearFallbackPatches();
       this.missing.clear();
       this.perspectiveResident.clear();
+      this.heldReliefParents.clear();
       this.draped.clear();
       this.bound = undefined;
       this.bytes = 0;
@@ -714,6 +742,7 @@ export class UnifiedRaster {
       if (!this.caps && this.relief?.patches.length) this.flatBridge = true;
       this.relief?.destroy();
       this.relief = undefined;
+      this.heldReliefParents.clear();
       this.draped.clear();
       this.bound = undefined;
       return;
@@ -816,6 +845,20 @@ export class UnifiedRaster {
   }
 
   /**
+   * 刷新指定键在 `this.cache` 中的 LRU 最近使用顺序，避免活跃祖先纹理在快速缩放时被提前淘汰。
+   * @param key 规范瓦片键（`z/x/y`）。
+   * @returns 命中的驻留项，不存在时返回 `undefined`。
+   * @example this.touchCache('4/12/6')
+   */
+  private touchCache(key: string): Resident | undefined {
+    const entry = this.cache.get(key);
+    if (!entry) return undefined;
+    this.cache.delete(key);
+    this.cache.set(key, entry);
+    return entry;
+  }
+
+  /**
    * Bind the closest resident image per mesh, preserving each sibling's UV rectangle.
    * @param patches Complete live geometry, possibly retained from the preceding view.
    * @returns False if even the resident base matrix is unavailable.
@@ -832,7 +875,7 @@ export class UnifiedRaster {
       for (; level >= this.roots[0].z; level--) {
         const span = 2 ** (z - level);
         const key = level + '/' + Math.floor(x / span) + '/' + Math.floor(y / span);
-        if (!this.cache.has(key)) continue;
+        if (!this.touchCache(key)) continue;
         // XYZ rows run north to south even when the network URL uses flipped TMS rows.
         patch.texture = key;
         patch.uv[0] = 1 / span;
@@ -931,6 +974,124 @@ export class UnifiedRaster {
   }
 
   /**
+   * 对透视模式下均匀层级矩形覆盖（非 `unifiedCover` 自适应四叉树）按视口中心由近及远排序，
+   * 避免按北到南扫描时先将整排屏幕外边栏瓦片塞满下载槽位而拖慢视口底部/右侧清晰化。
+   * @param tiles 候选目标瓦片集合。
+   * @param lon 当前视角中心经度（度）。
+   * @param lat 当前视角中心纬度（度）。
+   * @returns 按距中心平方距离升序的新数组；混合层级或空集原样返回。
+   * @example this.sortUniformTargetCenterOut(target, 108, 34)
+   */
+  private sortUniformTargetCenterOut(tiles: Tile[], lon: number, lat: number): Tile[] {
+    if (tiles.length <= 1) return tiles;
+    const z = tiles[0].z;
+    for (let i = 1; i < tiles.length; i++) {
+      if (tiles[i].z !== z) return tiles;
+    }
+    const { scheme } = this.source;
+    const nx = scheme.numX(z);
+    const center = lon - 360 * Math.floor((lon + 180) / 360);
+    const fx = scheme.lngX(center, z);
+    const fy = scheme.latY(lat, z);
+    return tiles.slice().sort((a, b) => {
+      let dax = Math.abs(a.x + 0.5 - fx);
+      if (dax > nx * 0.5) dax = nx - dax;
+      let dbx = Math.abs(b.x + 0.5 - fx);
+      if (dbx > nx * 0.5) dbx = nx - dbx;
+      const day = a.y + 0.5 - fy;
+      const dby = b.y + 0.5 - fy;
+      return (dax * dax + day * day) - (dbx * dbx + dby * dby) || a.y - b.y || a.x - b.x;
+    });
+  }
+
+  /**
+   * 递归展开未缓存较粗地形叶瓦片的已驻留子块（支持局部象限保真）：
+   * - 深度 1（直接子块 `z+1`）：只要至少 1 个子象限存在已缓存子孙即保留全部 4 象限，
+   *   避免 3 个清晰象限因 1 个新暴露边缘象限未缓存而整块退回低清祖先。
+   * - 深度 2（孙块 `z+2`）：要求至少 2 个分支有缓存子孙，防止为单块孤立孙瓦片过度消耗网格配额。
+   * @param coord 待展开的地形叶瓦片。
+   * @param depthLeft 允许向下展开的最大深度。
+   * @param out 收集不重叠地形网格叶节点的输出数组。
+   * @param slotsLeft 剩余可用额外网格配额（每次 1→4 展开消耗 3）。
+   * @returns 消耗后剩余的网格配额。
+   * @example this.expandReliefChildren(leaf, 2, out, 48)
+   */
+  private expandReliefChildren(coord: Tile, depthLeft: number, out: Tile[], slotsLeft: number): number {
+    if (this.cache.has(coord.key) || depthLeft <= 0 || coord.z >= this.source.maxZoom || slotsLeft < 3) {
+      out.push(coord);
+      return slotsLeft;
+    }
+    const childZ = coord.z + 1;
+    const baseX = coord.x * 2;
+    const baseY = coord.y * 2;
+    let cachedBranches = 0;
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = 0; dx < 2; dx++) {
+        if (this.hasCachedDescendantWithin(tile(childZ, baseX + dx, baseY + dy), depthLeft - 1)) {
+          cachedBranches++;
+        }
+      }
+    }
+    const minBranches = depthLeft === RELIEF_CHILD_HOLD_DEPTH ? 1 : 2;
+    if (cachedBranches < minBranches) {
+      out.push(coord);
+      return slotsLeft;
+    }
+    let remaining = slotsLeft - 3;
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = 0; dx < 2; dx++) {
+        remaining = this.expandReliefChildren(
+          tile(childZ, baseX + dx, baseY + dy),
+          depthLeft - 1,
+          out,
+          remaining,
+        );
+      }
+    }
+    return remaining;
+  }
+
+  /**
+   * 地形拉远防闪动（对标 Cesium `canRenderWithoutLosingDetail`）：当新覆盖中的较粗叶瓦片尚未缓存
+   * 且缓存中存在其清晰子瓦片时，在独立网格上限 `RELIEF_HOLD_LEAF_CAP` 内暂时保留已驻留子网格
+   * （复用 `UnifiedTerrain` 缓存补丁，零额外 Worker 开销），待父瓦片影像到达后再无缝折叠为父网格。
+   * @param cover `cover()` 产出的无重叠基础地形覆盖。
+   * @returns 保持清晰子块后的无重叠地形网格覆盖（数量 <= RELIEF_HOLD_LEAF_CAP）。
+   * @example this.holdCachedReliefChildren(cover)
+   */
+  private holdCachedReliefChildren(cover: Tile[]): Tile[] {
+    this.heldReliefParents.clear();
+    if (!cover.length || this.source.maxZoom <= this.roots[0].z) return cover;
+    let slotsLeft = Math.max(0, RELIEF_HOLD_LEAF_CAP - cover.length);
+    if (slotsLeft < 3) return cover;
+    let expanded = false;
+    const out: Tile[] = [];
+    for (const leaf of cover) {
+      if (
+        slotsLeft >= 3 &&
+        leaf.z <= this.source.maxZoom &&
+        !this.cache.has(leaf.key) &&
+        !this.missing.has(leaf.key)
+      ) {
+        const ancZ = this.nearestCachedLevel(leaf);
+        if (ancZ < 0 || leaf.z - ancZ >= RELIEF_HOLD_MIN_GAP) {
+          const beforeLen = out.length;
+          const nextSlots = this.expandReliefChildren(leaf, RELIEF_CHILD_HOLD_DEPTH, out, slotsLeft);
+          if (out.length > beforeLen + 1) {
+            slotsLeft = nextSlots;
+            this.heldReliefParents.add(leaf.key);
+            expanded = true;
+            continue;
+          }
+          out.length = beforeLen;
+        }
+      }
+      out.push(leaf);
+    }
+    return expanded ? out : cover;
+  }
+
+  /**
    * Select new content only after an actual view change. Previously loaded
    * meshes are reused when switching between projection modes.
    * @param lon Longitude in degrees.
@@ -959,9 +1120,10 @@ export class UnifiedRaster {
 
     // Even when imagery stops at z2, a pitched view still needs fine terrain.
     // Cap the requested images only after deciding the non-overlapping mesh set.
-    const relief = style.terrain && style.perspective > 0;
+    const relief = Boolean(style.terrain && style.perspective > 0);
+    const hadHeldRelief = this.heldReliefParents.size > 0;
     const cover = this.cover(lon, lat, zoom, style, relief ? 24 : this.source.maxZoom);
-    this.meshTiles = cover;
+    this.meshTiles = relief ? this.holdCachedReliefChildren(cover) : (this.heldReliefParents.clear(), cover);
     if (this.source.maxZoom === this.roots[0].z) return;
     let target = cover;
     if (cover.some(t => t.z > this.source.maxZoom)) {
@@ -973,35 +1135,36 @@ export class UnifiedRaster {
       }
       target = [...images.values()];
     }
-    if (relief && target !== this.roots) {
-      // Rectangular covers are scanned north-to-south. Start the focal request
-      // first, without reordering the mesh array that defines shared edges.
-      const { scheme } = this.source;
-      const center = lon - 360 * Math.floor((lon + 180) / 360);
-      const index = target.findIndex(t => t.x === Math.floor(scheme.lngX(center, t.z)) &&
-        t.y === Math.floor(scheme.latY(lat, t.z)));
-      if (index > 0) {
-        target = target.slice();
-        target.unshift(...target.splice(index, 1));
-      }
+    if (this.perspectiveMode && target !== this.roots) {
+      // Uniform rectangular perspective covers are scanned north-to-south starting with an
+      // offscreen border row; reorder downloads center-out without mutating meshTiles.
+      target = this.sortUniformTargetCenterOut(target, lon, lat);
     }
-    if ((!this.panParents.size || planarPan) && target.length === this.desired.length &&
-        target.every((t, i) => this.desired[i].key === t.key)) return;
+    if (
+      !hadHeldRelief &&
+      this.heldReliefParents.size === 0 &&
+      (!this.panParents.size || planarPan) &&
+      target.length === this.desired.length &&
+      target.every((t, i) => this.desired[i].key === t.key)
+    ) return;
     // 快速平移可能短暂离开全部缓存。保持已就绪的层级，折返时可立即复用细图。
     const keepDetail = planarPan && target[0].z === this.imageryLevel;
     this.panParents.clear();
     this.desired = target;
     this.pinned.clear();
     for (const coord of this.roots) this.pinned.add(coord.key);
+    // 钉住地形拉远期间暂留的清晰子块，防止下载父块时把子块淘汰出 LRU。
+    if (this.heldReliefParents.size > 0) {
+      for (const coord of this.meshTiles) this.pinned.add(coord.key);
+    }
     // 2D→2.5D/3D 首代地形尚未发布期间钉住上次完整 2D 瓦片，防止在加载新视角瓦片时被 LRU 淘汰。
     if (this.flatBridge && this.bridgeTiles.length && (relief || (this.relief && !this.relief.patches.length))) {
       for (const coord of this.bridgeTiles) this.pinned.add(coord.key);
     }
     for (const coord of target) {
       this.pinned.add(coord.key);
-      const cached = this.cache.get(coord.key);
-      if (cached) { this.cache.delete(coord.key); this.cache.set(coord.key, cached); }
-      else if (keepDetail) {
+      const cached = this.touchCache(coord.key);
+      if (!cached && keepDetail) {
         // 只有同级平移可以分区更新。冷启动和更换层级仍原子地替换完整覆盖。
         for (let z = coord.z - 1; z >= this.roots[0].z; z--) {
           const factor = 2 ** (coord.z - z);
@@ -1014,15 +1177,20 @@ export class UnifiedRaster {
         }
       }
     }
-    // 透视 2.5D/3D 模式下，中键上下变倾角或连续缩放会微调目标集合；保留少量作为新目标
-    // 祖先或直接子块的在途下载，避免同一 quadkey 被反复中止重发，同时保证远距跳转立即取消。
+    // 透视 2.5D/3D 模式下，连续缩放或中键变倾角会微调目标集合；保留少量真正能提升新目标的
+    // 祖先（比现有缓存祖先更细）或未就绪目标的直接子块，减少重复中止并自然预热中间层金字塔。
     let retain = this.pinned;
     if (this.perspectiveMode && this.activeTiles.size > 0) {
       let retainedExtra = 0;
       for (const [key, activeTile] of this.activeTiles) {
         if (this.pinned.has(key)) continue;
         if (retainedExtra >= RETAINED_INFLIGHT_LIMIT) break;
-        if (target.some((leaf) => isAncestorOrNearChild(activeTile, leaf))) {
+        const useful = target.some((leaf) => {
+          if (!isAncestorOrNearChild(activeTile, leaf)) return false;
+          if (activeTile.z < leaf.z) return activeTile.z > this.nearestCachedLevel(leaf);
+          return !this.cache.has(leaf.key);
+        });
+        if (useful) {
           if (retain === this.pinned) retain = new Set(this.pinned);
           retain.add(key);
           retainedExtra++;
@@ -1088,24 +1256,23 @@ export class UnifiedRaster {
 
   /**
    * Start the next group of downloads. Missing `&n=z`/404 detail tiles promote their parent level
-   * immediately instead of blocking for 30s; rapid 3D zoom jumps also preload a compact regional
-   * stepping-stone ancestor ahead of distant horizon tiles.
+   * immediately instead of blocking for 30s; severe resolution-deficit holes jump ahead of minor
+   * 1-level upgrades; rapid 3D zoom jumps also preload midpoint stepping-stone ancestors; and LRU
+   * eviction preserves low-zoom regional pyramid ancestors before dropping deep stale leaves.
    * @example this.pump()
    */
   private pump(): void {
     if (this.disposed || this.generation) return;
     let complete = true;
-    let cachedDesiredCount = 0;
     const promotedAncestors: Tile[] = [];
-    const normalDownloads: Tile[] = [];
+    const severeDeficit: Tile[] = [];
+    const regularDownloads: Tile[] = [];
     const seenQueue = new Set<string>();
+    let maxDeficit = 0;
 
     for (const coord of this.desired) {
       const key = coord.key;
-      if (this.cache.has(key)) {
-        cachedDesiredCount++;
-        continue;
-      }
+      if (this.cache.has(key)) continue;
       if (this.missing.has(key)) {
         // 缺失的高缩放叶节点直接回退至最近未标记缺失的祖先，立即下载真实可用的次高层影像。
         const fallback = this.resolveNonMissingAncestor(coord);
@@ -1120,26 +1287,35 @@ export class UnifiedRaster {
       complete = false;
       if (!seenQueue.has(key)) {
         seenQueue.add(key);
-        normalDownloads.push(coord);
+        if (this.perspectiveMode) {
+          const ancZ = this.nearestCachedLevel(coord);
+          const deficit = ancZ >= 0 ? coord.z - ancZ : 0;
+          if (deficit > maxDeficit) maxDeficit = deficit;
+          if (deficit >= SEVERE_DEFICIT_GAP) {
+            // 优先修补落差 >= 3 级的显眼低清/纯色空洞，再处理仅差 1~2 级的细微提锐。
+            severeDeficit.push(coord);
+            continue;
+          }
+        }
+        regularDownloads.push(coord);
       }
     }
 
-    // 大跨度透视缩放冷启动（视口过半目标未缓存且距最近缓存祖先 >= 4 级）时，
-    // 预先插入最多 2 块区域垫脚石祖先（约 coord.z - 4），~100 ms 内即消除 z=1 糊图。
+    // 任意显著落差空洞群（>= 3 块落差 >= 3 级，或存在 >= 5 级极端跨度空洞）均按几何中点
+    // 插入最多 3 块区域垫脚石祖先，不受 50% 兄弟缓存阈值限制，彻底消灭 z=1 纯色/马赛克闪块。
     const steppingStones: Tile[] = [];
     if (
       this.perspectiveMode &&
-      normalDownloads.length > 0 &&
-      cachedDesiredCount < this.desired.length / 2
+      (severeDeficit.length >= STEPPING_STONE_MIN_HOLES || maxDeficit >= EXTREME_DEFICIT_GAP)
     ) {
       const base = this.roots[0].z;
-      for (const coord of normalDownloads) {
+      for (const coord of severeDeficit) {
         if (steppingStones.length >= STEPPING_STONE_LIMIT) break;
         const ancZ = this.nearestCachedLevel(coord);
-        if (ancZ < 0 || coord.z - ancZ < STEPPING_STONE_GAP) continue;
+        if (ancZ < 0 || coord.z - ancZ < SEVERE_DEFICIT_GAP) continue;
         const stepZ = Math.max(
           base + 1,
-          Math.min(coord.z - 2, Math.max(ancZ + 2, coord.z - STEPPING_STONE_OFFSET)),
+          Math.min(coord.z - 2, Math.floor((coord.z + ancZ) / 2)),
         );
         if (stepZ <= ancZ || stepZ >= coord.z) continue;
         const span = 2 ** (coord.z - stepZ);
@@ -1150,10 +1326,10 @@ export class UnifiedRaster {
       }
     }
 
-    // 优先级顺序：404 替代父块 → 1~2 块大跨度垫脚石祖先 → 近到远常规前景/中景/远景叶节点。
-    const workQueue = promotedAncestors.length || steppingStones.length
-      ? [...promotedAncestors, ...steppingStones, ...normalDownloads]
-      : normalDownloads;
+    // 优先级顺序：404 替代父块 → 区域中点垫脚石 → 落差 >= 3 级显眼空洞 → 常规由近及远提锐。
+    const workQueue = promotedAncestors.length || steppingStones.length || severeDeficit.length
+      ? [...promotedAncestors, ...steppingStones, ...severeDeficit, ...regularDownloads]
+      : regularDownloads;
 
     for (const coord of workQueue) {
       const key = coord.key;
@@ -1167,6 +1343,10 @@ export class UnifiedRaster {
         if (this.active.get(key) !== controller) { entry.draw.destroy(); return; }
         this.cache.set(key, entry);
         this.bytes += entry.bytes;
+        if (this.heldReliefParents.has(key)) {
+          // 暂留子块所等待的较粗父影像已到达：清空视角缓存，下一帧无缝切换为父网格。
+          this.previous.fill(NaN);
+        }
         if (this.relief || this.panParents.size || this.perspectiveMode) {
           // A single completed bitmap improves its own patch immediately in relief, 2D pan, and 2.5D/3D progressive modes.
           this.bound = undefined;
@@ -1177,6 +1357,7 @@ export class UnifiedRaster {
         if (coord.z > this.roots[0].z && isMissingTileError(cause)) {
           // Permanent `&n=z`/404/empty leaf: mark missing without 30s retry lock so finally->pump() fetches parent immediately.
           this.markMissing(key);
+          if (this.heldReliefParents.has(key)) this.previous.fill(NaN);
           this.bound = undefined;
           this.options.dirty();
           return;
@@ -1195,17 +1376,52 @@ export class UnifiedRaster {
         this.pump();
       });
     }
-    for (const [key, resident] of this.cache) {
-      if (this.bytes <= CACHE_BYTES) break;
-      if (this.pinned.has(key) || this.draped.has(key) || this.perspectiveResident.has(key)) continue;
-      this.cache.delete(key);
-      this.bytes -= resident.bytes;
-      resident.draw.destroy();
+    if (this.bytes > CACHE_BYTES) {
+      this.evictCache();
     }
     if (complete && this.visible !== this.desired) {
       this.panParents.clear();
       this.visible = this.desired;
       this.options.dirty();
+    }
+  }
+
+  /**
+   * 两阶段分级 LRU 淘汰：保护当前在用纹理（`pinned` / `draped` / `perspectiveResident` / 活跃地形补丁），
+   * 第一轮优先释放深层陈旧叶瓦片（保留 `roots.z + PYRAMID_PROTECT_SPAN` 以内的区域金字塔祖先），
+   * 仅在仍超限时才执行第二轮全量 LRU 淘汰，确保严格遵守 96 MiB 上限同时防止快速拉远闪回 z=1。
+   * @example this.evictCache()
+   */
+  private evictCache(): void {
+    const liveReliefTextures = new Set<string>();
+    const patches = this.relief?.patches;
+    if (patches) {
+      for (let i = 0; i < patches.length; i++) {
+        if (patches[i].texture) liveReliefTextures.add(patches[i].texture);
+      }
+    }
+    const isProtected = (key: string): boolean =>
+      this.pinned.has(key) ||
+      this.draped.has(key) ||
+      this.perspectiveResident.has(key) ||
+      liveReliefTextures.has(key);
+
+    const pyramidMaxZ = Math.min(this.source.maxZoom, this.roots[0].z + PYRAMID_PROTECT_SPAN);
+    // 第一轮：优先回收深层细节瓦片，保活区域基础金字塔（如 z=2..5）。
+    for (const [key, resident] of this.cache) {
+      if (this.bytes <= CACHE_BYTES) return;
+      if (isProtected(key) || parseTileZoom(key) <= pyramidMaxZ) continue;
+      this.cache.delete(key);
+      this.bytes -= resident.bytes;
+      resident.draw.destroy();
+    }
+    // 第二轮：若仍超预算，严格按 LRU 回收非保护项，保证显存严格有界。
+    for (const [key, resident] of this.cache) {
+      if (this.bytes <= CACHE_BYTES) return;
+      if (isProtected(key)) continue;
+      this.cache.delete(key);
+      this.bytes -= resident.bytes;
+      resident.draw.destroy();
     }
   }
 
@@ -1308,36 +1524,6 @@ export class UnifiedRaster {
   }
 
   /**
-   * 尝试将单个尚未缓存的叶瓦片向下展开为最多 `depthLeft` 层完整已缓存的子孙瓦片，
-   * 对标 Cesium `canRenderWithoutLosingDetail`，防止轻微变倾角或拉远时丢失已渲染清晰细节。
-   * @param coord 未缓存的目标叶瓦片。
-   * @param depthLeft 允许向下检查的最大深度。
-   * @param out 收集命中的已缓存子孙瓦片。
-   * @returns 全部 4 个象限均被缓存完整覆盖时返回 `true`。
-   * @example this.collectCachedDescendants(leaf, 2, out)
-   */
-  private collectCachedDescendants(coord: Tile, depthLeft: number, out: Tile[]): boolean {
-    if (this.cache.has(coord.key)) {
-      out.push(coord);
-      return true;
-    }
-    if (depthLeft <= 0 || coord.z >= this.source.maxZoom) return false;
-    const startLen = out.length;
-    const childZ = coord.z + 1;
-    const baseX = coord.x * 2;
-    const baseY = coord.y * 2;
-    for (let dy = 0; dy < 2; dy++) {
-      for (let dx = 0; dx < 2; dx++) {
-        if (!this.collectCachedDescendants(tile(childZ, baseX + dx, baseY + dy), depthLeft - 1, out)) {
-          out.length = startLen;
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-
-  /**
    * 获取或构建单个叶瓦片的轻量平坦双网格回退补丁（无高程，`heights` 为空），
    * 通过 `uv` 子矩形精确借用最近已缓存祖先纹理，受 `FALLBACK_PATCH_LIMIT` LRU 约束。
    * @param leaf 尚未到达的目标叶瓦片。
@@ -1415,10 +1601,69 @@ export class UnifiedRaster {
   }
 
   /**
+   * 快速检测某未缓存叶瓦片下方 `depthLeft` 层内是否存在任意已缓存的更细子孙瓦片。
+   * @param coord 候选父瓦片。
+   * @param depthLeft 允许向下探测的最大层数。
+   * @returns 存在至少一块已缓存子孙时返回 `true`。
+   * @example this.hasCachedDescendantWithin(leaf, 3)
+   */
+  private hasCachedDescendantWithin(coord: Tile, depthLeft: number): boolean {
+    if (this.cache.has(coord.key)) return true;
+    if (depthLeft <= 0 || coord.z >= this.source.maxZoom) return false;
+    const childZ = coord.z + 1;
+    const baseX = coord.x * 2;
+    const baseY = coord.y * 2;
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = 0; dx < 2; dx++) {
+        if (this.hasCachedDescendantWithin(tile(childZ, baseX + dx, baseY + dy), depthLeft - 1)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 渐进保留部分或全部已缓存子孙瓦片：仅展开下方确有缓存子孙的象限，其余象限以单块回退叶兜底，
+   * 保证数学上严格不重叠，同时彻底杜绝拉远时因 4 个象限缺 1 块就丢弃其余 3 块清晰影像。
+   * @param coord 待展开的目标叶瓦片。
+   * @param depthLeft 允许继续向下展开的最大深度。
+   * @param out 收集不重叠有效叶节点的输出列表。
+   * @param extraBudget 剩余可用的额外展开叶预算（每次 1→4 展开消耗 3）。
+   * @returns 消耗后剩余的额外展开叶预算。
+   * @example this.expandCachedDescendants(leaf, 3, out, 64)
+   */
+  private expandCachedDescendants(coord: Tile, depthLeft: number, out: Tile[], extraBudget: number): number {
+    if (this.cache.has(coord.key) || depthLeft <= 0 || coord.z >= this.source.maxZoom || extraBudget < 3) {
+      out.push(coord);
+      return extraBudget;
+    }
+    if (!this.hasCachedDescendantWithin(coord, depthLeft)) {
+      out.push(coord);
+      return extraBudget;
+    }
+    let remaining = extraBudget - 3;
+    const childZ = coord.z + 1;
+    const baseX = coord.x * 2;
+    const baseY = coord.y * 2;
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = 0; dx < 2; dx++) {
+        remaining = this.expandCachedDescendants(
+          tile(childZ, baseX + dx, baseY + dy),
+          depthLeft - 1,
+          out,
+          remaining,
+        );
+      }
+    }
+    return remaining;
+  }
+
+  /**
    * 解析并编码 2.5D/3D 透视视图的不重叠四叉树渐进绘制集合：
    * - 若某已缓存内部祖先下没有任何更细的已缓存子孙，直接原生绘制该祖先一次（零额外几何、零重复纹理调用）。
    * - 若某分支已有更细的清晰瓦片驻留，则仅对同分支下尚未到达的叶节点以轻量回退补丁借用祖先 UV 子矩形，
-   *   实现数学上严格的零重叠、零 Z-fighting、单块到达即提锐。
+   *   实现数学上严格的零重叠、零 Z-fighting、单块到达即提锐与拉远局部清晰象限零丢失。
    * @param pass 共享的场景几何通道。
    * @param style 当前帧投影与相机。
    * @param opacity 图层不透明度。
@@ -1433,11 +1678,12 @@ export class UnifiedRaster {
   ): void {
     const rootZ = this.roots[0].z;
     const effectiveLeaves: Tile[] = [];
+    let extraBudget = Math.max(0, PERSPECTIVE_LEAF_CAP - this.desired.length);
     for (const leaf of this.desired) {
       if (this.cache.has(leaf.key)) {
         effectiveLeaves.push(leaf);
-      } else if (!this.collectCachedDescendants(leaf, DESCENDANT_REUSE_DEPTH, effectiveLeaves)) {
-        effectiveLeaves.push(leaf);
+      } else {
+        extraBudget = this.expandCachedDescendants(leaf, DESCENDANT_REUSE_DEPTH, effectiveLeaves, extraBudget);
       }
     }
 
@@ -1523,14 +1769,14 @@ export class UnifiedRaster {
     const usedFallbacks = new Set<string>();
     for (const item of plan) {
       if (item.kind === 'resident') {
-        const entry = this.cache.get(item.tile.key);
+        const entry = this.touchCache(item.tile.key);
         if (!entry) continue;
         this.perspectiveResident.add(item.tile.key);
         if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
           this.drawn++;
         }
       } else {
-        const entry = this.cache.get(item.ancestor.key);
+        const entry = this.touchCache(item.ancestor.key);
         if (!entry) continue;
         this.perspectiveResident.add(item.ancestor.key);
         usedFallbacks.add(item.tile.key);
@@ -1549,6 +1795,10 @@ export class UnifiedRaster {
         this.fallbackPatches.delete(key);
         this.releaseFallbackPatch(patch);
       }
+    }
+    // 本帧已将 perspectiveResident 刷新为精确在用集合；若总缓存超限，立即回收上一视角的陈旧纹理。
+    if (this.bytes > CACHE_BYTES) {
+      this.evictCache();
     }
   }
 
@@ -1735,6 +1985,7 @@ export class UnifiedRaster {
     this.cancelDetails();
     this.panParents.clear();
     this.perspectiveResident.clear();
+    this.heldReliefParents.clear();
     this.clearFallbackPatches();
     this.flatBridge = false;
     this.bridgeTiles = [];
@@ -1766,6 +2017,7 @@ export class UnifiedRaster {
     this.clearFallbackPatches();
     this.missing.clear();
     this.perspectiveResident.clear();
+    this.heldReliefParents.clear();
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();
     this.panParents.clear();

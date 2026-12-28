@@ -1494,4 +1494,266 @@ describe('unified raster lifetime', () => {
     expect(gpu.releases).toBe(gpu.uploads);
     expect(releaseSpy.mock.calls.length).toBe(uploadSpy.mock.calls.length);
   });
+
+  it('prevents global terrain AABB starvation on widescreen 3D views and orders on-screen leaves ahead of offscreen margin', () => {
+    const { style } = setup();
+    style.width = 1280;
+    style.height = 720;
+    style.perspective = 1;
+    style.curvature = 1;
+    style.terrain = {
+      revision: 1,
+      elevationRange: [-12000, 9000],
+      exaggeration: 1.8,
+      lightDirection: [0, 0, 1],
+      hillshade: 0.3,
+      sampleElevation: () => 1400,
+    };
+    style.targetElevation = 1400 * 1.8;
+
+    // 1. 地形开启时，Z6.44 / Z8 / Z13 / Z14 在 16:9 宽屏下全部可见屏幕格点均须达到满级目标分辨率（z+1）。
+    for (const zoom of [6.44, 8, 13, 14]) {
+      const targetZ = Math.floor(zoom) + 1;
+      style.view.update(108, 34, zoom, 0, 0, 1, 1, 1280, 720, undefined, 1400 * 1.8);
+      const cover = unifiedCover(style, WebMercator, 1, targetZ, 64);
+      expect(cover.length).toBeLessThanOrEqual(64);
+      const onScreenSet = new Set<string>();
+      for (let sy = 40; sy <= 680; sy += 80) {
+        for (let sx = 40; sx <= 1240; sx += 120) {
+          const pt = style.view.unproject(sx, sy);
+          if (!pt) continue;
+          const leaf = cover.find(
+            (t) =>
+              t.x === Math.floor(WebMercator.lngX(pt[0], t.z)) &&
+              t.y === Math.floor(WebMercator.latY(pt[1], t.z)),
+          );
+          expect(leaf, `Z=${zoom} screen (${sx},${sy})`).toBeDefined();
+          expect(leaf!.z, `Z=${zoom} screen (${sx},${sy})`).toBe(targetZ);
+          onScreenSet.add(`${leaf!.z}/${leaf!.x}/${leaf!.y}`);
+        }
+      }
+      // 全部屏幕内叶节点必须严格排在屏幕外保守/边缘叶之前，避免宽屏上下屏外块抢占下载队列。
+      let lastOn = -1;
+      let firstOff = cover.length;
+      for (let i = 0; i < cover.length; i++) {
+        const key = `${cover[i].z}/${cover[i].x}/${cover[i].y}`;
+        if (onScreenSet.has(key)) lastOn = i;
+        else if (firstOff === cover.length) firstOff = i;
+      }
+      expect(lastOn).toBeGreaterThanOrEqual(0);
+      expect(lastOn).toBeLessThan(firstOff);
+    }
+
+    // 2. 无地形大尺度倾斜（Z7.64 P43°）与直视（Z13 P0°）同样保持紧凑边缘，屏幕内 100% 满级。
+    style.terrain = undefined;
+    style.targetElevation = 0;
+    for (const [zoom, pitch] of [[7.64, 43], [13, 0]] as const) {
+      const targetZ = Math.floor(zoom) + 1;
+      style.view.update(108, 34, zoom, 0, pitch, 1, 1, 1280, 720);
+      const cover = unifiedCover(style, WebMercator, 1, targetZ, 64);
+      expect(cover.length).toBeLessThanOrEqual(64);
+      const centerLeaf = cover.find(
+        (t) =>
+          t.x === Math.floor(WebMercator.lngX(108, t.z)) &&
+          t.y === Math.floor(WebMercator.latY(34, t.z)),
+      );
+      expect(centerLeaf?.z).toBe(targetZ);
+    }
+  });
+
+  it('downloads center on-screen tiles before offscreen top-row borders in uniform perspective cover', async () => {
+    const { raster, fetch, style } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    style.width = 1280;
+    style.height = 720;
+    await raster.initialize();
+
+    const requested: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    fetch.mockImplementation(async (url: string) => {
+      requested.push(url);
+      await gate.promise;
+      return new Response(url);
+    });
+
+    try {
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(108, 34, 6.44, 0, 0, 1, 1, 1280, 720);
+      raster.update(108, 34, 6.44, style);
+
+      const centerX = Math.floor(WebMercator.lngX(108, 7));
+      const centerY = Math.floor(WebMercator.latY(34, 7));
+      const centerUrl = `/earth/7/${centerX}/${centerY}.jpg`;
+      await vi.waitFor(() => expect(requested.length).toBeGreaterThanOrEqual(4), { timeout: 2000 });
+      // 中心视口瓦片必须出现在首批并发下载中，而不是等北侧屏外整排下完才轮到。
+      expect(requested.slice(0, 4)).toContain(centerUrl);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
+  it('preserves partial sharp cached quadrants on zoom-out in flat 3D and holds cached child meshes in terrain 3D', async () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const { raster, bitmap, style } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    style.width = 1280;
+    style.height = 720;
+    await raster.initialize();
+
+    // 1. 无地形 3D：在 Z=7.6（z=8）加载中心视野（只覆盖某 z=7 父块的部分子象限），然后迅速拉远至 Z=6.4（z=7）。
+    const renderFlat = (lon: number, lat: number, zoom: number): string[] => {
+      style.terrain = undefined;
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(lon, lat, zoom, 0, 0, 1, 1, 1280, 720);
+      raster.update(lon, lat, zoom, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return [...gpu.draws];
+    };
+
+    renderFlat(108, 34, 7.6);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+    const sharpZ8 = renderFlat(108, 34, 7.6);
+    expect(sharpZ8.some((u) => u.startsWith('/earth/8/'))).toBe(true);
+
+    // 阻塞 z=7 下载并偏移拉远至 Z=6.4，即使部分 z=7 仅覆盖 1~3 个已缓存 z=8 子象限，也必须保活清晰 z=8 而非整块退回 z=1。
+    const flatGate = Promise.withResolvers<void>();
+    const baseDecode = bitmap.getMockImplementation()!;
+    bitmap.mockImplementation(async (blob) => {
+      await flatGate.promise;
+      return baseDecode(blob);
+    });
+    try {
+      const zoomedOut = renderFlat(109.2, 34.4, 6.4);
+      expect(zoomedOut.some((u) => u.startsWith('/earth/8/'))).toBe(true);
+    } finally {
+      flatGate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+
+    // 2. 开启 3D 地形：先加载 Z=13（z=14 地形与影像），再快速拉远至 Z=12（z=13 未缓存）并阻塞 z=13 下载；
+    //    holdCachedReliefChildren 必须继续复用清晰 z=14 地形子网格（绝不闪回 z=1），待 z=13 到达后自动无缝折叠。
+    const terrain = {
+      revision: 1,
+      elevationRange: [-12000, 9000] as const,
+      exaggeration: 1.8,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0.3,
+      sampleElevation: () => 1400,
+    };
+    const renderTerrain = (zoom: number): string[] => {
+      style.terrain = terrain;
+      style.targetElevation = 1400 * 1.8;
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(108, 34, zoom, 0, 0, 1, 1, 1280, 720, undefined, 1400 * 1.8);
+      raster.update(108, 34, zoom, style);
+      raster.updateTerrain(108, 34, zoom, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return [...gpu.draws];
+    };
+
+    renderTerrain(13);
+    await vi.waitFor(() => {
+      const d = renderTerrain(13);
+      expect(raster.pendingTiles).toBe(0);
+      expect(d.some((u) => u.startsWith('/earth/14/'))).toBe(true);
+    }, { timeout: 5000 });
+
+    const reliefGate = Promise.withResolvers<void>();
+    bitmap.mockImplementation(async (blob) => {
+      const url = await blob.text();
+      if (url.startsWith('/earth/13/')) await reliefGate.promise;
+      return baseDecode(blob);
+    });
+    try {
+      // 拉远至 Z=12 且 z=13 在途期间：核心视野仍绘制 z=14 清晰子块，不得整片闪回 z=1。
+      await vi.waitFor(() => {
+        const held = renderTerrain(12);
+        expect(held.some((u) => u.startsWith('/earth/14/'))).toBe(true);
+      }, { timeout: 4000 });
+    } finally {
+      reliefGate.resolve();
+    }
+    // 放行 z=13 影像后，heldReliefParents 清除并无缝切换为 z=13 父网格。
+    await vi.waitFor(() => {
+      const swapped = renderTerrain(12);
+      expect(raster.pendingTiles).toBe(0);
+      expect(swapped.some((u) => u.startsWith('/earth/13/'))).toBe(true);
+      expect(swapped.every((u) => !u.startsWith('/earth/14/'))).toBe(true);
+    }, { timeout: 5000 });
+
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
+  it('queues midpoint stepping stones for severe deficit holes and preserves regional pyramid ancestors during LRU eviction', async () => {
+    const { raster, fetch, bitmap, style } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    style.width = 1280;
+    style.height = 720;
+    await raster.initialize();
+
+    // 1. 预热 Z=3.4（z=4 区域金字塔）与多组 Z=14（z=15 深层瓦片），在超 96 MiB 缓存压力下验证两阶段 LRU：
+    //    深层陈旧 z=15 必须先被淘汰，已访问过的 z=4 区域金字塔在预算允许时保持常驻，且总字节严格不超限。
+    const largeImage = (url: string): { width: number; height: number; url: string; close: ReturnType<typeof vi.fn> } => ({
+      width: 512,
+      height: 512,
+      url,
+      close: vi.fn(),
+    });
+    bitmap.mockImplementation(async (blob) => largeImage(await blob.text()));
+
+    const visit = async (lon: number, lat: number, zoom: number): Promise<void> => {
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(lon, lat, zoom, 0, 0, 1, 1, 1280, 720);
+      raster.update(lon, lat, zoom, style);
+      await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 4000 });
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+    };
+
+    await visit(108, 34, 3.4); // 缓存 z=4 区域金字塔（~1 MiB/块）
+    const z4Key = `4/${Math.floor(WebMercator.lngX(108, 4))}/${Math.floor(WebMercator.latY(34, 4))}`;
+    // 连续访问多组深层位置把缓存推过 96 MiB 触发两阶段淘汰（单屏 ~35 MiB，4 组累计 > 140 MiB）。
+    await visit(108.0, 34.0, 14);
+    await visit(108.5, 34.0, 14);
+    await visit(109.0, 34.0, 14);
+    await visit(109.5, 34.0, 14);
+    expect(raster.cacheBytes).toBeLessThanOrEqual(96 * 1024 * 1024);
+    // 跳回 Z=3.4 并阻塞网络：若 z=4 金字塔被 Pass 1 保护住，则无需任何网络请求即可直接画出 z=4。
+    const blockedUrls: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    fetch.mockImplementation(async (url: string) => {
+      blockedUrls.push(url);
+      await gate.promise;
+      return new Response(url);
+    });
+    try {
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(108, 34, 3.4, 0, 0, 1, 1, 1280, 720);
+      raster.update(108, 34, 3.4, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      expect(gpu.draws).toContain(`/earth/${z4Key}.jpg`);
+
+      // 2. 跨大尺度跳至远地 Z=8.4（仅 z=1 根缓存，落差 8 级 >= EXTREME_DEFICIT_GAP）：
+      //    首批并发下载必须包含中点垫脚石（z=5），避免出现整块 z=1 纯色闪动。
+      blockedUrls.length = 0;
+      style.view.update(-98, 39, 8.4, 0, 0, 1, 1, 1280, 720);
+      raster.update(-98, 39, 8.4, style);
+      await vi.waitFor(() => expect(blockedUrls.length).toBeGreaterThanOrEqual(3), { timeout: 2000 });
+      expect(blockedUrls.some((u) => u.startsWith('/earth/5/'))).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 4000 });
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
 });

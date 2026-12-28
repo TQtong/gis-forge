@@ -6,7 +6,8 @@
 - **当前状态**：修复中（小步提交并逐步验证）
 - **影响模块**：
   - `src/packages/runtime/src/request-scheduler.ts`（L3 请求调度与 HTTP 重试策略）
-  - `src/packages/scene/src/unified-raster.ts`（L4 统一多维栅格瓦片调度、渲染与回退）
+  - `src/packages/scene/src/unified-planar-cover.ts`（L4 2.5D/3D 四叉树视锥覆盖、地形局部包围盒与宽屏下载排序）
+  - `src/packages/scene/src/unified-raster.ts`（L4 统一多维栅格瓦片调度、两阶段金字塔 LRU、子块保活渲染与回退）
   - `src/packages/scene/src/unified-draw.ts`（L4 影像纹理 Mipmap / 各向异性采样与平坦回退高度基准）
   - `src/packages/scene/src/unified-terrain-gpu.ts`（L4 GPU 顶点位移地形影像采样）
   - `src/packages/preset-25d/src/map-25d.ts`（L6 鼠标中键倾斜输入比率保护）
@@ -14,6 +15,7 @@
 - **原始反馈**：
   1. 在线体验工作台（`#workbench`）不再加载三维地形。
   2. 在 3D 模式下快速滚轮缩放，并按住鼠标中键上下反复改变倾斜角度（`pitch`）时，画面会迅速塌陷为大面积低清模糊涂抹或大倾角水平拉丝糊成一片，且松手等待很久仍无法恢复清晰，而 CesiumJS 无此问题。
+  3. 后续追加反馈：快速缩放到大尺度时，仍有若干瓦片块突然闪动（包含地形开启拉远时闪出低清/亮绿父块、倾斜中尺度闪出 `z=1` 橄榄色纯块、直视拉远右下角延迟闪出巨幅糊块）。
 - **预期行为**：
   1. `#workbench` 默认基础地球在不新增任何预置案例卡片（保持 `STUDIO_SCENES.length === 0`、`STUDIO_EXAMPLES.length === 0`）的前提下，默认挂载全球 Quantized-Mesh 真实三维地形图层并可在图层抽屉内开关及调节高程夸张（默认 `1.8×`），同时保持冷启动首帧秒开。
   2. 2.5D/3D 快速缩放与中键反复改变倾角时，对标 CesiumJS `QuadtreePrimitive`：已加载的清晰前景瓦片绝不因个别邻居或远景瓦片未就绪而整球回退到 `z=1` 根瓦片；农村/边缘区不存在更高清瓦片（Bing `&n=z` 返回 HTTP 404/空体）时立刻无延迟降级请求可用父级瓦片；倾角微调时不反复中止重发在途瓦片；大倾角远景具备完整硬件 Mipmap 与 16× 各向异性过滤，不产生拉丝模糊。
@@ -72,6 +74,11 @@
    - 尽管 `GPUUploader.generateMipmaps()` 已完备实现，但 `UnifiedDraw` 上传瓦片仅分配 `mipLevelCount: 1`，采样器未启用 `mipmapFilter: 'linear'` 与 `maxAnisotropy: 16`，且两处片元着色器均调用 `textureSampleLevel(..., 0.0)` 彻底屏蔽了硬件 LOD 与各向异性过滤。
 6. **中键单事件大步长未按视口比例限幅，且 `WorkbenchPage` HUD 未连接真实瓦片/显存与相机移动事件**（`src/packages/preset-25d/src/map-25d.ts`、`src/studio/WorkbenchPage.tsx`）：
    - 偶发高位移鼠标事件可能一步将倾角推至极值；工作台状态栏 `tiles`/`memoryMb` 为静态假值，且缩放停止后 HUD 长时间停留在旧 zoom。
+7. **快速缩放至大尺度/大比例尺时仍出现局部块状闪动的 4 个补充根因**（阶段 4 深度排查，对照实时连拍证据 `step_41_shot_1`、`step_66_shot_4`、`step_94_shot_7`）：
+   - **全局地形高程包围盒与宽屏边距挤爆预算并倒置下载顺序**（`src/packages/scene/src/unified-planar-cover.ts`）：`elevationRange = [-12000, +9000] × 1.8`（37.8 km 垂直高盒）在近中距将 44~56 块屏幕外瓦片误判为可见，饿死屏幕内 `z=15..17`；且旧版统一使用 `max(width, height) × 1.0` 边距并仅按距中心距离排序，16:9 宽屏下屏幕外上下边距块比屏幕内左右边块更近，反而抢先占用首批并发槽位。
+   - **无地形均匀矩形覆盖按北到南扫描，整排屏外顶行抢占首批下载槽位**（`src/packages/scene/src/unified-raster.ts`）：`cover()` 在 `Z6.44 P0°` 等直视中尺度返回均匀矩形阵列，从屏幕外顶行 `y0 = floor(latY(north)) - 1` 开始遍历，导致首批 8 路并发几乎全部用于屏外边栏，右下角屏幕内瓦片最后才到达并出现 `z=1` 糊块闪动。
+   - **地形开启拉远时 GPU 网格 16 ms 抢先切换，而无地形拉远要求 4 象限全齐才保活子块**（`src/packages/scene/src/unified-raster.ts`）：开启地形时 `UnifiedTerrain` 在 16 ms 内完成粗网格替换，未等粗父影像到达即以 `z=10` 或 `z=1` 贴图顶替已渲染的高清子网格；无地形时 `collectCachedDescendants` 要求 4/4 子象限全部命中，缺少 1 块就整片丢弃其余 3 块清晰子块。
+   - **单轮 LRU 淘汰未刷新命中顺序且不保护低级区域金字塔，叠加 50% 垫脚石阈值断崖**（`src/packages/scene/src/unified-raster.ts`）：活跃祖先纹理从不刷新 `Map` 顺序导致已访问的 `z=2..5` 区域金字塔率先被逐出；当视口中 `>= 50%` 兄弟已缓存时垫脚石预加载被跳过，残留的 1~3 块空洞直接回退到 `z=1` 形成纯橄榄色闪块；同时 `perspectiveResident` 在 `encodePerspective` 刷新后未立即触发超限回收。
 
 ## 5. 修复过程
 
@@ -115,6 +122,21 @@
    - 对标 CesiumJS `maximumMovementRatio`，为中键/Ctrl 倾斜旋转增加单次指针事件视口比例限幅（`TILT_DRAG_MAX_RATIO = 0.25`，保底 `120 px`），防止离屏指针跳变一步把 `pitch` 甩至极值。
    - 在 `UnifiedRaster.focusReady()` 中补充对 `this.missing` 焦点的非缺失祖先判定，防止 2.5D 地形模式在农村高频 `&n=z` 404 区域等待已缺失焦点。
 
+### 阶段 4：根治快速缩放至大尺度/大比例尺的局部瓦片闪动（视锥预算分层、中心向外调度、子网格保活与金字塔 LRU）
+
+1. **`src/packages/scene/src/unified-planar-cover.ts`**：
+   - **区分保守剔除（`inFrustum`）与紧致局部可见判定（`onScreen`）**：新增 `computeLocalSurfaceBounds()` 对 `z >= 3` 瓦片采样 4 角 + 中心高程并包含 `targetRaw` 与按瓦片水平宽度自适应缩放的局部起伏留白（`[30 m, 600 m]`），在不削弱深谷保守防漏洞剔除的前提下，彻底阻止 `[-21.6 km, +16.2 km]` 全局高盒将屏外瓦片误判为 `onScreen`。
+   - **按视口宽高分离边距并区分地形/平坦边距**：按裁剪轴 `axis === 0`（宽）与 `axis === 1`（高）分别乘以 `TERRAIN_MARGIN_RATIO = 0.55` 或 `FLAT_MARGIN_RATIO = 0.2`，消除 16:9 宽屏纵向过度预留边距导致的 `z=6/8/15` 边缘降级。
+   - **两级细分与屏幕优先排序**：细分循环优先细化全部 `onScreen` 叶节点，再在预算充裕（`<= 75%`）时细化保守屏外叶；输出严格按 `onScreen` → `inFrustum` → `distance` 排序，确保屏幕内左右边缘瓦片永远先于屏外上下边距瓦片下载。
+2. **`src/packages/scene/src/unified-raster.ts`**：
+   - **均匀矩形透视覆盖中心向外排序（`sortUniformTargetCenterOut`）**：无地形直视中尺度（如 `Z6.44 P0°`）按环绕距离由视口中心向外排序下载队列，避免屏外顶行抢占首批并发槽位。
+   - **地形拉远清晰子网格保活（`holdCachedReliefChildren` / `expandReliefChildren`）与无地形局部象限保活（`expandCachedDescendants`）**：
+     - 对标 Cesium `canRenderWithoutLosingDetail`，地形开启拉远时当未缓存粗父瓦片下方存在清晰子瓦片（深度 `<= 2`，支持局部象限保留，独立网格上限 `RELIEF_HOLD_LEAF_CAP = 120` 复用 `UnifiedTerrain` 缓存补丁），继续持有子网格与子影像，并在父影像到达或标记缺失后清空 `this.previous` 自动无缝折叠为父网格。
+     - 无地形 3D 透视拉远时将 `encodePerspective()` 升级为最多 3 层深度、128 叶上限的局部象限展开，不再因 4 象限缺 1 块而丢弃其余 3 块清晰影像。
+   - **显眼落差优先调度、无断崖中点垫脚石与两阶段金字塔 LRU**：
+     - 并发提升至 `CONCURRENCY = 10`（保留在途有用祖先/子块上限 `RETAINED_INFLIGHT_LIMIT = 6`），`pump()` 将落差 `>= 3` 级的显眼空洞排在常规 1~2 级提锐之前，且只要存在 `>= 3` 个显眼空洞或任一 `>= 5` 级极端空洞即插入最多 3 块几何中点垫脚石（移除旧版 50% 兄弟缓存断崖）。
+     - 在 `bindImagery()`、`update()` 与 `encodePerspective()` 中调用 `touchCache()` 刷新真实 LRU 访问顺序；`evictCache()` 实行两阶段淘汰（第一轮优先回收深层陈旧叶瓦片、保护 `roots.z + 4` 以内的区域金字塔祖先 `z <= 5`，第二轮严格执行 `96 MiB` 硬上限），并在 `encodePerspective()` 更新完当帧 `perspectiveResident` 后立即回收已不再引用的旧视角纹理。
+
 ## 6. 修复验证与回归
 
 ### 阶段 1 验证（已完成）
@@ -139,7 +161,15 @@
 - `npm run build`：生产构建通过（3.00s）。
 - `git diff --check`：通过。
 
-*真实 WebGPU 浏览器端到端回归验证即将执行并补充结果。*
+### 阶段 4 验证（已完成单元测试与构建，待实时 WebGPU 浏览器回归）
+
+- `npx vitest run tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts tests/runtime/request-cancellation.test.ts tests/gpu/uploader-3d-texture.test.ts tests/preset-25d/interaction.test.ts tests/app/studio-router-i18n.test.ts tests/app/studio-analysis-codegen.test.ts`：**7 个测试文件 / 103 个用例全部通过**（新增 4 组阶段 4 专项回归：宽屏地形 AABB 满级与 `onScreen` 排序、均匀透视覆盖中心向外首批下载、无地形局部象限保活与地形拉远子网格保活及无缝折叠、中点垫脚石与两阶段金字塔 LRU `<= 96 MiB` 约束）。
+- `npx tsc --noEmit`：通过（0 错误）。
+- `npm run check:deps`：通过（扫描 406 个 `.ts` 文件，0 分层违规）。
+- `npm run build`：生产构建通过（14.90s）。
+- `git diff --check`：通过。
+
+*真实 WebGPU 浏览器全场景快速缩放/倾斜连拍回归验证即将执行并补充结果。*
 
 ## 7. 结论与后续状态
 
