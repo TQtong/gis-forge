@@ -1,4 +1,6 @@
-import { GeoForgeError, GeoForgeErrorCode, type MapFull } from './packages/preset-full/src/index.ts';
+// 仅按需引入错误类型与 MapFull 类型契约，避免经由 preset-full 桶入口拉入 Globe3D 与 extensions。
+import { GeoForgeError, GeoForgeErrorCode } from './packages/preset-2d/src/map-2d.ts';
+import type { MapFull } from './packages/preset-full/src/map-full.ts';
 import {
   OSM_BASEMAP,
   readOnlineSource,

@@ -25,7 +25,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { GLOBE_PRESETS } from '../components/layout/effects-presets.ts';
-import { ANALYSIS_CATALOG, getAnalysisSpec } from './analysis-runner.ts';
+import { ANALYSIS_CATALOG, getAnalysisSpec } from './analysis-catalog.ts';
 import { getStudioMessages } from './i18n.ts';
 import {
   DEFAULT_WORKBENCH_SCENE,

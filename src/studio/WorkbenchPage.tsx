@@ -27,8 +27,9 @@ import {
 } from 'lucide-react';
 import { GLOBE_PRESETS, resolveGlobePresetEffects } from '../components/layout/effects-presets.ts';
 import type { Feature, FeatureCollection } from '../packages/core/src/types/index.ts';
-import { Globe3D } from '../packages/preset-3d/src/globe-3d.ts';
-import { MapFull } from '../packages/preset-full/src/index.ts';
+import type { Globe3D } from '../packages/preset-3d/src/globe-3d.ts';
+// 直接导入 MapFull 实现入口，避免通过 preset-full 桶文件把未启用的 Globe3D / extensions / camera-3d 一并拉入工作台首屏。
+import { MapFull } from '../packages/preset-full/src/map-full.ts';
 import {
   addLocalEarth,
   connectWorkbenchImagery,
@@ -36,7 +37,7 @@ import {
   isRecoverableImageryError,
   type WorkbenchImagery,
 } from '../workbench-imagery.ts';
-import { getAnalysisSpec, runSpatialAnalysis } from './analysis-runner.ts';
+import { getAnalysisSpec } from './analysis-catalog.ts';
 import { generateLiveWorkbenchCode } from './codegen.ts';
 import { getStudioMessages } from './i18n.ts';
 import { DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
@@ -329,8 +330,9 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       cursorLabelRef.current.textContent = '—';
     }
 
-    // 延迟一拍启动，避免 React 19 StrictMode 开发期双挂载竞争 WebGPU 上下文
-    const bootTimer = window.setTimeout(() => {
+    // 通过微任务启动：React 19 StrictMode 开发期同步执行“挂载→卸载→重挂载”会先触发 cleanup
+    // 将 mounted 置为 false，既避免双挂载竞争 WebGPU 设备，又消除旧实现 30 ms 的人为冷启动等待。
+    queueMicrotask(() => {
       if (!mounted || abort.signal.aborted) return;
 
       if (typeof navigator === 'undefined' || !navigator.gpu) {
@@ -343,112 +345,114 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         return;
       }
 
-      // 分支 A：Globe3D 物理大气/体积云全球场景
+      // 分支 A：Globe3D 物理大气/体积云全球场景（按需动态拆分，避免默认 MapFull 工作台首屏拉入 preset-3d 整棵模块树）
       if (scene.engine === 'globe-3d') {
-        const globe = new Globe3D({
-          container,
-          center: [scene.center[0], scene.center[1]],
-          altitude: 20_000_000,
-          bearing: scene.bearing,
-          pitch: -90,
-          atmosphere: true,
-          skybox: true,
-          // 默认直接绑定内置 Natural Earth II 地理瓦片，确保首帧即有完整陆地/海洋与无缝极区纹理
-          imagery: resolveLocalGlobeImagery(),
-          dateTime: buildSolarDate(13.5),
-          clockMultiplier: 0,
-          enableRotate: true,
-          enableZoom: true,
-          enableTilt: true,
-          maxPixelRatio: 2,
-          accessibleTitle: 'GIS-Forge Studio Globe3D',
-        });
-        globeRef.current = globe;
-        setLayers([
-          {
-            id: 'globe-natural-earth',
-            name: 'Natural Earth II 全球影像',
-            nameEn: 'Natural Earth II Imagery',
-            kind: 'raster',
-            visible: true,
-            opacity: 1,
-          },
-        ]);
-        setBasemap('natural-earth');
-        setBasemapNotice('Natural Earth II');
-
-        const onRender = (): void => {
-          if (!mounted) return;
-          frameCount++;
-          const now = performance.now();
-          if (now - fpsEpoch >= 700) {
-            const fps = Math.round((frameCount * 1000) / (now - fpsEpoch));
-            frameCount = 0;
-            fpsEpoch = now;
-            const stats = globe.renderer;
-            const memoryMb = Number((stats.tileCacheBytes / (1024 * 1024)).toFixed(1));
-            const pos = globe.getCameraPosition();
-            const zoom = globe.getZoom();
-            const pitch = globe.getPitch();
-            const bearing = globe.getBearing();
-            setCamera({
-              center: [pos.lon, pos.lat],
-              zoom,
-              pitch,
-              bearing,
-              altitude: pos.alt,
-            });
-            setHudStats((prev) => ({
-              ...prev,
-              fps,
-              tiles: stats.tilesRendered,
-              memoryMb,
-            }));
-            publishTelemetry({
-              sourceName: 'Studio Workbench · Globe3D',
-              mode: '3d',
-              fps,
-              frameTimeMs: Number((1000 / Math.max(1, fps)).toFixed(1)),
-              visibleTiles: stats.tilesRendered,
-              memoryMb,
-              layerCount: 3,
-            });
-          }
-        };
-
-        const canvas = globe.getCanvas();
-        let pendingClientX = 0;
-        let pendingClientY = 0;
-        const onMovePointer = (ev: MouseEvent): void => {
-          // 鼠标按键按下拖动地球期间跳过光标经纬度采样，避免额外布局回流与主线程抖动。
-          if (ev.buttons !== 0) return;
-          pendingClientX = ev.clientX;
-          pendingClientY = ev.clientY;
-          if (cursorRafId !== null) return;
-          cursorRafId = window.requestAnimationFrame(() => {
-            cursorRafId = null;
-            if (!mounted || !cursorLabelRef.current) return;
-            const rect = canvas.getBoundingClientRect();
-            const hit = globe.screenToCartographic(
-              pendingClientX - rect.left,
-              pendingClientY - rect.top,
-            );
-            if (hit && Number.isFinite(hit[0]) && Number.isFinite(hit[1])) {
-              cursorLabelRef.current.textContent = `${hit[0].toFixed(4)}°, ${hit[1].toFixed(4)}°`;
-            }
-          });
-        };
-
-        globe.on('render', onRender);
-        canvas.addEventListener('mousemove', onMovePointer, { passive: true, signal: abort.signal });
-
-        void globe
-          .ready()
-          .then(() => {
+        void import('../packages/preset-3d/src/globe-3d.ts')
+          .then(({ Globe3D }) => {
             if (!mounted || abort.signal.aborted) return;
-            globe.setEffects(resolveGlobePresetEffects('medium', GLOBE_PRESETS[0]!.update));
-            setActiveGlobePreset('space');
-            setEngineStatus('ready');
+            const globe = new Globe3D({
+              container,
+              center: [scene.center[0], scene.center[1]],
+              altitude: 20_000_000,
+              bearing: scene.bearing,
+              pitch: -90,
+              atmosphere: true,
+              skybox: true,
+              // 默认直接绑定内置 Natural Earth II 地理瓦片，确保首帧即有完整陆地/海洋与无缝极区纹理
+              imagery: resolveLocalGlobeImagery(),
+              dateTime: buildSolarDate(13.5),
+              clockMultiplier: 0,
+              enableRotate: true,
+              enableZoom: true,
+              enableTilt: true,
+              maxPixelRatio: 2,
+              accessibleTitle: 'GIS-Forge Studio Globe3D',
+            });
+            globeRef.current = globe;
+            setLayers([
+              {
+                id: 'globe-natural-earth',
+                name: 'Natural Earth II 全球影像',
+                nameEn: 'Natural Earth II Imagery',
+                kind: 'raster',
+                visible: true,
+                opacity: 1,
+              },
+            ]);
+            setBasemap('natural-earth');
+            setBasemapNotice('Natural Earth II');
+
+            const onRender = (): void => {
+              if (!mounted) return;
+              frameCount++;
+              const now = performance.now();
+              if (now - fpsEpoch >= 700) {
+                const fps = Math.round((frameCount * 1000) / (now - fpsEpoch));
+                frameCount = 0;
+                fpsEpoch = now;
+                const stats = globe.renderer;
+                const memoryMb = Number((stats.tileCacheBytes / (1024 * 1024)).toFixed(1));
+                const pos = globe.getCameraPosition();
+                const zoom = globe.getZoom();
+                const pitch = globe.getPitch();
+                const bearing = globe.getBearing();
+                setCamera({
+                  center: [pos.lon, pos.lat],
+                  zoom,
+                  pitch,
+                  bearing,
+                  altitude: pos.alt,
+                });
+                setHudStats((prev) => ({
+                  ...prev,
+                  fps,
+                  tiles: stats.tilesRendered,
+                  memoryMb,
+                }));
+                publishTelemetry({
+                  sourceName: 'Studio Workbench · Globe3D',
+                  mode: '3d',
+                  fps,
+                  frameTimeMs: Number((1000 / Math.max(1, fps)).toFixed(1)),
+                  visibleTiles: stats.tilesRendered,
+                  memoryMb,
+                  layerCount: 3,
+                });
+              }
+            };
+
+            const canvas = globe.getCanvas();
+            let pendingClientX = 0;
+            let pendingClientY = 0;
+            const onMovePointer = (ev: MouseEvent): void => {
+              // 鼠标按键按下拖动地球期间跳过光标经纬度采样，避免额外布局回流与主线程抖动。
+              if (ev.buttons !== 0) return;
+              pendingClientX = ev.clientX;
+              pendingClientY = ev.clientY;
+              if (cursorRafId !== null) return;
+              cursorRafId = window.requestAnimationFrame(() => {
+                cursorRafId = null;
+                if (!mounted || !cursorLabelRef.current) return;
+                const rect = canvas.getBoundingClientRect();
+                const hit = globe.screenToCartographic(
+                  pendingClientX - rect.left,
+                  pendingClientY - rect.top,
+                );
+                if (hit && Number.isFinite(hit[0]) && Number.isFinite(hit[1])) {
+                  cursorLabelRef.current.textContent = `${hit[0].toFixed(4)}°, ${hit[1].toFixed(4)}°`;
+                }
+              });
+            };
+
+            globe.on('render', onRender);
+            canvas.addEventListener('mousemove', onMovePointer, { passive: true, signal: abort.signal });
+
+            return globe.ready().then(() => {
+              if (!mounted || abort.signal.aborted) return;
+              globe.setEffects(resolveGlobePresetEffects('medium', GLOBE_PRESETS[0]!.update));
+              setActiveGlobePreset('space');
+              setEngineStatus('ready');
+            });
           })
           .catch((err) => {
             if (!mounted || abort.signal.aborted) return;
@@ -744,12 +748,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         setEngineStatus('error');
         setEngineError(err instanceof Error ? err.message : String(err));
       }
-    }, 30);
+    });
 
     return () => {
       mounted = false;
       abort.abort();
-      window.clearTimeout(bootTimer);
       if (cursorRafId !== null) {
         window.cancelAnimationFrame(cursorRafId);
         cursorRafId = null;
@@ -1078,68 +1081,81 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     map.triggerRepaint();
   };
 
-  // 执行选中的 @gis-forge/analysis 空间分析并将结果渲染至真实 WebGPU 图层
+  // 按需动态加载并执行 @gis-forge/analysis 空间分析，避免工作台首屏预载 9 大算法依赖
   const handleRunAnalysis = (): void => {
     const map = mapRef.current;
     if (!map) return;
     const center = map.getCenter();
+    const taskId = selectedAnalysis;
+    const paramValue = analysisParam;
     const customPoints = sketch.points.map(
       (p) => [p.geometry.coordinates[0]!, p.geometry.coordinates[1]!] as const,
     );
 
-    const output = runSpatialAnalysis({
-      taskId: selectedAnalysis,
-      center: [center[0], center[1]],
-      paramValue: analysisParam,
-      customPoints: customPoints.length > 0 ? customPoints : undefined,
-    });
-
-    replaceGeoJSONLayer(map, 'studio-analysis-fill', 'fill', output.polygons, {
-      'fill-color': output.fillColor,
-      'fill-opacity': 0.36,
-    });
-    replaceGeoJSONLayer(map, 'studio-analysis-line', 'line', output.lines, {
-      'line-color': output.strokeColor,
-      'line-width': 2.2,
-    });
-    replaceGeoJSONLayer(map, 'studio-analysis-points', 'circle', output.points, {
-      'circle-color': '#f59e0b',
-      'circle-radius': 5.5,
-    });
-    map.triggerRepaint();
-
-    setLastAnalysis(output.record);
-
-    // 将新生成的分析图层同步到受管图层面板
-    setLayers((prev) => {
-      const cleaned = prev.filter((l) => !ANALYSIS_LAYER_IDS.includes(l.id as (typeof ANALYSIS_LAYER_IDS)[number]));
-      const nextAdded: ManagedLayerItem[] = [];
-      if (output.polygons.features.length > 0) {
-        nextAdded.push({
-          id: 'studio-analysis-fill',
-          name: `分析结果 · ${getAnalysisSpec(selectedAnalysis).nameZh}（面）`,
-          nameEn: `Analysis · ${getAnalysisSpec(selectedAnalysis).nameEn}`,
-          kind: 'fill',
-          visible: true,
-          opacity: 0.36,
-          removable: true,
-          sourceId: 'studio-analysis-fill',
+    void import('./analysis-runner.ts')
+      .then(({ runSpatialAnalysis }) => {
+        // 异步模块到达后确认地图实例未被卸载或切换，防止向已销毁实例写入图层
+        if (mapRef.current !== map) return;
+        const output = runSpatialAnalysis({
+          taskId,
+          center: [center[0], center[1]],
+          paramValue,
+          customPoints: customPoints.length > 0 ? customPoints : undefined,
         });
-      }
-      if (output.lines.features.length > 0) {
-        nextAdded.push({
-          id: 'studio-analysis-line',
-          name: `分析结果 · ${getAnalysisSpec(selectedAnalysis).nameZh}（线）`,
-          nameEn: `Analysis · ${getAnalysisSpec(selectedAnalysis).nameEn} (Line)`,
-          kind: 'line',
-          visible: true,
-          opacity: 1,
-          removable: true,
-          sourceId: 'studio-analysis-line',
+
+        replaceGeoJSONLayer(map, 'studio-analysis-fill', 'fill', output.polygons, {
+          'fill-color': output.fillColor,
+          'fill-opacity': 0.36,
         });
-      }
-      return [...cleaned, ...nextAdded];
-    });
+        replaceGeoJSONLayer(map, 'studio-analysis-line', 'line', output.lines, {
+          'line-color': output.strokeColor,
+          'line-width': 2.2,
+        });
+        replaceGeoJSONLayer(map, 'studio-analysis-points', 'circle', output.points, {
+          'circle-color': '#f59e0b',
+          'circle-radius': 5.5,
+        });
+        map.triggerRepaint();
+
+        setLastAnalysis(output.record);
+
+        // 将新生成的分析图层同步到受管图层面板
+        const spec = getAnalysisSpec(taskId);
+        setLayers((prev) => {
+          const cleaned = prev.filter(
+            (l) => !ANALYSIS_LAYER_IDS.includes(l.id as (typeof ANALYSIS_LAYER_IDS)[number]),
+          );
+          const nextAdded: ManagedLayerItem[] = [];
+          if (output.polygons.features.length > 0) {
+            nextAdded.push({
+              id: 'studio-analysis-fill',
+              name: `分析结果 · ${spec.nameZh}（面）`,
+              nameEn: `Analysis · ${spec.nameEn}`,
+              kind: 'fill',
+              visible: true,
+              opacity: 0.36,
+              removable: true,
+              sourceId: 'studio-analysis-fill',
+            });
+          }
+          if (output.lines.features.length > 0) {
+            nextAdded.push({
+              id: 'studio-analysis-line',
+              name: `分析结果 · ${spec.nameZh}（线）`,
+              nameEn: `Analysis · ${spec.nameEn} (Line)`,
+              kind: 'line',
+              visible: true,
+              opacity: 1,
+              removable: true,
+              sourceId: 'studio-analysis-line',
+            });
+          }
+          return [...cleaned, ...nextAdded];
+        });
+      })
+      .catch((err) => {
+        setUploadMessage(err instanceof Error ? err.message : String(err));
+      });
   };
 
   const handleClearAnalysis = (): void => {
