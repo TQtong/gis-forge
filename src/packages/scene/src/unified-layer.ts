@@ -116,11 +116,12 @@ export interface WorldLayerOptions {
   /** Exclusive upper zoom bound. */ maxzoom?: number;
   /** Source predicate. */ filter?: FilterExpression;
   /** Already parsed source data shared by all layers. */ features?: Promise<readonly Feature[]>;
-  /** Raster cache factory. */ raster?: (
+  /** Raster cache factory. Accepts a pending surface pipeline and lazy terrain pipeline factory for fast startup. */
+  raster?: (
     device: GPUDevice,
     services: RenderResourceServices,
-    pipeline: GPURenderPipeline,
-    terrainPipeline?: GPURenderPipeline,
+    pipeline: GPURenderPipeline | Promise<GPURenderPipeline>,
+    terrainPipeline?: GPURenderPipeline | (() => Promise<GPURenderPipeline>),
   ) => UnifiedRaster;
   /** Geometry tile source factory. */ tiles?: (change: (features: Feature[]) => void) => TileFeed;
 
@@ -210,33 +211,44 @@ export class UnifiedLayer implements Layer {
 
   /**
    * Wait for the real render pipelines, and for initial geometry if this is a static source.
+   * For raster layers, overlaps surface pipeline compilation with root tile fetch/decode/mesh
+   * work and defers terrain displacement shader compilation until a terrain layer activates.
    * @param device Current device.
    * @param services Shared render services.
    * @returns Ready generation.
    * @example await this.initialize(device,services)
    */
   private async initialize(device: GPUDevice, services: RenderResourceServices): Promise<void> {
-    const variants = [unifiedPipeline(services, 'surface')];
+    const surfacePromise = unifiedPipeline(services, 'surface');
+    const variants = [surfacePromise];
     if (this.type === 'fill-extrusion') variants.push(unifiedPipeline(services, 'shadow'));
-    const [pipelines, terrainPipeline, features] = await Promise.all([
-      Promise.all(variants),
-      this.opts.raster ? unifiedTerrainPipeline(services) : Promise.resolve(undefined),
-      this.opts.features,
-    ]);
-    if (this.abort.signal.aborted) return;
-    this.pipeline = pipelines;
     if (this.opts.raster) {
-      this.raster = this.opts.raster(device, services, pipelines[0], terrainPipeline);
+      // 仅当视图真正激活地形起伏时才按需编译 1,655 行重型地形管线，冷启动无地形零开销。
+      let terrainPromise: Promise<GPURenderPipeline> | undefined;
+      const lazyTerrainPipeline = (): Promise<GPURenderPipeline> =>
+        (terrainPromise ??= unifiedTerrainPipeline(services));
+      // 立即启动根瓦片下载与 Worker 网格构建，与 surface 管线编译完全并行。
+      this.raster = this.opts.raster(device, services, surfacePromise, lazyTerrainPipeline);
       this.raster.setPolarOnly(this.paint['raster-polar-only'] === true);
-      await this.raster.initialize();
-    } else if (this.opts.tiles) {
-      this.stream = this.opts.tiles((updated) => {
-        this.features = updated;
-        this.refresh();
-      });
+      const [pipelines] = await Promise.all([Promise.all(variants), this.raster.initialize()]);
+      if (this.abort.signal.aborted) return;
+      this.pipeline = pipelines;
     } else {
-      this.features = features ?? [];
-      await this.rebuild();
+      const [pipelines, features] = await Promise.all([
+        Promise.all(variants),
+        this.opts.features,
+      ]);
+      if (this.abort.signal.aborted) return;
+      this.pipeline = pipelines;
+      if (this.opts.tiles) {
+        this.stream = this.opts.tiles((updated) => {
+          this.features = updated;
+          this.refresh();
+        });
+      } else {
+        this.features = features ?? [];
+        await this.rebuild();
+      }
     }
     if (!this.abort.signal.aborted) {
       this.isLoaded = true;

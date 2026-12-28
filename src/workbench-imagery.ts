@@ -69,6 +69,8 @@ export function addLocalEarth(map: MapFull, base = '/'): void {
       scheme: 'geographic',
       tmsFlipY: true,
       maxzoom: 2,
+      // 冷启动先以 z=0（2 张全球根瓦片，25.5 KB）瞬时出图，随后后台按视口流式细化到 z=2。
+      rootLevel: 0,
       tiles: [prefix + 'NaturalEarthII/{z}/{x}/{y}.jpg'],
     },
   });

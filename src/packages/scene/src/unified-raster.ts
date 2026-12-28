@@ -25,13 +25,22 @@ export interface UnifiedRasterOptions {
   /** Device bound to the map surface. */ device: GPUDevice;
   /** L1 allocation and transfer services. */ services: RenderResourceServices;
   /** Already initialized shared pool. */ workers: WorkerPool;
-  /** Shared geodetic pipeline. */ pipeline: GPURenderPipeline;
-  /** Optional WebGPU vertex-displacement terrain pipeline; enables zero-worker GPU height uploads. */
-  terrainPipeline?: GPURenderPipeline;
+  /** Shared geodetic pipeline, or an in-flight compilation promise to overlap with root loading. */
+  pipeline: GPURenderPipeline | Promise<GPURenderPipeline>;
+  /**
+   * Optional WebGPU vertex-displacement terrain pipeline (or lazy compiler factory);
+   * when passed as a factory, compilation is deferred until `style.terrain` actually activates.
+   */
+  terrainPipeline?: GPURenderPipeline | (() => Promise<GPURenderPipeline>);
   /** XYZ, TMS or quadkey template. */ url: string;
   /** Use the two-column geographic root with real poles. */ geographic: boolean;
   /** Flip the URL row only. */ tms: boolean;
   /** Last available source level, 0–29. */ maxzoom: number;
+  /**
+   * Optional explicit world root level in `[0, maxzoom]` for fast progressive startup.
+   * Defaults to `maxzoom <= 2 ? maxzoom : 1` when omitted.
+   */
+  rootLevel?: number;
   /** Report failed detail requests while retaining coverage. */ report: (cause: unknown) => void;
   /** Request another frame after content changes. */ dirty: () => void;
   /** Current ellipsoid height, in metres, or null outside DEM coverage. */ sample?: (lon: number, lat: number) => number | null;
@@ -63,6 +72,8 @@ const BRIDGE_GRID_STEPS = 4;
 const BRIDGE_BISECT_STEPS = 8;
 /** 墨卡托极区边界内缩量（度），确保 ±85.051° 极缘落入合法首尾行而非越界。 */
 const MERCATOR_POLE_EPSILON = 1e-6;
+/** 无地形平坦影像单瓦片最大网格分段数：将 z=0/z=1 根瓦片顶点数限制在 64²（WGS84 弦高 < 0.1 px），大幅降低冷启动上传耗时与显存占用。 */
+const MAX_FLAT_SEGMENTS = 64;
 /** Worker task IDs must remain unique even across layers sharing a pool. */
 let nextJob = 0;
 
@@ -119,6 +130,12 @@ export class UnifiedRaster {
   private bridgeTiles: Tile[] = [];
   private relief?: UnifiedTerrain;
   private terrainRenderer?: UnifiedTerrainRenderer;
+  /** Resolved GPU terrain displacement pipeline (eagerly supplied or lazily compiled on first terrain activation). */
+  private resolvedTerrainPipeline?: GPURenderPipeline;
+  /** In-flight lazy terrain shader compilation guard so concurrent frames trigger compilation at most once. */
+  private terrainPipelinePending?: Promise<void>;
+  /** Set when lazy terrain pipeline compilation fails so subsequent frames fall back cleanly to CPU relief. */
+  private terrainPipelineFailed = false;
   private meshTiles: Tile[] = [];
   private readonly draped = new Set<string>();
   private bound?: readonly SurfacePatch[];
@@ -143,14 +160,19 @@ export class UnifiedRaster {
    */
   constructor(options: UnifiedRasterOptions) {
     if (!options || !Number.isInteger(options.maxzoom) || options.maxzoom < 0 || options.maxzoom > 29 ||
+      (options.rootLevel !== undefined &&
+        (!Number.isInteger(options.rootLevel) || options.rootLevel < 0 || options.rootLevel > options.maxzoom)) ||
       !options.url?.trim() || (!options.url.includes('{quadkey}') &&
         !(options.url.includes('{z}') && options.url.includes('{x}') && /\{-?y\}/.test(options.url)))) {
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Invalid unified raster source.');
     }
     this.options = options;
+    if (options.terrainPipeline && typeof options.terrainPipeline !== 'function') {
+      this.resolvedTerrainPipeline = options.terrainPipeline;
+    }
     const scheme = options.geographic ? Geographic : WebMercator;
     this.source = createTileSource({ scheme, urlTemplate: options.url, tmsFlipY: options.tms, maxZoom: options.maxzoom });
-    const level = options.maxzoom <= 2 ? options.maxzoom : 1;
+    const level = options.rootLevel ?? (options.maxzoom <= 2 ? options.maxzoom : 1);
     for (let y = 0; y < scheme.numY(level); y++) {
       for (let x = 0; x < scheme.numX(level); x++) this.roots.push(tile(level, x, y));
     }
@@ -234,9 +256,10 @@ export class UnifiedRaster {
     const { z, x, y } = coord;
     const { sample, geographic } = this.options;
     const extendPoles = !geographic;
-    // Hold angular error constant over the first levels. At z=2 the geographic
-    // mesh occupies 15 MiB for all 32 tiles (32² cells × 6 × 80 bytes each).
-    const segments = Math.max(sample ? 16 : 4, (geographic ? 128 : 192) / 2 ** z);
+    // Hold angular error constant over detail levels while capping flat z=0/z=1 roots
+    // at 64 segments so cold startup transfers ~3.9 MiB instead of 15+ MiB of vertices.
+    const rawSegments = (geographic ? 128 : 192) / 2 ** z;
+    const segments = Math.max(sample ? 16 : 4, sample ? rawSegments : Math.min(MAX_FLAT_SEGMENTS, rawSegments));
     const options: DualGridOptions = { x, y, z, geographic, segments, extendPoles };
     if (!sample) return options;
     const heights = new Float32Array((segments + 1) ** 2);
@@ -256,8 +279,9 @@ export class UnifiedRaster {
   }
 
   /**
-   * Load one bitmap and worker grid. Ownership passes to the receiving cache only
-   * if the caller is still current; ImageBitmap is closed after upload in all cases.
+   * Load one bitmap and worker grid in parallel (also overlapping with any pending surface
+   * pipeline compilation). Ownership passes to the receiving cache only if the caller is
+   * still current; ImageBitmap is guaranteed to be closed in all exit paths.
    * @param coord Canonical tile address.
    * @param controller Cancel requests, queued work and stale uploads.
    * @param cached Existing image bytes when refreshing only elevations.
@@ -268,36 +292,76 @@ export class UnifiedRaster {
     const { device, workers, pipeline, services } = this.options;
     const id = 'unified-raster-' + ++nextJob;
     const { signal } = controller;
-    const blob = cached ?? await this.requests.schedule<Blob>({
-      id, priority: this.ready ? 'normal' : 'high', url: tileUrl(this.source, coord.z, coord.x, coord.y),
-      responseType: 'blob', abortController: controller,
-    }).catch((cause: unknown) => {
-      signal.throwIfAborted();
-      throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image request failed.',
-        { layerId: this.options.layerId, key: coord.key }, cause instanceof Error ? cause : undefined);
-    });
     signal.throwIfAborted();
+
+    // 为网络解码与 Worker 网格分支建立独立子 AbortController，任一分支失败时立即取消对侧任务。
+    const imageController = new AbortController();
+    const gridController = new AbortController();
+    const forwardAbort = (): void => {
+      imageController.abort(signal.reason);
+      gridController.abort(signal.reason);
+    };
+    signal.addEventListener('abort', forwardAbort, { once: true });
+
     const options = this.grid(coord);
-    const result = await workers.submit<{ operation: 'dual-grid'; options: DualGridOptions }, Float32Array>({
-      id, type: 'custom', priority: this.ready ? 1 : 5, input: { operation: 'dual-grid', options },
-      abortSignal: signal, transferables: options.heights ? [options.heights.buffer] : undefined,
-    });
-    signal.throwIfAborted();
-    // Keep decoding errors separate from worker and GPU failures. Only the
-    // network and image decoder can be recovered by changing the basemap.
-    const bitmap = await createImageBitmap(blob).catch((cause: unknown) => {
+    let decodedBitmap: ImageBitmap | undefined;
+
+    // 分支 1：下载影像（或复用缓存 Blob）并解码为 ImageBitmap；失败时立即中止同瓦片网格任务。
+    const imagePromise = (async (): Promise<{ blob: Blob; bitmap: ImageBitmap }> => {
+      const blob = cached ?? await this.requests.schedule<Blob>({
+        id, priority: this.ready ? 'normal' : 'high', url: tileUrl(this.source, coord.z, coord.x, coord.y),
+        responseType: 'blob', abortController: imageController,
+      }).catch((cause: unknown) => {
+        signal.throwIfAborted();
+        gridController.abort();
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image request failed.',
+          { layerId: this.options.layerId, key: coord.key }, cause instanceof Error ? cause : undefined);
+      });
       signal.throwIfAborted();
-      throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image decoding failed.',
-        { layerId: this.options.layerId, key: coord.key, stage: 'decode' }, cause instanceof Error ? cause : undefined);
+      // Keep decoding errors separate from worker and GPU failures. Only the
+      // network and image decoder can be recovered by changing the basemap.
+      const bitmap = await createImageBitmap(blob).catch((cause: unknown) => {
+        signal.throwIfAborted();
+        gridController.abort();
+        throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image decoding failed.',
+          { layerId: this.options.layerId, key: coord.key, stage: 'decode' }, cause instanceof Error ? cause : undefined);
+      });
+      decodedBitmap = bitmap;
+      return { blob, bitmap };
+    })();
+
+    // 分支 2：并行在 Worker 中生成双投影网格顶点（无需等待影像字节到达）。
+    const gridPromise = workers.submit<{ operation: 'dual-grid'; options: DualGridOptions }, Float32Array>({
+      id, type: 'custom', priority: this.ready ? 1 : 5, input: { operation: 'dual-grid', options },
+      abortSignal: gridController.signal, transferables: options.heights ? [options.heights.buffer] : undefined,
+    }).catch((cause: unknown) => {
+      if (!signal.aborted) imageController.abort();
+      throw cause;
     });
+
+    // 分支 3：若上层传入尚未编译完成的渲染管线 Promise，与瓦片网络和网格构建完全重叠等待。
+    const pipelinePromise = Promise.resolve(pipeline);
+
+    const [imageOutcome, gridOutcome, pipelineOutcome] = await Promise.allSettled([
+      imagePromise,
+      gridPromise,
+      pipelinePromise,
+    ]);
     try {
       signal.throwIfAborted();
+      if (imageOutcome.status === 'rejected') throw imageOutcome.reason;
+      if (gridOutcome.status === 'rejected') throw gridOutcome.reason;
+      if (pipelineOutcome.status === 'rejected') throw pipelineOutcome.reason;
+      const { blob, bitmap } = imageOutcome.value;
+      const result = gridOutcome.value;
+      const resolvedPipeline = pipelineOutcome.value;
       const bytes = result.output.byteLength + bitmap.width * bitmap.height * 4 + blob.size;
       const columns = this.source.scheme.numX(coord.z);
-      const draw = new UnifiedDraw(device, services, result.output, [pipeline], bitmap, 0, coord.x, columns);
+      const draw = new UnifiedDraw(device, services, result.output, [resolvedPipeline], bitmap, 0, coord.x, columns);
       return { draw, bytes, blob };
     } finally {
-      bitmap.close();
+      signal.removeEventListener('abort', forwardAbort);
+      decodedBitmap?.close();
     }
   }
 
@@ -518,13 +582,37 @@ export class UnifiedRaster {
       return;
     }
     const { device, services, workers, geographic, dirty, report, terrainPipeline } = this.options;
+    // 若地形着色器以懒编译工厂传入，仅在首次启用地形时异步编译一次，不阻塞常规无地形冷启动。
+    if (!this.resolvedTerrainPipeline && typeof terrainPipeline === 'function' && !this.terrainPipelineFailed) {
+      if (!this.terrainPipelinePending) {
+        this.terrainPipelinePending = terrainPipeline().then(
+          (compiled) => {
+            this.terrainPipelinePending = undefined;
+            if (this.disposed) return;
+            this.resolvedTerrainPipeline = compiled;
+            dirty();
+          },
+          (cause: unknown) => {
+            this.terrainPipelinePending = undefined;
+            this.terrainPipelineFailed = true;
+            if (!this.disposed) {
+              report(cause);
+              dirty();
+            }
+          },
+        );
+      }
+      // 编译期间仍继续调度视口影像，待管线就绪后下一帧立即实例化 GPU 地形渲染器。
+      this.update(lon, lat, zoom, style);
+      return;
+    }
     this.relief ??= new UnifiedTerrain(
       services,
       workers,
       geographic,
       dirty,
       report,
-      terrainPipeline ? { device, pipeline: terrainPipeline } : undefined,
+      this.resolvedTerrainPipeline ? { device, pipeline: this.resolvedTerrainPipeline } : undefined,
     );
     // Derive the geometry and the requested image addresses from one traversal,
     // even for a fully resident local matrix or a source with limited zoom.
@@ -882,7 +970,7 @@ export class UnifiedRaster {
         // 首代地形网格就绪后原子切换至真实起伏地表，并解除旧 2D 桥接快照。
         this.flatBridge = false;
         this.bridgeTiles = [];
-        const terrainPipeline = this.options.terrainPipeline;
+        const terrainPipeline = this.resolvedTerrainPipeline;
         if (terrainPipeline && patches[0]?.gpu) {
           this.terrainRenderer ??= new UnifiedTerrainRenderer(
             this.options.device,
@@ -910,6 +998,11 @@ export class UnifiedRaster {
       // 曾绘制过平面地表（或从已出图 2.5D/3D 折返）时，用同坐标系双网格瓦片无缝桥接，
       // 消除 2D→2.5D/3D 期间的黑屏；冷启动直入 2.5D/3D 仍等待首代地形原子发布。
       if (this.flatBridge) this.encodeBridge(pass, style, opacity);
+      return;
+    }
+    // 地形懒编译管线尚在编译中时保持与 relief 阶段一致的门控，防止冷启动闪现平坦底图。
+    if (this.terrainPipelinePending && style.terrain && style.perspective > 0) {
+      if (!preload && this.flatBridge) this.encodeBridge(pass, style, opacity);
       return;
     }
     if (preload) return;
@@ -1135,6 +1228,8 @@ export class UnifiedRaster {
     this.relief = undefined;
     this.terrainRenderer?.destroy();
     this.terrainRenderer = undefined;
+    this.resolvedTerrainPipeline = undefined;
+    this.terrainPipelinePending = undefined;
     this.cancelDetails();
     this.requests.cancelAll();
     for (const resident of this.cache.values()) resident.draw.destroy();

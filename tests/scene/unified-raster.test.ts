@@ -1257,4 +1257,114 @@ describe('unified raster lifetime', () => {
     expect(gpu.lastHarmonics![23]).toBe(1);
     expect(gpu.lastHarmonics![20]).toBeCloseTo(240 / 255, 2);
   });
+
+  it('overlaps tile fetch, dual-grid worker mesh, and pending surface pipeline compilation', async () => {
+    const fetchGate = Promise.withResolvers<void>();
+    const pipelineGate = Promise.withResolvers<GPURenderPipeline>();
+    const { raster, fetch, submit, draw } = setup({
+      geographic: true,
+      maxzoom: 2,
+      rootLevel: 0,
+      pipeline: pipelineGate.promise,
+    });
+    fetch.mockImplementation(async (url: string) => {
+      await fetchGate.promise;
+      return new Response(url);
+    });
+
+    const initPromise = raster.initialize();
+    // 即使网络响应与渲染管线均尚未返回，dual-grid Worker 网格构建也应立即并行派发。
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(gpu.uploads).toBe(0);
+
+    fetchGate.resolve();
+    pipelineGate.resolve({} as GPURenderPipeline);
+    await initPromise;
+    expect(gpu.uploads).toBe(2);
+    expect(draw(104, 34, 0, 1)).toEqual(['/earth/0/0/0.jpg', '/earth/0/1/0.jpg']);
+  });
+
+  it('boots geographic maxzoom=2 with 2 z=0 roots (<=64 segments) and streams z=2 detail in background', async () => {
+    const { raster, fetch, requests, draw } = setup({
+      geographic: true,
+      tms: true,
+      maxzoom: 2,
+      rootLevel: 0,
+    });
+    await raster.initialize();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(2);
+    expect(requests.every((r) => r.z === 0 && r.segments === 64)).toBe(true);
+
+    // 首帧在 3D zoom=2.6 立即用 z=0 根瓦片出图（零黑屏），同时后台流式拉取可见 z=2 瓦片。
+    const firstFrame = draw(104, 34, 2.6, 1);
+    expect(firstFrame).toHaveLength(2);
+    expect(firstFrame.every((url) => url.startsWith('/earth/0/'))).toBe(true);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 3000 });
+    const refined = draw(104, 34, 2.6, 1);
+    expect(refined.length).toBeGreaterThan(2);
+    expect(refined.some((url) => url.startsWith('/earth/2/'))).toBe(true);
+
+    // 非法 rootLevel 必须抛出 CONFIG_INVALID_LAYER。
+    expect(() => setup({ maxzoom: 2, rootLevel: 3 })).toThrowError(
+      expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }),
+    );
+    expect(() => setup({ maxzoom: 2, rootLevel: -1 })).toThrowError(
+      expect.objectContaining({ code: 'CONFIG_INVALID_LAYER' }),
+    );
+  });
+
+  it('defers lazy terrainPipeline compilation until style.terrain activates and handles compilation errors', async () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1, UNIFORM: 2, COPY_DST: 4, STORAGE: 8 });
+    const terrainGate = Promise.withResolvers<GPURenderPipeline>();
+    const terrainFactory = vi.fn(() => terrainGate.promise);
+    const { raster, style, draw, dirty } = setup({
+      geographic: false,
+      tms: false,
+      maxzoom: 2,
+      terrainPipeline: terrainFactory,
+    });
+    await raster.initialize();
+    // 常规无地形冷启动与平坦渲染绝不触发地形管线编译。
+    expect(draw(110, 34, 2, 1)).toHaveLength(16);
+    expect(terrainFactory).not.toHaveBeenCalled();
+
+    // 开启地形后首次进入透视视图，按需触发一次编译，且编译期间保留 2D/平坦桥接零黑屏。
+    style.terrain = {
+      revision: 1,
+      elevationRange: [0, 2000],
+      exaggeration: 1,
+      lightDirection: [0, 0, 1],
+      hillshade: 0.3,
+      sampleElevation: () => 500,
+    };
+    const duringCompile = draw(110, 34, 2, 1);
+    expect(terrainFactory).toHaveBeenCalledTimes(1);
+    expect(duringCompile.length).toBeGreaterThan(0);
+
+    // 同一帧或后续帧重复更新不会重复编译；编译完成后触发 dirty 通知。
+    draw(110, 34, 2, 1);
+    expect(terrainFactory).toHaveBeenCalledTimes(1);
+    const dirtyBefore = dirty.mock.calls.length;
+    terrainGate.resolve({ getBindGroupLayout: vi.fn(() => ({})) } as unknown as GPURenderPipeline);
+    await vi.waitFor(() => expect(dirty.mock.calls.length).toBeGreaterThan(dirtyBefore));
+
+    // 编译失败时应通过 report 上报错误，且后续帧降级走 CPU 地形不再死循环重编译。
+    const failingFactory = vi.fn(async () => {
+      throw new Error('terrain shader failed');
+    });
+    const failed = setup({
+      geographic: false,
+      tms: false,
+      maxzoom: 2,
+      terrainPipeline: failingFactory,
+    });
+    await failed.raster.initialize();
+    failed.style.terrain = style.terrain;
+    failed.draw(110, 34, 2, 1);
+    await vi.waitFor(() => expect(failed.report).toHaveBeenCalledTimes(1));
+    failed.draw(110, 34, 2, 1);
+    expect(failingFactory).toHaveBeenCalledTimes(1);
+  });
 });

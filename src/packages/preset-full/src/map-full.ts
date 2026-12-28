@@ -1133,6 +1133,7 @@ export class MapFull extends Map25D {
           geographic: config.scheme === 'geographic',
           tms: config.tmsFlipY ?? false,
           maxzoom: config.maxzoom ?? 19,
+          rootLevel: config.rootLevel,
           sample: this.sample ? (lon, lat) => (this.sample?.(lon, lat) ?? 0) * this.terrainScale : undefined,
           report: this.report,
           dirty: this.invalidate,

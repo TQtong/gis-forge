@@ -330,6 +330,12 @@ export interface SourceSpec {
     readonly minzoom?: number;
     /** 最大缩放级别。 */
     readonly maxzoom?: number;
+    /**
+     * 可选的全球基础根瓦片层级（整数，范围 [0, maxzoom]）。
+     * 用于在冷启动时优先加载低分辨率全球根层（如 NaturalEarthII z=0 两张瓦片），
+     * 首帧出图后再在后台按视口渐进细化到更高层级。
+     */
+    readonly rootLevel?: number;
     /** 归属/版权显示字符串。 */
     readonly attribution?: string;
 }
