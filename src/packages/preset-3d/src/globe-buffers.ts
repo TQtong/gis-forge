@@ -132,6 +132,9 @@ export const _panTmpB = new Float64Array(3);
 /** pan3D 精确 trackball 旋转轴（p0 × p1） */
 export const _panRotationAxis = new Float64Array(3);
 
+/** pan3D 约束轴精化阶段复用交点 ECEF 缓冲（避免迭代期间分配或覆写 p0） */
+export const _panRefinedECEF = new Float64Array(3);
+
 /** pan3D basis1（mostOrthogonalAxis 输出） */
 export const _panBasis1 = new Float64Array(3);
 

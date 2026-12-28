@@ -47,6 +47,12 @@ export interface MapFullOptions extends Map25DOptions {
     lon: number,
     lat: number,
   ) => number | null;
+  /**
+   * Lock 3D globe left-drag rotation to Earth's North-South polar axis (`UNIT_Z`),
+   * matching CesiumJS's default `camera.constrainedAxis = Cartesian3.UNIT_Z`.
+   * Defaults to `true` so dragging stops cleanly at the North and South Poles without flipping upside down.
+   */
+  readonly constrainPolarAxis?: boolean;
 }
 
 /**
@@ -65,6 +71,8 @@ function checkMode(mode: WorldMode): void {
  */
 export class MapFull extends Map25D {
   private mode: WorldMode;
+  /** Whether 3D globe dragging enforces Cesium-style UNIT_Z polar axis locking. */
+  private constrainPolarAxis: boolean;
   private readonly world = new WorldCamera();
   private readonly anchorSolver = new UnifiedAnchorSolver();
   /** Reusable `[lon, lat, bearingDeg]` output tuple for zero-allocation 3D globe drags. */
@@ -148,6 +156,7 @@ export class MapFull extends Map25D {
       bearing: options.mode === '2d' ? 0 : options.bearing,
     });
     this.mode = this.settledMode = options.mode;
+    this.constrainPolarAxis = options.constrainPolarAxis !== false;
     this._pitch = Math.min(this._pitch, this._maxPitchRadians);
     this.sample = options.elevation;
     this.world.values[5] = Number(this.mode !== '2d');
@@ -212,6 +221,30 @@ export class MapFull extends Map25D {
   }
 
   /**
+   * Query whether 3D globe dragging locks rotation to Earth's North-South polar axis (`UNIT_Z`).
+   * @returns `true` when polar gimbal-lock clamping is active (CesiumJS default).
+   * @example map.getConstrainPolarAxis()
+   * @stability experimental
+   */
+  public getConstrainPolarAxis(): boolean {
+    this._ensureAlive();
+    return this.constrainPolarAxis;
+  }
+
+  /**
+   * Toggle Cesium-style `UNIT_Z` polar axis locking for 3D globe dragging.
+   * @param enabled `true` locks North/South pole clamping; `false` allows free over-the-pole trackball rotation.
+   * @returns Current MapFull instance for chaining.
+   * @example map.setConstrainPolarAxis(true)
+   * @stability experimental
+   */
+  public setConstrainPolarAxis(enabled: boolean): this {
+    this._ensureAlive();
+    this.constrainPolarAxis = Boolean(enabled);
+    return this;
+  }
+
+  /**
    * Keep the same visible ellipsoid point below the pointer. Rays beyond the
    * horizon and unreachable positions use a bounded, orientation-preserving pan.
    * @param anchor Geodetic location before the gesture, or null for sky.
@@ -233,11 +266,25 @@ export class MapFull extends Map25D {
       pitch = this.getPitch();
     const { width, height } = this.pose;
     const pose = this.dragPose;
-    if (!this.anchorSolver.drag(pose, anchor, point, previous, center, zoom, bearing, pitch, width, height)) {
+    if (
+      !this.anchorSolver.drag(
+        pose,
+        anchor,
+        point,
+        previous,
+        center,
+        zoom,
+        bearing,
+        pitch,
+        width,
+        height,
+        this.constrainPolarAxis,
+      )
+    ) {
       return null;
     }
     if (pose[2] !== bearing) {
-      // Maintain Map25D's [0, 360) bearing convention in radians during continuous over-the-pole rotation.
+      // Maintain Map25D's [0, 360) bearing convention in radians when unconstrained over-the-pole rotation updates bearing.
       const normalized = ((pose[2] % 360) + 360) % 360;
       this._bearing = normalized * RAD;
     }

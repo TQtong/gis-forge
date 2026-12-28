@@ -6,7 +6,7 @@
 
 export { createViewMorph } from './ViewMorph.ts';
 export { UnifiedView, type UnifiedTerrainConstraint } from './unified-view.ts';
-export { UnifiedAnchorSolver } from './unified-anchor.ts';
+export { UnifiedAnchorSolver, MAX_CONSTRAINED_POLAR_LAT } from './unified-anchor.ts';
 export { UnifiedOrbit, type UnifiedEye } from './unified-orbit.ts';
 
 export type {

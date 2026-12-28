@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { UnifiedAnchorSolver, UnifiedView } from '../../src/packages/view-morph/src/index.ts';
+import {
+  MAX_CONSTRAINED_POLAR_LAT,
+  UnifiedAnchorSolver,
+  UnifiedView,
+} from '../../src/packages/view-morph/src/index.ts';
 
 /** Reference viewport and pointer reproduce the workbench globe interaction. */
 const beijing = [116.3974, 39.9093] as const;
@@ -156,7 +160,7 @@ describe('UnifiedView reusable projection results', () => {
   });
 });
 
-describe('Continuous 3D over-the-pole globe dragging', () => {
+describe('3D globe polar axis locking (CesiumJS UNIT_Z default & opt-in unconstrained)', () => {
   /** Simulate repeated incremental pointer drags and track anchor error, pole crossings, and bearing continuity. */
   function simulateGlobeDrags(
     startCenter: readonly [number, number],
@@ -168,6 +172,7 @@ describe('Continuous 3D over-the-pole globe dragging', () => {
     dy: number,
     stepsPerDrag: number,
     drags: number,
+    constrainPolarAxis = true,
     width = 920,
     height = 760,
   ) {
@@ -177,6 +182,7 @@ describe('Continuous 3D over-the-pole globe dragging', () => {
     let bearing = 0;
     const pose: [number, number, number] = [0, 0, 0];
     let maxAnchorError = 0;
+    let maxSingleLonJump = 0;
     let minLat = center[1];
     let maxLat = center[1];
     let crossedNorth = false;
@@ -188,7 +194,19 @@ describe('Continuous 3D over-the-pole globe dragging', () => {
         const nx = px + dx, ny = py + dy;
         view.update(center[0], center[1], zoom, bearing, pitch, 1, 1, width, height);
         const anchor = view.unproject(px, py);
-        const ok = solver.drag(pose, anchor, [nx, ny], [px, py], center, zoom, bearing, pitch, width, height);
+        const ok = solver.drag(
+          pose,
+          anchor,
+          [nx, ny],
+          [px, py],
+          center,
+          zoom,
+          bearing,
+          pitch,
+          width,
+          height,
+          constrainPolarAxis,
+        );
         expect(ok).toBe(true);
         if (anchor) {
           view.update(pose[0], pose[1], zoom, pose[2], pitch, 1, 1, width, height);
@@ -199,6 +217,8 @@ describe('Continuous 3D over-the-pole globe dragging', () => {
             if (err < 5) maxAnchorError = Math.max(maxAnchorError, err);
           }
         }
+        const rawLonDelta = ((pose[0] - center[0] + 540) % 360) - 180;
+        maxSingleLonJump = Math.max(maxSingleLonJump, Math.abs(rawLonDelta));
         // Detect continuous crossing onto the opposite hemisphere without clamping at ±90°.
         if (center[1] > 80 && pose[1] > 80 && Math.abs((((pose[2] - bearing + 540) % 360) - 180)) > 60) {
           crossedNorth = true;
@@ -214,11 +234,54 @@ describe('Continuous 3D over-the-pole globe dragging', () => {
         py = ny;
       }
     }
-    return { center, bearing, maxAnchorError, minLat, maxLat, crossedNorth, crossedSouth };
+    return { center, bearing, maxAnchorError, maxSingleLonJump, minLat, maxLat, crossedNorth, crossedSouth };
   }
 
-  it('rolls continuously across both the North and South Poles in a full 360° meridional loop', () => {
-    const down = simulateGlobeDrags(beijing, 2.25, 0, 460, 220, 0, 12, 25, 8);
+  it('locks rotation at both North and South Poles by default without flipping bearing or meridian', () => {
+    // Dragging downward toward the North Pole stops cleanly at +MAX_CONSTRAINED_POLAR_LAT.
+    const north = simulateGlobeDrags(beijing, 2.25, 0, 460, 220, 0, 12, 25, 6, true);
+    expect(north.crossedNorth).toBe(false);
+    expect(north.bearing).toBe(0);
+    expect(north.maxLat).toBeCloseTo(MAX_CONSTRAINED_POLAR_LAT, 4);
+    expect(north.center[1]).toBeCloseTo(MAX_CONSTRAINED_POLAR_LAT, 4);
+    expect(north.maxSingleLonJump).toBeLessThan(1e-6);
+
+    // Dragging upward toward the South Pole stops cleanly at -MAX_CONSTRAINED_POLAR_LAT.
+    const south = simulateGlobeDrags(beijing, 2.25, 0, 460, 540, 0, -12, 25, 6, true);
+    expect(south.crossedSouth).toBe(false);
+    expect(south.bearing).toBe(0);
+    expect(south.minLat).toBeCloseTo(-MAX_CONSTRAINED_POLAR_LAT, 4);
+    expect(south.center[1]).toBeCloseTo(-MAX_CONSTRAINED_POLAR_LAT, 4);
+    expect(south.maxSingleLonJump).toBeLessThan(1e-6);
+
+    // Off-center and pitched drags also stop smoothly at the North Pole with zero bearing flip or 180° leap.
+    const offCenter = simulateGlobeDrags(beijing, 2.25, 0, 520, 220, 0, 12, 25, 4, true);
+    expect(offCenter.bearing).toBe(0);
+    expect(offCenter.maxLat).toBeLessThanOrEqual(MAX_CONSTRAINED_POLAR_LAT + 1e-9);
+    expect(offCenter.maxSingleLonJump).toBeLessThan(45);
+
+    const pitched30 = simulateGlobeDrags([-95, 70], 2.25, 30, 460, 220, 0, 12, 25, 4, true);
+    expect(pitched30.bearing).toBe(0);
+    expect(pitched30.maxLat).toBeCloseTo(MAX_CONSTRAINED_POLAR_LAT, 4);
+    expect(pitched30.maxSingleLonJump).toBeLessThan(1e-6);
+
+    // At the polar stop, horizontal drag spins around the pole and reversing drag smoothly leaves the pole.
+    const solver = new UnifiedAnchorSolver();
+    const pose: [number, number, number] = [0, 0, 0];
+    const atNorth: [number, number] = [116.4, MAX_CONSTRAINED_POLAR_LAT];
+    expect(solver.drag(pose, null, [490, 380], [460, 380], atNorth, 2.25, 0, 0, 920, 760)).toBe(true);
+    expect(pose[1]).toBeCloseTo(MAX_CONSTRAINED_POLAR_LAT, 6);
+    expect(pose[0]).toBeLessThan(116.4);
+    expect(pose[2]).toBe(0);
+
+    expect(solver.drag(pose, null, [460, 350], [460, 380], atNorth, 2.25, 0, 0, 920, 760)).toBe(true);
+    expect(pose[1]).toBeLessThan(MAX_CONSTRAINED_POLAR_LAT - 1);
+    expect(pose[0]).toBeCloseTo(116.4, 6);
+    expect(pose[2]).toBe(0);
+  });
+
+  it('rolls continuously across both the North and South Poles when constrainPolarAxis is explicitly false', () => {
+    const down = simulateGlobeDrags(beijing, 2.25, 0, 460, 220, 0, 12, 25, 8, false);
     expect(down.crossedNorth).toBe(true);
     expect(down.crossedSouth).toBe(true);
     expect(down.maxLat).toBeGreaterThan(85);
@@ -226,26 +289,26 @@ describe('Continuous 3D over-the-pole globe dragging', () => {
     expect(down.maxAnchorError).toBeLessThan(1e-4);
 
     // Dragging upward reaches and smoothly rolls past the South Pole too.
-    const up = simulateGlobeDrags(beijing, 2.25, 0, 460, 540, 0, -12, 25, 6);
+    const up = simulateGlobeDrags(beijing, 2.25, 0, 460, 540, 0, -12, 25, 6, false);
     expect(up.crossedSouth).toBe(true);
     expect(up.crossedNorth).toBe(true);
     expect(up.maxAnchorError).toBeLessThan(1e-4);
   });
 
-  it('rolls smoothly past poles for off-center drags, oblique pitched globes, and sky-panning at ±90°', () => {
+  it('rolls smoothly past poles in unconstrained mode for off-center, pitched, and exact-pole sky drags', () => {
     // Off-center drag (x = 520) passes close to both poles with sub-pixel lock and zero freeze.
-    const offCenter = simulateGlobeDrags(beijing, 2.25, 0, 520, 220, 0, 12, 25, 6);
+    const offCenter = simulateGlobeDrags(beijing, 2.25, 0, 520, 220, 0, 12, 25, 6, false);
     expect(offCenter.maxLat).toBeGreaterThan(85);
     expect(offCenter.minLat).toBeLessThan(-75);
     expect(offCenter.maxAnchorError).toBeLessThan(1e-4);
 
-    // Pitched 3D globe (P=30° and P=65° Z=1.2) rolls freely across poles instead of stalling with the pole stuck at the top edge.
-    const pitched30 = simulateGlobeDrags([-95, 70], 2.25, 30, 460, 220, 0, 12, 25, 4);
+    // Pitched 3D globe (P=30° and P=65° Z=1.2) rolls freely across poles when unconstrained.
+    const pitched30 = simulateGlobeDrags([-95, 70], 2.25, 30, 460, 220, 0, 12, 25, 4, false);
     expect(pitched30.crossedNorth).toBe(true);
     expect(pitched30.crossedSouth).toBe(true);
     expect(pitched30.maxAnchorError).toBeLessThan(1e-4);
 
-    const pitched65 = simulateGlobeDrags([0, 70], 1.2, 65, 460, 420, 0, 10, 25, 4);
+    const pitched65 = simulateGlobeDrags([0, 70], 1.2, 65, 460, 420, 0, 10, 25, 4, false);
     expect(pitched65.crossedNorth).toBe(true);
     expect(pitched65.crossedSouth).toBe(true);
     expect(pitched65.maxAnchorError).toBeLessThan(1e-4);
@@ -253,12 +316,12 @@ describe('Continuous 3D over-the-pole globe dragging', () => {
     // Dragging over sky starting directly on either exact pole moves smoothly off the pole onto the opposite meridian.
     const solver = new UnifiedAnchorSolver();
     const pose: [number, number, number] = [0, 0, 0];
-    expect(solver.drag(pose, null, [10, 40], [10, 10], [116.4, 90], 2.25, 0, 30, 920, 760)).toBe(true);
+    expect(solver.drag(pose, null, [10, 40], [10, 10], [116.4, 90], 2.25, 0, 30, 920, 760, false)).toBe(true);
     expect(pose[1]).toBeLessThan(89);
     expect(pose[0]).toBeCloseTo(-63.6, 5);
     expect(Math.abs(pose[2])).toBeCloseTo(180, 5);
 
-    expect(solver.drag(pose, null, [10, 10], [10, 40], [116.4, -90], 2.25, 0, 0, 920, 760)).toBe(true);
+    expect(solver.drag(pose, null, [10, 10], [10, 40], [116.4, -90], 2.25, 0, 0, 920, 760, false)).toBe(true);
     expect(pose[1]).toBeGreaterThan(-89);
     expect(pose[0]).toBeCloseTo(-63.6, 5);
     expect(Math.abs(pose[2])).toBeCloseTo(180, 5);

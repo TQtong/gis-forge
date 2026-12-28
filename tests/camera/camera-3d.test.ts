@@ -223,4 +223,41 @@ describe('Camera3D orientation contract', () => {
     expect(zoomFromAltitude(1e12, 0, 800)).toBe(0);
     camera.destroy();
   });
+
+  it('enforces Cesium UNIT_Z polar stop on rotateUp and allows reversing back toward the equator', () => {
+    const camera = createCamera3D({
+      position: { lon: 116.4, lat: 80, alt: 10_000_000 },
+      bearing: 0,
+      pitch: -90 * DEG2RAD,
+    });
+    try {
+      // 默认 constrainedAxis 为 UNIT_Z，向北极连续旋转会被钳制在极点前，不可翻越至对侧经线。
+      for (let i = 0; i < 10; i++) {
+        camera.rotateUp(-0.15);
+      }
+      const atNorth = camera.getPosition();
+      expect(atNorth.lat).toBeGreaterThan(89);
+      expect(atNorth.lat).toBeLessThan(90);
+      expect(Math.abs(atNorth.lon - 116.4)).toBeLessThan(1e-3);
+
+      // 反向向南旋转可顺畅离开北极。
+      camera.rotateUp(0.2);
+      expect(camera.getPosition().lat).toBeLessThan(85);
+
+      // 对称验证南极钳制与离开。
+      camera.setPosition(116.4, -80, 10_000_000);
+      for (let i = 0; i < 10; i++) {
+        camera.rotateUp(0.15);
+      }
+      const atSouth = camera.getPosition();
+      expect(atSouth.lat).toBeLessThan(-89);
+      expect(atSouth.lat).toBeGreaterThan(-90);
+      expect(Math.abs(atSouth.lon - 116.4)).toBeLessThan(1e-3);
+
+      camera.rotateUp(-0.2);
+      expect(camera.getPosition().lat).toBeGreaterThan(-85);
+    } finally {
+      camera.destroy();
+    }
+  });
 });

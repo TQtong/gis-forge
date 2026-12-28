@@ -36,6 +36,36 @@ const MAX_TWIST_RATIO = 2.5;
 const POLE_RHO_EPSILON = 1e-12;
 /** Minimum cross-product magnitude defining a valid 3D rotation axis. */
 const ROTATION_SIN_EPSILON = 1e-15;
+/**
+ * Maximum absolute latitude (degrees) permitted under Cesium-aligned `UNIT_Z` polar-axis locking.
+ * Mirrors CesiumJS `Camera.js` `rotateVertical` `EPSILON2 = 1e-2 rad` polar margin (`90° - 0.573° ≈ 89.427°`),
+ * keeping both poles viewable while preventing over-the-pole gimbal flips and upside-down inversion.
+ */
+export const MAX_CONSTRAINED_POLAR_LAT = 90 - (1e-2 * 180) / Math.PI;
+/**
+ * Maximum single-step longitude leap (degrees) accepted from fixed-bearing ground locking inside
+ * the polar zone before rejecting a pole-straddling branch flip in favor of constrained panning.
+ */
+const MAX_CONSTRAINED_POLAR_LON_STEP_DEG = 45;
+/**
+ * High-latitude threshold (degrees) above which opposite-sign latitude reversals from `solve()`
+ * are treated as polar bounce singularities rather than valid ground locking.
+ */
+const POLAR_BOUNCE_GUARD_LAT = 80;
+
+/**
+ * Clamp a candidate latitude under Cesium-aligned polar-axis locking without forcing an abrupt
+ * backward jump when the camera starts programmatically beyond `±MAX_CONSTRAINED_POLAR_LAT`.
+ * @param lat Candidate latitude in degrees.
+ * @param currentLat Starting camera centre latitude in degrees.
+ * @returns Constrained latitude in degrees that never crosses either geographic pole.
+ * @example clampConstrainedLatitude(89.9, 89.2)
+ */
+function clampConstrainedLatitude(lat: number, currentLat: number): number {
+  const northLimit = Math.max(MAX_CONSTRAINED_POLAR_LAT, Math.min(90, currentLat));
+  const southLimit = Math.min(-MAX_CONSTRAINED_POLAR_LAT, Math.max(-90, currentLat));
+  return Math.max(southLimit, Math.min(northLimit, lat));
+}
 
 /**
  * Estimate the continuous branch by rotating the picked geodetic normal around
@@ -168,6 +198,8 @@ export class UnifiedAnchorSolver {
   private readonly pixel: [number, number] = [0, 0];
   /** Reusable `[lon, lat]` scratch pair for fixed-bearing trials inside `drag`. */
   private readonly pair: [number, number] = [0, 0];
+  /** Reusable `[lon, lat]` scratch pair for constrained pan fallback inside `drag`. */
+  private readonly panPair: [number, number] = [0, 0];
   /** Reusable `[lon, lat, bearing]` scratch pose for 3D spherical rotation trials. */
   private readonly trialPose: [number, number, number] = [0, 0, 0];
   /** Scratch ECEF vectors for zero-allocation Rodrigues frame rotations. */
@@ -329,10 +361,17 @@ export class UnifiedAnchorSolver {
   }
 
   /**
-   * Solve a 3D globe gesture (`[lon, lat, bearing]` in degrees), preserving North-up
-   * fixed-bearing panning at mid-latitudes while switching seamlessly to continuous
-   * minimal-twist 3D Rodrigues frame rotation when approaching, crossing, or panning
-   * across either geographic pole (`±90°`).
+   * Solve a 3D globe gesture (`[lon, lat, bearing]` in degrees).
+   *
+   * When `constrainPolarAxis` is `true` (default, matching CesiumJS `camera.constrainedAxis = UNIT_Z`),
+   * horizontal motion rotates around Earth's polar axis and vertical motion clamps smoothly before
+   * crossing the North or South Pole (`±MAX_CONSTRAINED_POLAR_LAT`) while keeping `bearing` locked
+   * (no over-the-pole inversion, no 180° meridian snap, and no roll drift).
+   *
+   * When `constrainPolarAxis` is explicitly set to `false` (matching CesiumJS `constrainedAxis = undefined`),
+   * mid-latitudes remain fixed-bearing while polar navigation switches seamlessly to minimal-twist 3D
+   * Rodrigues frame rotation across `±90°`.
+   *
    * @param out Destination `[lon, lat, bearing]` in degrees, untouched on failure.
    * @param anchor Ground location under `previous` before the gesture, or null for sky.
    * @param point New pointer position in CSS pixels.
@@ -343,6 +382,7 @@ export class UnifiedAnchorSolver {
    * @param pitch Current tilt from nadir in degrees.
    * @param width CSS viewport width.
    * @param height CSS viewport height.
+   * @param constrainPolarAxis Lock rotation to Earth's N-S axis (`true`, Cesium default) or allow free over-the-pole trackball (`false`).
    * @returns True when `out` received a valid updated pose; false leaves `out` untouched.
    * @example solver.drag(pose, anchor, [460, 400], [460, 380], [116.4, 88], 2.25, 0, 0, 920, 760)
    * @stability internal
@@ -358,6 +398,7 @@ export class UnifiedAnchorSolver {
     pitch: number,
     width: number,
     height: number,
+    constrainPolarAxis = true,
   ): boolean {
     if (
       !out ||
@@ -385,8 +426,46 @@ export class UnifiedAnchorSolver {
       return true;
     }
 
-    // Away from polar singularities, prefer fixed-bearing ground lock so mid-latitude
-    // and street-scale pans keep North upright with zero holonomy tilt.
+    // Default Cesium-aligned UNIT_Z polar axis lock: preserve bearing strictly and clamp latitude
+    // cleanly at both poles without 180° meridian flips or off-center polar bounce.
+    if (constrainPolarAxis) {
+      const panOk = this.pan(this.panPair, dx, dy, center, zoom, bearing, pitch, width, height);
+      const rawPanLatDelta = panOk ? this.panPair[1] - center[1] : 0;
+      if (panOk) {
+        this.panPair[1] = clampConstrainedLatitude(this.panPair[1], center[1]);
+      }
+
+      if (anchor !== null && Math.abs(center[1]) <= MAX_CONSTRAINED_POLAR_LAT) {
+        if (this.solve(this.pair, anchor, point, center, zoom, bearing, pitch, width, height)) {
+          const withinCap = Math.abs(this.pair[1]) <= MAX_CONSTRAINED_POLAR_LAT;
+          const inPolarZone = Math.max(Math.abs(center[1]), Math.abs(this.pair[1])) >= POLAR_ZONE_LAT;
+          const lonJump = Math.abs(wrapLongitude(this.pair[0] - center[0]));
+          const solveLatDelta = this.pair[1] - center[1];
+          // Reject pole-straddling fixed-bearing branch flips (180° meridian leaps or opposite-sign bounce).
+          const meridianFlip = inPolarZone && lonJump > MAX_CONSTRAINED_POLAR_LON_STEP_DEG;
+          const poleBounce =
+            panOk &&
+            Math.abs(center[1]) >= POLAR_BOUNCE_GUARD_LAT &&
+            Math.abs(rawPanLatDelta) > 1e-4 &&
+            solveLatDelta * rawPanLatDelta < 0;
+          if (withinCap && !meridianFlip && !poleBounce) {
+            out[0] = this.pair[0];
+            out[1] = this.pair[1];
+            out[2] = bearing;
+            return true;
+          }
+        }
+      }
+
+      if (!panOk) return false;
+      out[0] = this.panPair[0];
+      out[1] = this.panPair[1];
+      out[2] = bearing;
+      return true;
+    }
+
+    // Unconstrained mode (constrainPolarAxis === false): away from polar singularities prefer
+    // fixed-bearing ground lock so mid-latitude and street-scale pans keep North upright.
     if (anchor !== null && Math.abs(center[1]) < POLAR_CAP_LAT) {
       if (this.solve(this.pair, anchor, point, center, zoom, bearing, pitch, width, height)) {
         const [moveDeg, twistDeg] = this.measureMotion(center[0], center[1], bearing, this.pair[0], this.pair[1], bearing);
@@ -418,7 +497,7 @@ export class UnifiedAnchorSolver {
       return true;
     }
 
-    // Inside polar navigation, prefer exact ground-locked 3D spherical rotation and fall back
+    // Inside unconstrained polar navigation, prefer exact ground-locked 3D spherical rotation and fall back
     // to smooth unbounded 3D Rodrigues pan when the pointer moves onto sky or beyond the limb.
     if (anchor !== null && this.solveGlobe(out, anchor, point, center, zoom, bearing, pitch, width, height)) {
       return true;

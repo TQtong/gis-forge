@@ -721,7 +721,7 @@ export function createCamera3D(opts: Camera3DOptions): Camera3D {
 
         // 无约束轴或位置在原点 → 绕 right 自由旋转（对标 Cesium rotateVertical outer else）
         if (!_constrainedAxis ||
-            v3EqualsEpsilon(_position, new Float64Array(3), EPSILON2)) {
+            v3Length(_position) <= EPSILON2) {
             _applyRotate(_right, a);
             return;
         }

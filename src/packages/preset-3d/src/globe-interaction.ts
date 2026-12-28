@@ -9,7 +9,7 @@ import { createCameraAnchorConstraint, eastNorthUpToFixedFrame, type Camera3D, t
 import type { GlobeInteractionState, MorphState } from './globe-types.ts';
 import {
     _panEast, _panPlaneNormal, _panRejA, _panRejB,
-    _panTmpA, _panTmpB, _panRotationAxis, _panBasis1, _panBasis2,
+    _panTmpA, _panTmpB, _panRotationAxis, _panRefinedECEF, _panBasis1, _panBasis2,
     _zoomDir, _zoomUnitPos,
     _zoomCenterHit,
     _zoomPosNormal, _zoomPickNormal, _zoomRotAxis,
@@ -302,21 +302,74 @@ function pan3D(
     // p0 = 上一帧交点（独立缓冲），p1 = 当前帧交点（共享缓冲但后续不再 pick）
     const p0 = _spinCurrentECEF;
 
-    // 先采用 Cesium 无约束分支的精确 trackball 旋转：把当前光标下的
-    // p1 旋回上一帧的 p0，避免在 WGS84 椭球上拆成经纬角后累积锚点漂移。
-    v3Normalize(_panTmpA, p0);
-    v3Normalize(_panTmpB, p1);
-    v3Cross(_panRotationAxis, _panTmpA, _panTmpB);
-    const trackballAxisLength = v3Length(_panRotationAxis);
-    if (trackballAxisLength > 1e-12) {
-        v3Normalize(_panRotationAxis, _panRotationAxis);
-        camera3D.rotate(_panRotationAxis, Math.acos(clamp(v3Dot(_panTmpA, _panTmpB), -1, 1)));
+    const axis = camera3D.getConstrainedAxis();
+    if (!axis) {
+        // 对标 Cesium SSCC pan3D 无约束分支（camera.constrainedAxis === undefined/null）：
+        // 仅在显式解除极轴约束时，才允许使用自由 trackball 任意轴旋转。
+        v3Normalize(_panTmpA, p0);
+        v3Normalize(_panTmpB, p1);
+        v3Cross(_panRotationAxis, _panTmpA, _panTmpB);
+        const trackballAxisLength = v3Length(_panRotationAxis);
+        if (trackballAxisLength > 1e-12) {
+            v3Normalize(_panRotationAxis, _panRotationAxis);
+            camera3D.rotate(_panRotationAxis, Math.acos(clamp(v3Dot(_panTmpA, _panTmpB), -1, 1)));
+        }
         return;
     }
 
-    const axis = camera3D.getConstrainedAxis();
-    if (!axis) return;
+    // ─── 默认约束轴分支（constrainedAxis = UNIT_Z）───
+    applyConstrainedPanStep(camera3D, axis, p0, p1);
 
+    // 在严格遵守 constrainedAxis（仅 rotateRight / rotateUp）的前提下，
+    // 利用实时 Float64 相机射线对 WGS84 椭球斜视耦合残差做最多 3 次精化，
+    // 既锁死南北极与零滚转，又保持中低纬度斜视拖拽亚像素贴地。
+    for (let iter = 0; iter < PAN_CONSTRAINED_REFINE_ITERS; iter++) {
+        screenRayDirection(camera3D, sx, sy, getViewport, _tiltRayDirection);
+        const p1Next = intersectWGS84Ray(camera3D.getPositionECEF(), _tiltRayDirection, _panRefinedECEF);
+        if (!p1Next) break;
+        v3Normalize(_panTmpA, p0);
+        v3Normalize(_panTmpB, p1Next);
+        if (v3Dot(_panTmpA, _panTmpB) > PAN_REFINE_DOT_CONVERGED) break;
+
+        const camBefore = camera3D.getPositionECEF();
+        const bx = camBefore[0], by = camBefore[1], bz = camBefore[2];
+        applyConstrainedPanStep(camera3D, axis, p0, p1Next);
+        const camAfter = camera3D.getPositionECEF();
+        const dxPos = camAfter[0] - bx;
+        const dyPos = camAfter[1] - by;
+        const dzPos = camAfter[2] - bz;
+        if (dxPos * dxPos + dyPos * dyPos + dzPos * dzPos < PAN_REFINE_MIN_MOVE_SQ_M2) break;
+    }
+}
+
+/** pan3D 约束轴精化最大迭代次数（在严格遵守 constrainedAxis 的前提下消除 WGS84 椭球斜视锚点漂移）。 */
+const PAN_CONSTRAINED_REFINE_ITERS = 3;
+
+/** pan3D 约束轴精化收敛阈值：1 - cos(angle) < 1e-14（对应夹角 < 1.4e-7 rad ≈ 0.9m）。 */
+const PAN_REFINE_DOT_CONVERGED = 1.0 - 1e-14;
+
+/** pan3D 约束轴精化最小位移平方阈值（米²）：相机触及南北极锁时立即终止迭代。 */
+const PAN_REFINE_MIN_MOVE_SQ_M2 = 1e-10;
+
+/**
+ * 执行一次严格遵守 `constrainedAxis`（默认 `UNIT_Z`）的球面经纬角分解旋转。
+ *
+ * 对标 CesiumJS `ScreenSpaceCameraController.js` `pan3D` 的约束轴分支：
+ * 仅调用 `camera3D.rotateRight(deltaPhi)` 与 `camera3D.rotateUp(deltaTheta)`，
+ * 由 `Camera3D._rotateUp` 内的 `northParallel` / `southParallel` 与 `angleToAxis - EPSILON4`
+ * 保证镜头绝不翻越北极或南极，也不引入无约束 trackball 的滚转漂移。
+ *
+ * @param camera3D - ECEF 相机实例
+ * @param axis - 单位约束轴（默认 `[0, 0, 1]`）
+ * @param p0 - 拖拽锚点 ECEF 坐标（米）
+ * @param p1 - 当前指针下椭球交点 ECEF 坐标（米）
+ */
+function applyConstrainedPanStep(
+    camera3D: Camera3D,
+    axis: Float64Array,
+    p0: Float64Array,
+    p1: Float64Array,
+): void {
     // ─── basis0 = constrainedAxis ────────────────
     // basis1 = mostOrthogonalAxis cross
     mostOrthogonalBasis(_panBasis1, axis);
@@ -352,46 +405,56 @@ function pan3D(
         endPhi = TWO_PI - endPhi;
     }
 
-    // ─── deltaPhi（水平旋转） ───────────────────
-    const deltaPhi = startPhi - endPhi;
+    // ─── deltaPhi（水平旋转，包裹至 [-π, π] 防止跨越 0/2π 经线时突跳 360°）───
+    let deltaPhi = startPhi - endPhi;
+    if (deltaPhi > Math.PI) {
+        deltaPhi -= TWO_PI;
+    } else if (deltaPhi < -Math.PI) {
+        deltaPhi += TWO_PI;
+    }
 
-    // ─── 极地穿越检测（对标 Cesium SSCC:2276-2306）───
+    // ─── 极区同/异侧判断（对标 Cesium SSCC pan3D）───
+    // planeNormal = normalize(cross(axis, east)) 指向背离相机的一侧：
+    //   side < 0 表示与相机同侧；side > 0 表示位于极点对侧。
     const camPos = camera3D.getPositionECEF();
-
-    // east = cross(axis, camera.position)
-    // 若在极点（cross 退化），用 camera.right
     v3Cross(_panEast, axis, camPos);
     if (v3Length(_panEast) < 1e-10) {
         v3Copy(_panEast, camera3D.getRight());
     }
-
-    // planeNormal = cross(axis, east)
     v3Cross(_panPlaneNormal, axis, _panEast);
     v3Normalize(_panPlaneNormal, _panPlaneNormal);
 
-    v3Sub(_panTmpA, p0, axis);
-    const side0 = v3Dot(_panPlaneNormal, _panTmpA);
-    v3Sub(_panTmpA, p1, axis);
-    const side1 = v3Dot(_panPlaneNormal, _panTmpA);
+    const side0 = v3Dot(_panPlaneNormal, p0);
+    const side1 = v3Dot(_panPlaneNormal, p1);
+    const northernHemisphere = v3Dot(camPos, axis) >= 0;
 
     let deltaTheta: number;
     if (side0 > 0 && side1 > 0) {
-        // 同侧正常
+        // 两点均在极点对侧
         deltaTheta = endTheta - startTheta;
+    } else if (side0 <= 0 && side1 <= 0) {
+        // 两点均在相机同侧（常规中低纬度）
+        deltaTheta = startTheta - endTheta;
     } else if (side0 > 0 && side1 <= 0) {
-        // 跨越检测
-        if (v3Dot(camPos, axis) > 0) {
-            // 北半球穿越
-            deltaTheta = -startTheta - endTheta;
-        } else {
-            // 南半球穿越
-            deltaTheta = startTheta + endTheta;
+        // 从极点对侧跨越至相机侧：北半球用极距和，南半球用 (π - θ) 极距和
+        deltaTheta = northernHemisphere
+            ? -(startTheta + endTheta)
+            : (Math.PI - startTheta) + (Math.PI - endTheta);
+        // 跨极点瞬间 p0/p1 位于相反经线，抑制 180° 水平自旋
+        if (Math.abs(deltaPhi) > HALF_PI) {
+            deltaPhi = 0;
         }
     } else {
-        deltaTheta = startTheta - endTheta;
+        // 从相机侧跨越至极点对侧
+        deltaTheta = northernHemisphere
+            ? startTheta + endTheta
+            : -((Math.PI - startTheta) + (Math.PI - endTheta));
+        if (Math.abs(deltaPhi) > HALF_PI) {
+            deltaPhi = 0;
+        }
     }
 
-    // ─── 应用旋转 ──────────────────────────────
+    // ─── 应用受约束旋转（rotateUp 内部按 EPSILON2/EPSILON4 强制钳制在南北极内）───
     camera3D.rotateRight(deltaPhi);
     camera3D.rotateUp(deltaTheta);
 }
