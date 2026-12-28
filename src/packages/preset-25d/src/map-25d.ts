@@ -58,14 +58,23 @@ const PITCH_SENSITIVITY_DEG = 0.3;
  */
 const BEARING_SENSITIVITY_DEG = 0.5;
 
-/** 鼠标中键编号（MouseEvent.button）。 */
+/** 鼠标左键编号（MouseEvent.button），配合 Ctrl 键触发倾斜与旋转。 */
+const LEFT_BUTTON = 0;
+
+/** 鼠标中键编号（MouseEvent.button），触发 2.5D/3D 倾斜与旋转（对标 Cesium MIDDLE_DRAG）。 */
 const MIDDLE_BUTTON = 1;
 
-/** 鼠标右键编号（MouseEvent.button），与中键共同触发 2.5D/3D 倾斜与旋转。 */
+/** 鼠标右键编号（MouseEvent.button），默认拖拽缩放，配合 Ctrl 键触发倾斜与旋转（对标 Cesium RIGHT_DRAG）。 */
 const RIGHT_BUTTON = 2;
 
 /** 区分右键点击（保留上下文菜单）与右键拖拽（抑制上下文菜单）的最小总位移阈值（CSS 像素）。 */
 const RIGHT_DRAG_SUPPRESS_PX = 2;
+
+/** 右键拖拽缩放倍率（对标 CesiumJS ScreenSpaceCameraController.zoomFactor = 5.0）。 */
+const RIGHT_DRAG_ZOOM_FACTOR = 5.0;
+
+/** 右键单帧拖拽垂直位移占视口高度的最大比率，防止离屏指针跳变导致镜头剧烈突跳。 */
+const RIGHT_DRAG_MAX_RATIO = 0.5;
 
 /**
  * 与 MapLibre 风格对齐的默认全局光照（与 core/types/style-spec LightSpec 一致）。
@@ -263,15 +272,21 @@ export class Map25D extends Map2D {
   /** 持有到下一次渲染或 remove。 */
   private _terrainFrame: TerrainCameraFrame | null = null;
 
-  // ── 中键拖拽 pitch/bearing 状态 ──
+  // ── 2.5D/3D 姿态与缩放拖拽状态（对标 CesiumJS ScreenSpaceCameraController）──
 
-  /** 中键拖拽是否激活。 */
+  /** 是否允许通过中键或 Ctrl+拖拽旋转/倾斜视角。 */
+  private readonly _dragRotateEnabled: boolean;
+
+  /** 是否允许通过滚轮或右键拖拽缩放视角。 */
+  private readonly _scrollZoomEnabled: boolean;
+
+  /** 倾斜/旋转或右键缩放拖拽是否激活。 */
   private _pitchDragActive = false;
 
-  /** 中键拖拽上一帧的屏幕坐标 [clientX, clientY]。 */
+  /** 拖拽上一帧的屏幕坐标 [clientX, clientY]。 */
   private _pitchDragLastPt: [number, number] | null = null;
 
-  /** 中键拖拽事件监听器清理函数（remove 时调用）。 */
+  /** 2.5D/3D 交互事件监听器清理函数（remove 时调用）。 */
   private _pitchDragCleanup: (() => void) | null = null;
 
   /**
@@ -294,6 +309,8 @@ export class Map25D extends Map2D {
     // 基类构造期间透视相机还不存在，初始范围延后至俯仰和方位确定后求解。
     super({ ...options, bounds: undefined });
     this._maxPitch = maxPitchDeg;
+    this._dragRotateEnabled = options.dragRotate !== false;
+    this._scrollZoomEnabled = options.scrollZoom !== false;
     this._light = mergeLight(DEFAULT_LIGHT, styleLight);
     this._terrainLight = terrainLight;
 
@@ -330,9 +347,9 @@ export class Map25D extends Map2D {
       );
     }
 
-    // 与基类共享交互总开关。单独关闭旋转时保留基类的平移与缩放。
+    // 与基类共享交互总开关：单独关闭 dragRotate 时保留右键缩放，单独关闭 scrollZoom 时保留中键/Ctrl 倾斜旋转。
     // load 只在初始化成功时安装监听，提前 remove 会清空订阅，也不派生额外的拒绝 Promise。
-    if (options.interactive !== false && options.dragRotate !== false) {
+    if (options.interactive !== false && (this._dragRotateEnabled || this._scrollZoomEnabled)) {
       this.once('load', () => this._install25DInteractions());
     }
   }
@@ -340,52 +357,55 @@ export class Map25D extends Map2D {
   // ==================== 2.5D 交互 ====================
 
   /**
-   * 安装 2.5D/3D 姿态交互手势——鼠标中键或右键拖拽控制 pitch / bearing。
+   * 当按下 `Ctrl + 左键` 且当前视图允许倾斜旋转时抑制基类左键平移，
+   * 对齐 CesiumJS `CTRL + LEFT_DRAG → tilt` 的组合键分工。
    *
-   * 手势映射：
-   * - **垂直拖拽（dy）→ pitch**：向下拖 → pitch 增大（趋向地平线），向上拖 → pitch 减小（趋向俯视）
-   * - **水平拖拽（dx）→ bearing**：向右拖 → 顺时针旋转，向左拖 → 逆时针旋转
-   * - **2D 模式保护**：当有效最大俯仰角 `this._maxPitchRadians <= 0` 时直接忽略，保持正交 2D `bearing=0, pitch=0`
-   * - **右键菜单兼容**：仅在右键产生拖拽或按住期间阻止 `contextmenu`，普通右键单击保留默认行为
-   *
-   * 内部通过 `jumpTo({ pitch, bearing })` 更新 Map2D 权威状态，
-   * 下一帧 `_computeCameraState` 会自动拾取新值并生成对应的透视 VP 矩阵。
+   * @param event - 画布上按下的鼠标事件
+   * @returns 返回 `true` 时基类不启动左键平移
+   * @example map._shouldSuppressLeftDragPan(mouseEvent)
+   * @stability internal
+   */
+  protected override _shouldSuppressLeftDragPan(event: MouseEvent): boolean {
+    if (!event.ctrlKey || !this._dragRotateEnabled) { return false; }
+    const maxPitchDeg = this._maxPitchRadians * RAD2DEG;
+    return Number.isFinite(maxPitchDeg) && maxPitchDeg > 0;
+  }
+
+  /**
+   * 安装对标 CesiumJS `ScreenSpaceCameraController` 的 2.5D/3D 鼠标手势分工：
+   * - **右键拖拽（无 Ctrl）→ 缩放（Zoom）**：向下拖放大（`dy > 0`），向上拖缩小（`dy < 0`），
+   *   以按下位置为地表缩放锚点，在 2D / 2.5D / 3D 模式下均可生效，受 `scrollZoom` 控制。
+   * - **中键拖拽、`Ctrl + 左键拖拽`、`Ctrl + 右键拖拽` → 倾斜与旋转（Tilt / Orbit）**：
+   *   垂直拖拽控制 `pitch`，水平拖拽控制 `bearing`，受 `dragRotate` 与 `_maxPitchRadians > 0` 约束
+   *   （正交 2D 模式下 `_maxPitchRadians === 0`，自动禁止倾斜旋转）。
+   * - **右键菜单兼容**：仅在右键发生位移拖拽（`>= 2 px`）或拖拽按住期间阻止 `contextmenu`，
+   *   普通右键单击保留浏览器默认上下文菜单。
    *
    * @stability experimental
    */
   private _install25DInteractions(): void {
     const canvas = this._canvas;
+    let dragMode: 'none' | 'tilt' | 'zoom' = 'none';
     let dragButton = -1;
     let dragDistancePx = 0;
     let suppressNextContextMenu = false;
+    let zoomAnchorPt: [number, number] | null = null;
 
     const endDrag = (): void => {
       this._pitchDragActive = false;
       this._pitchDragLastPt = null;
+      dragMode = 'none';
       dragButton = -1;
+      zoomAnchorPt = null;
       window.removeEventListener('mousemove', onDragMove);
       window.removeEventListener('mouseup', onDragEnd);
       window.removeEventListener('blur', endDrag);
     };
 
-    // 中键或右键按下 → 启动倾斜/旋转拖拽
-    const onRotateDown = (e: MouseEvent): void => {
-      if (e.button !== MIDDLE_BUTTON && e.button !== RIGHT_BUTTON) { return; }
-      // 与当前模式的实际俯仰上限对齐（例如 MapFull 2D 模式返回 0，禁止旋转/倾斜）
-      const maxPitchDeg = this._maxPitchRadians * RAD2DEG;
-      if (!Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) { return; }
-
-      if (e.button === MIDDLE_BUTTON) {
-        // 阻止浏览器中键点击触发自动滚动
-        e.preventDefault();
-      } else {
-        // 新一次右键按下时清零旧抑制标志，避免拖出画布释放后误吞后续普通右键点击
-        dragDistancePx = 0;
-        suppressNextContextMenu = false;
-      }
-
+    const startDrag = (mode: 'tilt' | 'zoom', e: MouseEvent): void => {
       this._pitchDragActive = true;
       this._pitchDragLastPt = [e.clientX, e.clientY];
+      dragMode = mode;
       dragButton = e.button;
       // 在 window 上监听，确保拖出 canvas 外或窗口失焦时仍能正确跟踪与收尾
       window.addEventListener('mousemove', onDragMove);
@@ -393,25 +413,71 @@ export class Map25D extends Map2D {
       window.addEventListener('blur', endDrag);
     };
 
-    // 拖拽中 → 增量更新 pitch / bearing
-    const onDragMove = (e: MouseEvent): void => {
-      if (!this._pitchDragActive || this._pitchDragLastPt === null) { return; }
-      const maxPitchDeg = this._maxPitchRadians * RAD2DEG;
-      if (!Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) {
-        endDrag();
+    // 按下路由：区分中键/Ctrl 倾斜旋转与右键缩放
+    const onMouseDown = (e: MouseEvent): void => {
+      const isMiddle = e.button === MIDDLE_BUTTON;
+      const isCtrlTilt = Boolean(e.ctrlKey) && (e.button === LEFT_BUTTON || e.button === RIGHT_BUTTON);
+
+      if ((isMiddle || isCtrlTilt) && this._dragRotateEnabled) {
+        // 与当前模式的实际俯仰上限对齐（例如 MapFull 2D 模式返回 0，禁止旋转/倾斜）
+        const maxPitchDeg = this._maxPitchRadians * RAD2DEG;
+        if (!Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) { return; }
+
+        if (isMiddle) {
+          // 阻止浏览器中键点击触发自动滚动
+          e.preventDefault();
+        } else if (e.button === RIGHT_BUTTON) {
+          // 新一次 Ctrl+右键按下时清零旧抑制标志，避免拖出画布释放后误吞后续普通右键点击
+          dragDistancePx = 0;
+          suppressNextContextMenu = false;
+        }
+        startDrag('tilt', e);
         return;
       }
+
+      if (e.button === RIGHT_BUTTON && !e.ctrlKey && this._scrollZoomEnabled) {
+        // 右键拖拽缩放（对标 Cesium RIGHT_DRAG → zoom），2D / 2.5D / 3D 均支持
+        dragDistancePx = 0;
+        suppressNextContextMenu = false;
+        const rect = canvas.getBoundingClientRect();
+        zoomAnchorPt = [e.clientX - rect.left, e.clientY - rect.top];
+        startDrag('zoom', e);
+      }
+    };
+
+    // 拖拽中 → 按手势模式更新 zoom 或 pitch / bearing
+    const onDragMove = (e: MouseEvent): void => {
+      if (!this._pitchDragActive || this._pitchDragLastPt === null || dragMode === 'none') { return; }
 
       const dx = e.clientX - this._pitchDragLastPt[0];
       const dy = e.clientY - this._pitchDragLastPt[1];
       this._pitchDragLastPt = [e.clientX, e.clientY];
 
-      // 无有效增量时跳过（避免触发无意义的 move 事件）
+      // 无有效增量时跳过（避免触发无意义的 move/zoom 事件）
       if (dx === 0 && dy === 0) { return; }
 
       dragDistancePx += Math.hypot(dx, dy);
       if (dragButton === RIGHT_BUTTON && dragDistancePx >= RIGHT_DRAG_SUPPRESS_PX) {
         suppressNextContextMenu = true;
+      }
+
+      if (dragMode === 'zoom') {
+        if (dy === 0 || zoomAnchorPt === null) { return; }
+        const rect = canvas.getBoundingClientRect();
+        const viewportHeight = Math.max(1, rect.height > 0 ? rect.height : canvas.clientHeight || 1);
+        // 对标 Cesium handleZoom 符号约定：diff = endY - startY；向下拖（dy > 0）放大，向上拖（dy < 0）缩小
+        const ratio = Math.max(-RIGHT_DRAG_MAX_RATIO, Math.min(RIGHT_DRAG_MAX_RATIO, dy / viewportHeight));
+        const zoomDelta = ratio * RIGHT_DRAG_ZOOM_FACTOR;
+        if (zoomDelta !== 0) {
+          this._applyGesture(zoomAnchorPt, zoomAnchorPt, this.getZoom() + zoomDelta);
+        }
+        return;
+      }
+
+      const maxPitchDeg = this._maxPitchRadians * RAD2DEG;
+      if (!Number.isFinite(maxPitchDeg) || maxPitchDeg <= 0) {
+        endDrag();
+        return;
       }
 
       // dy > 0 (drag down) → pitch 增大（趋向地平线）；dy < 0 (drag up) → pitch 减小
@@ -447,12 +513,12 @@ export class Map25D extends Map2D {
       }
     };
 
-    canvas.addEventListener('mousedown', onRotateDown);
+    canvas.addEventListener('mousedown', onMouseDown);
     canvas.addEventListener('contextmenu', onContextMenu);
 
     // 存储清理函数，供 remove() 销毁时调用
     this._pitchDragCleanup = (): void => {
-      canvas.removeEventListener('mousedown', onRotateDown);
+      canvas.removeEventListener('mousedown', onMouseDown);
       canvas.removeEventListener('contextmenu', onContextMenu);
       suppressNextContextMenu = false;
       // 若拖拽中被销毁，也需移除 window 监听

@@ -1332,8 +1332,12 @@ function handleZoom(
     const rateReference = approachingSurface ? minimumZoomDistance * percentage : 0;
     const zoomRate = clamp(ZOOM_FACTOR * (distanceMeasure - rateReference), MIN_ZOOM_RATE, MAX_ZOOM_RATE);
 
-    // 仅允许向前步长消耗剩余净空。旧的额外 1 米退让在临界处会生成负步长。
-    const rangeWindowRatio = Math.min(scrollDelta / getViewport().height, MAXIMUM_MOVEMENT_RATIO);
+    // 仅允许向前步长消耗剩余净空；双向对称钳制单帧移动比率，避免快速右键上拖或滚轮过冲。
+    const rangeWindowRatio = clamp(
+        scrollDelta / Math.max(1, getViewport().height),
+        -MAXIMUM_MOVEMENT_RATIO,
+        MAXIMUM_MOVEMENT_RATIO,
+    );
     const step = zoomRate * rangeWindowRatio;
     const distance = approachingSurface ? Math.min(step, Math.max(0, distanceMeasure - minimumZoomDistance)) : step;
 
@@ -1629,6 +1633,9 @@ function tilt3D(
 // createGlobeMouseHandlers — 主入口
 // ═══════════════════════════════════════════════════════════════
 
+/** 区分右键单击（保留上下文菜单）与右键拖拽缩放/倾斜（抑制上下文菜单）的最小位移阈值（CSS 像素）。 */
+const RIGHT_DRAG_SUPPRESS_PX = 2;
+
 export function createGlobeMouseHandlers(
     camera3D: Camera3D,
     opts: { enableRotate: boolean; enableZoom: boolean; enableTilt: boolean; minimumZoomDistance?: number },
@@ -1648,6 +1655,14 @@ export function createGlobeMouseHandlers(
     // 生命周期跟随当前 Globe；避免两个实例交替滚轮时覆盖彼此的持久锚点。
     const anchorConstraint = createCameraAnchorConstraint(camera3D);
     const anchorStorage = new Float64Array(3);
+    // 闭包内维护手势模式与右键拖拽距离，保持外部 GlobeInteractionState 结构兼容。
+    let dragMode: 'none' | 'spin' | 'tilt' | 'zoom' = 'none';
+    let zoomDragStartX = 0;
+    let zoomDragStartY = 0;
+    let zoomDragLastX = 0;
+    let zoomDragLastY = 0;
+    let rightDragDistancePx = 0;
+    let suppressNextContextMenu = false;
 
     function onMouseDown(e: MouseEvent): void {
         if (guard.isDestroyed()) return;
@@ -1662,9 +1677,14 @@ export function createGlobeMouseHandlers(
         state.useZoomWorldPosition = false;
         state.zoomingOnVector = false;
         state.rotatingZoom = false;
+        dragMode = 'none';
 
-        if (e.button === 0 && opts.enableRotate) {
-            // 左键：spin/pan
+        const isMiddleTilt = e.button === 1;
+        const isCtrlTilt = Boolean(e.ctrlKey) && (e.button === 0 || e.button === 2);
+
+        if (e.button === 0 && !e.ctrlKey && opts.enableRotate) {
+            // 左键：spin/pan（对标 Cesium LEFT_DRAG → rotate/pan）
+            dragMode = 'spin';
             state.isDragging = true;
             state.dragButton = 0;
             state.spinStartScreenX = sx;
@@ -1687,8 +1707,26 @@ export function createGlobeMouseHandlers(
             } else {
                 state.spinStartECEF = null;
             }
-        } else if ((e.button === 1 || e.button === 2) && opts.enableTilt) {
-            // 中键：tilt（对标 Cesium MIDDLE_DRAG → tilt3D）
+        } else if (e.button === 2 && !e.ctrlKey && opts.enableZoom) {
+            // 右键拖拽：缩放（对标 Cesium RIGHT_DRAG → zoom3D，向下拖放大、向上拖缩小）
+            dragMode = 'zoom';
+            state.isDragging = true;
+            state.dragButton = 2;
+            zoomDragStartX = sx;
+            zoomDragStartY = sy;
+            zoomDragLastX = sx;
+            zoomDragLastY = sy;
+            rightDragDistancePx = 0;
+            suppressNextContextMenu = false;
+        } else if ((isMiddleTilt || isCtrlTilt) && opts.enableTilt) {
+            // 中键或 Ctrl+左/右键：tilt（对标 Cesium MIDDLE_DRAG / CTRL+LEFT_DRAG / CTRL+RIGHT_DRAG → tilt3D）
+            if (isMiddleTilt && typeof e.preventDefault === 'function') {
+                e.preventDefault();
+            } else if (e.button === 2) {
+                rightDragDistancePx = 0;
+                suppressNextContextMenu = false;
+            }
+            dragMode = 'tilt';
             state.isDragging = true;
             state.dragButton = e.button;
             state.tiltLastScreenX = sx;
@@ -1702,18 +1740,47 @@ export function createGlobeMouseHandlers(
     }
 
     function onMouseMove(e: MouseEvent): void {
-        if (guard.isDestroyed() || !state.isDragging) return;
+        if (guard.isDestroyed() || !state.isDragging || dragMode === 'none') return;
         const r = rect();
         const sx = e.clientX - r.left;
         const sy = e.clientY - r.top;
 
-        if (state.dragButton === 0) {
-            // 左键拖拽
+        if (dragMode === 'spin') {
+            // 左键拖拽旋转地球
             spin3D(camera3D, state, sx, sy, pickGlobe, getViewport);
             state.spinLastScreenX = sx;
             state.spinLastScreenY = sy;
-        } else if (state.dragButton === 1 || state.dragButton === 2) {
-            // 中键 tilt（对标 Cesium MIDDLE_DRAG → tilt3D）
+        } else if (dragMode === 'zoom') {
+            // 右键垂直拖拽缩放：对标 Cesium handleZoom 符号约定（endY - startY > 0 向下拖放大）
+            const dy = sy - zoomDragLastY;
+            rightDragDistancePx += Math.hypot(sx - zoomDragLastX, dy);
+            zoomDragLastX = sx;
+            zoomDragLastY = sy;
+            if (rightDragDistancePx >= RIGHT_DRAG_SUPPRESS_PX) {
+                suppressNextContextMenu = true;
+            }
+            if (dy !== 0) {
+                zoom3D(
+                    camera3D,
+                    state,
+                    dy,
+                    zoomDragStartX,
+                    zoomDragStartY,
+                    pickGlobe,
+                    getViewport,
+                    camera3D.effectiveMinAltitude,
+                    anchorConstraint,
+                    anchorStorage,
+                );
+            }
+        } else if (dragMode === 'tilt') {
+            if (state.dragButton === 2) {
+                rightDragDistancePx += Math.hypot(sx - state.tiltLastScreenX, sy - state.tiltLastScreenY);
+                if (rightDragDistancePx >= RIGHT_DRAG_SUPPRESS_PX) {
+                    suppressNextContextMenu = true;
+                }
+            }
+            // 中键 / Ctrl+拖拽倾斜旋转
             tilt3D(camera3D, state,
                    state.tiltLastScreenX, state.tiltLastScreenY,
                    sx, sy,
@@ -1727,6 +1794,7 @@ export function createGlobeMouseHandlers(
 
     function onMouseUp(_e: MouseEvent): void {
         if (guard.isDestroyed()) return;
+        dragMode = 'none';
         state.isDragging = false;
         state.dragButton = -1;
         state.spinning = false;
@@ -1751,7 +1819,11 @@ export function createGlobeMouseHandlers(
     }
 
     function onContextMenu(e: Event): void {
-        e.preventDefault();
+        const rightDragging = state.isDragging && state.dragButton === 2;
+        if (suppressNextContextMenu || rightDragging) {
+            e.preventDefault();
+            suppressNextContextMenu = false;
+        }
     }
 
     return { onMouseDown, onMouseMove, onMouseUp, onWheel, onContextMenu };

@@ -1252,6 +1252,19 @@ export class Map2D {
     }
 
     /**
+     * 子类可覆写此钩子，在组合键手势（如 2.5D/3D 中 Ctrl + 左键倾斜旋转）按下时
+     * 抑制基类左键平移，避免同一次拖拽同时触发平移与倾斜。
+     *
+     * @param _event - 画布上按下的鼠标事件
+     * @returns 返回 `true` 时基类不启动左键平移
+     * @example protected override _shouldSuppressLeftDragPan(e: MouseEvent): boolean { return e.ctrlKey; }
+     * @stability internal
+     */
+    protected _shouldSuppressLeftDragPan(_event: MouseEvent): boolean {
+        return false;
+    }
+
+    /**
      * 绑定画布与窗口上的指针/滚轮监听：拖拽平移、滚轮缩放、双击放大，并派发 MapMouseEvent。
      * 受 {@link Map2DOptions.interactive} / dragPan / scrollZoom / doubleClickZoom 控制。
      */
@@ -1302,7 +1315,7 @@ export class Map2D {
             if (e.button !== 0) {
                 return;
             }
-            if (dragPan) {
+            if (dragPan && !this._shouldSuppressLeftDragPan(e)) {
                 this._dragPanActive = true;
                 this._lastDragPoint = this._getPointerCanvasPoint(e);
                 window.addEventListener('mousemove', onWindowMouseMove);

@@ -49,8 +49,8 @@ export function GuideModal({ open, locale, onClose }: GuideModalProps): React.Re
       icon: Compass,
       title: isEn ? 'Navigate 2D, 2.5D & 3D' : '多维视图操控',
       desc: isEn
-        ? 'Drag to pan, scroll to zoom, right-drag or middle-drag to tilt and rotate in 2.5D or 3D. Switch projections anytime without rebuilding layers.'
-        : '左键拖拽平移、滚轮缩放、右键或中键倾斜旋转。随时切换 2D / 2.5D / 3D，图层与瓦片缓存零重建。',
+        ? 'Left-drag to pan or rotate the globe, scroll or right-drag to zoom, and middle-drag or Ctrl+drag to tilt and orbit in 2.5D or 3D. Switch projections anytime without rebuilding layers.'
+        : '左键拖拽平移或旋转地球、滚轮或右键拖拽缩放、中键或 Ctrl+拖拽倾斜旋转。随时切换 2D / 2.5D / 3D，图层与瓦片缓存零重建。',
     },
     {
       icon: Layers,

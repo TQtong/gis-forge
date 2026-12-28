@@ -4,7 +4,7 @@
 
 - **问题标题**：3D 地球交互默认缺少 CesiumJS 风格的南北极约束轴（`constrainedAxis = UNIT_Z`）导致地球可被任意跨极翻转旋转；同时鼠标右键按住拖拽与鼠标中键按住拖拽执行完全相同的倾斜/旋转逻辑，未与 CesiumJS 鼠标键位分工对齐。
 - **发现日期**：2026-12-28
-- **当前状态**：修复中
+- **当前状态**：已修复（本地双提交完成）
 - **影响模块**：
   - [src/packages/view-morph/src/unified-anchor.ts](../../src/packages/view-morph/src/unified-anchor.ts)
   - [src/packages/preset-full/src/map-full.ts](../../src/packages/preset-full/src/map-full.ts)
@@ -63,15 +63,50 @@
   - 修复 [Camera3D.ts](../../src/packages/camera-3d/src/Camera3D.ts) `_rotateUp` 极点检测热路径中的 `new Float64Array(3)` 临时分配（改为 `v3Length(_position) <= EPSILON2`）。
   - 在 [globe-interaction.ts](../../src/packages/preset-3d/src/globe-interaction.ts) 的 `pan3D()` 中将 `camera3D.getConstrainedAxis()` 检查前移到无约束 trackball 旋转之前（仅当 `constrainedAxis === null` 时才允许自由 trackball），拆分实现 `applyConstrainedPanStep()`：将 `deltaPhi` 包裹至 `[-π, π]`，修正南半球跨极分支使用 `(π - startTheta) + (π - endTheta)`，跨极瞬间抑制 180° 经度跳变，并在严格仅调用 `rotateRight` / `rotateUp` 的前提下叠加最多 3 次零分配 Float64 精化迭代（复用 [globe-buffers.ts](../../src/packages/preset-3d/src/globe-buffers.ts) `_panRefinedECEF`），同时满足南北极锁、零滚转及中低纬度斜视拖拽 `< 0.5 px` 贴地精度。
 - **单测补齐**：更新 [unified-anchor.test.ts](../../tests/view-morph/unified-anchor.test.ts)、[camera-3d.test.ts](../../tests/camera/camera-3d.test.ts) 与 [globe-interaction-tilt.test.ts](../../tests/preset-3d/globe-interaction-tilt.test.ts)（49/49 通过，`tsc --noEmit` 与 `npm run check:deps` 通过）。
+- **提交哈希**：`626e292`（`fix(camera,view-morph): restore Cesium UNIT_Z polar axis lock in 3D globe dragging`）。
 
 ### 第 2 步：按 CesiumJS `ScreenSpaceCameraController` 分离右键缩放与中键 / `Ctrl` 拖拽倾斜交互
 
-- 待完成并记录实际改动与提交哈希。
+- **`Map2D` / `Map25D` / `MapFull`**：
+  - 在 [map-2d.ts](../../src/packages/preset-2d/src/map-2d.ts) 新增受保护钩子 `_shouldSuppressLeftDragPan(event)`，供派生类在 `Ctrl + 左键` 倾斜手势时抑制左键平移，避免同一拖拽同时触发平移与倾斜。
+  - 重构 [map-25d.ts](../../src/packages/preset-25d/src/map-25d.ts) 的 `_install25DInteractions()`，独立追踪 `_dragRotateEnabled` 与 `_scrollZoomEnabled`，完整对标 CesiumJS 鼠标键位分工：
+    - **右键拖拽（无 `Ctrl`）→ 缩放（Zoom）**：在 2D / 2.5D / 3D 模式下均受 `scrollZoom` 控制，遵循 CesiumJS `diff = endY - startY` 符号约定（向下拖放大、向上拖缩小，倍率 `5.0`、单帧比率上限 `0.5`），锚定按下时的画布点调用 `_applyGesture()`；仅当总位移 `>= 2 px` 或按住拖拽期间阻止 `contextmenu`，普通右键单击保留系统菜单。
+    - **中键拖拽、`Ctrl + 左键拖拽`、`Ctrl + 右键拖拽` → 倾斜与旋转（Tilt / Orbit）**：受 `dragRotate` 与 `_maxPitchRadians > 0` 约束（正交 2D 自动锁定 `pitch = 0, bearing = 0`），中键按下自动 `preventDefault()` 阻止自动滚屏。
+- **`Globe3D`（`globe-interaction.ts`）**：
+  - 在 [globe-interaction.ts](../../src/packages/preset-3d/src/globe-interaction.ts) 的 `handleZoom` 中将 `rangeWindowRatio` 改为双向对称钳制 `[-MAXIMUM_MOVEMENT_RATIO, +MAXIMUM_MOVEMENT_RATIO]`。
+  - 重构 `createGlobeMouseHandlers()`（在闭包内维护手势模式与右键位移，保持 `GlobeInteractionState` 契约兼容）：左键无 `Ctrl` 走 `spin3D`；右键无 `Ctrl` 走 `zoom3D`（`dy = sy - zoomDragLastY` 向下放大/向上缩小，锚定按下点，受 `enableZoom` 控制）；中键与 `Ctrl + 左/右键` 走 `tilt3D`（受 `enableTilt` 控制）；仅右键位移 `>= 2 px` 时抑制 `contextmenu`。
+- **Studio 交互提示同步**：
+  - 更新 [i18n.ts](../../src/studio/i18n.ts) 中英文 `onboardingHint` 与 [GuideModal.tsx](../../src/studio/GuideModal.tsx) 操作指南文案，准确反映「左键平移/旋转、滚轮或右键拖拽缩放、中键或 `Ctrl+拖拽` 倾斜旋转」。
+- **单测补齐**：更新 [interaction.test.ts](../../tests/preset-25d/interaction.test.ts)、[globe-interaction-tilt.test.ts](../../tests/preset-3d/globe-interaction-tilt.test.ts) 与 [terrain-camera.test.ts](../../tests/preset-full/terrain-camera.test.ts)，全面覆盖右键缩放方向与锚定、普通右键菜单保留、中键 / `Ctrl+左/右键` 倾斜一致性、2D 模式保护以及独立开关隔离。
 
 ## 6. 修复验证与回归
 
-- 待完成单元测试、类型检查、依赖检查、构建与 Chromium WebGPU 实机验证后填入真实结果。
+### 自动化验证
+- **Vitest 回归测试**（`tests/view-morph/`、`tests/camera/`、`tests/preset-25d/`、`tests/preset-3d/`、`tests/preset-full/`、`tests/app/`）：62 个测试文件、643 项用例全部通过（其中 4 个高耗时地形网格测试在浏览器并行结束后单进程复跑 100% 通过）。
+- **TypeScript 严格类型检查**：`npx tsc --noEmit` 0 错误。
+- **七层架构依赖检查**：`npm run check:deps` 扫描 406 个 `.ts` 文件，0 跨层违规。
+- **生产构建验证**：`npm run build`（`tsc && vite build`）构建成功（17.70s）。
+- **差异规范检查**：`git diff --check` 无空白或冲突标记错误。
+
+### Chromium WebGPU 实机交互验证（`http://localhost:3011/#workbench`）
+- **错误统计**：Console 错误 `0`、未捕获异常 `0`、WebGPU 错误 `0`。
+- **测试 1 — 3D 南北极万向锁（左键拖拽）**：
+  - 初始 3D 姿态：`lon = 108.000°, lat = 34.000°, Z = 2.60, P = 0.0°, B = 0.0°`。
+  - 连续 5 次向下左键拖拽后：精准停止在北极锁 **`lat = +89.427°`**（`B = 0.0°, P = 0.0°`），无跨极翻滚与 180° 方位角跳变。
+  - 北极处水平左键拖拽：经度顺畅绕极旋转，`lat < 90°` 且 `B = 0.0°`。
+  - 向上左键拖拽顺畅离开北极返回中纬度（`lat = 26.091°, B = 0.0°`）；连续 6 次向上拖拽精准停止在南极锁 **`lat = -89.427°`**（`B = 0.0°, P = 0.0°`）。
+- **测试 2 — 右键拖拽缩放（CesiumJS `RIGHT_DRAG`）**：
+  - 右键向下拖拽：`Z` 由 `2.60` 放大至 `3.86`，`P = 0.0°`、`B = 0.0°` 严格不变。
+  - 右键向上拖拽：`Z` 由 `3.86` 缩小至 `2.46`，`P = 0.0°`、`B = 0.0°` 严格不变。
+- **测试 3 — 中键与 `Ctrl + 左键` 倾斜旋转**：
+  - 中键斜向拖拽 `(90, 70)`：`P` 增加 `+21.0°`、`B` 增加 `+45.0°`，`Z` 保持不变。
+  - `Ctrl + 左键` 斜向拖拽 `(60, 40)`：`P` 继续增加 `+12.0°`、`B` 继续增加 `+30.0°`，`Z` 与中心经纬度保持不变（未触发左键平移）。
+- **测试 4 — 2D 模式一致性与文案检查**：
+  - 切入 2D 后中键拖拽保持 `P = 0.0°, B = 0.0°`；右键向下拖拽将 `Z` 由 `3.30` 放大至 `4.28` 且 `P/B` 仍为 `0.0°`。
+  - 底部提示条与「操作指南」弹窗均已显示更新后的键位说明；实机视觉截图已核验（`final_step_34.png`）。
 
 ## 7. 结论与后续状态
 
-- 修复进行中。
+- 3D 地球现默认开启与 CesiumJS `Camera.js` 一致的 `UNIT_Z` 极轴约束，杜绝跨极自由翻滚，同时保留显式关闭入口（`MapFullOptions.constrainPolarAxis: false` / `camera3D.setConstrainedAxis(null)`）。
+- 鼠标键位在 `Map25D`、`MapFull` 与 `Globe3D` 全链路统一对齐 CesiumJS `ScreenSpaceCameraController.js`：左键平移旋转、滚轮或右键拖拽缩放、中键或 `Ctrl + 左/右键` 倾斜旋转。
+- 已完成两步独立验证与本地原子提交，当前无未决阻塞。

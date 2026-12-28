@@ -815,7 +815,7 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
     }
   });
 
-  it('locks bearing/pitch against middle and right drag in 2D mode while enabling right-drag tilt/rotate in 2.5D and 3D', async () => {
+  it('separates right-drag zoom from middle/Ctrl-drag tilt across 2D, 2.5D, and 3D modes (CesiumJS parity)', async () => {
     const { map, canvas } = await createFullMap({
       mode: '2d',
       center: VALLEY,
@@ -823,29 +823,53 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
       bearing: 0,
       pitch: 0,
     });
-    const drag = (button: number, x0: number, y0: number, x1: number, y1: number) => {
-      canvas.dispatchEvent(Object.assign(new Event('mousedown', { cancelable: true }), { button, clientX: x0, clientY: y0 }));
-      window.dispatchEvent(Object.assign(new Event('mousemove', { cancelable: true }), { button, clientX: x1, clientY: y1 }));
-      window.dispatchEvent(Object.assign(new Event('mouseup', { cancelable: true }), { button, clientX: x1, clientY: y1 }));
+    const drag = (button: number, x0: number, y0: number, x1: number, y1: number, ctrlKey = false) => {
+      canvas.dispatchEvent(Object.assign(new Event('mousedown', { cancelable: true }), { button, clientX: x0, clientY: y0, ctrlKey }));
+      window.dispatchEvent(Object.assign(new Event('mousemove', { cancelable: true }), { button, clientX: x1, clientY: y1, ctrlKey }));
+      window.dispatchEvent(Object.assign(new Event('mouseup', { cancelable: true }), { button, clientX: x1, clientY: y1, ctrlKey }));
     };
     try {
-      // 2D 模式应严格锁定 bearing=0、pitch=0，忽略中键和右键拖动。
+      // 2D 模式严格锁定 bearing=0、pitch=0，忽略中键和 Ctrl 倾斜；右键垂直拖拽正常缩放。
       drag(1, 600, 400, 680, 460);
-      drag(2, 600, 400, 680, 460);
+      drag(0, 600, 400, 680, 460, true);
       expect(map.getBearing()).toBe(0);
       expect(map.getPitch()).toBe(0);
 
-      // 切换 2.5D 后右键拖动应正常倾斜并旋转，且俯仰角受 85° 平面上限约束。
+      const zoom2dBefore = map.getZoom();
+      drag(2, 600, 400, 600, 480);
+      expect(map.getZoom()).toBeGreaterThan(zoom2dBefore + 0.3);
+      expect(map.getBearing()).toBe(0);
+      expect(map.getPitch()).toBe(0);
+
+      // 切换 2.5D：中键与 Ctrl+左键倾斜旋转，右键垂直拖拽缩放且不改变 pitch/bearing。
       map.setMode('25d', { pitch: 30, bearing: 0 });
-      drag(2, 600, 400, 640, 430);
+      const zoom25dBefore = map.getZoom();
+      drag(1, 600, 400, 640, 430);
+      expect(map.getBearing()).toBeCloseTo(20, 4);
+      expect(map.getPitch()).toBeCloseTo(39, 4);
+      expect(map.getZoom()).toBeCloseTo(zoom25dBefore, 6);
+
+      drag(2, 600, 400, 600, 480);
+      expect(map.getZoom()).toBeGreaterThan(zoom25dBefore + 0.3);
       expect(map.getBearing()).toBeCloseTo(20, 4);
       expect(map.getPitch()).toBeCloseTo(39, 4);
 
-      // 切换 3D 后右键拖动同样控制倾斜与旋转。
+      // 切换 3D：中键与 Ctrl+左键倾斜旋转，右键垂直拖拽缩放（向下放大、向上缩小）。
       map.setMode('3d', { pitch: 20, bearing: 0 });
-      drag(2, 600, 400, 650, 440);
+      const zoom3dBefore = map.getZoom();
+      drag(0, 600, 400, 650, 440, true);
       expect(map.getBearing()).toBeCloseTo(25, 4);
       expect(map.getPitch()).toBeCloseTo(32, 4);
+      expect(map.getZoom()).toBeCloseTo(zoom3dBefore, 6);
+
+      drag(2, 600, 400, 600, 480);
+      const zoom3dAfterIn = map.getZoom();
+      expect(zoom3dAfterIn).toBeGreaterThan(zoom3dBefore + 0.3);
+      expect(map.getBearing()).toBeCloseTo(25, 4);
+      expect(map.getPitch()).toBeCloseTo(32, 4);
+
+      drag(2, 600, 480, 600, 320);
+      expect(map.getZoom()).toBeLessThan(zoom3dAfterIn - 0.5);
     } finally {
       map.remove();
     }
