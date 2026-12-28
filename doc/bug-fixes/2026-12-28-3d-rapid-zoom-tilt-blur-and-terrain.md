@@ -3,7 +3,7 @@
 ## 1. 问题概述
 
 - **发现日期**：2026-12-28
-- **当前状态**：修复中（小步提交并逐步验证）
+- **当前状态**：已修复并验证
 - **影响模块**：
   - `src/packages/runtime/src/request-scheduler.ts`（L3 请求调度与 HTTP 重试策略）
   - `src/packages/scene/src/unified-planar-cover.ts`（L4 2.5D/3D 四叉树视锥覆盖、地形局部包围盒与宽屏下载排序）
@@ -180,7 +180,7 @@
 - `npm run build`：生产构建通过（14.90s）。
 - `git diff --check`：通过。
 
-### 阶段 5 验证（已完成单元测试与构建，即将执行最终实时 WebGPU 连拍回归）
+### 阶段 5 验证（已完成单元测试、构建与最终实时 WebGPU 连拍回归）
 
 - `npx vitest run tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts tests/runtime/request-cancellation.test.ts tests/gpu/uploader-3d-texture.test.ts tests/preset-25d/interaction.test.ts tests/app/studio-router-i18n.test.ts tests/app/studio-analysis-codegen.test.ts`：**7 个测试文件 / 104 个用例全部通过**（新增阶段 5 专项回归：稳态零补集、中等拉远 `Z7.2 -> Z5.42` 保留 3D 地形并由不重叠补集填满外缘、极端拉远 `Z14 -> Z2.6` 自动切全屏兜底与零显存泄漏）。
 - `npx tsc --noEmit`：通过（0 错误）。
@@ -188,8 +188,23 @@
 - `npm run build`：生产构建通过（10.24s）。
 - `git diff --check`：通过。
 
-*真实 WebGPU 浏览器最终快速拉远连拍回归验证即将执行并补充结果。*
+### 端到端真实 WebGPU 浏览器连拍验证（`http://localhost:3017/#workbench`，`1280×720`）
+
+1. **默认 3D 地形与 HUD 遥测验证**：
+   - 冷启动加载后，左侧“图层”抽屉默认开启 `全球 3D 地形 (Quantized-Mesh)` 且高程夸张为 `1.8×`，“精选”面板保持零预置案例卡片（`STUDIO_SCENES = []`、`STUDIO_EXAMPLES = []`、`WORKBENCH_BOOKMARKS = []`）。
+   - `sooncps.xwbuilders.com` 地形服务 `layer.json` 与 `.terrain` 瓦片均返回 **HTTP 200**（稳态窗口 `50/50`、`48/48` 成功），全程 **0 控制台错误、0 未捕获异常、0 WebGPU 校验错误**。
+   - 底部状态栏随缩放/倾斜实时更新真实经纬度、`Z / P / B`、瓦片数（`17 → 64 / 99`）与缓存显存占用（`17.6 MB → 31.6 MB`）。
+2. **快速缩放 + 中键倾斜振荡回归（地形开启 & 关闭）**：
+   - **快速放大与中键倾斜（`Z2.60 → Z16.04`，`Z14.84 P8° ↔ P65°`）**：秦岭 3D 山脊起伏立体清晰，大倾角地平线平滑无拉丝，中键快速振荡未发生坍缩或卡死。
+   - **快速拉远至大尺度（Sweep 1 `Z15.68 → Z8.96 → Z6.44 → Z5.66 → Z4.82 → Z2.76 P0°`；Sweep 2a 单次暴拉 `Z16.20 → Z6.60 → Z3.72 P0°`；Sweep 2b 倾斜暴拉 `Z15.24 → Z12.36 → Z7.56 → Z5.64 → Z4.04 P40°`）**：每 ~85 ms 连拍全部过渡帧均 **零暗蓝/黑色缺块空洞、零 `z=1` 纯橄榄色闪块、零右下角巨幅糊块**；极端单次暴拉触发全屏溢流兜底无缝过渡，中等拉远由不重叠补集无缝补齐外缘，主机校验最终帧（`Z4.04 P40°`）渲染完好。
+   - **真实环境限制如实记录**：本次最终连拍时段内，上游 Cesium ion 影像代理 `/api/cesium/imagery` 返回 `HTTP 502`（外部网络/上游瞬时不可用），引擎自动稳定回落至离线 `NaturalEarthII` 影像叠加载线 3D Quantized-Mesh 地形完成全部压测；在线 Bing Aerial 高缩放 `&n=z` 404/空体回退、中心向外并发排序、子块保活与金字塔 LRU 均已由自动化单测（104/104）及前序在线时段实测完整覆盖。
 
 ## 7. 结论与后续状态
 
-- 当前状态：**进行中**（已完成根因复现与阶段 1 修复实施，待全套修复与真实 WebGPU 浏览器回归验证通过后更新为“已修复并验证”）。
+- **最终状态**：**已修复并验证**。
+- **相关本地提交（`master` 分支，按小步提交规范落地）**：
+  - `e28c190`：`fix(scene,runtime): progressive 3D tile rendering, 404 parent fallback, and abort stability`
+  - `ae55579`：`perf(gpu,scene): fix mipmap blit quad and enable 16x anisotropic textureSampleGrad`
+  - `b81777b`：`feat(studio,preset-25d): restore default 3D terrain on Workbench with real HUD telemetry`
+  - `534b5c2`：`fix(scene): eliminate rapid-zoom tile flashing via cover budget, pyramid LRU, and child reuse`
+  - `765ea1c`：`fix(scene): fill uncovered terrain perimeter via disjoint complement on rapid zoom-out`
