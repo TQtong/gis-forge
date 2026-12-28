@@ -21,6 +21,7 @@ import {
   Minus,
   PanelRightOpen,
   Plus,
+  RotateCw,
   Sparkles,
   Upload,
   X,
@@ -188,6 +189,59 @@ function replaceGeoJSONLayer(
 }
 
 /**
+ * 格式化 WebGPU 初始化或设备丢失错误，保留阶段、错误码与底层 cause，避免界面仅显示笼统提示。
+ *
+ * @param err - 捕获到的异常对象
+ * @param locale - 当前界面语言
+ * @returns 可直接展示在工作台提示卡中的可读诊断文案
+ */
+export function formatWebGPUInitError(err: unknown, locale: StudioLocale): string {
+  const fallback =
+    locale === 'en' ? 'WebGPU initialization failed.' : 'WebGPU 初始化失败';
+  if (err === null || err === undefined) {
+    return fallback;
+  }
+
+  const baseMessage =
+    err instanceof Error
+      ? err.message.trim()
+      : typeof err === 'string'
+        ? err.trim()
+        : String(err).trim();
+
+  const record = typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const code = typeof record?.code === 'string' && record.code.length > 0 ? record.code : undefined;
+  const context =
+    record?.context && typeof record.context === 'object'
+      ? (record.context as Record<string, unknown>)
+      : null;
+  const stage = typeof context?.stage === 'string' && context.stage.length > 0 ? context.stage : undefined;
+  const cause = record?.cause;
+  const causeMessage =
+    cause instanceof Error
+      ? cause.message.trim()
+      : typeof cause === 'string'
+        ? cause.trim()
+        : undefined;
+
+  const extras: string[] = [];
+  if (stage && !baseMessage.includes(stage)) {
+    extras.push(locale === 'en' ? `stage: ${stage}` : `阶段: ${stage}`);
+  }
+  if (code && !baseMessage.includes(code)) {
+    extras.push(locale === 'en' ? `code: ${code}` : `错误码: ${code}`);
+  }
+  if (causeMessage && !baseMessage.includes(causeMessage)) {
+    extras.push(causeMessage);
+  }
+
+  if (!baseMessage) {
+    return extras.length > 0 ? `${fallback} (${extras.join(', ')})` : fallback;
+  }
+  return extras.length > 0 ? `${baseMessage} (${extras.join(', ')})` : baseMessage;
+}
+
+/**
  * 渲染第二界面在线体验工作台。
  *
  * @param props - 路由驱动的场景、抽屉与搜索定位属性
@@ -208,6 +262,9 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
   const pointerDownPosRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const activeToolRef = useRef<WorkbenchToolId>('pan');
   const sketchRef = useRef<SketchSessionState>(EMPTY_SKETCH_STATE);
+  // 通过 ref 持有最新语言设置，避免切换中/英文时触发整个 WebGPU 引擎重建与显存震荡。
+  const localeRef = useRef<StudioLocale>(locale);
+  localeRef.current = locale;
 
   // 窄屏默认折叠侧栏以保证 WebGPU 画布获得最大可视面积
   const [leftOpen, setLeftOpen] = useState(() =>
@@ -220,6 +277,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
   const [engineStatus, setEngineStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [engineError, setEngineError] = useState<string>('');
+  const [retryNonce, setRetryNonce] = useState<number>(0);
   const [viewMode, setViewMode] = useState<StudioViewMode>(scene.defaultMode);
   const [basemap, setBasemap] = useState<BasemapPresetId>('online');
   const [basemapNotice, setBasemapNotice] = useState<string>('Natural Earth II');
@@ -338,7 +396,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       if (typeof navigator === 'undefined' || !navigator.gpu) {
         setEngineStatus('error');
         setEngineError(
-          locale === 'en'
+          localeRef.current === 'en'
             ? 'WebGPU is unavailable in this browser. Please enable Chromium / Edge hardware acceleration.'
             : '当前浏览器环境不支持原生 WebGPU，请使用支持 WebGPU 的 Chromium / Edge 浏览器。',
         );
@@ -456,8 +514,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           })
           .catch((err) => {
             if (!mounted || abort.signal.aborted) return;
+            if (import.meta.env.DEV) {
+              console.error('[WorkbenchPage] Globe3D WebGPU initialization failed:', err);
+            }
             setEngineStatus('error');
-            setEngineError(err instanceof Error ? err.message : String(err));
+            setEngineError(formatWebGPUInitError(err, localeRef.current));
           });
 
         return;
@@ -536,10 +597,14 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         const onError = (ev: { error?: unknown }): void => {
           if (isRecoverableImageryError(ev.error)) return;
           if (!mounted) return;
+          const code = (ev.error as { code?: unknown } | undefined)?.code;
           const msg = ev.error instanceof Error ? ev.error.message : String(ev.error ?? '');
-          if (msg.includes('GPU_DEVICE_LOST')) {
+          if (code === 'GPU_DEVICE_LOST' || msg.includes('GPU_DEVICE_LOST')) {
+            if (import.meta.env.DEV) {
+              console.error('[WorkbenchPage] WebGPU device lost:', ev.error);
+            }
             setEngineStatus('error');
-            setEngineError(msg);
+            setEngineError(formatWebGPUInitError(ev.error, localeRef.current));
           }
         };
 
@@ -618,7 +683,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                 }
               } else if (tool === 'select-pick') {
                 setSelectedFeature({
-                  title: locale === 'en' ? 'Surface Coordinate Sample' : '地表坐标高程采样点',
+                  title: localeRef.current === 'en' ? 'Surface Coordinate Sample' : '地表坐标高程采样点',
                   layerId: EARTH_LAYER,
                   sourceId: EARTH_LAYER,
                   coordinates: [coord[0], coord[1]],
@@ -741,12 +806,18 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           })
           .catch((err) => {
             if (!mounted || abort.signal.aborted) return;
+            if (import.meta.env.DEV) {
+              console.error('[WorkbenchPage] MapFull WebGPU initialization failed:', err);
+            }
             setEngineStatus('error');
-            setEngineError(err instanceof Error ? err.message : String(err));
+            setEngineError(formatWebGPUInitError(err, localeRef.current));
           });
       } catch (err) {
+        if (import.meta.env.DEV) {
+          console.error('[WorkbenchPage] MapFull bootstrap threw synchronously:', err);
+        }
         setEngineStatus('error');
-        setEngineError(err instanceof Error ? err.message : String(err));
+        setEngineError(formatWebGPUInitError(err, localeRef.current));
       }
     });
 
@@ -776,7 +847,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         globeRef.current = null;
       }
     };
-  }, [scene, locale, syncSketchToMap]);
+  }, [scene, retryNonce, syncSketchToMap]);
 
   // 响应来自顶栏 ⌘K 命令面板的地点定位请求
   useEffect(() => {
@@ -1509,13 +1580,26 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         {/* 错误回退面板 */}
         {engineStatus === 'error' && (
           <div role="alert" className="absolute inset-0 z-20 flex items-center justify-center bg-[#06090f]/90 p-6">
-            <div className="max-w-md rounded-xl border border-[var(--error)]/40 bg-[var(--bg-panel)] p-5 text-center">
+            <div className="max-w-md rounded-xl border border-[var(--error)]/40 bg-[var(--bg-panel)] p-5 text-center shadow-2xl">
               <div className="text-[14px] font-semibold text-[var(--error)]">
                 {locale === 'en' ? 'WebGPU Initialization Issue' : 'WebGPU 初始化提示'}
               </div>
-              <p className="mt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              <p className="mt-2 break-words text-[12px] leading-relaxed text-[var(--text-secondary)]">
                 {engineError}
               </p>
+              <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                {locale === 'en'
+                  ? 'If multiple 3D/WebGPU tabs are open or the GPU driver just recovered, retry initialization directly.'
+                  : '若浏览器同时打开了多个 3D/WebGPU 页面或显卡驱动刚完成恢复，可直接点击下方按钮重试初始化。'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((prev) => prev + 1)}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent)]/50 bg-[var(--accent)]/15 px-3.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--accent)]/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
+                <span>{locale === 'en' ? 'Retry Initialization' : '重新初始化'}</span>
+              </button>
             </div>
           </div>
         )}

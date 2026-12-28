@@ -295,8 +295,10 @@ export class UnifiedRaster {
     signal.throwIfAborted();
 
     // 为网络解码与 Worker 网格分支建立独立子 AbortController，任一分支失败时立即取消对侧任务。
+    // 使用独占哨兵区分“同瓦片对侧分支触发的连带取消”与外部取消，避免把真正的 Worker/管线异常误报成 TILE_LOAD_FAILED。
     const imageController = new AbortController();
     const gridController = new AbortController();
+    const siblingAbort = new DOMException('Aborted by sibling tile stage failure.', 'AbortError');
     const forwardAbort = (): void => {
       imageController.abort(signal.reason);
       gridController.abort(signal.reason);
@@ -313,16 +315,26 @@ export class UnifiedRaster {
         responseType: 'blob', abortController: imageController,
       }).catch((cause: unknown) => {
         signal.throwIfAborted();
-        gridController.abort();
+        // 若是 Worker 或管线分支先行失败触发的连带中止，直接抛出哨兵，严禁包装成 TILE_LOAD_FAILED 掩盖根因。
+        if (imageController.signal.aborted) {
+          throw siblingAbort;
+        }
+        gridController.abort(siblingAbort);
         throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image request failed.',
           { layerId: this.options.layerId, key: coord.key }, cause instanceof Error ? cause : undefined);
       });
       signal.throwIfAborted();
+      if (imageController.signal.aborted) {
+        throw siblingAbort;
+      }
       // Keep decoding errors separate from worker and GPU failures. Only the
       // network and image decoder can be recovered by changing the basemap.
       const bitmap = await createImageBitmap(blob).catch((cause: unknown) => {
         signal.throwIfAborted();
-        gridController.abort();
+        if (imageController.signal.aborted) {
+          throw siblingAbort;
+        }
+        gridController.abort(siblingAbort);
         throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image decoding failed.',
           { layerId: this.options.layerId, key: coord.key, stage: 'decode' }, cause instanceof Error ? cause : undefined);
       });
@@ -335,12 +347,23 @@ export class UnifiedRaster {
       id, type: 'custom', priority: this.ready ? 1 : 5, input: { operation: 'dual-grid', options },
       abortSignal: gridController.signal, transferables: options.heights ? [options.heights.buffer] : undefined,
     }).catch((cause: unknown) => {
-      if (!signal.aborted) imageController.abort();
+      signal.throwIfAborted();
+      if (gridController.signal.aborted) {
+        throw siblingAbort;
+      }
+      imageController.abort(siblingAbort);
       throw cause;
     });
 
-    // 分支 3：若上层传入尚未编译完成的渲染管线 Promise，与瓦片网络和网格构建完全重叠等待。
-    const pipelinePromise = Promise.resolve(pipeline);
+    // 分支 3：若上层传入尚未编译完成的渲染管线 Promise，与瓦片网络和网格构建完全重叠等待；
+    // 管线编译失败时立即中止影像与网格任务，避免故障上报被 30s 网络超时拖延。
+    const pipelinePromise = Promise.resolve(pipeline).catch((cause: unknown) => {
+      if (!signal.aborted) {
+        imageController.abort(siblingAbort);
+        gridController.abort(siblingAbort);
+      }
+      throw cause;
+    });
 
     const [imageOutcome, gridOutcome, pipelineOutcome] = await Promise.allSettled([
       imagePromise,
@@ -349,12 +372,17 @@ export class UnifiedRaster {
     ]);
     try {
       signal.throwIfAborted();
-      if (imageOutcome.status === 'rejected') throw imageOutcome.reason;
-      if (gridOutcome.status === 'rejected') throw gridOutcome.reason;
-      if (pipelineOutcome.status === 'rejected') throw pipelineOutcome.reason;
-      const { blob, bitmap } = imageOutcome.value;
-      const result = gridOutcome.value;
-      const resolvedPipeline = pipelineOutcome.value;
+      const rejections = [pipelineOutcome, gridOutcome, imageOutcome]
+        .filter((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected')
+        .map((outcome) => outcome.reason);
+      if (rejections.length > 0) {
+        // 优先抛出真正触发失败的根因异常，剔除连带产生的 siblingAbort。
+        const rootCause = rejections.find((reason) => reason !== siblingAbort) ?? rejections[0];
+        throw rootCause;
+      }
+      const { blob, bitmap } = (imageOutcome as PromiseFulfilledResult<{ blob: Blob; bitmap: ImageBitmap }>).value;
+      const result = (gridOutcome as PromiseFulfilledResult<{ output: Float32Array }>).value;
+      const resolvedPipeline = (pipelineOutcome as PromiseFulfilledResult<GPURenderPipeline>).value;
       const bytes = result.output.byteLength + bitmap.width * bitmap.height * 4 + blob.size;
       const columns = this.source.scheme.numX(coord.z);
       const draw = new UnifiedDraw(device, services, result.output, [resolvedPipeline], bitmap, 0, coord.x, columns);

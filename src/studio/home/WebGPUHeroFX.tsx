@@ -624,6 +624,7 @@ export function WebGPUHeroFX({
     let idleWarmupId = 0;
     let idleWarmupUsesRic = false;
     let device: GPUDevice | null = null;
+    let gpuContext: GPUCanvasContext | null = null;
     let uniformBuffer: GPUBuffer | null = null;
     let seedBuffer: GPUBuffer | null = null;
     let starBuffer: GPUBuffer | null = null;
@@ -707,14 +708,36 @@ export function WebGPUHeroFX({
 
     const boot = async (): Promise<void> => {
       try {
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-        if (!adapter || cancelled) {
-          if (!cancelled) emitFallback();
-          return;
+        // 按高性能 → 低功耗 → 默认选项依次请求适配器与设备，兼容双显卡及并发资源紧张场景。
+        const optionSets: readonly GPURequestAdapterOptions[] = [
+          { powerPreference: 'high-performance' },
+          { powerPreference: 'low-power' },
+          {},
+        ];
+        for (const opts of optionSets) {
+          if (cancelled) return;
+          let adapter: GPUAdapter | null = null;
+          try {
+            adapter = await navigator.gpu.requestAdapter(opts);
+          } catch {
+            continue;
+          }
+          if (cancelled) return;
+          if (!adapter) continue;
+          try {
+            const candidate = await adapter.requestDevice();
+            if (cancelled) {
+              candidate.destroy();
+              return;
+            }
+            device = candidate;
+            break;
+          } catch {
+            // 当前档位设备申请失败时降级尝试下一档。
+          }
         }
-        device = await adapter.requestDevice();
-        if (cancelled) {
-          device.destroy();
+        if (!device || cancelled) {
+          if (!cancelled) emitFallback();
           return;
         }
 
@@ -735,9 +758,11 @@ export function WebGPUHeroFX({
           emitFallback();
           return;
         }
+        gpuContext = context;
 
         const format = navigator.gpu.getPreferredCanvasFormat();
         const configureSize = (): void => {
+          if (cancelled || !device || !gpuContext) return;
           const dpr = Math.min(window.devicePixelRatio || 1, 2);
           const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
           const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
@@ -745,8 +770,8 @@ export function WebGPUHeroFX({
             canvas.width = w;
             canvas.height = h;
           }
-          context.configure({
-            device: device!,
+          gpuContext.configure({
+            device,
             format,
             alphaMode: 'opaque',
             usage: GPUTextureUsage.RENDER_ATTACHMENT,
@@ -1132,7 +1157,15 @@ export function WebGPUHeroFX({
       for (const buf of shapeBuffers) {
         buf?.destroy();
       }
+      // 先解绑 WebGPU 画布上下文再销毁设备，避免从 #home 切换至 #workbench 时残留旧 swapchain 句柄。
+      try {
+        gpuContext?.unconfigure();
+      } catch {
+        // 忽略已失效画布上下文的解绑异常
+      }
+      gpuContext = null;
       device?.destroy();
+      device = null;
     };
   }, [cycleIntervalMs]);
 

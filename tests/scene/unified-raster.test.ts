@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DualGridOptions } from '../../src/packages/core/src/algorithm/dual-grid.ts';
+import { GeoForgeError, GeoForgeErrorCode } from '../../src/packages/core/src/infra/errors.ts';
 import { handleWorkerMessage } from '../../src/packages/runtime/src/worker-entry.ts';
 import type { WorkerTask } from '../../src/packages/runtime/src/worker-pool.ts';
 import { UnifiedRaster, type UnifiedRasterOptions } from '../../src/packages/scene/src/unified-raster.ts';
@@ -1366,5 +1367,56 @@ describe('unified raster lifetime', () => {
     await vi.waitFor(() => expect(failed.report).toHaveBeenCalledTimes(1));
     failed.draw(110, 34, 2, 1);
     expect(failingFactory).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves worker and pipeline root errors instead of misreporting sibling-aborted fetch as TILE_LOAD_FAILED', async () => {
+    // 场景 1：Worker 网格任务失败触发对侧 fetch 取消时，必须抛出真正的 WORKER_CRASH 而非 TILE_LOAD_FAILED。
+    const abortedSignals: AbortSignal[] = [];
+    const hangingFetch = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const sig = init?.signal;
+      if (sig) {
+        abortedSignals.push(sig);
+        sig.addEventListener('abort', () => {
+          reject(new DOMException('Request cancelled', 'AbortError'));
+        }, { once: true });
+      }
+    }));
+    const workerCrash = new GeoForgeError(GeoForgeErrorCode.WORKER_CRASH, 'Dual-grid worker crashed.');
+    const workerSetup = setup({ maxzoom: 2 });
+    workerSetup.fetch.mockImplementation(hangingFetch);
+    workerSetup.submit.mockRejectedValue(workerCrash);
+
+    await expect(workerSetup.raster.initialize()).rejects.toBe(workerCrash);
+    expect(abortedSignals.length).toBeGreaterThan(0);
+    expect(abortedSignals.every((sig) => sig.aborted)).toBe(true);
+
+    // 场景 2：并行渲染管线编译失败时，必须立即中止挂起的影像下载与网格任务并抛出 SHADER_COMPILE_FAILED。
+    const pipeAbortedFetch: AbortSignal[] = [];
+    const pipeAbortedGrid: AbortSignal[] = [];
+    const pipelineErr = new GeoForgeError(GeoForgeErrorCode.SHADER_COMPILE_FAILED, 'Surface WGSL compile failed.');
+    const pipelinePromise = Promise.reject(pipelineErr);
+    // 挂载 noop catch 防止 Node 在进入 setup 前上报未处理拒绝。
+    pipelinePromise.catch(() => undefined);
+    const pipelineSetup = setup({ maxzoom: 2, pipeline: pipelinePromise });
+    pipelineSetup.fetch.mockImplementation((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const sig = init?.signal;
+      if (sig) {
+        pipeAbortedFetch.push(sig);
+        sig.addEventListener('abort', () => reject(new DOMException('Request cancelled', 'AbortError')), { once: true });
+      }
+    }));
+    pipelineSetup.submit.mockImplementation((task) => new Promise((_resolve, reject) => {
+      const sig = task.abortSignal;
+      if (sig) {
+        pipeAbortedGrid.push(sig);
+        sig.addEventListener('abort', () => reject(new DOMException('Worker cancelled', 'AbortError')), { once: true });
+      }
+    }));
+
+    await expect(pipelineSetup.raster.initialize()).rejects.toBe(pipelineErr);
+    expect(pipeAbortedFetch.length).toBeGreaterThan(0);
+    expect(pipeAbortedFetch.every((sig) => sig.aborted)).toBe(true);
+    expect(pipeAbortedGrid.length).toBeGreaterThan(0);
+    expect(pipeAbortedGrid.every((sig) => sig.aborted)).toBe(true);
   });
 });

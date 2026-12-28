@@ -8,6 +8,7 @@ import {
 import { DEFAULT_WORKBENCH_SCENE, getStudioScene, STUDIO_SCENES } from '../../src/studio/scenes.ts';
 import { getStudioMessages } from '../../src/studio/i18n.ts';
 import { GITHUB_REPO_URL } from '../../src/studio/StudioShell.tsx';
+import { formatWebGPUInitError } from '../../src/studio/WorkbenchPage.tsx';
 import {
   getTelemetrySnapshot,
   publishTelemetry,
@@ -58,6 +59,28 @@ describe('Studio router, i18n, and telemetry store', () => {
     expect(GITHUB_REPO_URL).toBe('https://github.com/TQtong/gis-forge');
     expect(zh.home.headlineLine2.length).toBeGreaterThan(0);
     expect(en.home.headlineLine2.length).toBeGreaterThan(0);
+  });
+
+  it('formats WebGPU bootstrap diagnostics with stage, error code, and nested cause', () => {
+    const wrapped = Object.assign(new Error('WebGPU 初始化失败（阶段: device，错误码: OperationError，GPU busy）'), {
+      code: 'RESOURCE_CREATE_FAILED',
+      context: { stage: 'device' },
+      cause: new Error('GPU busy'),
+    });
+    const formattedZh = formatWebGPUInitError(wrapped, 'zh');
+    expect(formattedZh).toContain('阶段: device');
+    expect(formattedZh).toContain('GPU busy');
+    expect(formattedZh).toContain('RESOURCE_CREATE_FAILED');
+
+    const bare = Object.assign(new Error('Device lost'), {
+      code: 'GPU_DEVICE_LOST',
+      context: { stage: 'layers' },
+      cause: new Error('Driver reset'),
+    });
+    const formattedEn = formatWebGPUInitError(bare, 'en');
+    expect(formattedEn).toContain('stage: layers');
+    expect(formattedEn).toContain('code: GPU_DEVICE_LOST');
+    expect(formattedEn).toContain('Driver reset');
   });
 
   it('publishes live telemetry snapshots and caps FPS history cleanly', () => {

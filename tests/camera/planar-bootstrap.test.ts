@@ -98,4 +98,77 @@ describe.each([['Map2D', Map2D], ['Map25D', Map25D]] as const)('%s WebGPU readin
         expect(events).toEqual(['load-true', 'idle']);
         map.remove();
     });
+
+    it('falls back to low-power adapter when high-performance requestDevice rejects', async () => {
+        const container = planarContainer(1024, 512);
+        const destroy = vi.fn();
+        const device = Object.assign(new EventTarget(), {
+            lost: Promise.withResolvers<GPUDeviceLostInfo>().promise,
+            destroy,
+        });
+        const requestedOptions: GPURequestAdapterOptions[] = [];
+        const requestAdapter = vi.fn(async (opts: GPURequestAdapterOptions = {}) => {
+            requestedOptions.push(opts);
+            if (opts.powerPreference === 'high-performance') {
+                return {
+                    requestDevice: vi.fn(async () => {
+                        throw new DOMException('Discrete GPU busy', 'OperationError');
+                    }),
+                };
+            }
+            return {
+                requestDevice: vi.fn(async () => device),
+            };
+        });
+        vi.stubGlobal('navigator', {
+            gpu: {
+                requestAdapter,
+                getPreferredCanvasFormat: () => 'bgra8unorm',
+            },
+        });
+        const map = new MapClass({ container });
+        try {
+            await map.ready();
+            expect(map.loaded()).toBe(true);
+            expect(requestedOptions).toEqual([
+                { powerPreference: 'high-performance' },
+                { powerPreference: 'low-power' },
+            ]);
+        } finally {
+            map.remove();
+        }
+        expect(destroy).toHaveBeenCalledOnce();
+    });
+
+    it('preserves failure stage and underlying cause details in bootstrap rejection message', async () => {
+        const container = planarContainer(1024, 512);
+        const cause = new DOMException('Device limit exceeded', 'OperationError');
+        const requestAdapter = vi.fn(async () => ({
+            requestDevice: vi.fn(async () => {
+                throw cause;
+            }),
+        }));
+        vi.stubGlobal('navigator', {
+            gpu: {
+                requestAdapter,
+                getPreferredCanvasFormat: () => 'bgra8unorm',
+            },
+        });
+        const map = new MapClass({ container });
+        try {
+            await expect(map.ready()).rejects.toMatchObject({
+                name: 'GeoForgeError',
+                context: {
+                    stage: 'device',
+                    causeCode: 'OperationError',
+                    causeMessage: 'Device limit exceeded',
+                },
+                cause,
+            });
+            await expect(map.ready()).rejects.toThrow(/阶段: device.*OperationError.*Device limit exceeded/);
+            expect(requestAdapter).toHaveBeenCalledTimes(3);
+        } finally {
+            map.remove();
+        }
+    });
 });

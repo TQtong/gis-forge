@@ -4,7 +4,10 @@
 // 零 npm 依赖；类型从 L0（@gis-forge/core）引用。
 // ============================================================
 
-import { GeoForgeErrorCode as CoreErrors } from '../../core/src/infra/errors.ts';
+import {
+    GeoForgeError as CoreGeoForgeError,
+    GeoForgeErrorCode as CoreErrors,
+} from '../../core/src/infra/errors.ts';
 import { clampLatitude } from '../../core/src/geo/mercator.ts';
 import { wrapLongitude } from '../../core/src/math/trigonometry.ts';
 import { PlanarProjection } from '../../camera-2d/src/index.ts';
@@ -61,30 +64,140 @@ function devError(...args: unknown[]): void {
     }
 }
 
+/** WebGPU 适配器请求降级顺序：高性能 → 低功耗 → 默认选项。 */
+const GPU_ADAPTER_OPTION_SETS: readonly GPURequestAdapterOptions[] = [
+    { powerPreference: 'high-performance' },
+    { powerPreference: 'low-power' },
+    {},
+];
+
 /**
- * 按优先级请求 WebGPU 适配器：高性能 → 低功耗 → 默认选项。
- * 远程桌面、省电策略或未装驱动时，仅某一档可能返回非 null。
+ * WebGPU 设备请求结果：区分成功获取、实例已销毁、未找到适配器与设备申请失败四种状态。
+ */
+type GpuDeviceRequestResult =
+    | { readonly status: 'ok'; readonly device: GPUDevice }
+    | { readonly status: 'destroyed' }
+    | { readonly status: 'no-adapter'; readonly cause?: unknown }
+    | { readonly status: 'device-failed'; readonly cause: unknown };
+
+/**
+ * 按优先级请求 WebGPU 适配器并立即创建逻辑设备：高性能 → 低功耗 → 默认选项。
+ * 双显卡切换、驱动短暂恢复或多标签页 WebGPU 并发压力下，高性能档可能返回适配器但
+ * `requestDevice()` 失败，此时必须自动降级尝试低功耗与默认档，避免首帧误报初始化失败。
  *
  * @param gpu - `navigator.gpu`
- * @returns 适配器；均失败时为 null
+ * @param isDestroyed - 检查宿主地图是否已销毁的断言函数
+ * @returns 设备请求状态与已创建设备或最后失败原因
  */
-async function requestGpuAdapterWithFallback(gpu: GPU): Promise<GPUAdapter | null> {
-    const optionSets: GPURequestAdapterOptions[] = [
-        { powerPreference: 'high-performance' },
-        { powerPreference: 'low-power' },
-        {},
-    ];
-    for (const opts of optionSets) {
+async function requestGpuDeviceWithFallback(
+    gpu: GPU,
+    isDestroyed: () => boolean,
+): Promise<GpuDeviceRequestResult> {
+    let foundAdapter = false;
+    let lastAdapterError: unknown;
+    let lastDeviceError: unknown;
+    const attemptedAdapters = new Set<GPUAdapter>();
+
+    for (const opts of GPU_ADAPTER_OPTION_SETS) {
+        if (isDestroyed()) {
+            return { status: 'destroyed' };
+        }
+
+        let adapter: GPUAdapter | null = null;
         try {
-            const adapter = await gpu.requestAdapter(opts);
-            if (adapter !== null) {
-                return adapter;
+            adapter = await gpu.requestAdapter(opts);
+        } catch (cause) {
+            // 个别驱动或策略下某一档 requestAdapter 可能抛错，记录原因后继续尝试下一档。
+            lastAdapterError = cause;
+            continue;
+        }
+
+        if (isDestroyed()) {
+            return { status: 'destroyed' };
+        }
+        if (adapter === null) {
+            continue;
+        }
+
+        foundAdapter = true;
+        // 避免对完全相同的适配器引用重复调用 requestDevice（WebGPU 规范下已消费的适配器不可复用）。
+        if (attemptedAdapters.has(adapter)) {
+            continue;
+        }
+        attemptedAdapters.add(adapter);
+
+        try {
+            const device = await adapter.requestDevice();
+            if (isDestroyed()) {
+                // 等待期间实例已被销毁时必须立即释放刚创建的逻辑设备，防止显存泄漏。
+                device.destroy();
+                return { status: 'destroyed' };
             }
-        } catch {
-            // 个别环境下 requestAdapter 可能抛错，继续尝试下一档
+            return { status: 'ok', device };
+        } catch (cause) {
+            if (isDestroyed()) {
+                return { status: 'destroyed' };
+            }
+            lastDeviceError = cause;
         }
     }
-    return null;
+
+    if (!foundAdapter) {
+        return { status: 'no-adapter', cause: lastAdapterError };
+    }
+    return { status: 'device-failed', cause: lastDeviceError };
+}
+
+/**
+ * 提取启动异常的底层错误码与可读摘要，构造包含阶段与根因的诊断上下文。
+ * 既保留 L6 `GPU_INIT_FAILED` 与 `context.stage` 契约，又避免吞掉 L0 错误码和底层 DOMException 原因。
+ *
+ * @param stage - 发生失败的初始化阶段标识
+ * @param cause - 捕获到的原始异常
+ * @returns 可读错误消息与附加诊断上下文
+ */
+function buildBootstrapErrorDetail(
+    stage: string,
+    cause: unknown,
+): { readonly message: string; readonly context: Record<string, unknown> } {
+    const context: Record<string, unknown> = { stage };
+    let causeCode: string | undefined;
+    let causeMessage: string | undefined;
+
+    if (cause instanceof CoreGeoForgeError) {
+        causeCode = cause.code;
+        causeMessage = cause.message.trim();
+        // L0 结构化错误若携带底层原因（如 HTTP 状态或解码异常），一并拼入摘要便于排查。
+        const nested = cause.cause;
+        if (nested instanceof Error) {
+            const nestedMsg = nested.message.trim();
+            if (nestedMsg.length > 0 && !causeMessage.includes(nestedMsg)) {
+                causeMessage = causeMessage.length > 0 ? `${causeMessage}: ${nestedMsg}` : nestedMsg;
+            }
+        }
+    } else if (cause instanceof Error) {
+        if (cause.name && cause.name !== 'Error') {
+            causeCode = cause.name;
+        }
+        causeMessage = cause.message.trim();
+    } else if (typeof cause === 'string') {
+        causeMessage = cause.trim();
+    }
+
+    const parts: string[] = [`阶段: ${stage}`];
+    if (causeCode) {
+        context.causeCode = causeCode;
+        parts.push(`错误码: ${causeCode}`);
+    }
+    if (causeMessage) {
+        context.causeMessage = causeMessage;
+        parts.push(causeMessage);
+    }
+
+    return {
+        message: `WebGPU 初始化失败（${parts.join('，')}）`,
+        context,
+    };
 }
 
 // ===================== 结构化错误（对齐 GIS-Forge 约定）=====================
@@ -886,16 +999,28 @@ export class Map2D {
                 throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, '当前环境不支持 WebGPU', { stage });
             }
 
-            // 仅适配器选项允许回退。实例销毁后禁止再申请设备或发出 load。
+            // 适配器与设备联合按高性能 → 低功耗 → 默认选项降级；实例销毁后禁止继续申请设备或发出 load。
             stage = 'adapter';
-            const adapter = await requestGpuAdapterWithFallback(gpu);
+            const deviceResult = await requestGpuDeviceWithFallback(gpu, () => this._destroyed);
             this._ensureAlive();
-            if (!adapter) {
-                throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, '未找到可用的 WebGPU 适配器', { stage });
+            if (deviceResult.status === 'no-adapter') {
+                throw new GeoForgeError(
+                    GeoForgeErrorCode.GPU_INIT_FAILED,
+                    '未找到可用的 WebGPU 适配器',
+                    { stage },
+                    deviceResult.cause,
+                );
             }
-
+            if (deviceResult.status === 'device-failed') {
+                stage = 'device';
+                throw deviceResult.cause;
+            }
+            if (deviceResult.status !== 'ok') {
+                this._ensureAlive();
+                throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, 'WebGPU 设备初始化被中断', { stage: 'device' });
+            }
             stage = 'device';
-            const device = await adapter.requestDevice();
+            const device = deviceResult.device;
             if (this._destroyed) {
                 device.destroy();
                 this._ensureAlive();
@@ -967,8 +1092,15 @@ export class Map2D {
             if (!this._destroyed) this._emitBase('idle', { type: 'idle', target: this });
         } catch (cause) {
             this._releaseRendering();
-            if (cause instanceof GeoForgeError) throw cause;
-            throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, 'WebGPU 初始化失败', { stage }, cause);
+            if (cause instanceof GeoForgeError) {
+                if (cause.code !== GeoForgeErrorCode.MAP_DESTROYED) {
+                    devError('[Map2D] WebGPU bootstrap failed:', cause.message, cause.context, cause.cause);
+                }
+                throw cause;
+            }
+            const { message, context } = buildBootstrapErrorDetail(stage, cause);
+            devError('[Map2D] WebGPU bootstrap failed:', message, context, cause);
+            throw new GeoForgeError(GeoForgeErrorCode.GPU_INIT_FAILED, message, context, cause);
         }
     }
 
