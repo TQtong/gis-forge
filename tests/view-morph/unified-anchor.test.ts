@@ -356,4 +356,120 @@ describe('3D globe polar axis locking (CesiumJS UNIT_Z default & opt-in unconstr
     expect(solver.drag(saved, limbAnchor, [NaN, 200], [620, 210], beijing, 2.25, 0, 0, 920, 760)).toBe(false);
     expect(saved).toEqual([1, 2, 3]);
   });
+
+  it('spins smoothly in opposite directions above vs below each pole and orbits 360° without slipping', () => {
+    const view = new UnifiedView();
+    const solver = new UnifiedAnchorSolver();
+    const pose: [number, number, number] = [0, 0, 0];
+    const width = 1280, height = 720, zoom = 2.6;
+
+    // 1. Grabbing ABOVE the North Pole (far side) and dragging right spins longitude positively (clockwise view);
+    //    grabbing BELOW the North Pole (near side) and dragging right spins longitude negatively (counter-clockwise).
+    view.update(0, 88, zoom, 0, 0, 1, 1, width, height);
+    const aboveNorth = view.unproject(640, 260)!;
+    const belowNorth = view.unproject(640, 460)!;
+    expect(aboveNorth).not.toBeNull();
+    expect(belowNorth).not.toBeNull();
+
+    let centerAbove: [number, number] = [0, 88];
+    let pxAbove = 640;
+    for (let s = 0; s < 8; s++) {
+      view.update(centerAbove[0], centerAbove[1], zoom, 0, 0, 1, 1, width, height);
+      const anc = view.unproject(pxAbove, 260)!;
+      expect(solver.drag(pose, anc, [pxAbove + 10, 260], [pxAbove, 260], centerAbove, zoom, 0, 0, width, height, true)).toBe(true);
+      const dLon = ((pose[0] - centerAbove[0] + 540) % 360) - 180;
+      expect(dLon).toBeGreaterThan(3);
+      expect(pose[2]).toBe(0);
+      centerAbove = [pose[0], pose[1]];
+      pxAbove += 10;
+    }
+
+    expect(solver.drag(pose, belowNorth, [650, 460], [640, 460], [0, 88], zoom, 0, 0, width, height, true)).toBe(true);
+    expect(((pose[0] + 540) % 360) - 180).toBeLessThan(-3);
+    expect(pose[2]).toBe(0);
+
+    // 2. Full 360° circular orbit around both North and South Poles at the polar clamp tracks the cursor accurately.
+    for (const sign of [1, -1] as const) {
+      let c: [number, number] = [0, sign * MAX_CONSTRAINED_POLAR_LAT];
+      let totalLon = 0;
+      let maxErr = 0;
+      view.update(c[0], c[1], zoom, 0, 0, 1, 1, width, height);
+      const polePx = view.project(0, sign * 90)!;
+      expect(polePx).not.toBeNull();
+      const radius = 100;
+      for (let s = 0; s < 24; s++) {
+        const a0 = (s / 24) * Math.PI * 2;
+        const a1 = ((s + 1) / 24) * Math.PI * 2;
+        const x0 = polePx[0] + radius * Math.cos(a0);
+        const y0 = polePx[1] + radius * Math.sin(a0);
+        const x1 = polePx[0] + radius * Math.cos(a1);
+        const y1 = polePx[1] + radius * Math.sin(a1);
+        view.update(c[0], c[1], zoom, 0, 0, 1, 1, width, height);
+        const anc = view.unproject(x0, y0)!;
+        expect(solver.drag(pose, anc, [x1, y1], [x0, y0], c, zoom, 0, 0, width, height, true)).toBe(true);
+        totalLon += ((pose[0] - c[0] + 540) % 360) - 180;
+        view.update(pose[0], pose[1], zoom, 0, 0, 1, 1, width, height);
+        const nextPx = view.project(anc[0], anc[1])!;
+        maxErr = Math.max(maxErr, Math.hypot(nextPx[0] - x1, nextPx[1] - y1));
+        expect(pose[2]).toBe(0);
+        expect(Math.abs(pose[1])).toBeLessThanOrEqual(MAX_CONSTRAINED_POLAR_LAT + 1e-9);
+        c = [pose[0], pose[1]];
+      }
+      expect(Math.abs(totalLon)).toBeGreaterThan(355);
+      expect(Math.abs(totalLon)).toBeLessThan(365);
+      expect(Math.sign(totalLon)).toBe(sign);
+      expect(maxErr).toBeLessThan(0.5);
+    }
+
+    // 3. Diagonal drag pushing directly into the North Pole never reverses spin direction at the polar clamp.
+    let diagCenter: [number, number] = [0, 85];
+    let dxPx = 640, dyPx = 260;
+    for (let s = 0; s < 12; s++) {
+      view.update(diagCenter[0], diagCenter[1], zoom, 0, 0, 1, 1, width, height);
+      const anc = view.unproject(dxPx, dyPx)!;
+      expect(solver.drag(pose, anc, [dxPx + 10, dyPx + 10], [dxPx, dyPx], diagCenter, zoom, 0, 0, width, height, true)).toBe(true);
+      const dLon = ((pose[0] - diagCenter[0] + 540) % 360) - 180;
+      expect(dLon).toBeGreaterThan(0);
+      expect(pose[1]).toBeLessThanOrEqual(MAX_CONSTRAINED_POLAR_LAT + 1e-9);
+      expect(pose[2]).toBe(0);
+      diagCenter = [pose[0], pose[1]];
+      dxPx += 10;
+      dyPx += 10;
+    }
+
+    // 4. Straight vertical drags passing dead-center or 1 px beside the North Pole cause no 180° meridian whip.
+    for (const offPx of [0, 1, 3]) {
+      let c: [number, number] = [20, 88];
+      view.update(c[0], c[1], zoom, 0, 0, 1, 1, width, height);
+      const polePx = view.project(0, 90)!;
+      let py = polePx[1] - 40;
+      let maxJump = 0;
+      for (let s = 0; s < 10; s++) {
+        view.update(c[0], c[1], zoom, 0, 0, 1, 1, width, height);
+        const anc = view.unproject(polePx[0] + offPx, py)!;
+        expect(solver.drag(pose, anc, [polePx[0] + offPx, py + 10], [polePx[0] + offPx, py], c, zoom, 0, 0, width, height, true)).toBe(true);
+        maxJump = Math.max(maxJump, Math.abs(((pose[0] - c[0] + 540) % 360) - 180));
+        expect(pose[1]).toBeLessThanOrEqual(MAX_CONSTRAINED_POLAR_LAT + 1e-9);
+        c = [pose[0], pose[1]];
+        py += 10;
+      }
+      expect(maxJump).toBeLessThan(offPx === 0 ? 1e-6 : 10);
+    }
+
+    // 5. Oblique polar drag (pitch 45°, bearing 35°) and equatorial eastern-limb drag stay sub-pixel accurate.
+    view.update(30, 86, zoom, 35, 45, 1, 1, 900, 600);
+    const obliqueAnc = view.unproject(480, 320)!;
+    expect(solver.drag(pose, obliqueAnc, [495, 310], [480, 320], [30, 86], zoom, 35, 45, 900, 600, true)).toBe(true);
+    view.update(pose[0], pose[1], zoom, 35, 45, 1, 1, 900, 600);
+    const obliqueProj = view.project(obliqueAnc[0], obliqueAnc[1])!;
+    expect(Math.hypot(obliqueProj[0] - 495, obliqueProj[1] - 310)).toBeLessThan(1e-2);
+
+    view.update(0, 0, zoom, 0, 0, 1, 1, width, height);
+    const eastLimbPx = view.project(65, 0)!;
+    const eastLimbAnc = view.unproject(eastLimbPx[0], eastLimbPx[1])!;
+    expect(solver.drag(pose, eastLimbAnc, [eastLimbPx[0], eastLimbPx[1] - 12], eastLimbPx, [0, 0], zoom, 0, 0, width, height, true)).toBe(true);
+    view.update(pose[0], pose[1], zoom, 0, 0, 1, 1, width, height);
+    const eastLimbProj = view.project(eastLimbAnc[0], eastLimbAnc[1])!;
+    expect(Math.hypot(eastLimbProj[0] - eastLimbPx[0], eastLimbProj[1] - (eastLimbPx[1] - 12))).toBeLessThan(1e-2);
+  });
 });

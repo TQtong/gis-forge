@@ -42,16 +42,28 @@ const ROTATION_SIN_EPSILON = 1e-15;
  * keeping both poles viewable while preventing over-the-pole gimbal flips and upside-down inversion.
  */
 export const MAX_CONSTRAINED_POLAR_LAT = 90 - (1e-2 * 180) / Math.PI;
+/** Bound spherical refinement passes for constrained `UNIT_Z` globe drags (O(1) per pass). */
+const MAX_CONSTRAINED_ITERATIONS = 6;
+/** Convergence threshold in degrees for constrained polar dragging when latitude hits the polar clamp. */
+const CONSTRAINED_ANGLE_EPSILON_DEG = 1e-6;
+/** Screen-space radius (CSS px) around the exact polar spindle where azimuthal whips are smoothly attenuated. */
+const POLAR_SPINDLE_CORE_PX = 10;
+/** Upper bound (radians) on the polar spindle attenuation core so overview circular orbits stay unattenuated. */
+const MAX_POLAR_SPINDLE_CORE_RAD = 0.04;
+/** Minimum effective lever arm (CSS px) bounding single-event polar spin rate when grazing within 1-3 px of a pole. */
+const MIN_POLAR_SPIN_LEVER_PX = 16;
+/** Meridional plane projection radius below which equatorial east/west limb drags blend with geocentric latitude delta. */
+const MERIDIAN_LIMB_BLEND_RADIUS = 0.35;
+
 /**
- * Maximum single-step longitude leap (degrees) accepted from fixed-bearing ground locking inside
- * the polar zone before rejecting a pole-straddling branch flip in favor of constrained panning.
+ * Wrap an angle in radians into `(-π, π]` using `atan2` to eliminate branch jumps at `±π`.
+ * @param radians Angle delta in radians.
+ * @returns Principal angle in radians within `(-π, π]`.
+ * @example wrapRadians(Math.PI * 1.5)
  */
-const MAX_CONSTRAINED_POLAR_LON_STEP_DEG = 45;
-/**
- * High-latitude threshold (degrees) above which opposite-sign latitude reversals from `solve()`
- * are treated as polar bounce singularities rather than valid ground locking.
- */
-const POLAR_BOUNCE_GUARD_LAT = 80;
+function wrapRadians(radians: number): number {
+  return Math.atan2(Math.sin(radians), Math.cos(radians));
+}
 
 /**
  * Clamp a candidate latitude under Cesium-aligned polar-axis locking without forcing an abrupt
@@ -426,40 +438,21 @@ export class UnifiedAnchorSolver {
       return true;
     }
 
-    // Default Cesium-aligned UNIT_Z polar axis lock: preserve bearing strictly and clamp latitude
-    // cleanly at both poles without 180° meridian flips or off-center polar bounce.
+    // Default Cesium-aligned UNIT_Z polar axis lock: decompose surface drags directly into
+    // spherical (deltaPhi around UNIT_Z, deltaLat around local east) so spinning above, below,
+    // around, or diagonally against either pole tracks the cursor smoothly without sign flips
+    // or expensive Newton fallback stalls. Fall back to clamped screen-space pan only over sky.
     if (constrainPolarAxis) {
-      const panOk = this.pan(this.panPair, dx, dy, center, zoom, bearing, pitch, width, height);
-      const rawPanLatDelta = panOk ? this.panPair[1] - center[1] : 0;
-      if (panOk) {
-        this.panPair[1] = clampConstrainedLatitude(this.panPair[1], center[1]);
+      if (anchor !== null && this.dragConstrained(this.pair, anchor, point, previous, center, zoom, bearing, pitch, width, height)) {
+        out[0] = this.pair[0];
+        out[1] = this.pair[1];
+        out[2] = bearing;
+        return true;
       }
 
-      if (anchor !== null && Math.abs(center[1]) <= MAX_CONSTRAINED_POLAR_LAT) {
-        if (this.solve(this.pair, anchor, point, center, zoom, bearing, pitch, width, height)) {
-          const withinCap = Math.abs(this.pair[1]) <= MAX_CONSTRAINED_POLAR_LAT;
-          const inPolarZone = Math.max(Math.abs(center[1]), Math.abs(this.pair[1])) >= POLAR_ZONE_LAT;
-          const lonJump = Math.abs(wrapLongitude(this.pair[0] - center[0]));
-          const solveLatDelta = this.pair[1] - center[1];
-          // Reject pole-straddling fixed-bearing branch flips (180° meridian leaps or opposite-sign bounce).
-          const meridianFlip = inPolarZone && lonJump > MAX_CONSTRAINED_POLAR_LON_STEP_DEG;
-          const poleBounce =
-            panOk &&
-            Math.abs(center[1]) >= POLAR_BOUNCE_GUARD_LAT &&
-            Math.abs(rawPanLatDelta) > 1e-4 &&
-            solveLatDelta * rawPanLatDelta < 0;
-          if (withinCap && !meridianFlip && !poleBounce) {
-            out[0] = this.pair[0];
-            out[1] = this.pair[1];
-            out[2] = bearing;
-            return true;
-          }
-        }
-      }
-
-      if (!panOk) return false;
+      if (!this.pan(this.panPair, dx, dy, center, zoom, bearing, pitch, width, height)) return false;
       out[0] = this.panPair[0];
-      out[1] = this.panPair[1];
+      out[1] = clampConstrainedLatitude(this.panPair[1], center[1]);
       out[2] = bearing;
       return true;
     }
@@ -555,6 +548,147 @@ export class UnifiedAnchorSolver {
     this.hit[0] = moveDeg;
     this.hit[1] = Math.abs(Math.atan2(sinT, cosT) / RAD);
     return this.hit;
+  }
+
+  /**
+   * Solve a single constrained `UNIT_Z` globe drag step using CesiumJS-aligned spherical
+   * `(deltaPhi, deltaLat)` decomposition with zero-branch meridional elevation angles.
+   *
+   * Because the WGS84 ellipsoid is axially symmetric around `UNIT_Z`, rotating centre longitude by
+   * `deltaPhi` aligns the current cursor hit onto the anchor's meridian regardless of `bearing`,
+   * while comparing the meridian-plane angles `atan2(p_z, p_m)` in `(lonNew, lonOld)` handles
+   * near-side, far-side, 3/9-o'clock circular orbits, and across-pole drags continuously without
+   * branch discontinuities. Latitude is clamped independently at `±MAX_CONSTRAINED_POLAR_LAT` so
+   * azimuthal spinning remains fully responsive even while pressed against either pole stop.
+   *
+   * @param out Destination `[lon, lat]` pair in degrees, untouched when `point` misses Earth on step 0.
+   * @param anchor Grabbed WGS84 surface location in degrees before the pointer moved.
+   * @param point New CSS pixel coordinates.
+   * @param previous Previous CSS pixel coordinates used to bound pole-grazing spin velocity.
+   * @param center Starting centre `[lon, lat]` in degrees.
+   * @param zoom Target zoom level.
+   * @param bearing Current bearing in degrees (preserved strictly).
+   * @param pitch Current pitch in degrees.
+   * @param width CSS viewport width.
+   * @param height CSS viewport height.
+   * @returns `true` when `out` was updated from a valid ellipsoid intersection; `false` triggers sky pan fallback.
+   * @example this.dragConstrained(this.pair, [10, 82], [650, 260], [640, 260], [0, 88], 2.6, 0, 0, 1280, 720)
+   */
+  private dragConstrained(
+    out: [number, number],
+    anchor: readonly [number, number],
+    point: readonly [number, number],
+    previous: readonly [number, number],
+    center: readonly [number, number],
+    zoom: number,
+    bearing: number,
+    pitch: number,
+    width: number,
+    height: number,
+  ): boolean {
+    const view = this.view;
+    const x = point[0], y = point[1];
+    const startLon = wrapLongitude(center[0]);
+    let lon = startLon;
+    let lat = center[1];
+    // Screen chord length bounds angular velocity when a drag grazes within pixels of a pole spindle.
+    const dragPx = Math.hypot(x - previous[0], y - previous[1]);
+    const maxStepPhiDeg = Math.atan(dragPx / MIN_POLAR_SPIN_LEVER_PX) / RAD;
+
+    this.unitSurfaceDir(this.anchorDir, anchor[0], anchor[1]);
+    const p0x = this.anchorDir[0], p0y = this.anchorDir[1], p0z = this.anchorDir[2];
+    const rho0 = Math.hypot(p0x, p0y);
+    const lat0Geo = Math.asin(Math.max(-1, Math.min(1, p0z)));
+
+    for (let iter = 0; iter < MAX_CONSTRAINED_ITERATIONS; iter++) {
+      view.update(lon, lat, zoom, bearing, pitch, 1, 1, width, height);
+      if (!view.unproject(x, y, this.hit)) {
+        // Off-globe drag on the initial sample delegates to smooth clamped screen-space pan.
+        if (iter === 0) return false;
+        break;
+      }
+
+      this.unitSurfaceDir(this.hitDir, this.hit[0], this.hit[1]);
+      const p1x = this.hitDir[0], p1y = this.hitDir[1], p1z = this.hitDir[2];
+      const rho1 = Math.hypot(p1x, p1y);
+
+      // Azimuthal rotation deltaPhi = wrap(phi(p0) - phi(p1)) computed directly in the equatorial plane.
+      let deltaPhiRad = 0;
+      let poleDamped = false;
+      if (rho0 > POLE_RHO_EPSILON && rho1 > POLE_RHO_EPSILON) {
+        const invRho = 1 / (rho0 * rho1);
+        const cosD = Math.max(-1, Math.min(1, (p0x * p1x + p0y * p1y) * invRho));
+        const sinD = (p0y * p1x - p0x * p1y) * invRho;
+        const rawPhi = Math.atan2(sinD, cosD);
+        let weight = 1;
+        // C1 Hermite damper suppresses sudden 180° flips when dragging head-on across a pole while
+        // leaving all normal circular/horizontal/diagonal orbits (|rawPhi| <= 90°) 100% untouched.
+        if (cosD < 0) {
+          const s = 1 + cosD;
+          weight *= s * s * (3 - 2 * s);
+          poleDamped = true;
+        }
+        // Soft polar spindle core prevents 1-3 px near-pole grazing drags from whipping the globe.
+        const coreRad = Math.min(MAX_POLAR_SPINDLE_CORE_RAD, (POLAR_SPINDLE_CORE_PX * view.resolution) / WGS84_A);
+        const rMin = Math.min(rho0, rho1);
+        if (coreRad > 0 && rMin < coreRad * 2.5) {
+          const ratio = rMin / coreRad;
+          const coreWeight = (ratio * ratio) / (1 + ratio * ratio);
+          weight *= coreWeight;
+          if (coreWeight < 0.85) poleDamped = true;
+        }
+        deltaPhiRad = rawPhi * weight;
+      }
+
+      const lonOldRad = lon * RAD;
+      let totalPhiDeg = wrapLongitude(lon - startLon + deltaPhiRad / RAD);
+      if (Math.abs(totalPhiDeg) > maxStepPhiDeg) {
+        totalPhiDeg = Math.sign(totalPhiDeg) * maxStepPhiDeg;
+        poleDamped = true;
+      }
+      const lonNew = wrapLongitude(startLon + totalPhiDeg);
+      const lonNewRad = lonNew * RAD;
+
+      // Project p0 into the post-spin meridian frame and p1 into the pre-spin meridian frame.
+      // Because spin maps p1's azimuth onto p0's, atan2(p_z, p_m) yields the exact signed
+      // latitude rotation continuously across near-side, far-side, and 3/9-o'clock pole orbits.
+      const p0m = p0x * Math.cos(lonNewRad) + p0y * Math.sin(lonNewRad);
+      const p1m = p1x * Math.cos(lonOldRad) + p1y * Math.sin(lonOldRad);
+      const rawAlpha = wrapRadians(Math.atan2(p0z, p0m) - Math.atan2(p1z, p1m));
+      const rMerid = Math.min(Math.hypot(p0m, p0z), Math.hypot(p1m, p1z));
+      let deltaLatRad = rawAlpha;
+      if (rMerid < MERIDIAN_LIMB_BLEND_RADIUS) {
+        // Near the equatorial east/west limb (the fixed axis of local-east rotation), blend smoothly
+        // with direct geocentric latitude difference so grazing limb drags never amplify latitude.
+        const t = rMerid / MERIDIAN_LIMB_BLEND_RADIUS;
+        const wMerid = t * t * (3 - 2 * t);
+        const lat1Geo = Math.asin(Math.max(-1, Math.min(1, p1z)));
+        deltaLatRad = wMerid * rawAlpha + (1 - wMerid) * (lat0Geo - lat1Geo);
+      }
+
+      const nextLat = clampConstrainedLatitude(lat + deltaLatRad / RAD, center[1]);
+      const dLon = Math.abs(wrapLongitude(lonNew - lon));
+      const dLat = Math.abs(nextLat - lat);
+      lon = lonNew;
+      lat = nextLat;
+
+      // When pole-core regularization engaged, accept the regularized single step without re-amplifying it.
+      if (poleDamped) break;
+
+      view.update(lon, lat, zoom, bearing, pitch, 1, 1, width, height);
+      const tolerance = Math.max(GLOBE_FALLBACK_PIXEL_EPSILON, POSITION_EPSILON / view.resolution);
+      const proj = view.project(anchor[0], anchor[1], 0, this.pixel);
+      if (
+        (proj && Math.hypot(proj[0] - x, proj[1] - y) <= tolerance) ||
+        (dLon < CONSTRAINED_ANGLE_EPSILON_DEG && dLat < CONSTRAINED_ANGLE_EPSILON_DEG)
+      ) {
+        break;
+      }
+    }
+
+    out[0] = lon;
+    out[1] = lat;
+    return true;
   }
 
   /**
