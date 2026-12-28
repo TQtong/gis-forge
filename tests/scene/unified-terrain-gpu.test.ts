@@ -905,4 +905,66 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     ).toThrow(expect.objectContaining({ code: 'DATA_TILE_DECODE' }));
     expect(WGS84_B).toBeGreaterThan(6_350_000);
   });
+
+  it('enables full mipmap generation, 16x anisotropic clamped sampling, and uniform-flow textureSampleGrad in both flat and terrain pipelines', async () => {
+    const { services } = createMockGpuServices();
+    await unifiedPipeline(services, 'surface');
+    await unifiedTerrainPipeline(services);
+    const drawStyle = services.shaderAssembler.getModule('style', 'unified-geodetic-v1')?.wgslCode ?? '';
+    const terrainStyle = services.shaderAssembler.getModule('style', TERRAIN_PIPELINE_KEY)?.wgslCode ?? '';
+
+    for (const wgsl of [drawStyle, terrainStyle]) {
+      expect(wgsl).toContain('dpdx(');
+      expect(wgsl).toContain('dpdy(');
+      expect(wgsl).toContain('textureSampleGrad(');
+      expect(wgsl).not.toContain('textureSampleLevel(imagery');
+    }
+
+    // Verify UnifiedDraw allocates full mipLevelCount, runs generateMipmaps, and binds a 16x anisotropic sampler.
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16, COPY_SRC: 1 });
+    const { UnifiedDraw } = await import('../../src/packages/scene/src/unified-draw.ts');
+    const createSampler = vi.fn(() => ({ id: 'aniso' }) as unknown as GPUSampler);
+    const createBindGroup = vi.fn(() => ({ id: 'bg' }) as unknown as GPUBindGroup);
+    const uploadTexture = vi.fn(() => ({ texture: {} as GPUTexture, view: {} as GPUTextureView, width: 256, height: 256, format: 'rgba8unorm' }));
+    const generateMipmaps = vi.fn();
+    const release = vi.fn();
+    const drawDevice = { createSampler, createBindGroup } as unknown as GPUDevice;
+    const drawServices = {
+      bufferPool: {
+        acquire: vi.fn((size: number) => ({ buffer: { size } as unknown as GPUBuffer, size })),
+        release,
+      },
+      textureManager: { release },
+      uploader: {
+        uploadFromTransferable: vi.fn((buf: ArrayBuffer) => ({ buffer: buf as unknown as GPUBuffer, size: buf.byteLength })),
+        writeUniform: vi.fn(),
+        uploadTexture,
+        generateMipmaps,
+      },
+    } as unknown as RenderResourceServices;
+    const fakePipe = { getBindGroupLayout: vi.fn(() => ({})) } as unknown as GPURenderPipeline;
+    const draw = new UnifiedDraw(
+      drawDevice,
+      drawServices,
+      new Float32Array(3 * UNIFIED_VERTEX_FLOATS),
+      [fakePipe],
+      { width: 256, height: 256, close: vi.fn() } as unknown as ImageBitmap,
+    );
+    expect(uploadTexture).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ mipLevelCount: 9 }),
+    );
+    expect(generateMipmaps).toHaveBeenCalledTimes(1);
+    expect(createSampler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        minFilter: 'linear',
+        magFilter: 'linear',
+        mipmapFilter: 'linear',
+        maxAnisotropy: 16,
+      }),
+    );
+    draw.destroy();
+  });
 });

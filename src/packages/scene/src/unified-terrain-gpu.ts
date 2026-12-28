@@ -493,6 +493,10 @@ struct TerrainFrameStyle {
 @group(3) @binding(1) var linearSampler: sampler;
 
 fn computeColor(i: FragmentInput) -> vec4f {
+  // Compute UV screen-space gradients in uniform control flow so textureSampleGrad drives
+  // hardware trilinear mipmapping and 16x anisotropic filtering across steep oblique mountain slopes.
+  let uvDx = dpdx(i.uv);
+  let uvDy = dpdy(i.uv);
   var sampleUv = i.uv;
   let isNorth = i.polarDisk.z >= 0.0;
   let c0 = select(frameStyle.polarSouth0, frameStyle.polarNorth0, isNorth);
@@ -505,7 +509,7 @@ fn computeColor(i: FragmentInput) -> vec4f {
     sampleUv.y = clamp(select(i.uv.y - insetStep, i.uv.y + insetStep, isNorth), 0.0, 1.0);
     blend = smoothstep(0.0, f32(${POLAR_BLEND_END_FRAC}), poleFrac);
   }
-  let photo = textureSampleLevel(imagery, linearSampler, sampleUv, 0.0);
+  let photo = textureSampleGrad(imagery, linearSampler, sampleUv, uvDx, uvDy);
   var baseRgb = photo.rgb;
   if (blend > 0.0) {
     let a1 = select(frameStyle.polarSouth1, frameStyle.polarNorth1, isNorth).rgb;

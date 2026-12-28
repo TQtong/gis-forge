@@ -61,4 +61,56 @@ describe('GPUUploader 3D textures', () => {
       { format: 'r8unorm' })).toThrowError(expect.objectContaining({ code: GeoForgeErrorCode.TEXTURE_CREATE_FAILED }));
     expect(h.release).toHaveBeenCalledExactlyOnceWith(h.texture);
   });
+
+  it('generates full-quad [-1, 1] mipmap blit passes with clamp-to-edge sampling and skips 1x1 textures', () => {
+    const createShaderModule = vi.fn((desc: { code: string }) => ({ code: desc.code }));
+    const createRenderPipeline = vi.fn(() => ({ getBindGroupLayout: vi.fn(() => ({})) }));
+    const createSampler = vi.fn((desc: GPUSamplerDescriptor) => desc);
+    const createBindGroup = vi.fn(() => ({}));
+    const draw = vi.fn();
+    const end = vi.fn();
+    const beginRenderPass = vi.fn(() => ({ setPipeline: vi.fn(), setBindGroup: vi.fn(), draw, end }));
+    const finish = vi.fn(() => ({}));
+    const createCommandEncoder = vi.fn(() => ({ beginRenderPass, finish }));
+    const submit = vi.fn();
+    const device = {
+      createShaderModule,
+      createRenderPipeline,
+      createSampler,
+      createBindGroup,
+      createCommandEncoder,
+      queue: { writeTexture: vi.fn(), submit },
+    } as unknown as GPUDevice;
+    const uploader = createGPUUploader(device, {} as BufferPool, {} as TextureManager);
+
+    const createView = vi.fn((desc: GPUTextureViewDescriptor) => desc);
+    const tex256 = {
+      id: 'tile-256',
+      texture: { createView } as unknown as GPUTexture,
+      view: {} as GPUTextureView,
+      width: 256,
+      height: 256,
+      format: 'rgba8unorm',
+    } as TextureHandle;
+    uploader.generateMipmaps(tex256);
+
+    // 256×256 共有 9 级 Mipmap（0..8），应编码 8 次逐级 Blit Pass（level 1..8）。
+    expect(beginRenderPass).toHaveBeenCalledTimes(8);
+    expect(draw).toHaveBeenCalledTimes(8);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(createSampler).toHaveBeenCalledWith(expect.objectContaining({
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      minFilter: 'linear',
+      magFilter: 'linear',
+    }));
+    const wgsl = createShaderModule.mock.calls[0]![0].code;
+    // 确认顶点位置覆盖精确 [-1, 1]²，而非旧版的双倍缩放 [-3, 1]²。
+    expect(wgsl).toContain('vec4f(u * 2.0 - 1.0, v * 2.0 - 1.0, 0.0, 1.0)');
+
+    // 1×1 纹理只有 1 级，必须跳过命令编码避免空提交。
+    submit.mockClear();
+    uploader.generateMipmaps({ ...tex256, width: 1, height: 1 });
+    expect(submit).not.toHaveBeenCalled();
+  });
 });

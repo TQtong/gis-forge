@@ -92,9 +92,15 @@
      - 透视模式下 `cancelDetails()` 额外保留最多 `4` 个作为新 `target` 祖先或 1 级子节点的在途请求，消除中键轻晃导致的反复 `ERR_ABORTED`，同时远距跳转仍立即中止陈旧瓦片。
      - 将并发调度调整为全局 `8`、单主机 `6`；当大跨度缩放导致前景与最近缓存祖先差距 `>= 4` 级且视口已缓存目标不足一半时，为焦点预加载最多 `2` 块中间过渡祖先（约 `coord.z - 4`），约 100 ms 内即以清晰区域图替代 `z=1` 马赛克。
 
-### 阶段 2（待提交）：启用硬件 Mipmap 与 16× 各向异性过滤（`textureSampleGrad`）
+### 阶段 2：修复 Mipmap Blit 顶点裁切缺陷并启用完整 Mipmap + 16× 各向异性过滤（`textureSampleGrad`）
 
-- 计划在 `UnifiedDraw` 上传瓦片时启用完整 `mipLevelCount` 并调用 `GPUUploader.generateMipmaps()`，采样器开启 `mipmapFilter: 'linear'` 与 `maxAnisotropy: 16`，并将 `UnifiedDraw` 与 `UnifiedTerrainRenderer` 的 `textureSampleLevel(..., 0.0)` 升级为统一控制流求导的 `textureSampleGrad(imagery, linearSampler, sampleUv, uvDx, uvDy)`。
+1. **`src/packages/gpu/src/wgsl/mipmap-gen.wgsl`**（排查顺带发现的隐患修复）：
+   - 原 `vs_main` 对 `x/y` 重复执行了两次 `* 2 - 1`，把 `triangle-strip` 顶点映射到了 `[-3, +1]²` 而非 `[-1, +1]²`，导致生成出的 Mipmap 级别被裁切为右上四分之一区域。现修复为标准 `u = vertexIndex & 1u`、`v = (vertexIndex >> 1u) & 1u`、`position = vec4f(u * 2.0 - 1.0, v * 2.0 - 1.0, 0.0, 1.0)` 与 `uv = vec2f(u, 1.0 - v)`。
+2. **`src/packages/gpu/src/l1/uploader.ts`**：
+   - `getMipmapSampler()` 显式设置 `addressModeU/V: 'clamp-to-edge'`，防止 Mipmap 下采样边缘渗色；`generateMipmaps()` 对 `1×1` 纹理提前返回避免空提交。
+3. **`src/packages/scene/src/unified-draw.ts` 与 `src/packages/scene/src/unified-terrain-gpu.ts`**：
+   - `UnifiedDraw` 上传瓦片位图时按 `floor(log2(max(w, h))) + 1` 分配完整 `mipLevelCount` 并调用 `services.uploader.generateMipmaps(this.texture)`；影像采样器开启 `addressModeU/V: 'clamp-to-edge'`、`minFilter/magFilter/mipmapFilter: 'linear'` 与 `maxAnisotropy: 16`。
+   - 平坦着色器（`STYLE`）与 GPU 地形着色器（`TERRAIN_STYLE_MODULE`）均在片元入口的统一控制流（满足 W3C WGSL §12.5.1 均匀性分析）中先求 `dpdx`/`dpdy`，再使用 `textureSampleGrad(imagery, linearSampler, sampleUv, uvDx, uvDy)` 替代写死 LOD 0 的 `textureSampleLevel(..., 0.0)`，在大倾角地平线与陡坡区域激活完整硬件三线性 + 16× 各向异性过滤。
 
 ### 阶段 3（待提交）：恢复工作台默认 Quantized-Mesh 3D 地形、真实 HUD 遥测与平滑倾角限幅
 
@@ -109,7 +115,14 @@
 - `npm run check:deps`：通过（扫描 406 个 `.ts` 文件，0 分层违规）。
 - `git diff --check`：通过（无尾随空格或格式错误）。
 
-*阶段 2、阶段 3 及全量真实 WebGPU 浏览器端到端验证将在后续小步提交中补充。*
+### 阶段 2 验证（已完成）
+
+- `npx vitest run tests/gpu/uploader-3d-texture.test.ts tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`：**3 个测试文件 / 66 个用例全部通过**（含新增 `mipmap-gen.wgsl` 精确 `[-1, 1]²` 顶点与 `clamp-to-edge` 8 级 Blit 通道测试，以及平坦/地形着色器 `dpdx`/`dpdy` + `textureSampleGrad` 与 16× 各向异性三线性采样器测试）。
+- `npx tsc --noEmit`：通过（0 错误）。
+- `npm run check:deps`：通过（扫描 406 个 `.ts` 文件，0 分层违规）。
+- `git diff --check`：通过。
+
+*阶段 3 及全量真实 WebGPU 浏览器端到端验证将在后续提交中补充。*
 
 ## 7. 结论与后续状态
 

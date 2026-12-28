@@ -437,6 +437,8 @@ export function createGPUUploader(
 
     mipmapSampler = gpuDevice.createSampler({
       label: 'gis-forge-mipmap-sampler',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
       magFilter: 'linear',
       minFilter: 'linear',
     });
@@ -850,15 +852,18 @@ export function createGPUUploader(
       throw new Error('[GPUUploader] generateMipmaps: texture must be valid');
     }
 
+    // 计算 mip 级别数；1×1 纹理无需额外下采样通道，直接返回避免空提交
+    const mipCount = computeMipLevelCount(texture.width, texture.height);
+    if (mipCount <= 1) {
+      return;
+    }
+
     const pipeline = getMipmapPipeline(texture.format);
     const sampler = getMipmapSampler();
 
     const encoder = gpuDevice.createCommandEncoder({
       label: 'gis-forge-mipmap-encoder',
     });
-
-    // 计算 mip 级别数
-    const mipCount = computeMipLevelCount(texture.width, texture.height);
 
     // 逐级生成：level 0 → level 1 → level 2 → ...
     for (let level = 1; level < mipCount; level++) {

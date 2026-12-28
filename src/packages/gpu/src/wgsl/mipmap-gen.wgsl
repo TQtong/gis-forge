@@ -1,4 +1,4 @@
-// 顶点着色器：生成覆盖全屏的三角形（无需顶点缓冲区）
+// 顶点着色器：以 4 顶点 triangle-strip 完整覆盖 [-1, 1]² 视口，确保每级 Mipmap 精确 2×2 下采样不裁切
 struct VertexOutput {
   @builtin(position) position: vec4f,
   @location(0) uv: vec2f,
@@ -7,11 +7,11 @@ struct VertexOutput {
 @vertex
 fn vs_main(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   var output: VertexOutput;
-  // 生成覆盖全屏的三角形坐标（大三角形裁剪法）
-  let x = f32(i32(vertexIndex & 1u) * 2 - 1);
-  let y = f32(i32(vertexIndex >> 1u) * 2 - 1);
-  output.position = vec4f(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
-  output.uv = vec2f(f32(vertexIndex & 1u), 1.0 - f32(vertexIndex >> 1u));
+  // vertexIndex = 0..3 依次映射到 (-1,-1), (+1,-1), (-1,+1), (+1,+1)，对应 WebGPU 纹理 UV (0,1), (1,1), (0,0), (1,0)
+  let u = f32(vertexIndex & 1u);
+  let v = f32((vertexIndex >> 1u) & 1u);
+  output.position = vec4f(u * 2.0 - 1.0, v * 2.0 - 1.0, 0.0, 1.0);
+  output.uv = vec2f(u, 1.0 - v);
   return output;
 }
 

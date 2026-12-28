@@ -45,6 +45,8 @@ const ATMO_ORTHO_FALLBACK_DIST_M = 1e9;
  * distant intervening ridges capable of occluding the marker.
  */
 const TERRAIN_CIRCLE_BIAS_SCALE = 3.5;
+/** Maximum hardware anisotropic filtering ratio for oblique 2.5D/3D imagery (WebGPU standard cap: 16). */
+const MAX_IMAGERY_ANISOTROPY = 16;
 const VERTEX = `
 struct VertexInput {
   @builtin(instance_index) world: u32,
@@ -283,7 +285,12 @@ const STYLE =
 @group(3) @binding(1) var linearSampler: sampler;
 fn computeColor(i:FragmentInput)->vec4f {
   let uv=i.extra.xy;
-  let footprint=fwidth(uv);
+  // Compute explicit screen-space UV gradients in uniform control flow (WGSL §12.5.1) so
+  // textureSampleGrad enables full hardware trilinear mipmapping + 16x anisotropic filtering
+  // inside non-uniform branches without horizon smearing at steep 2.5D/3D pitch angles.
+  let uvDx=dpdx(uv);
+  let uvDy=dpdy(uv);
+  let footprint=abs(uvDx)+abs(uvDy);
   // Perspective interpolation can shift a constant floating-point tag by one ULP.
   if (i.extra.z>2.5) {
     let d=length(uv);
@@ -309,7 +316,7 @@ fn computeColor(i:FragmentInput)->vec4f {
       sampleUv.y=clamp(select(uv.y-insetStep,uv.y+insetStep,isNorth),0.0,1.0);
       blend=smoothstep(0.0,f32(${POLAR_BLEND_END_FRAC}),poleFrac);
     }
-    let photo=textureSampleLevel(imagery,linearSampler,sampleUv,0.0);
+    let photo=textureSampleGrad(imagery,linearSampler,sampleUv,uvDx,uvDy);
     var baseRgb=photo.rgb;
     if (blend>0.0) {
       let a1=select(frame.polarSouth1,frame.polarNorth1,isNorth).rgb;
@@ -500,21 +507,40 @@ export class UnifiedDraw {
       'world-mesh',
     );
     try {
-      const sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
+      // Raster imagery enables trilinear mipmapping + 16x hardware anisotropic filtering with
+      // clamp-to-edge borders (aligned with CesiumJS) to prevent oblique horizon aliasing & smearing.
+      const sampler = bitmap
+        ? device.createSampler({
+            addressModeU: 'clamp-to-edge',
+            addressModeV: 'clamp-to-edge',
+            minFilter: 'linear',
+            magFilter: 'linear',
+            mipmapFilter: 'linear',
+            maxAnisotropy: MAX_IMAGERY_ANISOTROPY,
+          })
+        : device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
       this.selection = services.bufferPool.acquire(
         this.bits.byteLength,
         GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         'world-selection',
       );
       services.uploader.writeUniform(this.selection, this.bits);
-      this.texture = bitmap
-        ? services.uploader.uploadTexture(bitmap, {
-            usage:
-              GPUTextureUsage.TEXTURE_BINDING |
-              GPUTextureUsage.RENDER_ATTACHMENT |
-              GPUTextureUsage.COPY_SRC,
-          })
-        : services.uploader.uploadTextureFromBuffer(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      if (bitmap) {
+        const maxDim = Math.max(1, bitmap.width, bitmap.height);
+        const mipLevelCount = Math.floor(Math.log2(maxDim)) + 1;
+        this.texture = services.uploader.uploadTexture(bitmap, {
+          mipLevelCount,
+          usage:
+            GPUTextureUsage.TEXTURE_BINDING |
+            GPUTextureUsage.RENDER_ATTACHMENT |
+            GPUTextureUsage.COPY_SRC,
+        });
+        if (mipLevelCount > 1 && typeof services.uploader.generateMipmaps === 'function') {
+          services.uploader.generateMipmaps(this.texture);
+        }
+      } else {
+        this.texture = services.uploader.uploadTextureFromBuffer(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      }
       for (const pipeline of pipelines) {
         const uniform = services.bufferPool.acquire(
           FLOATS * 4,
