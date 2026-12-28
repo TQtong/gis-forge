@@ -390,6 +390,25 @@ function localBackoffMs(baseMs: number, attemptZeroBased: number): number {
 }
 
 /**
+ * 判断单次请求失败是否属于可重试的瞬态网络/服务端错误。
+ * HTTP 4xx 客户端错误（如 Bing `&n=z` 缺失瓦片返回的 404/410）在重试后不会恢复，
+ * 必须立即终止以释放并发槽位；仅 408（超时）、429（限流）、5xx 与无状态码的网络异常允许退避重试。
+ *
+ * @param error - 捕获到的错误对象
+ * @returns 可重试返回 `true`，确定性客户端错误返回 `false`
+ * @example isRetryableHttpError(new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'HTTP 404', { status: 404 })) // false
+ */
+function isRetryableHttpError(error: Error): boolean {
+  if (error instanceof GeoForgeError) {
+    const status = error.context?.status;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      return status === 408 || status === 429;
+    }
+  }
+  return true;
+}
+
+/**
  * 构造网络类 `ErrorEvent`，供 `ErrorRecovery` 使用。
  *
  * @param message - 描述
@@ -620,10 +639,12 @@ export function createRequestScheduler(config: Partial<RequestConfig>, errorReco
           const errObj = toError(err);
           if (isAbortError(errObj)) throw errObj;
 
+          // 确定性 HTTP 4xx（除 408/429 外）立即失败不退避，避免缺失瓦片占满全部并发槽位。
+          const retryable = isRetryableHttpError(errObj);
           // 错误订阅者也可能立即移除源，因此在退避和再次启动前都要检查信号。
-          errorRecovery.report(buildNetworkErrorEvent(errObj.message, request.id, true, 'RequestScheduler'));
+          errorRecovery.report(buildNetworkErrorEvent(errObj.message, request.id, retryable, 'RequestScheduler'));
           if (signal.aborted) throw cancelledRequest();
-          const decision = attempt < cfg.retryCount ? errorRecovery.shouldRetry(request.id) : null;
+          const decision = retryable && attempt < cfg.retryCount ? errorRecovery.shouldRetry(request.id) : null;
           if (!decision?.retry) {
             failed += 1;
             throw errObj;

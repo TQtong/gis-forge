@@ -227,4 +227,32 @@ describe('request cancellation throughout the scheduler lifecycle', () => {
     expect(recovery.stats).toMatchObject({ totalErrors: 4, retriedSuccess: 0 });
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('fails immediately on non-retryable HTTP 404 client errors while still retrying HTTP 429 rate limits', async () => {
+    const { scheduler, recovery } = createScheduler();
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/missing-tile')) return new Response(null, { status: 404, statusText: 'Not Found' });
+      return new Response('recovered');
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    // HTTP 404（如 Bing &n=z 缺失瓦片）不得进入 7 秒退避重试循环，必须 1 次即失败释放槽位。
+    const notFound = scheduler.schedule(request('missing-tile')).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(notFound).resolves.toMatchObject({ code: 'DATA_TILE_LOAD', context: { status: 404 } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(scheduler.stats).toMatchObject({ active: 0, queued: 0, failed: 1, completed: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+
+    // HTTP 429（限流）属于可恢复 4xx，仍必须遵守指数退避重试策略。
+    fetch.mockResolvedValueOnce(new Response(null, { status: 429, statusText: 'Too Many Requests' }));
+    const throttled = scheduler.schedule(request('rate-limited'));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(throttled).resolves.toBe('recovered');
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(recovery.stats).toMatchObject({ retriedSuccess: 1 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

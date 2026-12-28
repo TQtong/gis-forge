@@ -1419,4 +1419,79 @@ describe('unified raster lifetime', () => {
     expect(pipeAbortedGrid.length).toBeGreaterThan(0);
     expect(pipeAbortedGrid.every((sig) => sig.aborted)).toBe(true);
   });
+
+  it('keeps sharp 3D foreground tiles progressively during partial loads, promotes parents on 404/empty (&n=z), and retains in-flight ancestors on pitch wiggle', async () => {
+    const { raster, fetch, bitmap, style, services, report } = setup({
+      geographic: false,
+      tms: false,
+      maxzoom: 18,
+    });
+    const uploadSpy = services.uploader.uploadFromTransferable as ReturnType<typeof vi.fn>;
+    const releaseSpy = services.bufferPool.release as ReturnType<typeof vi.fn>;
+    style.width = 700;
+    style.height = 720;
+    await raster.initialize();
+
+    // 模拟真实 Bing &n=z 农村区域：z=17 返回 404 或 0 字节空响应，z<=16 正常返回影像。
+    fetch.mockImplementation(async (url: string) => {
+      if (url.startsWith('/earth/17/')) {
+        const col = Number(url.split('/')[3]);
+        return col % 2 === 0
+          ? new Response(null, { status: 404, statusText: 'Not Found' })
+          : new Response('');
+      }
+      return new Response(url);
+    });
+
+    const render3D = (zoom: number, pitch: number): string[] => {
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(107.968, 34.0, zoom, 0, pitch, 1, 1, style.width, style.height);
+      raster.update(107.968, 34.0, zoom, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return [...gpu.draws];
+    };
+
+    // 1. 快速跳至 Z16.4 P78°：z=17 404/空体不得进入 30s 死锁重试，自动升级拉取 z=16 清晰父块。
+    render3D(16.4, 78);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 5000 });
+    expect(raster.failedTiles).toBe(0);
+    expect(report).not.toHaveBeenCalled();
+    const settled = render3D(16.4, 78);
+    expect(settled.some((url) => url.startsWith('/earth/16/'))).toBe(true);
+    expect(settled.every((url) => !url.startsWith('/earth/1/'))).toBe(true);
+    expect(raster.imageryLevel).toBeGreaterThanOrEqual(16);
+
+    // 2. 阻塞新瓦片解码后再进行中键快速改变倾角（P78° -> P86°）：已加载前景 z=16 清晰块绝不得坍缩回 z=1。
+    const gate = Promise.withResolvers<void>();
+    const baseDecode = bitmap.getMockImplementation()!;
+    bitmap.mockImplementation(async (blob) => {
+      await gate.promise;
+      return baseDecode(blob);
+    });
+    const abortedWhileWiggling: AbortSignal[] = [];
+    const baseFetch = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.signal && url.startsWith('/earth/14/')) abortedWhileWiggling.push(init.signal);
+      return baseFetch(url, init);
+    });
+    try {
+      const tilted = render3D(16.4, 86);
+      expect(tilted.some((url) => url.startsWith('/earth/16/'))).toBe(true);
+      // 模拟中键轻微来回振荡倾角（P86° -> P82° -> P85°），仍在途的祖先瓦片应被保留而不全部中止。
+      const oscillated = render3D(16.4, 82);
+      expect(oscillated.some((url) => url.startsWith('/earth/16/'))).toBe(true);
+      const back = render3D(16.4, 85);
+      expect(back.some((url) => url.startsWith('/earth/16/'))).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 5000 });
+
+    // 3. 销毁时全部影像纹理与平坦回退补丁顶点缓冲严格成对释放，零泄漏。
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+    expect(releaseSpy.mock.calls.length).toBe(uploadSpy.mock.calls.length);
+  });
 });

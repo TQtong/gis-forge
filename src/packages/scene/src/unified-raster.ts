@@ -3,7 +3,8 @@ import { EARTH_CIRCUMFERENCE, MAX_LATITUDE } from '../../core/src/geo/mercator.t
 import { WebMercator } from '../../core/src/geo/web-mercator-tiling-scheme.ts';
 import { createTileSource, tileUrl, type TileSource } from '../../core/src/geo/tile-source.ts';
 import { GeoForgeError, GeoForgeErrorCode } from '../../core/src/infra/errors.ts';
-import type { DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
+import { buildDualGrid, type DualGridOptions } from '../../core/src/algorithm/dual-grid.ts';
+import { UNIFIED_VERTEX_FLOATS } from '../../core/src/algorithm/unified-geometry.ts';
 import type { TileCoord } from '../../core/src/types/index.ts';
 import { createErrorRecovery, createRequestScheduler, type RenderResourceServices, type WorkerPool } from '../../runtime/src/index.ts';
 import { UnifiedDraw, type UnifiedStyle } from './unified-draw.ts';
@@ -56,14 +57,36 @@ interface Resident {
   /** Vertex, texture and compressed byte estimates for LRU. */ bytes: number;
 }
 
-/** Limit network and decoding together, including when the cache is cold. */
-const CONCURRENCY = 6;
+/** Limit total concurrent network + decode work across sharded imagery hosts. */
+const CONCURRENCY = 8;
+/** Standard per-host concurrency ceiling aligned with browser HTTP connection budgets. */
+const MAX_PER_HOST = 6;
 /** 32 base tiles + at most 64 visible detail draws, leaving room for overlays. */
 const DETAIL_LIMIT = 64;
 /** Unpinned tile memory must fit this share of the 512 MiB map budget. */
 const CACHE_BYTES = 96 * 1024 * 1024;
 /** Retry a failed detail group after RequestScheduler's own jittered backoff. */
 const RETRY_MS = 30_000;
+/** Bounded LRU of permanently unavailable detail tile keys (e.g. Bing `&n=z` HTTP 404 / empty tiles). */
+const MISSING_TILE_LIMIT = 4096;
+/** Bounded LRU of lightweight flat dual-grid fallback patches for non-overlapping 2.5D/3D progressive rendering. */
+const FALLBACK_PATCH_LIMIT = 96;
+/** Maximum grid subdivisions for a flat progressive fallback patch (z >= 6 uses 4×4 = 7.6 KiB, < 1 mm chord error). */
+const FALLBACK_MAX_SEGMENTS = 16;
+/** Minimum zoom gap between desired leaf and nearest cached ancestor before preloading a stepping-stone ancestor. */
+const STEPPING_STONE_GAP = 4;
+/** Levels above a focal desired leaf used to pick a single regional stepping-stone covering the screen during rapid zoom. */
+const STEPPING_STONE_OFFSET = 4;
+/** Maximum stepping-stone ancestors queued per pump so focal detail downloads are never starved. */
+const STEPPING_STONE_LIMIT = 2;
+/** Maximum child depth reused on slight zoom-out/tilt to avoid detail regressions (Cesium canRenderWithoutLosingDetail). */
+const DESCENDANT_REUSE_DEPTH = 2;
+/** Cap extra retained in-flight ancestor/child tiles during rapid tilt oscillation so fresh focal requests still run. */
+const RETAINED_INFLIGHT_LIMIT = 4;
+/** Shared empty height array marking flat progressive fallback patches so UnifiedDraw keeps them at elevation 0. */
+const EMPTY_HEIGHTS = new Float32Array(0);
+/** Fallback WebGPU VERTEX buffer usage flag (`GPUBufferUsage.VERTEX === 0x20`) when running under minimal unit stubs. */
+const FALLBACK_VERTEX_USAGE = 0x20;
 /** D3D 光栅边界用 8 位亚像素。边界落在样本中心时，采样点属于右侧或下侧。 */
 const SUBPIXEL_SCALE = 256;
 /** 桥接可见性采样网格划分段数（5×5 覆盖中心、四角、四边与象限）。 */
@@ -100,19 +123,71 @@ function rasterEdge(edge: number): number {
 }
 
 /**
+ * 判断细节瓦片失败是否代表数据源在该级别无瓦片（如 Bing `&n=z` 返回 HTTP 404/204/410 或 0 字节空响应）。
+ * @param cause 下载或解码阶段捕获的异常。
+ * @returns 确认为确定性缺失瓦片时返回 `true`。
+ * @example isMissingTileError(err)
+ */
+function isMissingTileError(cause: unknown): boolean {
+  if (!(cause instanceof GeoForgeError)) return false;
+  if (cause.context?.missing === true) return true;
+  const status = cause.context?.status;
+  if (status === 404 || status === 410 || status === 204) return true;
+  if (cause.cause instanceof GeoForgeError) {
+    const inner = cause.cause.context?.status;
+    if (inner === 404 || inner === 410 || inner === 204) return true;
+  }
+  return false;
+}
+
+/**
+ * 判断在途下载瓦片 `candidate` 是否是目标叶瓦片 `target` 的祖先或直接 1 级子节点。
+ * 中键上下微调倾角时保留此类在途请求，可彻底避免同一 quadkey 被反复中止重发。
+ * @param candidate 正在下载中的瓦片。
+ * @param target 新一帧期望渲染的叶瓦片。
+ * @returns 属于祖先或 1 级子块关系时返回 `true`。
+ * @example isAncestorOrNearChild(tile(15, 100, 50), tile(16, 201, 100)) // true
+ */
+function isAncestorOrNearChild(candidate: Tile, target: Tile): boolean {
+  if (candidate.z < target.z) {
+    const span = 2 ** (target.z - candidate.z);
+    return Math.floor(target.x / span) === candidate.x && Math.floor(target.y / span) === candidate.y;
+  }
+  if (candidate.z === target.z + 1) {
+    return Math.floor(candidate.x / 2) === target.x && Math.floor(candidate.y / 2) === target.y;
+  }
+  return false;
+}
+
+/** Single disjoint draw item resolved by the perspective quadtree progressive planner. */
+type PerspectiveDrawItem =
+  | { readonly kind: 'resident'; readonly tile: Tile }
+  | { readonly kind: 'fallback'; readonly tile: Tile; readonly ancestor: Tile };
+
+/**
  * Whole-world fallback plus viewport-resolution imagery. Geometry is cached independently
  * of the current projection, so an animated bend never reuploads a loaded mesh.
  */
 export class UnifiedRaster {
   private readonly options: UnifiedRasterOptions;
   private readonly source: TileSource;
-  private readonly requests = createRequestScheduler({ maxConcurrent: CONCURRENCY, maxPerHost: CONCURRENCY }, createErrorRecovery());
+  private readonly requests = createRequestScheduler({ maxConcurrent: CONCURRENCY, maxPerHost: MAX_PER_HOST }, createErrorRecovery());
   private readonly roots: Tile[] = [];
   private readonly cache = new Map<string, Resident>();
   private readonly active = new Map<string, AbortController>();
+  /** Tile coordinates mirroring `active` so tilt oscillation can retain in-flight ancestors/children. */
+  private readonly activeTiles = new Map<string, Tile>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Bounded LRU of permanently unavailable detail tile keys so 404/&n=z leaves fall back to parents immediately. */
+  private readonly missing = new Set<string>();
+  /** Cached lightweight flat dual-grid patches for non-overlapping perspective fallback leaves. */
+  private readonly fallbackPatches = new Map<string, SurfacePatch>();
+  /** Cached tile keys referenced by the latest perspective progressive draw, protected from LRU eviction. */
+  private readonly perspectiveResident = new Set<string>();
   private readonly pinned = new Set<string>();
   private readonly previous = new Float64Array(12).fill(NaN);
+  /** Whether the latest view update is a perspective (2.5D/3D) frame using progressive quadtree rendering. */
+  private perspectiveMode = false;
   private bytes = 0;
   private generation?: AbortController;
   private startup?: Promise<void>;
@@ -215,11 +290,19 @@ export class UnifiedRaster {
    */
   get failedTiles(): number { return this.retries.size; }
 
-  /** Level of the active imagery grid, including locally filled gaps during a pan.
+  /** Level of the active imagery grid, including locally filled gaps during a pan or 3D progressive load.
    * @returns XYZ level, or null if the layer has not loaded yet.
    * @example raster.imageryLevel @stability internal
    */
   get imageryLevel(): number | null {
+    if (this.perspectiveMode && this.desired.length) {
+      let best = -1;
+      for (const coord of this.desired) {
+        const z = this.nearestCachedLevel(coord);
+        if (z > best) best = z;
+      }
+      if (best >= 0) return best;
+    }
     return (this.panParents.size ? this.desired : this.visible)[0]?.z ?? null;
   }
 
@@ -320,12 +403,35 @@ export class UnifiedRaster {
           throw siblingAbort;
         }
         gridController.abort(siblingAbort);
-        throw new GeoForgeError(GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster image request failed.',
-          { layerId: this.options.layerId, key: coord.key }, cause instanceof Error ? cause : undefined);
+        const status = cause instanceof GeoForgeError && typeof cause.context?.status === 'number'
+          ? cause.context.status
+          : undefined;
+        const missing = coord.z > this.roots[0].z && (status === 404 || status === 410 || status === 204);
+        throw new GeoForgeError(
+          GeoForgeErrorCode.TILE_LOAD_FAILED,
+          missing ? 'Raster tile not available at this zoom level.' : 'Raster image request failed.',
+          {
+            layerId: this.options.layerId,
+            key: coord.key,
+            ...(status !== undefined ? { status } : {}),
+            ...(missing ? { missing: true } : {}),
+          },
+          cause instanceof Error ? cause : undefined,
+        );
       });
       signal.throwIfAborted();
       if (imageController.signal.aborted) {
         throw siblingAbort;
+      }
+      // Bing `&n=z` or sparse pyramids may reply HTTP 200/204 with a 0-byte body when a high-zoom tile does not exist.
+      // Classify empty non-root detail blobs as missing so the scheduler immediately falls back to the parent zoom.
+      if (!cached && coord.z > this.roots[0].z && blob.size === 0) {
+        gridController.abort(siblingAbort);
+        throw new GeoForgeError(
+          GeoForgeErrorCode.TILE_LOAD_FAILED,
+          'Raster tile returned an empty payload at this zoom level.',
+          { layerId: this.options.layerId, key: coord.key, missing: true },
+        );
       }
       // Keep decoding errors separate from worker and GPU failures. Only the
       // network and image decoder can be recovered by changing the basemap.
@@ -421,6 +527,9 @@ export class UnifiedRaster {
       controller.signal.throwIfAborted();
       for (const entry of this.cache.values()) entry.draw.destroy();
       this.cache.clear();
+      this.clearFallbackPatches();
+      this.missing.clear();
+      this.perspectiveResident.clear();
       this.draped.clear();
       this.bound = undefined;
       this.bytes = 0;
@@ -837,6 +946,7 @@ export class UnifiedRaster {
       p[5] === style.curvature && p[6] === style.perspective && p[7] === matrix[0] && p[8] === matrix[4] &&
       p[9] === matrix[9] && p[10] === matrix[5] && p[11] === Number(!!style.terrain)) return;
     const planarPan = p[5] === 0 && p[6] === 0 && style.view.planarWorldSpan > 0;
+    this.perspectiveMode = style.perspective > 0;
     p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
     p[5] = style.curvature; p[6] = style.perspective;
     p[7] = matrix[0]; p[8] = matrix[4]; p[9] = matrix[9]; p[10] = matrix[5];
@@ -899,7 +1009,22 @@ export class UnifiedRaster {
         }
       }
     }
-    this.cancelDetails(this.pinned);
+    // 透视 2.5D/3D 模式下，中键上下变倾角或连续缩放会微调目标集合；保留少量作为新目标
+    // 祖先或直接子块的在途下载，避免同一 quadkey 被反复中止重发，同时保证远距跳转立即取消。
+    let retain = this.pinned;
+    if (this.perspectiveMode && this.activeTiles.size > 0) {
+      let retainedExtra = 0;
+      for (const [key, activeTile] of this.activeTiles) {
+        if (this.pinned.has(key)) continue;
+        if (retainedExtra >= RETAINED_INFLIGHT_LIMIT) break;
+        if (target.some((leaf) => isAncestorOrNearChild(activeTile, leaf))) {
+          if (retain === this.pinned) retain = new Set(this.pinned);
+          retain.add(key);
+          retainedExtra++;
+        }
+      }
+    }
+    this.cancelDetails(retain);
     // Never draw the parent underneath a depressed terrain patch; the parent
     // could win Reversed-Z and cover otherwise valid pixels in a valley.
     this.visible = this.ancestors(target);
@@ -908,47 +1033,166 @@ export class UnifiedRaster {
   }
 
   /**
-   * Start the next group of downloads. A failed child keeps its parent until retry.
+   * Record a permanently unavailable detail tile (`404`/`410`/`204`/empty blob) in a bounded LRU
+   * so the scheduler stops retrying nonexistent high-zoom URLs and promotes its parent level.
+   * @param key Canonical `z/x/y` tile key.
+   * @example this.markMissing('17/104850/52420')
+   */
+  private markMissing(key: string): void {
+    if (this.missing.has(key)) {
+      this.missing.delete(key);
+    } else if (this.missing.size >= MISSING_TILE_LIMIT) {
+      const oldest = this.missing.values().next().value;
+      if (oldest !== undefined) this.missing.delete(oldest);
+    }
+    this.missing.add(key);
+  }
+
+  /**
+   * Find the highest zoom level currently cached for a target tile or any of its ancestors.
+   * @param coord Target tile coordinate.
+   * @returns Nearest cached zoom level, or `-1` if no ancestor is resident yet.
+   * @example this.nearestCachedLevel(tile(16, 52806, 26058))
+   */
+  private nearestCachedLevel(coord: Tile): number {
+    const base = this.roots[0].z;
+    for (let z = coord.z; z >= base; z--) {
+      const span = 2 ** (coord.z - z);
+      const key = z + '/' + Math.floor(coord.x / span) + '/' + Math.floor(coord.y / span);
+      if (this.cache.has(key)) return z;
+    }
+    return -1;
+  }
+
+  /**
+   * Walk upward from a permanently missing detail tile to the nearest ancestor not known to be missing.
+   * @param coord Missing leaf tile coordinate.
+   * @returns Nearest available or downloadable ancestor tile (at least `this.roots[0].z`).
+   * @example this.resolveNonMissingAncestor(tile(17, 104850, 52420))
+   */
+  private resolveNonMissingAncestor(coord: Tile): Tile {
+    const base = this.roots[0].z;
+    for (let z = coord.z - 1; z > base; z--) {
+      const span = 2 ** (coord.z - z);
+      const candidate = tile(z, Math.floor(coord.x / span), Math.floor(coord.y / span));
+      if (!this.missing.has(candidate.key)) return candidate;
+    }
+    const rootSpan = 2 ** (coord.z - base);
+    return tile(base, Math.floor(coord.x / rootSpan), Math.floor(coord.y / rootSpan));
+  }
+
+  /**
+   * Start the next group of downloads. Missing `&n=z`/404 detail tiles promote their parent level
+   * immediately instead of blocking for 30s; rapid 3D zoom jumps also preload a compact regional
+   * stepping-stone ancestor ahead of distant horizon tiles.
    * @example this.pump()
    */
   private pump(): void {
     if (this.disposed || this.generation) return;
     let complete = true;
+    let cachedDesiredCount = 0;
+    const promotedAncestors: Tile[] = [];
+    const normalDownloads: Tile[] = [];
+    const seenQueue = new Set<string>();
+
     for (const coord of this.desired) {
       const key = coord.key;
-      if (this.cache.has(key)) continue;
+      if (this.cache.has(key)) {
+        cachedDesiredCount++;
+        continue;
+      }
+      if (this.missing.has(key)) {
+        // 缺失的高缩放叶节点直接回退至最近未标记缺失的祖先，立即下载真实可用的次高层影像。
+        const fallback = this.resolveNonMissingAncestor(coord);
+        if (this.cache.has(fallback.key)) continue;
+        complete = false;
+        if (!seenQueue.has(fallback.key)) {
+          seenQueue.add(fallback.key);
+          promotedAncestors.push(fallback);
+        }
+        continue;
+      }
       complete = false;
+      if (!seenQueue.has(key)) {
+        seenQueue.add(key);
+        normalDownloads.push(coord);
+      }
+    }
+
+    // 大跨度透视缩放冷启动（视口过半目标未缓存且距最近缓存祖先 >= 4 级）时，
+    // 预先插入最多 2 块区域垫脚石祖先（约 coord.z - 4），~100 ms 内即消除 z=1 糊图。
+    const steppingStones: Tile[] = [];
+    if (
+      this.perspectiveMode &&
+      normalDownloads.length > 0 &&
+      cachedDesiredCount < this.desired.length / 2
+    ) {
+      const base = this.roots[0].z;
+      for (const coord of normalDownloads) {
+        if (steppingStones.length >= STEPPING_STONE_LIMIT) break;
+        const ancZ = this.nearestCachedLevel(coord);
+        if (ancZ < 0 || coord.z - ancZ < STEPPING_STONE_GAP) continue;
+        const stepZ = Math.max(
+          base + 1,
+          Math.min(coord.z - 2, Math.max(ancZ + 2, coord.z - STEPPING_STONE_OFFSET)),
+        );
+        if (stepZ <= ancZ || stepZ >= coord.z) continue;
+        const span = 2 ** (coord.z - stepZ);
+        const stone = tile(stepZ, Math.floor(coord.x / span), Math.floor(coord.y / span));
+        if (this.cache.has(stone.key) || this.missing.has(stone.key) || seenQueue.has(stone.key)) continue;
+        seenQueue.add(stone.key);
+        steppingStones.push(stone);
+      }
+    }
+
+    // 优先级顺序：404 替代父块 → 1~2 块大跨度垫脚石祖先 → 近到远常规前景/中景/远景叶节点。
+    const workQueue = promotedAncestors.length || steppingStones.length
+      ? [...promotedAncestors, ...steppingStones, ...normalDownloads]
+      : normalDownloads;
+
+    for (const coord of workQueue) {
+      const key = coord.key;
+      if (this.cache.has(key)) continue;
       if (this.active.size >= CONCURRENCY) break;
       if (this.active.has(key) || this.retries.has(key)) continue;
       const controller = new AbortController();
       this.active.set(key, controller);
+      this.activeTiles.set(key, coord);
       void this.load(coord, controller).then(entry => {
         if (this.active.get(key) !== controller) { entry.draw.destroy(); return; }
         this.cache.set(key, entry);
         this.bytes += entry.bytes;
-        if (this.relief || this.panParents.size) {
-          // A single completed bitmap improves its own patch immediately.
+        if (this.relief || this.panParents.size || this.perspectiveMode) {
+          // A single completed bitmap improves its own patch immediately in relief, 2D pan, and 2.5D/3D progressive modes.
           this.bound = undefined;
           this.options.dirty();
         }
       }).catch(cause => {
         if (this.active.get(key) !== controller || controller.signal.aborted) return;
+        if (coord.z > this.roots[0].z && isMissingTileError(cause)) {
+          // Permanent `&n=z`/404/empty leaf: mark missing without 30s retry lock so finally->pump() fetches parent immediately.
+          this.markMissing(key);
+          this.bound = undefined;
+          this.options.dirty();
+          return;
+        }
         this.retries.set(key, setTimeout(() => {
           this.retries.delete(key);
           this.pump();
         }, RETRY_MS));
-        if (this.relief) this.options.dirty();
+        if (this.relief || this.perspectiveMode) this.options.dirty();
         this.options.report(cause instanceof GeoForgeError ? cause : new GeoForgeError(
           GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster detail failed.', { key }, cause instanceof Error ? cause : undefined));
       }).finally(() => {
         if (this.active.get(key) !== controller) return;
         this.active.delete(key);
+        this.activeTiles.delete(key);
         this.pump();
       });
     }
     for (const [key, resident] of this.cache) {
       if (this.bytes <= CACHE_BYTES) break;
-      if (this.pinned.has(key) || this.draped.has(key)) continue;
+      if (this.pinned.has(key) || this.draped.has(key) || this.perspectiveResident.has(key)) continue;
       this.cache.delete(key);
       this.bytes -= resident.bytes;
       resident.draw.destroy();
@@ -1034,13 +1278,19 @@ export class UnifiedRaster {
       return;
     }
     if (preload) return;
-    for (const coord of this.panParents.size ? this.desired : this.visible) {
-      const entry = this.cache.get(coord.key);
-      if (entry) {
-        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) this.drawn++;
-      } else {
-        const parent = this.panParents.get(coord.key);
-        if (parent) this.drawGap(pass, style, opacity, coord, parent);
+    // 透视 2.5D/3D 非地形路径：使用四叉树渐进不重叠绘制（对标 Cesium QuadtreePrimitive），
+    // 已就绪前景高清瓦片始终保持清晰，不因个别邻居或远景瓦片在途/404 而整球坍缩回 z=1。
+    if (style.perspective > 0 && this.desired.length > 0 && this.source.maxZoom > this.roots[0].z) {
+      this.encodePerspective(pass, style, opacity, harmonics);
+    } else {
+      for (const coord of this.panParents.size ? this.desired : this.visible) {
+        const entry = this.cache.get(coord.key);
+        if (entry) {
+          if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) this.drawn++;
+        } else {
+          const parent = this.panParents.get(coord.key);
+          if (parent) this.drawGap(pass, style, opacity, coord, parent);
+        }
       }
     }
     if (this.drawn > 0) {
@@ -1048,6 +1298,251 @@ export class UnifiedRaster {
       // 仅记录完整无拼缝的精细 2D 覆盖，平移缺口或世界根层不覆盖已有清晰快照。
       if (!this.panParents.size && this.visible !== this.roots && this.visible.length > 0) {
         this.bridgeTiles = this.visible;
+      }
+    }
+  }
+
+  /**
+   * 尝试将单个尚未缓存的叶瓦片向下展开为最多 `depthLeft` 层完整已缓存的子孙瓦片，
+   * 对标 Cesium `canRenderWithoutLosingDetail`，防止轻微变倾角或拉远时丢失已渲染清晰细节。
+   * @param coord 未缓存的目标叶瓦片。
+   * @param depthLeft 允许向下检查的最大深度。
+   * @param out 收集命中的已缓存子孙瓦片。
+   * @returns 全部 4 个象限均被缓存完整覆盖时返回 `true`。
+   * @example this.collectCachedDescendants(leaf, 2, out)
+   */
+  private collectCachedDescendants(coord: Tile, depthLeft: number, out: Tile[]): boolean {
+    if (this.cache.has(coord.key)) {
+      out.push(coord);
+      return true;
+    }
+    if (depthLeft <= 0 || coord.z >= this.source.maxZoom) return false;
+    const startLen = out.length;
+    const childZ = coord.z + 1;
+    const baseX = coord.x * 2;
+    const baseY = coord.y * 2;
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = 0; dx < 2; dx++) {
+        if (!this.collectCachedDescendants(tile(childZ, baseX + dx, baseY + dy), depthLeft - 1, out)) {
+          out.length = startLen;
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 获取或构建单个叶瓦片的轻量平坦双网格回退补丁（无高程，`heights` 为空），
+   * 通过 `uv` 子矩形精确借用最近已缓存祖先纹理，受 `FALLBACK_PATCH_LIMIT` LRU 约束。
+   * @param leaf 尚未到达的目标叶瓦片。
+   * @param ancestor 缓存中最近的祖先瓦片。
+   * @returns 可直接传入 `UnifiedDraw.encode()` 的 `SurfacePatch`。
+   * @example this.acquireFallbackPatch(leaf, ancestor)
+   */
+  private acquireFallbackPatch(leaf: Tile, ancestor: Tile): SurfacePatch {
+    let patch = this.fallbackPatches.get(leaf.key);
+    if (patch) {
+      // 刷新 LRU 顺序，热点回退叶不被提前淘汰。
+      this.fallbackPatches.delete(leaf.key);
+      this.fallbackPatches.set(leaf.key, patch);
+    } else {
+      const rawSegments = (this.options.geographic ? 128 : 192) / 2 ** leaf.z;
+      const segments = Math.max(4, Math.min(FALLBACK_MAX_SEGMENTS, Math.round(rawSegments)));
+      const mesh = buildDualGrid({
+        x: leaf.x,
+        y: leaf.y,
+        z: leaf.z,
+        geographic: this.options.geographic,
+        segments,
+        extendPoles: !this.options.geographic,
+      });
+      const vertexUsage = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : FALLBACK_VERTEX_USAGE;
+      const vertices = this.options.services.uploader.uploadFromTransferable(
+        mesh.buffer as ArrayBuffer,
+        vertexUsage,
+        'world-fallback-patch',
+      );
+      patch = {
+        tile: leaf,
+        segments,
+        heights: EMPTY_HEIGHTS,
+        vertices,
+        count: mesh.length / UNIFIED_VERTEX_FLOATS,
+        texture: ancestor.key,
+        uv: new Float32Array(3),
+      };
+      this.fallbackPatches.set(leaf.key, patch);
+    }
+    const span = 2 ** (leaf.z - ancestor.z);
+    patch.texture = ancestor.key;
+    patch.uv[0] = 1 / span;
+    patch.uv[1] = (leaf.x % span) / span;
+    patch.uv[2] = (leaf.y % span) / span;
+    return patch;
+  }
+
+  /**
+   * 释放单个平坦回退补丁持有的 L1 顶点缓冲与独立帧 Uniform 缓冲。
+   * @param patch 待释放的回退补丁。
+   * @example this.releaseFallbackPatch(patch)
+   */
+  private releaseFallbackPatch(patch: SurfacePatch): void {
+    if (patch.vertices) {
+      this.options.services.bufferPool.release(patch.vertices);
+      patch.vertices = undefined;
+    }
+    if (patch.frame) {
+      this.options.services.bufferPool.release(patch.frame.uniform);
+      patch.frame = undefined;
+    }
+  }
+
+  /**
+   * 释放全部缓存的平坦回退补丁，确保重建、挂起与销毁时零显存泄漏。
+   * @example this.clearFallbackPatches()
+   */
+  private clearFallbackPatches(): void {
+    for (const patch of this.fallbackPatches.values()) {
+      this.releaseFallbackPatch(patch);
+    }
+    this.fallbackPatches.clear();
+  }
+
+  /**
+   * 解析并编码 2.5D/3D 透视视图的不重叠四叉树渐进绘制集合：
+   * - 若某已缓存内部祖先下没有任何更细的已缓存子孙，直接原生绘制该祖先一次（零额外几何、零重复纹理调用）。
+   * - 若某分支已有更细的清晰瓦片驻留，则仅对同分支下尚未到达的叶节点以轻量回退补丁借用祖先 UV 子矩形，
+   *   实现数学上严格的零重叠、零 Z-fighting、单块到达即提锐。
+   * @param pass 共享的场景几何通道。
+   * @param style 当前帧投影与相机。
+   * @param opacity 图层不透明度。
+   * @param harmonics 墨卡托极区二阶谐波系数（可选）。
+   * @example this.encodePerspective(pass, style, 1, harmonics)
+   */
+  private encodePerspective(
+    pass: GPURenderPassEncoder,
+    style: UnifiedStyle,
+    opacity: number,
+    harmonics?: Float32Array,
+  ): void {
+    const rootZ = this.roots[0].z;
+    const effectiveLeaves: Tile[] = [];
+    for (const leaf of this.desired) {
+      if (this.cache.has(leaf.key)) {
+        effectiveLeaves.push(leaf);
+      } else if (!this.collectCachedDescendants(leaf, DESCENDANT_REUSE_DEPTH, effectiveLeaves)) {
+        effectiveLeaves.push(leaf);
+      }
+    }
+
+    // 构造从世界根层到有效叶节点的最小前缀四叉树，并标记拥有更细缓存子孙的内部祖先。
+    const childrenByNode = new Map<string, Tile[]>();
+    const childKeysByNode = new Map<string, Set<string>>();
+    const hasCachedDescendant = new Set<string>();
+    const touchedRoots = new Set<string>();
+    let anyCachedBelowRoots = false;
+
+    for (const leaf of effectiveLeaves) {
+      let cur = leaf;
+      let seenCachedBelow = this.cache.has(leaf.key);
+      if (seenCachedBelow && leaf.z > rootZ) anyCachedBelowRoots = true;
+      while (cur.z > rootZ) {
+        const parent = tile(cur.z - 1, Math.floor(cur.x / 2), Math.floor(cur.y / 2));
+        let kids = childrenByNode.get(parent.key);
+        let kidKeys = childKeysByNode.get(parent.key);
+        if (!kids || !kidKeys) {
+          kids = [];
+          kidKeys = new Set<string>();
+          childrenByNode.set(parent.key, kids);
+          childKeysByNode.set(parent.key, kidKeys);
+        }
+        if (!kidKeys.has(cur.key)) {
+          kidKeys.add(cur.key);
+          kids.push(cur);
+        }
+        if (seenCachedBelow) {
+          hasCachedDescendant.add(parent.key);
+        }
+        if (this.cache.has(parent.key)) {
+          seenCachedBelow = true;
+          if (parent.z > rootZ) anyCachedBelowRoots = true;
+        }
+        cur = parent;
+      }
+      touchedRoots.add(cur.key);
+    }
+
+    this.perspectiveResident.clear();
+    // 冷启动或缓存中仅有根层时直接提交完整世界根矩阵，保持零额外几何与全球完整兜底。
+    if (!anyCachedBelowRoots) {
+      for (const root of this.roots) {
+        const entry = this.cache.get(root.key);
+        if (!entry) continue;
+        this.perspectiveResident.add(root.key);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+          this.drawn++;
+        }
+      }
+      return;
+    }
+
+    const plan: PerspectiveDrawItem[] = [];
+    const emit = (node: Tile, nearestCached: Tile): void => {
+      const isCached = this.cache.has(node.key);
+      const anc = isCached ? node : nearestCached;
+      const kids = childrenByNode.get(node.key);
+      if (!kids || kids.length === 0) {
+        if (isCached) {
+          plan.push({ kind: 'resident', tile: node });
+        } else {
+          plan.push({ kind: 'fallback', tile: node, ancestor: anc });
+        }
+        return;
+      }
+      if (isCached && !hasCachedDescendant.has(node.key)) {
+        // 本子树内无任何更细缓存块，直接绘制本已缓存祖先一次即可完整覆盖且零重叠。
+        plan.push({ kind: 'resident', tile: node });
+        return;
+      }
+      for (const child of kids) {
+        emit(child, anc);
+      }
+    };
+
+    for (const root of this.roots) {
+      if (!touchedRoots.has(root.key)) continue;
+      emit(root, root);
+    }
+
+    const usedFallbacks = new Set<string>();
+    for (const item of plan) {
+      if (item.kind === 'resident') {
+        const entry = this.cache.get(item.tile.key);
+        if (!entry) continue;
+        this.perspectiveResident.add(item.tile.key);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+          this.drawn++;
+        }
+      } else {
+        const entry = this.cache.get(item.ancestor.key);
+        if (!entry) continue;
+        this.perspectiveResident.add(item.ancestor.key);
+        usedFallbacks.add(item.tile.key);
+        const patch = this.acquireFallbackPatch(item.tile, item.ancestor);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, patch, false, harmonics)) {
+          this.drawn++;
+        }
+      }
+    }
+
+    // 超出 LRU 上限时淘汰本帧未使用的最旧平坦回退补丁，控制显存有界。
+    if (this.fallbackPatches.size > FALLBACK_PATCH_LIMIT) {
+      for (const [key, patch] of this.fallbackPatches) {
+        if (this.fallbackPatches.size <= FALLBACK_PATCH_LIMIT) break;
+        if (usedFallbacks.has(key)) continue;
+        this.fallbackPatches.delete(key);
+        this.releaseFallbackPatch(patch);
       }
     }
   }
@@ -1216,6 +1711,7 @@ export class UnifiedRaster {
     for (const [key, controller] of this.active) {
       if (retain?.has(key)) continue;
       this.active.delete(key);
+      this.activeTiles.delete(key);
       controller.abort();
     }
     for (const [key, timer] of this.retries) {
@@ -1233,6 +1729,8 @@ export class UnifiedRaster {
   suspend(): void {
     this.cancelDetails();
     this.panParents.clear();
+    this.perspectiveResident.clear();
+    this.clearFallbackPatches();
     this.flatBridge = false;
     this.bridgeTiles = [];
     this.focus = undefined;
@@ -1260,6 +1758,9 @@ export class UnifiedRaster {
     this.terrainPipelinePending = undefined;
     this.cancelDetails();
     this.requests.cancelAll();
+    this.clearFallbackPatches();
+    this.missing.clear();
+    this.perspectiveResident.clear();
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();
     this.panParents.clear();

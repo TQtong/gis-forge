@@ -646,9 +646,11 @@ export class UnifiedDraw {
     a[46] = Number(style.atmosphere);
     a[47] = Number(shadow);
     a.set(style.sun, 48);
-    // Relief meshes and terrain-clamped circles share the same ENU target-elevation origin shift
-    // so markers stay locked to the mountain surface when panning or orbiting to other elevations.
-    a[51] = relief || terrainClamped ? (style.targetElevation ?? 0) * style.perspective : 0;
+    // Relief meshes with sampled elevations and terrain-clamped circles share the same ENU
+    // target-elevation origin shift; flat progressive imagery fallback patches (heights.length === 0)
+    // remain on the height = 0 ellipsoid identically to resident flat tiles.
+    const isElevationRelief = Boolean(relief && relief.heights.length > 0);
+    a[51] = isElevationRelief || terrainClamped ? (style.targetElevation ?? 0) * style.perspective : 0;
     // The same ancestor texture can be sampled by several siblings in one
     // command buffer. Queue writes to a shared uniform would keep only the last UV.
     a[52] = relief?.uv[0] ?? 1;
