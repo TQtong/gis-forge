@@ -91,6 +91,14 @@ const RELIEF_CHILD_HOLD_DEPTH = 2;
 const RELIEF_HOLD_MIN_GAP = 1;
 /** Upper bound on total relief meshes while temporarily holding cached child tiles on zoom-out. */
 const RELIEF_HOLD_LEAF_CAP = 120;
+/**
+ * Upper bound on disjoint flat complement tiles drawn around stale relief patches during a rapid
+ * zoom-out or fast pan; exceeding this count indicates extreme zoom divergence and falls back
+ * to full-viewport progressive rendering until the next terrain generation publishes.
+ */
+const TERRAIN_COMPLEMENT_LIMIT = 48;
+/** Maximum finest-level zoom divergence between stale relief patches and current cover before using full-viewport fallback. */
+const TERRAIN_COMPLEMENT_MAX_ZOOM_GAP = 3;
 /** Cap extra retained in-flight ancestor/child tiles during rapid zoom or tilt oscillation so fresh requests still run. */
 const RETAINED_INFLIGHT_LIMIT = 6;
 /** Regional base pyramid levels above root protected during Pass 1 LRU eviction so zoom-out never drops to z=1. */
@@ -237,6 +245,10 @@ export class UnifiedRaster {
   /** Set when lazy terrain pipeline compilation fails so subsequent frames fall back cleanly to CPU relief. */
   private terrainPipelineFailed = false;
   private meshTiles: Tile[] = [];
+  /** Memoized inputs & output for `resolveReliefComplement` so steady frames pay O(1) cost. */
+  private complementPatchesRef?: readonly SurfacePatch[];
+  private complementMeshRef?: readonly Tile[];
+  private complementCache: Tile[] | null = [];
   /** Coarser relief parents currently held as cached child meshes until their own imagery arrives. */
   private readonly heldReliefParents = new Set<string>();
   private readonly draped = new Set<string>();
@@ -558,6 +570,9 @@ export class UnifiedRaster {
       this.missing.clear();
       this.perspectiveResident.clear();
       this.heldReliefParents.clear();
+      this.complementPatchesRef = undefined;
+      this.complementMeshRef = undefined;
+      this.complementCache = [];
       this.draped.clear();
       this.bound = undefined;
       this.bytes = 0;
@@ -743,6 +758,9 @@ export class UnifiedRaster {
       this.relief?.destroy();
       this.relief = undefined;
       this.heldReliefParents.clear();
+      this.complementPatchesRef = undefined;
+      this.complementMeshRef = undefined;
+      this.complementCache = [];
       this.draped.clear();
       this.bound = undefined;
       return;
@@ -1463,6 +1481,18 @@ export class UnifiedRaster {
         // 首代地形网格就绪后原子切换至真实起伏地表，并解除旧 2D 桥接快照。
         this.flatBridge = false;
         this.bridgeTiles = [];
+        // 快速拉远或大跨度平移期间，上一代地形补丁可能无法覆盖新视口外缘；
+        // 计算与 live patches 严格不重叠的补集：少量缺口用补集无缝填补（零黑洞、零 Z-fighting），
+        // 极端跨级拉远（补集溢出）则临时切由全屏渐进/桥接底图兜底，直至新地形代发布。
+        const complement = this.resolveReliefComplement(patches);
+        if (complement === null) {
+          if (this.desired.length > 0 && this.source.maxZoom > this.roots[0].z) {
+            this.encodePerspective(pass, style, opacity, harmonics);
+          } else {
+            this.encodeBridge(pass, style, opacity);
+          }
+          return;
+        }
         const terrainPipeline = this.resolvedTerrainPipeline;
         if (terrainPipeline && patches[0]?.gpu) {
           this.terrainRenderer ??= new UnifiedTerrainRenderer(
@@ -1485,6 +1515,9 @@ export class UnifiedRaster {
               pass, style, 0, opacity, false, false, false, patch, false, harmonics,
             );
           }
+        }
+        if (complement.length > 0) {
+          this.encodeReliefComplement(pass, style, opacity, complement, harmonics);
         }
         return;
       }
@@ -1571,6 +1604,163 @@ export class UnifiedRaster {
     patch.uv[1] = (leaf.x % span) / span;
     patch.uv[2] = (leaf.y % span) / span;
     return patch;
+  }
+
+  /**
+   * 计算当前视口地形覆盖 `this.meshTiles` 相对正在绘制的 `patches` 的严格不重叠补集（`meshTiles \ patches`）。
+   * 稳态帧因 `patches` 与 `meshTiles` 引用未变走 O(1) 缓存；快速拉远/大跨度平移时精准补齐外缘缺失块，
+   * 杜绝出现暗蓝/黑色空洞，且与已发布 3D 地形补丁数学上零重叠、零深度冲突。
+   * @param patches 当前已发布的实时地形网格集合。
+   * @returns 空数组表示已 100% 覆盖；非空数组为待绘制的不重叠补集；`null` 表示缩放差距过大溢出上限需改走全屏渐进兜底。
+   * @example this.resolveReliefComplement(patches)
+   */
+  private resolveReliefComplement(patches: readonly SurfacePatch[]): Tile[] | null {
+    if (!this.meshTiles.length) return [];
+    if (this.complementPatchesRef === patches && this.complementMeshRef === this.meshTiles) {
+      return this.complementCache;
+    }
+    const rootZ = this.roots[0].z;
+    let maxPatchZ = rootZ;
+    let maxMeshZ = rootZ;
+    for (let i = 0; i < patches.length; i++) {
+      if (patches[i].tile.z > maxPatchZ) maxPatchZ = patches[i].tile.z;
+    }
+    for (let i = 0; i < this.meshTiles.length; i++) {
+      if (this.meshTiles[i].z > maxMeshZ) maxMeshZ = this.meshTiles[i].z;
+    }
+    if (maxPatchZ - maxMeshZ > TERRAIN_COMPLEMENT_MAX_ZOOM_GAP) {
+      this.complementPatchesRef = patches;
+      this.complementMeshRef = this.meshTiles;
+      this.complementCache = null;
+      return null;
+    }
+    const patchSet = new Set<string>();
+    const hasPatchBelow = new Set<string>();
+    for (let i = 0; i < patches.length; i++) {
+      const t = patches[i].tile;
+      patchSet.add(`${t.z}/${t.x}/${t.y}`);
+      let z = t.z - 1;
+      let x = Math.floor(t.x / 2);
+      let y = Math.floor(t.y / 2);
+      while (z >= rootZ) {
+        const key = `${z}/${x}/${y}`;
+        if (hasPatchBelow.has(key)) break;
+        hasPatchBelow.add(key);
+        z--;
+        x = Math.floor(x / 2);
+        y = Math.floor(y / 2);
+      }
+    }
+
+    const isCoveredByPatchOrAncestor = (node: Tile): boolean => {
+      if (patchSet.has(node.key)) return true;
+      let z = node.z - 1;
+      let x = Math.floor(node.x / 2);
+      let y = Math.floor(node.y / 2);
+      while (z >= rootZ) {
+        if (patchSet.has(`${z}/${x}/${y}`)) return true;
+        z--;
+        x = Math.floor(x / 2);
+        y = Math.floor(y / 2);
+      }
+      return false;
+    };
+
+    const complement: Tile[] = [];
+    const seenComplement = new Set<string>();
+    let overflow = false;
+
+    const collectUncovered = (node: Tile): void => {
+      if (overflow || isCoveredByPatchOrAncestor(node)) return;
+      if (!hasPatchBelow.has(node.key)) {
+        if (!seenComplement.has(node.key)) {
+          if (complement.length >= TERRAIN_COMPLEMENT_LIMIT) {
+            overflow = true;
+            return;
+          }
+          seenComplement.add(node.key);
+          complement.push(node);
+        }
+        return;
+      }
+      const childZ = node.z + 1;
+      const baseX = node.x * 2;
+      const baseY = node.y * 2;
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          collectUncovered(tile(childZ, baseX + dx, baseY + dy));
+          if (overflow) return;
+        }
+      }
+    };
+
+    for (let i = 0; i < this.meshTiles.length && !overflow; i++) {
+      collectUncovered(this.meshTiles[i]);
+    }
+
+    const result = overflow ? null : complement;
+    this.complementPatchesRef = patches;
+    this.complementMeshRef = this.meshTiles;
+    this.complementCache = result;
+    return result;
+  }
+
+  /**
+   * 编码与实时 3D 地形补丁严格不重叠的外缘补集瓦片，借用缓存中最近的影像纹理填补快速拉远过渡帧的空白边角。
+   * @param pass 共享的场景几何通道。
+   * @param style 当前帧投影与相机。
+   * @param opacity 图层不透明度。
+   * @param complement `resolveReliefComplement` 返回的不重叠缺失叶瓦片列表。
+   * @param harmonics 墨卡托极区二阶谐波系数（可选）。
+   * @example this.encodeReliefComplement(pass, style, 1, complement, harmonics)
+   */
+  private encodeReliefComplement(
+    pass: GPURenderPassEncoder,
+    style: UnifiedStyle,
+    opacity: number,
+    complement: readonly Tile[],
+    harmonics?: Float32Array,
+  ): void {
+    const rootZ = this.roots[0].z;
+    const usedFallbacks = new Set<string>();
+    for (let i = 0; i < complement.length; i++) {
+      const leaf = complement[i];
+      let level = Math.min(leaf.z, this.source.maxZoom);
+      let matched: Tile | undefined;
+      let entry: Resident | undefined;
+      for (; level >= rootZ; level--) {
+        const span = 2 ** (leaf.z - level);
+        const ax = Math.floor(leaf.x / span);
+        const ay = Math.floor(leaf.y / span);
+        const key = `${level}/${ax}/${ay}`;
+        const hit = this.touchCache(key);
+        if (hit) {
+          matched = tile(level, ax, ay);
+          entry = hit;
+          break;
+        }
+      }
+      if (!matched || !entry) continue;
+      if (matched.z === leaf.z && matched.x === leaf.x && matched.y === leaf.y) {
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+          this.drawn++;
+        }
+      } else {
+        usedFallbacks.add(leaf.key);
+        const patch = this.acquireFallbackPatch(leaf, matched);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, patch, false, harmonics)) {
+          this.drawn++;
+        }
+      }
+    }
+    if (this.fallbackPatches.size > FALLBACK_PATCH_LIMIT) {
+      for (const [key, patch] of this.fallbackPatches) {
+        if (this.fallbackPatches.size <= FALLBACK_PATCH_LIMIT) break;
+        if (usedFallbacks.has(key)) continue;
+        this.fallbackPatches.delete(key);
+        this.releaseFallbackPatch(patch);
+      }
+    }
   }
 
   /**
@@ -1986,6 +2176,9 @@ export class UnifiedRaster {
     this.panParents.clear();
     this.perspectiveResident.clear();
     this.heldReliefParents.clear();
+    this.complementPatchesRef = undefined;
+    this.complementMeshRef = undefined;
+    this.complementCache = [];
     this.clearFallbackPatches();
     this.flatBridge = false;
     this.bridgeTiles = [];
@@ -2018,6 +2211,9 @@ export class UnifiedRaster {
     this.missing.clear();
     this.perspectiveResident.clear();
     this.heldReliefParents.clear();
+    this.complementPatchesRef = undefined;
+    this.complementMeshRef = undefined;
+    this.complementCache = [];
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();
     this.panParents.clear();

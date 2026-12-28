@@ -79,6 +79,8 @@
    - **无地形均匀矩形覆盖按北到南扫描，整排屏外顶行抢占首批下载槽位**（`src/packages/scene/src/unified-raster.ts`）：`cover()` 在 `Z6.44 P0°` 等直视中尺度返回均匀矩形阵列，从屏幕外顶行 `y0 = floor(latY(north)) - 1` 开始遍历，导致首批 8 路并发几乎全部用于屏外边栏，右下角屏幕内瓦片最后才到达并出现 `z=1` 糊块闪动。
    - **地形开启拉远时 GPU 网格 16 ms 抢先切换，而无地形拉远要求 4 象限全齐才保活子块**（`src/packages/scene/src/unified-raster.ts`）：开启地形时 `UnifiedTerrain` 在 16 ms 内完成粗网格替换，未等粗父影像到达即以 `z=10` 或 `z=1` 贴图顶替已渲染的高清子网格；无地形时 `collectCachedDescendants` 要求 4/4 子象限全部命中，缺少 1 块就整片丢弃其余 3 块清晰子块。
    - **单轮 LRU 淘汰未刷新命中顺序且不保护低级区域金字塔，叠加 50% 垫脚石阈值断崖**（`src/packages/scene/src/unified-raster.ts`）：活跃祖先纹理从不刷新 `Map` 顺序导致已访问的 `z=2..5` 区域金字塔率先被逐出；当视口中 `>= 50%` 兄弟已缓存时垫脚石预加载被跳过，残留的 1~3 块空洞直接回退到 `z=1` 形成纯橄榄色闪块；同时 `perspectiveResident` 在 `encodePerspective` 刷新后未立即触发超限回收。
+8. **地形开启快速拉远时上一代局部地形网格未覆盖新暴露外缘导致暗蓝/黑色缺块闪动**（阶段 5 实时连拍定位，证据 `step_204_shot_7.png`）：
+   - `UnifiedTerrain` 的 `live` 仅覆盖上一视角的局部视锥+边距范围，当用户快速滚轮拉远（如 `Z6.62 -> Z5.42 -> Z4.22` 或 `Z14 -> Z2.6`），新地形代尚在 16 ms 分片采样构建期间，`UnifiedRaster.encode()` 仅绘制旧 `live` 补丁即返回，导致超出旧网格边界的新暴露地块直接透出深蓝/黑色背景空洞。
 
 ## 5. 修复过程
 
@@ -137,6 +139,15 @@
      - 并发提升至 `CONCURRENCY = 10`（保留在途有用祖先/子块上限 `RETAINED_INFLIGHT_LIMIT = 6`），`pump()` 将落差 `>= 3` 级的显眼空洞排在常规 1~2 级提锐之前，且只要存在 `>= 3` 个显眼空洞或任一 `>= 5` 级极端空洞即插入最多 3 块几何中点垫脚石（移除旧版 50% 兄弟缓存断崖）。
      - 在 `bindImagery()`、`update()` 与 `encodePerspective()` 中调用 `touchCache()` 刷新真实 LRU 访问顺序；`evictCache()` 实行两阶段淘汰（第一轮优先回收深层陈旧叶瓦片、保护 `roots.z + 4` 以内的区域金字塔祖先 `z <= 5`，第二轮严格执行 `96 MiB` 硬上限），并在 `encodePerspective()` 更新完当帧 `perspectiveResident` 后立即回收已不再引用的旧视角纹理。
 
+### 阶段 5：消除地形开启快速拉远时的外缘黑色缺块闪动（严格不重叠地形补集与跨级全屏兜底）
+
+1. **`src/packages/scene/src/unified-raster.ts`**：
+   - 新增 `resolveReliefComplement(patches)`：对当前视口地形覆盖 `this.meshTiles` 计算相对正在绘制的 `patches` 的严格不重叠补集（`meshTiles \ patches`，按 `patches` 与 `meshTiles` 引用 O(1) 缓存，稳态帧零开销）。
+   - **中等拉远/快速平移**（`maxPatchZ - maxMeshZ <= 3` 且补集数 `<= 48`）：继续保留全部实时 3D 地形网格起伏不压平，同时由 `encodeReliefComplement()` 追加绘制严格不重叠的补集瓦片，借用缓存中最近影像纹理（走有界 LRU `fallbackPatches`）瞬时补满外缘缺失区，数学上零重叠、零 Z-fighting、零黑洞。
+   - **极端跨级拉远**（`maxPatchZ - maxMeshZ > 3` 或补集溢出 `48`，如 `Z14 -> Z2.6`）：避免围绕极小旧地形岛生成数十个嵌套环形网格，自动切由 `encodePerspective` / `encodeBridge` 全屏无缝兜底，直至 `UnifiedTerrain` 新代发布。
+2. **`src/packages/scene/src/unified-draw.ts`**：
+   - 将平坦补集/桥接瓦片的 `targetElevation` 基准判定更新为 `Boolean(style.terrain) || isElevationRelief || terrainClamped`，确保开启地形时平坦补集与相邻 3D 地形补丁共用完全一致的 `view.vp` 高程基准，消除接缝台阶。
+
 ## 6. 修复验证与回归
 
 ### 阶段 1 验证（已完成）
@@ -169,7 +180,15 @@
 - `npm run build`：生产构建通过（14.90s）。
 - `git diff --check`：通过。
 
-*真实 WebGPU 浏览器全场景快速缩放/倾斜连拍回归验证即将执行并补充结果。*
+### 阶段 5 验证（已完成单元测试与构建，即将执行最终实时 WebGPU 连拍回归）
+
+- `npx vitest run tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts tests/runtime/request-cancellation.test.ts tests/gpu/uploader-3d-texture.test.ts tests/preset-25d/interaction.test.ts tests/app/studio-router-i18n.test.ts tests/app/studio-analysis-codegen.test.ts`：**7 个测试文件 / 104 个用例全部通过**（新增阶段 5 专项回归：稳态零补集、中等拉远 `Z7.2 -> Z5.42` 保留 3D 地形并由不重叠补集填满外缘、极端拉远 `Z14 -> Z2.6` 自动切全屏兜底与零显存泄漏）。
+- `npx tsc --noEmit`：通过（0 错误）。
+- `npm run check:deps`：通过（扫描 406 个 `.ts` 文件，0 分层违规）。
+- `npm run build`：生产构建通过（10.24s）。
+- `git diff --check`：通过。
+
+*真实 WebGPU 浏览器最终快速拉远连拍回归验证即将执行并补充结果。*
 
 ## 7. 结论与后续状态
 

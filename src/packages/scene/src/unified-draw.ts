@@ -672,11 +672,11 @@ export class UnifiedDraw {
     a[46] = Number(style.atmosphere);
     a[47] = Number(shadow);
     a.set(style.sun, 48);
-    // Relief meshes with sampled elevations and terrain-clamped circles share the same ENU
-    // target-elevation origin shift; flat progressive imagery fallback patches (heights.length === 0)
-    // remain on the height = 0 ellipsoid identically to resident flat tiles.
-    const isElevationRelief = Boolean(relief && relief.heights.length > 0);
-    a[51] = isElevationRelief || terrainClamped ? (style.targetElevation ?? 0) * style.perspective : 0;
+    // Relief meshes, terrain-clamped circles, and any flat bridge/complement patch drawn in a
+    // terrain-active frame share the same ENU target-elevation origin shift baked into view.vp;
+    // when terrain is disabled, flat progressive imagery stays on the height = 0 ellipsoid.
+    const alignTerrainDatum = Boolean(style.terrain) || Boolean(relief && relief.heights.length > 0) || terrainClamped;
+    a[51] = alignTerrainDatum ? (style.targetElevation ?? 0) * style.perspective : 0;
     // The same ancestor texture can be sampled by several siblings in one
     // command buffer. Queue writes to a shared uniform would keep only the last UV.
     a[52] = relief?.uv[0] ?? 1;

@@ -1756,4 +1756,105 @@ describe('unified raster lifetime', () => {
     raster.destroy();
     expect(gpu.releases).toBe(gpu.uploads);
   });
+
+  it('fills uncovered terrain perimeter holes with disjoint complement tiles on rapid zoom-out and falls back seamlessly on extreme jumps', async () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const { raster, submit, style, services } = setup({
+      geographic: true,
+      tms: true,
+      maxzoom: 2,
+      rootLevel: 0,
+    });
+    const uploadSpy = services.uploader.uploadFromTransferable as ReturnType<typeof vi.fn>;
+    const releaseSpy = services.bufferPool.release as ReturnType<typeof vi.fn>;
+    style.width = 1224;
+    style.height = 636;
+    await raster.initialize();
+
+    let elev = 500;
+    const terrain = {
+      revision: 1,
+      elevationRange: [-12000, 9000] as const,
+      exaggeration: 1.8,
+      lightDirection: [0, 0, 1] as const,
+      hillshade: 0.3,
+      sampleElevation: () => elev,
+    };
+
+    const renderTerrain = (zoom: number): string[] => {
+      style.terrain = terrain;
+      style.targetElevation = elev * 1.8;
+      style.perspective = 1;
+      style.curvature = 1;
+      style.view.update(107.9726, 34.2084, zoom, 0, 0, 1, 1, style.width, style.height, undefined, elev * 1.8);
+      raster.update(107.9726, 34.2084, zoom, style);
+      raster.updateTerrain(107.9726, 34.2084, zoom, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return [...gpu.draws];
+    };
+
+    // 1. 先稳定加载 Z=7.2 3D 地形（覆盖局部区域，不含 Z=5.42 新暴露外缘瓦片）。
+    renderTerrain(7.2);
+    await vi.waitFor(() => {
+      renderTerrain(7.2);
+      expect(raster.terrainTileCount).toBeGreaterThan(0);
+    }, { timeout: 4000 });
+    const steadyCount = raster.terrainTileCount;
+    const steadyDraws = renderTerrain(7.2);
+    // 稳态帧 patches 完全覆盖 meshTiles：补集为空，绘制数精确等于 terrainTileCount。
+    expect(steadyDraws).toHaveLength(steadyCount);
+
+    // 2. 阻塞新地形生成，模拟滚轮快速拉远 Z=7.2 -> Z=5.42（中等拉远）：
+    //    在保留全部 live 3D 地形补丁的同时，必须追加严格不重叠的补集瓦片填满新暴露外缘，零黑洞。
+    const terrainGate = Promise.withResolvers<void>();
+    const baseWorker = submit.getMockImplementation()!;
+    submit.mockImplementation(async (task) => {
+      await terrainGate.promise;
+      return baseWorker(task);
+    });
+    try {
+      const zoomedModerate = renderTerrain(5.42);
+      expect(raster.terrainTileCount).toBe(steadyCount);
+      expect(zoomedModerate.length).toBeGreaterThan(steadyCount);
+      expect(zoomedModerate.length).toBeLessThanOrEqual(steadyCount + 48);
+    } finally {
+      submit.mockImplementation(baseWorker);
+      terrainGate.resolve();
+    }
+
+    // 3. 极端跨级快速拉远（Z=14 -> Z=2.6）：先确认 Z=14 地形代已真实发布，再阻塞地形构建直接拉到全球 Z=2.6，
+    //    此时补集溢出上限，必须自动切由全屏渐进底图无缝覆盖全球（<= 32 瓦片，零黑洞/零孤岛）。
+    elev = 1400;
+    terrain.revision++;
+    renderTerrain(14);
+    await vi.waitFor(() => {
+      renderTerrain(14);
+      expect(raster.querySurfaceElevation(107.9726, 34.2084)).toBeCloseTo(1400 * 1.8, 0);
+    }, { timeout: 4000 });
+    const extremeGate = Promise.withResolvers<void>();
+    submit.mockImplementation(async (task) => {
+      await extremeGate.promise;
+      return baseWorker(task);
+    });
+    try {
+      const zoomedExtreme = renderTerrain(2.6);
+      expect(zoomedExtreme.length).toBeGreaterThan(0);
+      expect(zoomedExtreme.length).toBeLessThanOrEqual(32);
+    } finally {
+      submit.mockImplementation(baseWorker);
+      extremeGate.resolve();
+    }
+
+    // 放行后新 Z=2.6 地形发布并恢复稳态零补集。
+    await vi.waitFor(() => {
+      const settled = renderTerrain(2.6);
+      expect(raster.terrainTileCount).toBeGreaterThan(0);
+      expect(settled).toHaveLength(raster.terrainTileCount);
+    }, { timeout: 4000 });
+
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+    expect(releaseSpy.mock.calls.length).toBe(uploadSpy.mock.calls.length);
+  });
 });
