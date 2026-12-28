@@ -77,6 +77,15 @@ const RIGHT_DRAG_ZOOM_FACTOR = 5.0;
 const RIGHT_DRAG_MAX_RATIO = 0.5;
 
 /**
+ * 中键/Ctrl 倾斜旋转单次指针事件允许的最大位移占视口尺寸比率（对标 CesiumJS `maximumMovementRatio`）。
+ * 防止窗口失焦重入、指针跳变或卡顿积压导致单帧把 pitch 瞬间推至 89° 极值并冲垮瓦片调度。
+ */
+const TILT_DRAG_MAX_RATIO = 0.25;
+
+/** 中键/Ctrl 单次倾斜旋转位移限幅的保底像素值，确保小视口或合成交互手势仍保持线性手感。 */
+const TILT_DRAG_MIN_STEP_PX = 120;
+
+/**
  * 与 MapLibre 风格对齐的默认全局光照（与 core/types/style-spec LightSpec 一致）。
  */
 const DEFAULT_LIGHT: LightSpec = {
@@ -480,15 +489,24 @@ export class Map25D extends Map2D {
         return;
       }
 
+      // 按视口比例限制单次事件最大位移，防止离屏指针跳变一步将倾角推至地平线极值。
+      const rect = canvas.getBoundingClientRect();
+      const viewportWidth = Math.max(1, rect.width > 0 ? rect.width : canvas.clientWidth || 1);
+      const viewportHeight = Math.max(1, rect.height > 0 ? rect.height : canvas.clientHeight || 1);
+      const maxStepX = Math.max(TILT_DRAG_MIN_STEP_PX, viewportWidth * TILT_DRAG_MAX_RATIO);
+      const maxStepY = Math.max(TILT_DRAG_MIN_STEP_PX, viewportHeight * TILT_DRAG_MAX_RATIO);
+      const clampedDx = Math.max(-maxStepX, Math.min(maxStepX, dx));
+      const clampedDy = Math.max(-maxStepY, Math.min(maxStepY, dy));
+
       // dy > 0 (drag down) → pitch 增大（趋向地平线）；dy < 0 (drag up) → pitch 减小
       const newPitchDeg = clampPitchDeg(
-        this.getPitch() + dy * PITCH_SENSITIVITY_DEG,
+        this.getPitch() + clampedDy * PITCH_SENSITIVITY_DEG,
         maxPitchDeg,
       );
 
       // dx > 0 (drag right) → bearing 增大（顺时针）；dx < 0 → bearing 减小
       const newBearingDeg = normalizeBearingDeg(
-        this.getBearing() + dx * BEARING_SENSITIVITY_DEG,
+        this.getBearing() + clampedDx * BEARING_SENSITIVITY_DEG,
       );
 
       // 使用公共 API 更新权威状态（jumpTo 接受弧度制）

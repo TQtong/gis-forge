@@ -41,7 +41,7 @@ import {
 import { getAnalysisSpec } from './analysis-catalog.ts';
 import { generateLiveWorkbenchCode } from './codegen.ts';
 import { getStudioMessages } from './i18n.ts';
-import { DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
+import { DEFAULT_TERRAIN_URL, DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
 import { probeWebGPUAdapterInfo, publishTelemetry } from './telemetry-store.ts';
 import type {
   ActiveStyleState,
@@ -119,6 +119,46 @@ const SKETCH_LAYER_IDS = [
   'studio-sketch-line',
   'studio-sketch-points',
 ] as const;
+
+/** 工作台默认全局三维地形数据源 ID。 */
+const TERRAIN_SOURCE_ID = 'ugis-terrain';
+
+/** 工作台默认全局三维地形图层 ID。 */
+const TERRAIN_LAYER_ID = 'terrain-3d';
+
+/** 相机 HUD 交互期间节流刷新间隔（毫秒），兼顾实时反馈与低 React 开销。 */
+const CAMERA_HUD_THROTTLE_MS = 100;
+
+/**
+ * 汇总 MapFull 场景全部受管图层的真实可见瓦片数与缓存占用字节数。
+ * 栅格图层上报 `visibleTiles`，高程地形与影像层共同上报 `cacheBytes`。
+ *
+ * @param map - 当前活跃的 MapFull 实例
+ * @returns 实际可见瓦片数量与总缓存体积（MB）
+ */
+function readMapLayerTelemetry(map: MapFull): {
+  readonly visibleTiles: number;
+  readonly memoryMb: number;
+  readonly layerCount: number;
+} {
+  let visibleTiles = 0;
+  let cacheBytes = 0;
+  for (const layer of map.scene.layers.values()) {
+    const data = layer.getData?.();
+    if (!data || typeof data !== 'object') continue;
+    if ('visibleTiles' in data) {
+      visibleTiles += Number((data as { visibleTiles?: unknown }).visibleTiles) || 0;
+    }
+    if ('cacheBytes' in data) {
+      cacheBytes += Number((data as { cacheBytes?: unknown }).cacheBytes) || 0;
+    }
+  }
+  return {
+    visibleTiles,
+    memoryMb: Number((cacheBytes / (1024 * 1024)).toFixed(1)),
+    layerCount: map.scene.layers.size,
+  };
+}
 
 /** 角度转弧度系数（Globe3D 姿态接口使用弧度）。 */
 const DEG2RAD = Math.PI / 180;
@@ -310,6 +350,9 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     extrusionHeight: 140,
     terrainExaggeration: 1.8,
   });
+  // 通过 ref 持有最新地形高程夸张等样式值，供 map.ready() 回调安全读取且不触发引擎重建。
+  const styleStateRef = useRef<ActiveStyleState>(styleState);
+  styleStateRef.current = styleState;
 
   const [camera, setCamera] = useState<CameraTelemetry>({
     center: scene.center,
@@ -382,6 +425,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     let frameCount = 0;
     let fpsEpoch = performance.now();
     let lastHudPublish = 0;
+    let lastCameraSync = 0;
+    let cameraSyncTimer: number | null = null;
     // 光标经纬度直接写入 DOM ref 并合帧到 rAF，彻底避免拖拽期间高频 React 整树重渲染。
     let cursorRafId: number | null = null;
     if (cursorLabelRef.current) {
@@ -553,6 +598,69 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
         setLayers(initialManaged);
 
+        // 同步真实相机姿态与图层瓦片/显存遥测（兼顾高频拖拽节流与停稳后尾部齐平，避免停帧后 HUD 冻结旧值）
+        const syncCameraAndTiles = (fpsSample?: number): void => {
+          if (!mounted) return;
+          const center = map.getCenter();
+          const zoom = map.getZoom();
+          const pitch = map.getPitch();
+          const bearing = map.getBearing();
+          const stats = readMapLayerTelemetry(map);
+          setCamera({
+            center: [center[0], center[1]],
+            zoom,
+            pitch,
+            bearing,
+          });
+          setHudStats((prev) => ({
+            fps: fpsSample !== undefined ? fpsSample : prev.fps,
+            tiles: stats.visibleTiles,
+            memoryMb: stats.memoryMb,
+          }));
+          if (fpsSample !== undefined) {
+            publishTelemetry({
+              sourceName: `Studio Workbench · ${scene.nameZh}`,
+              mode: map.currentMode,
+              fps: fpsSample,
+              frameTimeMs: Number((1000 / Math.max(1, fpsSample)).toFixed(1)),
+              visibleTiles: stats.visibleTiles,
+              memoryMb: stats.memoryMb,
+              layerCount: stats.layerCount,
+            });
+          }
+        };
+
+        const scheduleCameraSync = (): void => {
+          if (!mounted) return;
+          const now = performance.now();
+          const elapsed = now - lastCameraSync;
+          if (elapsed >= CAMERA_HUD_THROTTLE_MS) {
+            if (cameraSyncTimer !== null) {
+              window.clearTimeout(cameraSyncTimer);
+              cameraSyncTimer = null;
+            }
+            lastCameraSync = now;
+            syncCameraAndTiles();
+            return;
+          }
+          if (cameraSyncTimer === null) {
+            cameraSyncTimer = window.setTimeout(() => {
+              cameraSyncTimer = null;
+              lastCameraSync = performance.now();
+              syncCameraAndTiles();
+            }, CAMERA_HUD_THROTTLE_MS - elapsed);
+          }
+        };
+
+        const onMoveEnd = (): void => {
+          if (cameraSyncTimer !== null) {
+            window.clearTimeout(cameraSyncTimer);
+            cameraSyncTimer = null;
+          }
+          lastCameraSync = performance.now();
+          syncCameraAndTiles();
+        };
+
         // 实时遥测采集与事件监听
         const onRender = (): void => {
           if (!mounted) return;
@@ -564,33 +672,18 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
             fpsEpoch = now;
             if (now - lastHudPublish >= 350) {
               lastHudPublish = now;
-              const center = map.getCenter();
-              const zoom = map.getZoom();
-              const pitch = map.getPitch();
-              const bearing = map.getBearing();
-              const visibleCount = map.scene.layers.size;
-              setCamera({
-                center: [center[0], center[1]],
-                zoom,
-                pitch,
-                bearing,
-              });
-              setHudStats((prev) => ({
-                ...prev,
-                fps,
-                tiles: Math.max(4, visibleCount * 4),
-                memoryMb: Number((18 + visibleCount * 4.2).toFixed(1)),
-              }));
-              publishTelemetry({
-                sourceName: `Studio Workbench · ${scene.nameZh}`,
-                mode: map.currentMode,
-                fps,
-                frameTimeMs: Number((1000 / Math.max(1, fps)).toFixed(1)),
-                visibleTiles: Math.max(4, visibleCount * 4),
-                memoryMb: Number((18 + visibleCount * 4.2).toFixed(1)),
-                layerCount: visibleCount,
-              });
+              lastCameraSync = now;
+              syncCameraAndTiles(fps);
             }
+          } else if (now - lastHudPublish >= 350) {
+            // 按需渲染在瓦片加载完毕后可能不再进入 650 ms FPS 窗口，仍需刷新真实瓦片数与显存占用。
+            lastHudPublish = now;
+            const stats = readMapLayerTelemetry(map);
+            setHudStats((prev) =>
+              prev.tiles === stats.visibleTiles && prev.memoryMb === stats.memoryMb
+                ? prev
+                : { ...prev, tiles: stats.visibleTiles, memoryMb: stats.memoryMb },
+            );
           }
         };
 
@@ -609,6 +702,9 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         };
 
         map.on('render', onRender);
+        map.on('move', scheduleCameraSync);
+        map.on('zoom', scheduleCameraSync);
+        map.on('moveend', onMoveEnd);
         map.on('error', onError);
 
         // 画布指针交互（区分点击拾取/标绘 vs 拖拽漫游）
@@ -803,6 +899,51 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
               setBasemap(credit.online ? 'online' : 'natural-earth');
               setBasemapNotice(credit.notice ?? credit.attribution);
             });
+
+            // 首帧就绪后再异步挂载全球 Quantized-Mesh 真实高程地形：
+            // 保持冷启动零网络等待，并借助 flatBridge + 懒编译地形管线平滑过渡到 GPU 顶点位移 3D 地形。
+            if (scene.hasTerrain) {
+              if (!map.getSource(TERRAIN_SOURCE_ID)) {
+                map.addSource(TERRAIN_SOURCE_ID, {
+                  type: 'cesium-terrain',
+                  url: DEFAULT_TERRAIN_URL,
+                });
+              }
+              if (!map.getLayer(TERRAIN_LAYER_ID)) {
+                map.addLayer({
+                  id: TERRAIN_LAYER_ID,
+                  type: 'cesium-terrain',
+                  source: TERRAIN_SOURCE_ID,
+                  paint: {
+                    'terrain-exaggeration': styleStateRef.current.terrainExaggeration,
+                    'terrain-ambient': 0.3,
+                    'terrain-light-direction': [-0.5, -0.7, 1],
+                  },
+                  layout: {
+                    'terrain-max-screen-space-error': 4,
+                  },
+                });
+              }
+              setLayers((prev) =>
+                prev.some((item) => item.id === TERRAIN_LAYER_ID)
+                  ? prev
+                  : [
+                      ...prev,
+                      {
+                        id: TERRAIN_LAYER_ID,
+                        name: '全球 3D 地形 (Quantized-Mesh)',
+                        nameEn: 'Global 3D Terrain (Quantized-Mesh)',
+                        kind: 'cesium-terrain',
+                        visible: true,
+                        opacity: 1,
+                        sourceId: TERRAIN_SOURCE_ID,
+                      },
+                    ],
+              );
+            }
+
+            // 首帧后立即刷新一次真实相机与瓦片遥测，防止空窗显示 0 tiles。
+            syncCameraAndTiles();
           })
           .catch((err) => {
             if (!mounted || abort.signal.aborted) return;
@@ -824,6 +965,10 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     return () => {
       mounted = false;
       abort.abort();
+      if (cameraSyncTimer !== null) {
+        window.clearTimeout(cameraSyncTimer);
+        cameraSyncTimer = null;
+      }
       if (cursorRafId !== null) {
         window.cancelAnimationFrame(cursorRafId);
         cursorRafId = null;

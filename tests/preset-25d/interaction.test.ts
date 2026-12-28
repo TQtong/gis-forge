@@ -188,4 +188,19 @@ describe('Map25D 鼠标交互分工（对标 CesiumJS：中键/Ctrl 倾斜旋转
       map.remove();
     }
   });
+
+  it('中键单次超大指针跳变会被按视口比例限幅，不会一帧直接将 pitch 甩到极值', async () => {
+    const { map, canvas } = await createMap({ pitch: 0, bearing: 0, maxPitch: 85 });
+    try {
+      // 1200×800 画布下 TILT_DRAG_MAX_RATIO = 0.25，单步垂直限幅为 200 px（60°），水平限幅为 300 px（150°）。
+      mouse(canvas, 'mousedown', 600, 400, 1);
+      mouse(window, 'mousemove', 1800, 1600, 1);
+      mouse(window, 'mouseup', 1800, 1600, 1);
+      expect(map.getPitch()).toBeCloseTo(60, 4);
+      expect(map.getPitch()).toBeLessThan(85);
+      expect(map.getBearing()).toBeCloseTo(150, 4);
+    } finally {
+      map.remove();
+    }
+  });
 });

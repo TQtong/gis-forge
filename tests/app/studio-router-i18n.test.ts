@@ -5,7 +5,12 @@ import {
   formatStudioHash,
   parseStudioHash,
 } from '../../src/studio/router.ts';
-import { DEFAULT_WORKBENCH_SCENE, getStudioScene, STUDIO_SCENES } from '../../src/studio/scenes.ts';
+import {
+  DEFAULT_TERRAIN_URL,
+  DEFAULT_WORKBENCH_SCENE,
+  getStudioScene,
+  STUDIO_SCENES,
+} from '../../src/studio/scenes.ts';
 import { getStudioMessages } from '../../src/studio/i18n.ts';
 import { GITHUB_REPO_URL } from '../../src/studio/StudioShell.tsx';
 import { formatWebGPUInitError } from '../../src/studio/WorkbenchPage.tsx';
@@ -109,10 +114,12 @@ describe('Studio router, i18n, and telemetry store', () => {
     }
   });
 
-  it('keeps both Examples Lab and Workbench preset cases cleared to 0 until new cases are added', () => {
+  it('keeps both Examples Lab and Workbench preset cases cleared to 0 while enabling default 3D terrain on base canvas', () => {
     expect(STUDIO_EXAMPLES).toHaveLength(0);
     expect(STUDIO_SCENES).toHaveLength(0);
     expect(WORKBENCH_BOOKMARKS).toHaveLength(0);
+    expect(DEFAULT_WORKBENCH_SCENE.hasTerrain).toBe(true);
+    expect(DEFAULT_TERRAIN_URL).toContain('/terrain/NhBLlMx3/');
     expect(getStudioScene('huashan')).toEqual(DEFAULT_WORKBENCH_SCENE);
     expect(getStudioScene()).toEqual(DEFAULT_WORKBENCH_SCENE);
   });

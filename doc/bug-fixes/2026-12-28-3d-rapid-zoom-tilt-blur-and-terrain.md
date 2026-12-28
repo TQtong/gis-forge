@@ -102,9 +102,18 @@
    - `UnifiedDraw` 上传瓦片位图时按 `floor(log2(max(w, h))) + 1` 分配完整 `mipLevelCount` 并调用 `services.uploader.generateMipmaps(this.texture)`；影像采样器开启 `addressModeU/V: 'clamp-to-edge'`、`minFilter/magFilter/mipmapFilter: 'linear'` 与 `maxAnisotropy: 16`。
    - 平坦着色器（`STYLE`）与 GPU 地形着色器（`TERRAIN_STYLE_MODULE`）均在片元入口的统一控制流（满足 W3C WGSL §12.5.1 均匀性分析）中先求 `dpdx`/`dpdy`，再使用 `textureSampleGrad(imagery, linearSampler, sampleUv, uvDx, uvDy)` 替代写死 LOD 0 的 `textureSampleLevel(..., 0.0)`，在大倾角地平线与陡坡区域激活完整硬件三线性 + 16× 各向异性过滤。
 
-### 阶段 3（待提交）：恢复工作台默认 Quantized-Mesh 3D 地形、真实 HUD 遥测与平滑倾角限幅
+### 阶段 3：恢复工作台默认 Quantized-Mesh 3D 地形、真实 HUD 遥测与平滑倾角限幅
 
-- 计划恢复 `#workbench` 默认基础地球 `cesium-terrain` 图层挂载（零预置案例卡片保持不变），接入真实瓦片/显存与相机移动事件，并在 `Map25D` 中键拖拽增加单事件比率限幅。
+1. **`src/studio/scenes.ts` 与 `src/studio/codegen.ts`**：
+   - 导出 `DEFAULT_TERRAIN_URL`（`https://sooncps.xwbuilders.com/api/ugis-dataprocess/v1/terrain/NhBLlMx3/`），并将 `DEFAULT_WORKBENCH_SCENE.hasTerrain` 恢复为 `true`，同时保持 `STUDIO_SCENES`、`STUDIO_EXAMPLES` 与 `WORKBENCH_BOOKMARKS` 严格为 `0`（零预置案例卡片）。
+   - `codegen.ts` 改为依据受管 `layers` 中是否存在 `cesium-terrain` 图层按需输出真实 `DEFAULT_TERRAIN_URL` 地形挂载代码，确保空图层配置仍生成干净基础 `MapFull` 代码。
+2. **`src/studio/WorkbenchPage.tsx`**：
+   - 在 `map.ready()` 解析后（保持冷启动首帧零网络阻塞）自动挂载 `ugis-terrain` 数据源与 `terrain-3d` 图层（默认 `terrain-exaggeration: 1.8`、`terrain-ambient: 0.3`、`terrain-max-screen-space-error: 4`），并将其注册到左侧“图层”抽屉受管列表与“地形高程夸张”滑块（支持一键开关与 `0×–3×` 实时调节）。
+   - 移除 `onRender` 中的静态假公式（`visibleCount * 4` / `18 + visibleCount * 4.2`），改为遍历 `map.scene.layers.values()` 读取真实 `visibleTiles` 与 `cacheBytes`。
+   - 挂载节流 `move`/`zoom` 与尾部 `moveend` 监听同步更新底部 `Z / P / B` 与瓦片/显存遥测，避免按需渲染停帧后 HUD 冻结在旧缩放级别。
+3. **`src/packages/preset-25d/src/map-25d.ts` 与 `src/packages/scene/src/unified-raster.ts`**：
+   - 对标 CesiumJS `maximumMovementRatio`，为中键/Ctrl 倾斜旋转增加单次指针事件视口比例限幅（`TILT_DRAG_MAX_RATIO = 0.25`，保底 `120 px`），防止离屏指针跳变一步把 `pitch` 甩至极值。
+   - 在 `UnifiedRaster.focusReady()` 中补充对 `this.missing` 焦点的非缺失祖先判定，防止 2.5D 地形模式在农村高频 `&n=z` 404 区域等待已缺失焦点。
 
 ## 6. 修复验证与回归
 
@@ -122,7 +131,15 @@
 - `npm run check:deps`：通过（扫描 406 个 `.ts` 文件，0 分层违规）。
 - `git diff --check`：通过。
 
-*阶段 3 及全量真实 WebGPU 浏览器端到端验证将在后续提交中补充。*
+### 阶段 3 验证（已完成）
+
+- `npx vitest run tests/preset-25d/interaction.test.ts tests/app/studio-router-i18n.test.ts tests/app/studio-analysis-codegen.test.ts tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts tests/runtime/request-cancellation.test.ts tests/gpu/uploader-3d-texture.test.ts`：**7 个测试文件 / 99 个用例全部通过**（含新增中键超大位移单步限幅测试、`DEFAULT_WORKBENCH_SCENE.hasTerrain === true` 与零预置案例断言）。
+- `npx tsc --noEmit`：通过（0 错误）。
+- `npm run check:deps`：通过（扫描 406 个 `.ts` 文件，0 分层违规）。
+- `npm run build`：生产构建通过（3.00s）。
+- `git diff --check`：通过。
+
+*真实 WebGPU 浏览器端到端回归验证即将执行并补充结果。*
 
 ## 7. 结论与后续状态
 

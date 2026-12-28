@@ -4,7 +4,7 @@
  * 实时生成可直接复制运行的 GIS-Forge SDK 代码，真正实现“所调即所得”。
  */
 
-import { getStudioScene } from './scenes.ts';
+import { DEFAULT_TERRAIN_URL, getStudioScene } from './scenes.ts';
 import type {
   ActiveStyleState,
   AnalysisRunRecord,
@@ -192,17 +192,22 @@ console.log('Picked geodetic:', pos);`;
     `map.addLayer({ id: 'basemap-layer', type: 'raster', source: 'basemap' });`,
   ];
 
-  const hasTerrainLayer =
-    scene.hasTerrain || state.layers.some((layer) => layer.kind === 'cesium-terrain');
+  const hasTerrainLayer = state.layers.some((layer) => layer.kind === 'cesium-terrain');
   if (hasTerrainLayer) {
     lines.push(
       ``,
       `// 真实 Quantized-Mesh 地形（GPU 顶点位移 + 法线山影）`,
-      `map.addSource('dem', {`,
+      `map.addSource('ugis-terrain', {`,
       `  type: 'cesium-terrain',`,
-      `  url: 'https://your-terrain-service/tiles/',`,
+      `  url: '${DEFAULT_TERRAIN_URL}',`,
       `});`,
-      `map.addLayer({ id: 'terrain-mesh', type: 'cesium-terrain', source: 'dem' });`,
+      `map.addLayer({`,
+      `  id: 'terrain-3d',`,
+      `  type: 'cesium-terrain',`,
+      `  source: 'ugis-terrain',`,
+      `  paint: { 'terrain-exaggeration': ${state.style.terrainExaggeration.toFixed(1)}, 'terrain-ambient': 0.3, 'terrain-light-direction': [-0.5, -0.7, 1] },`,
+      `  layout: { 'terrain-max-screen-space-error': 4 },`,
+      `});`,
       `map.setTerrainExaggeration(${state.style.terrainExaggeration.toFixed(1)});`,
     );
   }

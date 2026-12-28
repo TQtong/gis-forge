@@ -800,6 +800,11 @@ export class UnifiedRaster {
       const row = Math.max(0, Math.min(ny - 1, Math.floor(scheme.latY(lat, t.z))));
       if (t.x !== Math.floor(scheme.lngX(lon, t.z)) || t.y !== row) continue;
       if (this.retries.has(t.key) || this.cache.has(t.key)) return true;
+      if (this.missing.has(t.key)) {
+        // 焦点高清瓦片命中服务端 404/空体时，只要其降级后的真实祖先已驻留或进入退避，立即放行地形切换。
+        const fallback = this.resolveNonMissingAncestor(t);
+        if (this.cache.has(fallback.key) || this.retries.has(fallback.key)) return true;
+      }
       // Up to 4x magnification preserves a useful preview while zooming.
       for (let span = 2; span <= 4; span *= 2) {
         if (this.cache.has((t.z - Math.log2(span)) + '/' + Math.floor(t.x / span) + '/' + Math.floor(t.y / span)))
