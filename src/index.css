@@ -36,9 +36,9 @@
   --group-header-bg: rgba(148, 179, 219, 0.05);
   --spotlight-color: rgba(0, 229, 255, 0.14);
   --spotlight-border: rgba(0, 229, 255, 0.42);
-  --font-display: 'Space Grotesk', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
-  --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
-  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: 'Space Grotesk', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Cascadia Code', 'JetBrains Mono', 'Consolas', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 /* ── Photonic Daylight Lab Light Theme ── */

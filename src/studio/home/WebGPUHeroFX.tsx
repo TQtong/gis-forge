@@ -621,13 +621,86 @@ export function WebGPUHeroFX({
 
     let cancelled = false;
     let rafId = 0;
+    let idleWarmupId = 0;
+    let idleWarmupUsesRic = false;
     let device: GPUDevice | null = null;
     let uniformBuffer: GPUBuffer | null = null;
     let seedBuffer: GPUBuffer | null = null;
     let starBuffer: GPUBuffer | null = null;
     let lineBuffer: GPUBuffer | null = null;
-    const shapeBuffers: GPUBuffer[] = [];
+    // 10 种三维粒子形态按需懒构建：首帧仅生成初始形态，剩余 9 种在空闲帧逐个预热
+    const shapeBuffers: Array<GPUBuffer | null> = Array.from({ length: HERO_SHAPES.length }, () => null);
     let resizeObs: ResizeObserver | null = null;
+
+    /**
+     * 按需构建并上传指定索引的三维形态顶点缓冲（幂等缓存）。
+     * 既用于首帧仅构建当前形态以缩短启动耗时，也兜底用户双击立即随机切换时的同步获取。
+     *
+     * @param gpu - 已初始化的 WebGPU 设备实例
+     * @param idx - HERO_SHAPES 中的形态下标
+     * @returns 已上传至显存的实例顶点缓冲
+     */
+    const ensureShapeBuffer = (gpu: GPUDevice, idx: number): GPUBuffer => {
+      const existing = shapeBuffers[idx];
+      if (existing) return existing;
+      const shape = HERO_SHAPES[idx]!;
+      const verts = buildHeroShapeBuffer(shape.id);
+      const buf = gpu.createBuffer({
+        size: verts.byteLength,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      gpu.queue.writeBuffer(buf, 0, verts.buffer, verts.byteOffset, verts.byteLength);
+      shapeBuffers[idx] = buf;
+      return buf;
+    };
+
+    /**
+     * 兼容异步管线编译与同步回退的创建辅助函数。
+     * 并行触发全部 4 条 RenderPipeline 的编译，避免首帧被驱动串行编译阻塞。
+     *
+     * @param gpu - WebGPU 设备
+     * @param desc - 渲染管线描述符
+     * @returns 已编译完成的 GPURenderPipeline
+     */
+    const createPipelineParallel = (
+      gpu: GPUDevice,
+      desc: GPURenderPipelineDescriptor,
+    ): Promise<GPURenderPipeline> => {
+      if (typeof gpu.createRenderPipelineAsync === 'function') {
+        return gpu.createRenderPipelineAsync(desc);
+      }
+      return Promise.resolve(gpu.createRenderPipeline(desc));
+    };
+
+    /**
+     * 在浏览器空闲切片中逐个预热尚未构建的形态缓冲（每次仅构建 1 个，避免主线程长任务掉帧）。
+     *
+     * @param gpu - WebGPU 设备
+     */
+    const scheduleIdleShapeWarmup = (gpu: GPUDevice): void => {
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      const warmupOne = (): void => {
+        idleWarmupId = 0;
+        if (cancelled || !device) return;
+        const nextIdx = shapeBuffers.findIndex((buf) => buf === null);
+        if (nextIdx === -1) return;
+        ensureShapeBuffer(gpu, nextIdx);
+        // 还有剩余形态未预热时继续排入下一空闲切片
+        if (!cancelled && shapeBuffers.some((buf) => buf === null)) {
+          scheduleIdleShapeWarmup(gpu);
+        }
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        idleWarmupUsesRic = true;
+        idleWarmupId = win.requestIdleCallback(warmupOne, { timeout: 600 });
+      } else {
+        idleWarmupUsesRic = false;
+        idleWarmupId = window.setTimeout(warmupOne, 64);
+      }
+    };
 
     const uniformData = new Float32Array(UNIFORM_BYTE_SIZE / 4);
     const cycleSec = Math.max(2.0, cycleIntervalMs / 1000);
@@ -683,21 +756,129 @@ export function WebGPUHeroFX({
         resizeObs = new ResizeObserver(configureSize);
         resizeObs.observe(canvas);
 
-        // 预生成并一次性上传 10 种三维粒子形态、种子、全宽星尘与飞弧缓冲（总显存 < 1 MB）
+        // 创建 Uniform 缓冲、着色器模块与管线布局，随后立即并行启动 4 条管线的异步编译，
+        // 使 GPU 着色器编译与 CPU 首帧几何缓冲构建完全重叠。
         uniformBuffer = device.createBuffer({
           size: UNIFORM_BYTE_SIZE,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
 
-        for (const shape of HERO_SHAPES) {
-          const verts = buildHeroShapeBuffer(shape.id);
-          const buf = device.createBuffer({
-            size: verts.byteLength,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        const shaderModule = device.createShaderModule({
+          label: 'gis-forge-home-hero-fx-wgsl',
+          code: HERO_FX_WGSL,
+        });
+        // 开发模式异步上报着色器诊断信息，不在首帧关键路径上同步阻塞等待
+        if (import.meta.env.DEV && typeof shaderModule.getCompilationInfo === 'function') {
+          void shaderModule.getCompilationInfo().then((info) => {
+            if (cancelled) return;
+            const errs = info.messages.filter((m) => m.type === 'error');
+            if (errs.length > 0) {
+              console.error(
+                '[WebGPUHeroFX] WGSL compilation failed:',
+                errs.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join('\n'),
+              );
+            }
           });
-          device.queue.writeBuffer(buf, 0, verts.buffer, verts.byteOffset, verts.byteLength);
-          shapeBuffers.push(buf);
         }
+
+        const bindGroupLayout = device.createBindGroupLayout({
+          entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+        });
+        const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
+        const bindGroup = device.createBindGroup({
+          layout: bindGroupLayout,
+          entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
+        });
+
+        const additiveBlend: GPUBlendState = {
+          color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        };
+
+        const pipelinesPromise = Promise.all([
+          createPipelineParallel(device, {
+            layout: pipelineLayout,
+            vertex: { module: shaderModule, entryPoint: 'vs_bg' },
+            fragment: { module: shaderModule, entryPoint: 'fs_bg', targets: [{ format }] },
+            primitive: { topology: 'triangle-list' },
+          }),
+          createPipelineParallel(device, {
+            layout: pipelineLayout,
+            vertex: {
+              module: shaderModule,
+              entryPoint: 'vs_star',
+              buffers: [
+                {
+                  arrayStride: 4 * 4,
+                  stepMode: 'instance',
+                  attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+                },
+              ],
+            },
+            fragment: {
+              module: shaderModule,
+              entryPoint: 'fs_star',
+              targets: [{ format, blend: additiveBlend }],
+            },
+            primitive: { topology: 'triangle-list' },
+          }),
+          createPipelineParallel(device, {
+            layout: pipelineLayout,
+            vertex: {
+              module: shaderModule,
+              entryPoint: 'vs_line',
+              buffers: [
+                {
+                  arrayStride: 7 * 4,
+                  attributes: [
+                    { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                    { shaderLocation: 1, offset: 12, format: 'float32x4' },
+                  ],
+                },
+              ],
+            },
+            fragment: {
+              module: shaderModule,
+              entryPoint: 'fs_line',
+              targets: [{ format, blend: additiveBlend }],
+            },
+            primitive: { topology: 'line-list' },
+          }),
+          createPipelineParallel(device, {
+            layout: pipelineLayout,
+            vertex: {
+              module: shaderModule,
+              entryPoint: 'vs_particle',
+              buffers: [
+                {
+                  arrayStride: 4 * 4,
+                  stepMode: 'instance',
+                  attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+                },
+                {
+                  arrayStride: 4 * 4,
+                  stepMode: 'instance',
+                  attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }],
+                },
+                {
+                  arrayStride: 4 * 4,
+                  stepMode: 'instance',
+                  attributes: [{ shaderLocation: 2, offset: 0, format: 'float32x4' }],
+                },
+              ],
+            },
+            fragment: {
+              module: shaderModule,
+              entryPoint: 'fs_particle',
+              targets: [{ format, blend: additiveBlend }],
+            },
+            primitive: { topology: 'triangle-list' },
+          }),
+        ]);
+
+        // 与管线并行编译同步构建首帧所需几何缓冲：仅构建初始形态，其余 9 种延后空闲构建
+        ensureShapeBuffer(device, liveRef.current.fromShapeIdx);
+        ensureShapeBuffer(device, liveRef.current.toShapeIdx);
 
         const seedData = buildParticleSeedBuffer();
         seedBuffer = device.createBuffer({
@@ -720,121 +901,8 @@ export function WebGPUHeroFX({
         });
         device.queue.writeBuffer(lineBuffer, 0, lineData.buffer, lineData.byteOffset, lineData.byteLength);
 
-        const shaderModule = device.createShaderModule({
-          label: 'gis-forge-home-hero-fx-wgsl',
-          code: HERO_FX_WGSL,
-        });
-        if (typeof shaderModule.getCompilationInfo === 'function') {
-          const info = await shaderModule.getCompilationInfo();
-          if (cancelled) return;
-          const errs = info.messages.filter((m) => m.type === 'error');
-          if (errs.length > 0) {
-            if (import.meta.env.DEV) {
-              console.error(
-                '[WebGPUHeroFX] WGSL compilation failed:',
-                errs.map((m) => `L${m.lineNum}:${m.linePos} ${m.message}`).join('\n'),
-              );
-            }
-            emitFallback();
-            return;
-          }
-        }
-
-        const bindGroupLayout = device.createBindGroupLayout({
-          entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
-        });
-        const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-        const bindGroup = device.createBindGroup({
-          layout: bindGroupLayout,
-          entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
-        });
-
-        const additiveBlend: GPUBlendState = {
-          color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
-          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-        };
-
-        const bgPipeline = device.createRenderPipeline({
-          layout: pipelineLayout,
-          vertex: { module: shaderModule, entryPoint: 'vs_bg' },
-          fragment: { module: shaderModule, entryPoint: 'fs_bg', targets: [{ format }] },
-          primitive: { topology: 'triangle-list' },
-        });
-
-        const starPipeline = device.createRenderPipeline({
-          layout: pipelineLayout,
-          vertex: {
-            module: shaderModule,
-            entryPoint: 'vs_star',
-            buffers: [
-              {
-                arrayStride: 4 * 4,
-                stepMode: 'instance',
-                attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-              },
-            ],
-          },
-          fragment: {
-            module: shaderModule,
-            entryPoint: 'fs_star',
-            targets: [{ format, blend: additiveBlend }],
-          },
-          primitive: { topology: 'triangle-list' },
-        });
-
-        const linePipeline = device.createRenderPipeline({
-          layout: pipelineLayout,
-          vertex: {
-            module: shaderModule,
-            entryPoint: 'vs_line',
-            buffers: [
-              {
-                arrayStride: 7 * 4,
-                attributes: [
-                  { shaderLocation: 0, offset: 0, format: 'float32x3' },
-                  { shaderLocation: 1, offset: 12, format: 'float32x4' },
-                ],
-              },
-            ],
-          },
-          fragment: {
-            module: shaderModule,
-            entryPoint: 'fs_line',
-            targets: [{ format, blend: additiveBlend }],
-          },
-          primitive: { topology: 'line-list' },
-        });
-
-        const particlePipeline = device.createRenderPipeline({
-          layout: pipelineLayout,
-          vertex: {
-            module: shaderModule,
-            entryPoint: 'vs_particle',
-            buffers: [
-              {
-                arrayStride: 4 * 4,
-                stepMode: 'instance',
-                attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-              },
-              {
-                arrayStride: 4 * 4,
-                stepMode: 'instance',
-                attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }],
-              },
-              {
-                arrayStride: 4 * 4,
-                stepMode: 'instance',
-                attributes: [{ shaderLocation: 2, offset: 0, format: 'float32x4' }],
-              },
-            ],
-          },
-          fragment: {
-            module: shaderModule,
-            entryPoint: 'fs_particle',
-            targets: [{ format, blend: additiveBlend }],
-          },
-          primitive: { topology: 'triangle-list' },
-        });
+        const [bgPipeline, starPipeline, linePipeline, particlePipeline] = await pipelinesPromise;
+        if (cancelled) return;
 
         const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
         let lastFrameMs = performance.now();
@@ -997,9 +1065,9 @@ export function WebGPUHeroFX({
             pass.draw(totalLineVerts);
           }
 
-          // Pass 4：4,096 颗主体 10 态变形粒子（绑定 from/to 双形态缓冲 + 种子缓冲）
-          const fromBuf = shapeBuffers[st.fromShapeIdx]!;
-          const toBuf = shapeBuffers[st.toShapeIdx]!;
+          // Pass 4：4,096 颗主体 10 态变形粒子（绑定 from/to 双形态缓冲 + 种子缓冲，按需兜底构建）
+          const fromBuf = ensureShapeBuffer(device, st.fromShapeIdx);
+          const toBuf = ensureShapeBuffer(device, st.toShapeIdx);
           pass.setPipeline(particlePipeline);
           pass.setVertexBuffer(0, fromBuf);
           pass.setVertexBuffer(1, toBuf);
@@ -1034,6 +1102,8 @@ export function WebGPUHeroFX({
         };
 
         rafId = requestAnimationFrame(renderFrame);
+        // 首帧排入后启动空闲切片逐个预热其余 9 种形态缓冲
+        scheduleIdleShapeWarmup(device);
       } catch {
         if (!cancelled) {
           emitFallback();
@@ -1046,13 +1116,21 @@ export function WebGPUHeroFX({
     return () => {
       cancelled = true;
       if (rafId) cancelAnimationFrame(rafId);
+      if (idleWarmupId) {
+        const win = window as Window & { cancelIdleCallback?: (id: number) => void };
+        if (idleWarmupUsesRic && typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(idleWarmupId);
+        } else {
+          window.clearTimeout(idleWarmupId);
+        }
+      }
       resizeObs?.disconnect();
       uniformBuffer?.destroy();
       seedBuffer?.destroy();
       starBuffer?.destroy();
       lineBuffer?.destroy();
       for (const buf of shapeBuffers) {
-        buf.destroy();
+        buf?.destroy();
       }
       device?.destroy();
     };
