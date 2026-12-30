@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "check:bundle": "npx tsx scripts/check-bundle-size.ts",
     "check:deps": "npx tsx scripts/check-deps.ts",
+    "docs:api": "npx tsx scripts/generate-api-docs.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },
