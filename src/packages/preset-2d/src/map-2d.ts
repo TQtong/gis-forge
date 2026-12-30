@@ -433,6 +433,8 @@ export interface SourceSpec {
     readonly scheme?: 'geographic' | 'webmercator';
     /** Reverse XYZ rows when requesting a TMS directory. */
     readonly tmsFlipY?: boolean;
+    /** DEM elevation pixel encoding for `raster-dem` sources (`'mapbox'` or `'terrarium'`). */
+    readonly encoding?: 'mapbox' | 'terrarium';
     /** Screen-space error threshold in CSS pixels for a 3D Tiles source. */
     readonly maximumScreenSpaceError?: number;
     /** 内联 GeoJSON 或任意负载。 */

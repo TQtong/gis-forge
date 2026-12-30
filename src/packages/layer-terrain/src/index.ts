@@ -9,3 +9,17 @@ export type { TerrainLayer, TerrainLayerOptions } from './TerrainLayer.ts';
 // --- DEM → 三角网格构建器 ---
 export { buildTerrainMesh } from './terrain-mesh-builder.ts';
 export type { TerrainMesh, TerrainMeshOptions, DEMData } from './terrain-mesh-builder.ts';
+
+// --- 栅格 RGB DEM（Terrarium / Mapbox Terrain-RGB）统一地表高程图层 ---
+export {
+  createRasterDemElevationLayer,
+  decodeDemPngRgba,
+  decodeRgbElevationPixels,
+} from './RasterDemElevationLayer.ts';
+export type {
+  RasterDemEncoding,
+  DecodedDemPng,
+  RasterDemTileGrid,
+  RasterDemElevationLayerOptions,
+  RasterDemElevationLayer,
+} from './RasterDemElevationLayer.ts';

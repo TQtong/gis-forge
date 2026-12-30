@@ -27,6 +27,10 @@ import {
 import { computeSunDirectionECEF } from '../../globe/src/index.ts';
 import { UnifiedTileset } from '../../layer-3dtiles/src/index.ts';
 import { createTerrainElevationLayer, type TerrainElevationLayer } from '../../layer-cesium-terrain/src/index.ts';
+import {
+  createRasterDemElevationLayer,
+  type RasterDemElevationLayer,
+} from '../../layer-terrain/src/index.ts';
 import { UnifiedVectorTiles } from '../../layer-tile-vector/src/index.ts';
 import { matchesGeoJSONFilter } from '../../layer-geojson/src/index.ts';
 
@@ -75,6 +79,9 @@ const MAX_UNCONSTRAINED_INERTIA_LAT = 89.99;
 function wrapLongitudeDeg(lonDeg: number): number {
   return ((((lonDeg + 180) % 360) + 360) % 360) - 180;
 }
+
+/** Unified elevation provider union supported by MapFull (Quantized-Mesh 1.0 or RGB Raster DEM). */
+type MapFullTerrainLayer = TerrainElevationLayer | RasterDemElevationLayer;
 
 const KINDS = ['raster', 'fill', 'line', 'circle', 'fill-extrusion', 'mesh'] as const;
 
@@ -175,7 +182,7 @@ export class MapFull extends Map25D {
     targetShift: 0,
     elevationRange: this.terrainBounds,
   };
-  private readonly terrainLayers = new Map<string, TerrainElevationLayer>();
+  private readonly terrainLayers = new Map<string, MapFullTerrainLayer>();
   private frame?: UnifiedFrame;
   private readonly orbit = new UnifiedOrbit();
 
@@ -594,7 +601,7 @@ export class MapFull extends Map25D {
     const terrain = this.activeTerrain();
     // In 2.5D, a mounted DEM owns the surface even while its metadata loads.
     // Otherwise the first frames bypass terrain and submit a flat raster pass.
-    this.pose.terrain = v[5] > 0 && (v[6] === 0 || terrain?.provider.ready) ? terrain : undefined;
+    this.pose.terrain = v[5] > 0 && (v[6] === 0 || terrain?.isMetadataReady) ? terrain : undefined;
     const active = this.pose.terrain;
     if (active) {
       // Prefer the currently drawn relief mesh at focus so GPU geometry and camera
@@ -935,7 +942,7 @@ export class MapFull extends Map25D {
    * @returns Current elevation service, if enabled.
    * @example this.activeTerrain()
    */
-  private activeTerrain(): TerrainElevationLayer | undefined {
+  private activeTerrain(): MapFullTerrainLayer | undefined {
     if (!this.terrainLayers.size) return undefined;
     for (let i = this._layerOrder.length - 1; i >= 0; i--) {
       const layer = this.terrainLayers.get(this._layerOrder[i]);
@@ -1022,7 +1029,8 @@ export class MapFull extends Map25D {
   }
 
   /**
-   * Bind a quantized-mesh source to the current ENU camera and service lifetime.
+   * Bind a Quantized-Mesh (`cesium-terrain`) or RGB PNG (`raster-dem`) elevation source
+   * to the current ENU camera and service lifetime.
    * @param spec Elevation-only layer, registered alongside its imagery.
    * @param source Source key, including inline sources.
    * @example this.addTerrain(spec, 'terrain')
@@ -1036,11 +1044,17 @@ export class MapFull extends Map25D {
     const ambient = Number(paint?.['terrain-ambient'] ?? 0.3);
     const sse = Number(layout?.['terrain-max-screen-space-error'] ?? 4);
     const light = paint?.['terrain-light-direction'] ?? [-0.5, -0.7, 1];
-    const minZoom = spec.minzoom ?? 0,
-      maxZoom = spec.maxzoom ?? config?.maxzoom ?? 14;
+    const isRasterDem = spec.type === 'raster-dem';
+    const minZoom = spec.minzoom ?? config?.minzoom ?? 0;
+    const maxZoom = spec.maxzoom ?? config?.maxzoom ?? (isRasterDem ? 15 : 14);
+    const resolvedUrl = (isRasterDem ? config?.tiles?.[0] ?? config?.url : config?.url)?.trim() ?? '';
+    const encoding = config?.encoding ?? 'mapbox';
+    const maxAllowedZoom = isRasterDem ? 22 : 29;
+    const expectedSourceType = isRasterDem ? 'raster-dem' : 'cesium-terrain';
     if (
-      config?.type !== 'cesium-terrain' ||
-      !config.url?.trim() ||
+      config?.type !== expectedSourceType ||
+      !resolvedUrl ||
+      (isRasterDem && encoding !== 'terrarium' && encoding !== 'mapbox') ||
       ![exaggeration, opacity, ambient, sse, minZoom, maxZoom].every(Number.isFinite) ||
       exaggeration < 0 ||
       opacity < 0 ||
@@ -1052,7 +1066,7 @@ export class MapFull extends Map25D {
       !Number.isInteger(maxZoom) ||
       minZoom < 0 ||
       minZoom > maxZoom ||
-      maxZoom > 29 ||
+      maxZoom > maxAllowedZoom ||
       !Array.isArray(light) ||
       light.length !== 3 ||
       !light.every(Number.isFinite) ||
@@ -1062,25 +1076,46 @@ export class MapFull extends Map25D {
         source,
       });
     }
-    const terrain = createTerrainElevationLayer(
-      {
-        id: spec.id,
-        source,
-        url: config.url,
-        exaggeration,
-        opacity,
-        ambient,
-        maxScreenSpaceError: sse,
-        lightDirection: [light[0], light[1], light[2]],
-        minZoom,
-        maxZoom,
-        maxConcurrentRequests: TERRAIN_MAX_CONCURRENT_REQUESTS,
-        workers: this._workers,
-        paint,
-        layout,
-      },
-      this.world.view,
-    );
+    const terrain: MapFullTerrainLayer = isRasterDem
+      ? createRasterDemElevationLayer(
+          {
+            id: spec.id,
+            source,
+            url: resolvedUrl,
+            encoding,
+            tmsFlipY: config.tmsFlipY ?? false,
+            exaggeration,
+            opacity,
+            ambient,
+            maxScreenSpaceError: sse,
+            lightDirection: [light[0], light[1], light[2]],
+            minZoom,
+            maxZoom,
+            maxConcurrentRequests: TERRAIN_MAX_CONCURRENT_REQUESTS,
+            paint,
+            layout,
+          },
+          this.world.view,
+        )
+      : createTerrainElevationLayer(
+          {
+            id: spec.id,
+            source,
+            url: resolvedUrl,
+            exaggeration,
+            opacity,
+            ambient,
+            maxScreenSpaceError: sse,
+            lightDirection: [light[0], light[1], light[2]],
+            minZoom,
+            maxZoom,
+            maxConcurrentRequests: TERRAIN_MAX_CONCURRENT_REQUESTS,
+            workers: this._workers,
+            paint,
+            layout,
+          },
+          this.world.view,
+        );
     this.graph.addLayer(terrain);
     this._layerInstances.set(spec.id, terrain);
     this.terrainLayers.set(spec.id, terrain);
@@ -1095,7 +1130,7 @@ export class MapFull extends Map25D {
       this.addSource(source, spec.source);
       this._inlineSources.add(source);
     }
-    if (spec.type === 'cesium-terrain') return this.addTerrain(spec, source);
+    if (spec.type === 'cesium-terrain' || spec.type === 'raster-dem') return this.addTerrain(spec, source);
     const config = this.getSource(source),
       kind = KINDS.find((k) => k === spec.type);
     if (!config || !kind)

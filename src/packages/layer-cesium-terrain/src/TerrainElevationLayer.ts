@@ -17,6 +17,8 @@ import type { CameraState } from '../../core/src/types/viewport.ts';
 export type TerrainElevationLayer = Layer & TerrainSurfaceSource & {
   /** 量化网格提供者，地理瓦片使用 TMS 行号。 */
   readonly provider: CesiumTerrainProvider;
+  /** 地形元数据是否已就绪，供 MapFull 统一判断不同协议地形源的激活时机。 */
+  readonly isMetadataReady: boolean;
 };
 
 /** 细节到达前保留原有两级祖先，单块最多覆盖 4 × 4 个同级叶块。 */
@@ -535,6 +537,7 @@ export function createTerrainElevationLayer(opts: CesiumTerrainLayerOptions, vie
     set opacity(value) { opacity = value; syncVisibility(); },
     zIndex: 0,
     isTransparent: false, renderOrder: 0, provider,
+    get isMetadataReady() { return provider.ready; },
     get isLoaded() { return suspended || (provider.ready && requests.size === 0 && pending.size === 0); },
     get revision() { return changes.revision; },
     get geometryRevision() { return geometryChanges.revision; },
