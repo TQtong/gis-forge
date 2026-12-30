@@ -30,6 +30,8 @@ export type { Globe3DOptions, EntitySpec } from '../../preset-3d/src/globe-3d.ts
 
 export { MapFull } from './map-full.ts';
 export type { MapFullOptions } from './map-full.ts';
+export { isUnifiedCustomLayer } from '../../scene/src/unified-custom-layer.ts';
+export type { UnifiedCustomLayer } from '../../scene/src/unified-custom-layer.ts';
 
 export {
   NavigationControl,

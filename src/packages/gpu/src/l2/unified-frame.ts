@@ -33,6 +33,7 @@ export class UnifiedFrame {
   private readonly canvas: HTMLCanvasElement;
   private readonly format: GPUTextureFormat;
   private readonly encode: (pass: GPURenderPassEncoder) => void;
+  private readonly encodeCompute?: (encoder: GPUCommandEncoder) => void;
   private readonly projection: FrameProjection;
 
   /** Borrowed world color attachment after the latest allocation. */
@@ -49,17 +50,20 @@ export class UnifiedFrame {
    * @param depth Map depth policy.
    * @param projection Per-frame clip metadata.
    * @param encode Ordered scene draws.
+   * @param encodeCompute Optional compute pass encoder executed strictly before the world render pass.
    * @example new UnifiedFrame(device, canvas, format, services, depth, clips, draw)
    * @stability internal
    */
   constructor(device: GPUDevice, canvas: HTMLCanvasElement, format: GPUTextureFormat, services: CompositorServices,
-    depth: DepthManager, projection: FrameProjection, encode: (pass: GPURenderPassEncoder) => void) {
+    depth: DepthManager, projection: FrameProjection, encode: (pass: GPURenderPassEncoder) => void,
+    encodeCompute?: (encoder: GPUCommandEncoder) => void) {
     this.device = device;
     this.canvas = canvas;
     this.format = format;
     this.services = services;
     this.projection = projection;
     this.encode = encode;
+    this.encodeCompute = encodeCompute;
     this.compositor = createCompositor(device, depth, createBlendPresets(), services);
   }
 
@@ -154,7 +158,14 @@ export class UnifiedFrame {
         { view: color.view, loadOp: 'clear', storeOp: 'store', clearValue: [0.031, 0.078, 0.13, 1] },
         { view: ids.view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
       ], depthStencilAttachment: { view: depth.view, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 } };
-      graph.addPass({ id: 'world', type: 'render', inputs: [], outputs, dependencies: [], execute: ctx => {
+      // 若注册了前置 GPU Compute 通道（如粒子仿真），将其接入同一 CommandEncoder 且严格排在主场景绘制前。
+      if (this.encodeCompute) {
+        graph.addPass({ id: 'world-compute', type: 'compute', inputs: [], outputs: [], dependencies: [], execute: ctx => {
+          this.encodeCompute?.(ctx.encoder);
+        } });
+      }
+      graph.addPass({ id: 'world', type: 'render', inputs: [], outputs,
+        dependencies: this.encodeCompute ? ['world-compute'] : [], execute: ctx => {
         const pass = ctx.encoder.beginRenderPass(descriptor);
         try { this.encode(pass); } finally { pass.end(); }
       } });
