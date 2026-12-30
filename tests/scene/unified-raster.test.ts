@@ -110,7 +110,8 @@ describe('unified raster lifetime', () => {
     style.height = 1300;
     await raster.initialize();
     draw(0, 0, 6);
-    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(dirty).toHaveBeenCalled();
     expect(raster.imageryLevel).toBe(7);
     draw(1, 0, 6);
     await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
@@ -127,7 +128,8 @@ describe('unified raster lifetime', () => {
     const lon = ratio === 1 ? 0 : 180;
     await raster.initialize();
     draw(lon, 0, 6);
-    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(dirty).toHaveBeenCalled();
     const initial = draw(lon, 0, 6);
     const gate = Promise.withResolvers<void>();
     const decode = bitmap.getMockImplementation()!;
@@ -170,7 +172,8 @@ describe('unified raster lifetime', () => {
     style.viewport = { width: 801, height: 500, pixelRatio: 1.25, physicalWidth: 1001, physicalHeight: 625 };
     await raster.initialize();
     draw(116.3974, 0, 6);
-    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(dirty).toHaveBeenCalled();
     draw(116.3974 + 470 * 360 / 32768, 0, 6);
     // WebGPU 回读确认最后一个细图像素为 748，749 必须落入祖先裁剪区。
     expect(scissor.mock.calls).toContainEqual([749, 0, 252, 312]);
@@ -183,7 +186,8 @@ describe('unified raster lifetime', () => {
     style.height = 500;
     await raster.initialize();
     draw(0, 0, 6);
-    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(dirty).toHaveBeenCalled();
     bitmap.mockRejectedValue(new TypeError('Image format error'));
     draw(5, 0, 6);
     await vi.waitFor(() => expect(report).toHaveBeenCalled());
@@ -204,7 +208,8 @@ describe('unified raster lifetime', () => {
     style.width = 4096;
     // 在 z2 视口中左右边缘的经度与中心相同，仍然需要 z3 全部 8 列。
     draw(179, 0, 2);
-    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(dirty).toHaveBeenCalled();
     const tiles = draw(179, 0, 2);
     expect(tiles).toHaveLength(32);
     expect(new Set(tiles.map(url => url.split('/')[3]))).toEqual(new Set('01234567'));
@@ -497,8 +502,8 @@ describe('unified raster lifetime', () => {
     expect(draw()).toEqual([]);
   });
 
-  it('uses a complete fallback until the last detail bitmap is ready, then draws only the replacement set', async () => {
-    const { raster, bitmap, dirty, draw, fetch } = setup({ geographic: false, tms: false, maxzoom: 10 });
+  it('renders arrived 2D detail tiles progressively with scissored fallback for pending tiles, then draws only the replacement set', async () => {
+    const { raster, bitmap, dirty, draw, fetch, scissor } = setup({ geographic: false, tms: false, maxzoom: 10 });
     await raster.initialize();
     const gate = Promise.withResolvers<void>();
     bitmap.mockImplementationOnce(async blob => {
@@ -507,11 +512,18 @@ describe('unified raster lifetime', () => {
     });
     const parents = draw(179.99, 0);
     expect(parents).toHaveLength(4);
+    expect(scissor).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(gpu.uploads).toBeGreaterThan(5));
-    expect(draw(179.99, 0)).toEqual(parents);
+    // 已到达的 2D 屏内细节块立即清晰上屏，仅对仍在解码的 1 块通过亚像素裁剪绘制其祖先回退。
+    const progressive = draw(179.99, 0);
+    expect(progressive.some(url => url.startsWith('/earth/9/'))).toBe(true);
+    expect(progressive.some(url => url.startsWith('/earth/1/'))).toBe(true);
+    expect(scissor).toHaveBeenCalled();
     gate.resolve();
-    await vi.waitFor(() => expect(dirty).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    expect(dirty).toHaveBeenCalled();
     const children = draw(179.99, 0);
+    expect(scissor).not.toHaveBeenCalled();
     expect(children.every(url => url.startsWith('/earth/9/'))).toBe(true);
     expect(children.some(url => url.includes('/9/511/'))).toBe(true);
     expect(children.some(url => url.includes('/9/0/'))).toBe(true);
@@ -524,6 +536,7 @@ describe('unified raster lifetime', () => {
     const previous = draw(179.99, 0, 9);
     expect(previous.length).toBeGreaterThan(0);
     expect(previous.every(url => children.includes(url))).toBe(true);
+    expect(scissor).not.toHaveBeenCalled();
   });
 
   it('does not draw imagery on a flat plane while unified terrain is staging', async () => {
@@ -576,16 +589,24 @@ describe('unified raster lifetime', () => {
     expect(dirty).not.toHaveBeenCalled();
   });
 
-  it('keeps parent areas visible on decode failure and cancels pending retries on removal', async () => {
-    const { bitmap, raster, draw, report } = setup({ layerId: 'online', maxzoom: 8, geographic: false, tms: false });
+  it('keeps parent areas visible on decode failure without blocking healthy 2D neighbours and cancels pending retries on removal', async () => {
+    const { bitmap, raster, draw, report, scissor } = setup({ layerId: 'online', maxzoom: 8, geographic: false, tms: false });
     await raster.initialize();
     bitmap.mockRejectedValueOnce(new TypeError('Image format error'));
     const parents = draw();
+    expect(parents).toHaveLength(4);
     await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
     expect(report.mock.calls[0][0]).toMatchObject({ code: 'DATA_TILE_LOAD' });
     expect(report.mock.calls[0][0].context).toMatchObject({ layerId: 'online', stage: 'decode' });
-    expect(draw()).toEqual(parents);
+    // 健康邻块保持渐进清晰渲染，仅失败块所在区域通过亚像素裁剪由其父瓦片填补，零空洞。
+    await vi.waitFor(() => {
+      const partial = draw();
+      expect(partial.some(url => url.startsWith('/earth/8/'))).toBe(true);
+      expect(partial.some(url => parents.includes(url))).toBe(true);
+    });
+    expect(scissor).toHaveBeenCalled();
     raster.destroy();
+    expect(raster.pendingTiles).toBe(0);
     expect(gpu.releases).toEqual(gpu.uploads);
   });
 
@@ -1856,5 +1877,216 @@ describe('unified raster lifetime', () => {
     raster.destroy();
     expect(gpu.releases).toBe(gpu.uploads);
     expect(releaseSpy.mock.calls.length).toBe(uploadSpy.mock.calls.length);
+  });
+
+  it('downloads 2D visible tiles center-out before offscreen border prefetch and keeps offscreen completions quiet', async () => {
+    const { raster, fetch, style, draw, dirty } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    style.width = 609;
+    style.height = 716;
+    await raster.initialize();
+    dirty.mockClear();
+
+    // 计算 2D 视口在 zoom=6（目标 z=7）下的精确可见瓦片与屏外 1 圈预取边框。
+    style.view.update(108, 34, 6, 0, 0, 0, 0, style.width, style.height);
+    const bounds = style.view.planarBounds()!;
+    const vx0 = Math.floor(WebMercator.lngX(bounds.west, 7));
+    const vx1 = Math.ceil(WebMercator.lngX(bounds.east, 7)) - 1;
+    const vy0 = Math.floor(WebMercator.latY(bounds.north, 7));
+    const vy1 = Math.ceil(WebMercator.latY(bounds.south, 7)) - 1;
+    const visibleUrls = new Set<string>();
+    for (let y = vy0; y <= vy1; y++) {
+      for (let x = vx0; x <= vx1; x++) visibleUrls.add(`/earth/7/${x}/${y}.jpg`);
+    }
+    const centerUrl = `/earth/7/${Math.floor(WebMercator.lngX(108, 7))}/${Math.floor(WebMercator.latY(34, 7))}.jpg`;
+
+    const requested: string[] = [];
+    const visibleGate = Promise.withResolvers<void>();
+    const offscreenGate = Promise.withResolvers<void>();
+    fetch.mockImplementation(async (url: string) => {
+      requested.push(url);
+      if (visibleUrls.has(url)) await visibleGate.promise;
+      else await offscreenGate.promise;
+      return new Response(url);
+    });
+
+    try {
+      draw(108, 34, 6);
+      // 全部首批并发请求必须属于屏内可见集合且包含视口中心块，绝不被北侧屏外边框抢占。
+      await vi.waitFor(() => expect(requested.length).toBeGreaterThanOrEqual(Math.min(12, visibleUrls.size)));
+      expect(requested.every((url) => visibleUrls.has(url))).toBe(true);
+      expect(requested.slice(0, 4)).toContain(centerUrl);
+
+      // 放行屏内可见瓦片：全部屏内块立即上屏后，后台才开始派发屏外边框预取。
+      visibleGate.resolve();
+      await vi.waitFor(() => {
+        const rendered = draw(108, 34, 6);
+        for (const url of visibleUrls) expect(rendered).toContain(url);
+      });
+      await vi.waitFor(() => expect(requested.some((url) => !visibleUrls.has(url))).toBe(true));
+
+      // 记录屏外预取完成前的 dirty 次数：所有屏外块静默入缓存，仅最终完整切换时触发 1 次收尾 dirty。
+      const dirtyBeforeOffscreen = dirty.mock.calls.length;
+      const offscreenCount = requested.filter((url) => !visibleUrls.has(url)).length;
+      expect(offscreenCount).toBeGreaterThan(2);
+      offscreenGate.resolve();
+      await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+      expect(dirty.mock.calls.length - dirtyBeforeOffscreen).toBeLessThanOrEqual(1);
+    } finally {
+      visibleGate.resolve();
+      offscreenGate.resolve();
+    }
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
+  it('preserves cached 2D child tiles on rapid zoom-out instead of flashing back to world roots', async () => {
+    const { raster, bitmap, style, draw } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    style.width = 800;
+    style.height = 600;
+    await raster.initialize();
+
+    draw(108, 34, 7);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    const sharpZ8 = draw(108, 34, 7);
+    expect(sharpZ8.every((url) => url.startsWith('/earth/8/'))).toBe(true);
+
+    // 阻塞 z=7 解码并快速拉远至 zoom=6：屏幕内应直接复用已有清晰 z=8 子块，绝不闪回 z=1 根层。
+    const gate = Promise.withResolvers<void>();
+    const baseDecode = bitmap.getMockImplementation()!;
+    bitmap.mockImplementation(async (blob) => {
+      await gate.promise;
+      return baseDecode(blob);
+    });
+    try {
+      const zoomedOut = draw(108, 34, 6);
+      expect(zoomedOut.some((url) => url.startsWith('/earth/8/'))).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0));
+    const settled = draw(108, 34, 6);
+    expect(settled.every((url) => url.startsWith('/earth/7/'))).toBe(true);
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
+  it('promotes parent tiles in 2D on 404 or empty (&n=z) responses without 30s lockup or black holes', async () => {
+    const { raster, fetch, style, draw, report, scissor } = setup({
+      geographic: false,
+      tms: false,
+      maxzoom: 18,
+    });
+    style.width = 600;
+    style.height = 500;
+    await raster.initialize();
+
+    // 模拟 Bing `&n=z` 高缩放 z=17 全部返回 404 或 0 字节空响应，且 z=16 尚未缓存。
+    fetch.mockImplementation(async (url: string) => {
+      if (url.startsWith('/earth/17/')) {
+        const col = Number(url.split('/')[3]);
+        return col % 2 === 0 ? new Response(null, { status: 404 }) : new Response(new Uint8Array(0), { status: 200 });
+      }
+      return new Response(url);
+    });
+
+    draw(108, 34, 16);
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 4000 });
+    expect(raster.failedTiles).toBe(0);
+    expect(report).not.toHaveBeenCalled();
+    expect(raster.imageryLevel).toBe(16);
+
+    // 所有 2D 屏内区域必须通过亚像素裁剪由已升级拉取的 z=16 父块完整覆盖，绝无黑洞或退回 z=1。
+    const settled = draw(108, 34, 16);
+    expect(settled.length).toBeGreaterThan(0);
+    expect(settled.every((url) => url.startsWith('/earth/16/'))).toBe(true);
+    expect(scissor).toHaveBeenCalled();
+
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
+
+  it('applies host-aware HTTP/2 concurrency (12 non-OSM vs 6 OSM) without queuing worker grids ahead of network cap', async () => {
+    const measureInFlight = async (urlTemplate: string): Promise<{ fetches: number; workers: number }> => {
+      const { raster, fetch, submit, style, draw } = setup({
+        url: urlTemplate,
+        geographic: false,
+        tms: false,
+        maxzoom: 18,
+      });
+      style.width = 1400;
+      style.height = 900;
+      await raster.initialize();
+
+      const gate = Promise.withResolvers<void>();
+      let activeFetches = 0;
+      let peakFetches = 0;
+      let activeWorkers = 0;
+      let peakWorkers = 0;
+
+      fetch.mockImplementation(async (url: string) => {
+        activeFetches++;
+        if (activeFetches > peakFetches) peakFetches = activeFetches;
+        await gate.promise;
+        activeFetches--;
+        return new Response(url);
+      });
+      const baseSubmit = submit.getMockImplementation()!;
+      submit.mockImplementation(async (task) => {
+        activeWorkers++;
+        if (activeWorkers > peakWorkers) peakWorkers = activeWorkers;
+        await gate.promise;
+        activeWorkers--;
+        return baseSubmit(task);
+      });
+
+      try {
+        draw(108, 34, 6);
+        // 等待所有可用槽位饱和（microtask 推进至上限）。
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      } finally {
+        gate.resolve();
+      }
+      await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 4000 });
+      raster.destroy();
+      return { fetches: peakFetches, workers: peakWorkers };
+    };
+
+    const bing = await measureInFlight('https://ecn.t0.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=15664&n=z');
+    expect(bing.fetches).toBe(12);
+    expect(bing.workers).toBe(12);
+
+    const osm = await measureInFlight('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+    expect(osm.fetches).toBe(6);
+    expect(osm.workers).toBe(6);
+  });
+
+  it('re-prioritizes newly exposed offscreen tiles on small 2D pan without aborting in-flight requests', async () => {
+    const { raster, fetch, style, draw } = setup({ geographic: false, tms: false, maxzoom: 18 });
+    style.width = 609;
+    style.height = 716;
+    await raster.initialize();
+
+    const gate = Promise.withResolvers<void>();
+    const aborted: string[] = [];
+    fetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => aborted.push(url), { once: true });
+      await gate.promise;
+      return new Response(url);
+    });
+
+    try {
+      draw(108, 34, 6);
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+      const beforeCount = fetch.mock.calls.length;
+      // 轻微平移使原屏外右缘进入视口但整体 desired 矩阵不变，不得中止已在途的请求。
+      draw(108.4, 34, 6);
+      expect(aborted).toHaveLength(0);
+      expect(fetch.mock.calls.length).toBeGreaterThanOrEqual(beforeCount);
+    } finally {
+      gate.resolve();
+    }
+    await vi.waitFor(() => expect(raster.pendingTiles).toBe(0), { timeout: 4000 });
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
   });
 });

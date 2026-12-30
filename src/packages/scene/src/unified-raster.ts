@@ -58,9 +58,11 @@ interface Resident {
 }
 
 /** Limit total concurrent network + decode work across sharded imagery hosts. */
-const CONCURRENCY = 10;
-/** Standard per-host concurrency ceiling aligned with browser HTTP connection budgets. */
-const MAX_PER_HOST = 6;
+const CONCURRENCY = 16;
+/** HTTP/2-friendly per-host concurrency ceiling for imagery servers (Bing, Mapbox, ArcGIS, localhost). */
+const MAX_PER_HOST = 12;
+/** Polite per-host ceiling for OpenStreetMap public tile servers per OSM tile usage policy. */
+const OSM_MAX_PER_HOST = 6;
 /** 32 base tiles + at most 64 visible detail draws, leaving room for overlays. */
 const DETAIL_LIMIT = 64;
 /** Unpinned tile memory must fit this share of the 512 MiB map budget. */
@@ -83,6 +85,8 @@ const STEPPING_STONE_MIN_HOLES = 3;
 const STEPPING_STONE_LIMIT = 3;
 /** Maximum child depth reused on zoom-out in non-terrain perspective mode (partial & full quadrant preservation). */
 const DESCENDANT_REUSE_DEPTH = 3;
+/** Maximum child depth reused on 2D zoom-out while an uncached coarser parent downloads. */
+const PLANAR_DESCENDANT_REUSE_DEPTH = 2;
 /** Upper bound on expanded disjoint leaves in perspective progressive rendering to cap per-frame draw calls. */
 const PERSPECTIVE_LEAF_CAP = 128;
 /** Maximum child depth held as relief meshes on zoom-out while an uncached coarser parent downloads. */
@@ -192,6 +196,33 @@ function parseTileZoom(key: string): number {
   return Number.isFinite(z) ? z : Infinity;
 }
 
+/**
+ * 根据影像 URL 模板解析合理的网络并发与每主机并发上限：
+ * - OpenStreetMap 公共瓦片服务遵循社区礼貌上限（6）；
+ * - 常规 HTTP/2 影像主机（如 Bing Aerial、Cesium ion、自建/本地服务）放宽至 12，消除单主机串行波次；
+ * - 单主机模板将 `maxActive` 与 `maxPerHost` 对齐，避免 Worker 网格任务先于限流网络请求空转与冷拉线程。
+ * @param url 影像 URL 模板。
+ * @returns 调度器并发配置及活动槽上限。
+ * @example resolveSourceConcurrency('https://ecn.t0.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=1&n=z')
+ */
+function resolveSourceConcurrency(url: string): {
+  readonly maxConcurrent: number;
+  readonly maxPerHost: number;
+  readonly maxActive: number;
+} {
+  const sharded = url.includes('{s}');
+  let host = '';
+  try {
+    host = new URL(url.replace(/\{[^}]+\}/g, '0'), 'http://localhost').hostname.toLowerCase();
+  } catch {
+    host = '';
+  }
+  const isOsm = host === 'tile.openstreetmap.org' || host.endsWith('.tile.openstreetmap.org');
+  const maxPerHost = isOsm ? OSM_MAX_PER_HOST : MAX_PER_HOST;
+  const maxConcurrent = sharded ? CONCURRENCY : maxPerHost;
+  return { maxConcurrent, maxPerHost, maxActive: maxConcurrent };
+}
+
 /** Single disjoint draw item resolved by the perspective quadtree progressive planner. */
 type PerspectiveDrawItem =
   | { readonly kind: 'resident'; readonly tile: Tile }
@@ -204,19 +235,25 @@ type PerspectiveDrawItem =
 export class UnifiedRaster {
   private readonly options: UnifiedRasterOptions;
   private readonly source: TileSource;
-  private readonly requests = createRequestScheduler({ maxConcurrent: CONCURRENCY, maxPerHost: MAX_PER_HOST }, createErrorRecovery());
+  private readonly requests: ReturnType<typeof createRequestScheduler>;
+  /** Effective upper bound on simultaneous `load()` jobs aligned with per-host network capacity. */
+  private readonly maxActive: number;
   private readonly roots: Tile[] = [];
   private readonly cache = new Map<string, Resident>();
   private readonly active = new Map<string, AbortController>();
-  /** Tile coordinates mirroring `active` so tilt oscillation can retain in-flight ancestors/children. */
+  /** Tile coordinates mirroring `active` so tilt oscillation and rapid zoom can retain in-flight ancestors/children. */
   private readonly activeTiles = new Map<string, Tile>();
   private readonly retries = new Map<string, ReturnType<typeof setTimeout>>();
   /** Bounded LRU of permanently unavailable detail tile keys so 404/&n=z leaves fall back to parents immediately. */
   private readonly missing = new Set<string>();
   /** Cached lightweight flat dual-grid patches for non-overlapping perspective fallback leaves. */
   private readonly fallbackPatches = new Map<string, SurfacePatch>();
-  /** Cached tile keys referenced by the latest perspective progressive draw, protected from LRU eviction. */
-  private readonly perspectiveResident = new Set<string>();
+  /** Cached tile keys referenced by the latest progressive 2D or 2.5D/3D draw, protected from LRU eviction. */
+  private readonly frameResident = new Set<string>();
+  /** Exact canonical keys of tiles intersecting the active 2D planar viewport (excluding offscreen prefetch border). */
+  private readonly planarVisibleKeys = new Set<string>();
+  /** Promoted fallback ancestor keys currently needed by missing visible 2D leaves so completion wakes rendering. */
+  private readonly visiblePromotedKeys = new Set<string>();
   private readonly pinned = new Set<string>();
   private readonly previous = new Float64Array(12).fill(NaN);
   /** Whether the latest view update is a perspective (2.5D/3D) frame using progressive quadtree rendering. */
@@ -229,9 +266,9 @@ export class UnifiedRaster {
   private drawn = 0;
   private disposed = false;
   private desired: Tile[] = [];
+  /** Visible-first, center-out download order derived from `desired` without disturbing canonical draw order. */
+  private downloadOrder: Tile[] = [];
   private visible: Tile[] = [];
-  /** 同级平移尚未载入的子瓦片与借用的祖先，资源仍由 cache 统一管理。 */
-  private readonly panParents = new Map<string, Resident>();
   /** 曾展示过平面或有效地形地表时允许在首代地形就绪前用双网格底图无缝桥接，冷启动仍保持原子等待。 */
   private flatBridge = false;
   /** 最近一次完整无缺口的精细 2D 瓦片快照，用于 2D→2.5D/3D 初期保真过渡，不与祖先混画。 */
@@ -281,6 +318,12 @@ export class UnifiedRaster {
       throw new GeoForgeError(GeoForgeErrorCode.INVALID_LAYER_SPEC, 'Invalid unified raster source.');
     }
     this.options = options;
+    const concurrency = resolveSourceConcurrency(options.url);
+    this.maxActive = concurrency.maxActive;
+    this.requests = createRequestScheduler(
+      { maxConcurrent: concurrency.maxConcurrent, maxPerHost: concurrency.maxPerHost },
+      createErrorRecovery(),
+    );
     if (options.terrainPipeline && typeof options.terrainPipeline !== 'function') {
       this.resolvedTerrainPipeline = options.terrainPipeline;
     }
@@ -329,20 +372,23 @@ export class UnifiedRaster {
    */
   get failedTiles(): number { return this.retries.size; }
 
-  /** Level of the active imagery grid, including locally filled gaps during a pan or 3D progressive load.
+  /** Level of the active imagery grid, including progressive 2D/3D loads and locally filled gaps.
    * @returns XYZ level, or null if the layer has not loaded yet.
    * @example raster.imageryLevel @stability internal
    */
   get imageryLevel(): number | null {
-    if (this.perspectiveMode && this.desired.length) {
+    if (this.desired.length) {
       let best = -1;
       for (const coord of this.desired) {
+        if (!this.perspectiveMode && this.planarVisibleKeys.size > 0 && !this.planarVisibleKeys.has(coord.key)) {
+          continue;
+        }
         const z = this.nearestCachedLevel(coord);
         if (z > best) best = z;
       }
       if (best >= 0) return best;
     }
-    return (this.panParents.size ? this.desired : this.visible)[0]?.z ?? null;
+    return this.visible[0]?.z ?? null;
   }
 
   /**
@@ -407,14 +453,22 @@ export class UnifiedRaster {
    * @param coord Canonical tile address.
    * @param controller Cancel requests, queued work and stale uploads.
    * @param cached Existing image bytes when refreshing only elevations.
+   * @param priority Request scheduler priority tier (`high` for visible/root tiles, `prefetch` for offscreen border).
    * @returns New resident tile.
    * @example await this.load(coord, controller)
    */
-  private async load(coord: Tile, controller: AbortController, cached?: Blob): Promise<Resident> {
+  private async load(
+    coord: Tile,
+    controller: AbortController,
+    cached?: Blob,
+    priority?: 'high' | 'normal' | 'prefetch',
+  ): Promise<Resident> {
     const { device, workers, pipeline, services } = this.options;
     const id = 'unified-raster-' + ++nextJob;
     const { signal } = controller;
     signal.throwIfAborted();
+    const requestPriority = priority ?? (this.ready ? 'normal' : 'high');
+    const workerPriority = requestPriority === 'prefetch' ? 0 : this.ready ? 2 : 5;
 
     // 为网络解码与 Worker 网格分支建立独立子 AbortController，任一分支失败时立即取消对侧任务。
     // 使用独占哨兵区分“同瓦片对侧分支触发的连带取消”与外部取消，避免把真正的 Worker/管线异常误报成 TILE_LOAD_FAILED。
@@ -433,7 +487,7 @@ export class UnifiedRaster {
     // 分支 1：下载影像（或复用缓存 Blob）并解码为 ImageBitmap；失败时立即中止同瓦片网格任务。
     const imagePromise = (async (): Promise<{ blob: Blob; bitmap: ImageBitmap }> => {
       const blob = cached ?? await this.requests.schedule<Blob>({
-        id, priority: this.ready ? 'normal' : 'high', url: tileUrl(this.source, coord.z, coord.x, coord.y),
+        id, priority: requestPriority, url: tileUrl(this.source, coord.z, coord.x, coord.y),
         responseType: 'blob', abortController: imageController,
       }).catch((cause: unknown) => {
         signal.throwIfAborted();
@@ -489,7 +543,7 @@ export class UnifiedRaster {
 
     // 分支 2：并行在 Worker 中生成双投影网格顶点（无需等待影像字节到达）。
     const gridPromise = workers.submit<{ operation: 'dual-grid'; options: DualGridOptions }, Float32Array>({
-      id, type: 'custom', priority: this.ready ? 1 : 5, input: { operation: 'dual-grid', options },
+      id, type: 'custom', priority: workerPriority, input: { operation: 'dual-grid', options },
       abortSignal: gridController.signal, transferables: options.heights ? [options.heights.buffer] : undefined,
     }).catch((cause: unknown) => {
       signal.throwIfAborted();
@@ -553,22 +607,33 @@ export class UnifiedRaster {
     const work = visible === this.roots ? this.roots : this.roots.concat(visible);
     const staged = new Map<string, Resident>();
     let index = 0;
+    const laneControllers: AbortController[] = [];
+    const forwardRebuildAbort = (): void => {
+      for (const laneController of laneControllers) laneController.abort(controller.signal.reason);
+    };
+    // 单一监听扇出到各并发槽，避免多并发槽共享同一 AbortSignal 时触发 EventTarget 监听上限告警。
+    controller.signal.addEventListener('abort', forwardRebuildAbort, { once: true });
     const lane = async (): Promise<void> => {
+      const laneController = new AbortController();
+      laneControllers.push(laneController);
+      if (controller.signal.aborted) laneController.abort(controller.signal.reason);
       while (index < work.length) {
         const coord = work[index++];
-        const result = await this.load(coord, controller, this.cache.get(coord.key)?.blob);
+        const result = await this.load(coord, laneController, this.cache.get(coord.key)?.blob);
         if (controller.signal.aborted) { result.draw.destroy(); controller.signal.throwIfAborted(); }
         staged.set(coord.key, result);
       }
     };
     try {
-      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, work.length) }, lane));
+      await Promise.all(Array.from({ length: Math.min(this.maxActive, work.length) }, lane));
       controller.signal.throwIfAborted();
       for (const entry of this.cache.values()) entry.draw.destroy();
       this.cache.clear();
       this.clearFallbackPatches();
       this.missing.clear();
-      this.perspectiveResident.clear();
+      this.frameResident.clear();
+      this.planarVisibleKeys.clear();
+      this.visiblePromotedKeys.clear();
       this.heldReliefParents.clear();
       this.complementPatchesRef = undefined;
       this.complementMeshRef = undefined;
@@ -581,11 +646,11 @@ export class UnifiedRaster {
         this.bytes += entry.bytes;
       }
       staged.clear();
-      this.panParents.clear();
       this.flatBridge = false;
       this.bridgeTiles = [];
       this.visible = visible;
       this.desired = visible;
+      this.downloadOrder = visible;
       this.ready = true;
       if (!this.options.geographic) this.refreshPolarHarmonics();
     } catch (cause) {
@@ -593,6 +658,7 @@ export class UnifiedRaster {
       for (const entry of staged.values()) entry.draw.destroy();
       throw cause;
     } finally {
+      controller.signal.removeEventListener('abort', forwardRebuildAbort);
       if (this.generation === controller) {
         this.generation = undefined;
         this.previous.fill(NaN);
@@ -666,10 +732,18 @@ export class UnifiedRaster {
    * @param zoom Continuous map zoom.
    * @param style Per-frame metric camera.
    * @param limit Highest level to consider. DEM geometry can exceed the source imagery level.
+   * @param planarVisibleOut Optional set populated with exact on-screen 2D tile keys (excluding offscreen prefetch border).
    * @returns Wrapped, non-overlapping target tiles.
    * @example this.cover(179.8, 52, 8, style)
    */
-  private cover(lon: number, lat: number, zoom: number, style: UnifiedStyle, limit = this.source.maxZoom): Tile[] {
+  private cover(
+    lon: number,
+    lat: number,
+    zoom: number,
+    style: UnifiedStyle,
+    limit = this.source.maxZoom,
+    planarVisibleOut?: Set<string>,
+  ): Tile[] {
     const { scheme } = this.source;
     const base = this.roots[0].z;
     let z = Math.min(limit, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
@@ -730,6 +804,20 @@ export class UnifiedRaster {
         }
       }
       if ((x1 - x0 + 1) * (y1 - y0 + 1) > DETAIL_LIMIT) continue;
+      if (planar && planarVisibleOut) {
+        // 精确记录与当前 2D 正交视口相交的屏内瓦片集合，使屏外 1 圈预取边框不阻塞或抢占屏内下载。
+        const vx0 = fullWidth ? 0 : Math.max(x0, Math.floor(scheme.lngX(west, z)));
+        const vx1 = fullWidth
+          ? nx - 1
+          : Math.min(x1, Math.max(vx0, Math.min(vx0 + nx - 1, Math.ceil(scheme.lngX(east, z)) - 1)));
+        const vy0 = Math.max(y0, Math.floor(scheme.latY(north, z)));
+        const vy1 = Math.min(y1, Math.max(vy0, Math.ceil(scheme.latY(south, z)) - 1));
+        for (let y = vy0; y <= vy1; y++) {
+          for (let x = vx0; x <= vx1; x++) {
+            planarVisibleOut.add(z + '/' + (((x % nx) + nx) % nx) + '/' + y);
+          }
+        }
+      }
       const tiles: Tile[] = [];
       for (let y = y0; y <= y1; y++) {
         for (let x = x0; x <= x1; x++) tiles.push(tile(z, ((x % nx) + nx) % nx, y));
@@ -992,15 +1080,24 @@ export class UnifiedRaster {
   }
 
   /**
-   * 对透视模式下均匀层级矩形覆盖（非 `unifiedCover` 自适应四叉树）按视口中心由近及远排序，
-   * 避免按北到南扫描时先将整排屏幕外边栏瓦片塞满下载槽位而拖慢视口底部/右侧清晰化。
+   * 对均匀层级矩形覆盖（2D 正交或 2.5D/3D 非自适应覆盖）生成下载优先队列：
+   * 1. 若提供了 2D 屏内可见集合 `visibleKeys`，全部屏内瓦片严格排在屏外预取边框之前；
+   * 2. 同组内按距视口中心 `(lon, lat)` 的球面环绕平方距离升序（中心向外），
+   *    避免按北到南扫描时先将屏外顶部边框塞满并发槽而拖慢中心区域清晰化。
+   * 注意：本方法返回新数组供 `pump()` 消费，不改变 `this.desired` 的规范绘制顺序。
    * @param tiles 候选目标瓦片集合。
    * @param lon 当前视角中心经度（度）。
    * @param lat 当前视角中心纬度（度）。
-   * @returns 按距中心平方距离升序的新数组；混合层级或空集原样返回。
-   * @example this.sortUniformTargetCenterOut(target, 108, 34)
+   * @param visibleKeys 可选的 2D 屏内可见瓦片键集合。
+   * @returns 按可见性与距中心距离升序的新数组；混合层级或空集原样返回。
+   * @example this.sortTargetForDownload(target, 108, 34, this.planarVisibleKeys)
    */
-  private sortUniformTargetCenterOut(tiles: Tile[], lon: number, lat: number): Tile[] {
+  private sortTargetForDownload(
+    tiles: Tile[],
+    lon: number,
+    lat: number,
+    visibleKeys?: ReadonlySet<string>,
+  ): Tile[] {
     if (tiles.length <= 1) return tiles;
     const z = tiles[0].z;
     for (let i = 1; i < tiles.length; i++) {
@@ -1011,7 +1108,13 @@ export class UnifiedRaster {
     const center = lon - 360 * Math.floor((lon + 180) / 360);
     const fx = scheme.lngX(center, z);
     const fy = scheme.latY(lat, z);
+    const splitVisible = Boolean(visibleKeys && visibleKeys.size > 0);
     return tiles.slice().sort((a, b) => {
+      if (splitVisible) {
+        const aVis = visibleKeys!.has(a.key) ? 0 : 1;
+        const bVis = visibleKeys!.has(b.key) ? 0 : 1;
+        if (aVis !== bVis) return aVis - bVis;
+      }
       let dax = Math.abs(a.x + 0.5 - fx);
       if (dax > nx * 0.5) dax = nx - dax;
       let dbx = Math.abs(b.x + 0.5 - fx);
@@ -1129,7 +1232,7 @@ export class UnifiedRaster {
     if (p[0] === lon && p[1] === lat && p[2] === zoom && p[3] === style.width && p[4] === style.height &&
       p[5] === style.curvature && p[6] === style.perspective && p[7] === matrix[0] && p[8] === matrix[4] &&
       p[9] === matrix[9] && p[10] === matrix[5] && p[11] === Number(!!style.terrain)) return;
-    const planarPan = p[5] === 0 && p[6] === 0 && style.view.planarWorldSpan > 0;
+    const wasPerspective = this.perspectiveMode;
     this.perspectiveMode = style.perspective > 0;
     p[0] = lon; p[1] = lat; p[2] = zoom; p[3] = style.width; p[4] = style.height;
     p[5] = style.curvature; p[6] = style.perspective;
@@ -1140,7 +1243,8 @@ export class UnifiedRaster {
     // Cap the requested images only after deciding the non-overlapping mesh set.
     const relief = Boolean(style.terrain && style.perspective > 0);
     const hadHeldRelief = this.heldReliefParents.size > 0;
-    const cover = this.cover(lon, lat, zoom, style, relief ? 24 : this.source.maxZoom);
+    const nextPlanarVisible = !this.perspectiveMode ? new Set<string>() : undefined;
+    const cover = this.cover(lon, lat, zoom, style, relief ? 24 : this.source.maxZoom, nextPlanarVisible);
     this.meshTiles = relief ? this.holdCachedReliefChildren(cover) : (this.heldReliefParents.clear(), cover);
     if (this.source.maxZoom === this.roots[0].z) return;
     let target = cover;
@@ -1153,22 +1257,37 @@ export class UnifiedRaster {
       }
       target = [...images.values()];
     }
-    if (this.perspectiveMode && target !== this.roots) {
-      // Uniform rectangular perspective covers are scanned north-to-south starting with an
-      // offscreen border row; reorder downloads center-out without mutating meshTiles.
-      target = this.sortUniformTargetCenterOut(target, lon, lat);
+    const nextVisibleSize = nextPlanarVisible?.size ?? 0;
+    let visibleSetChanged = wasPerspective !== this.perspectiveMode || nextVisibleSize !== this.planarVisibleKeys.size;
+    if (!visibleSetChanged && nextPlanarVisible) {
+      for (const key of nextPlanarVisible) {
+        if (!this.planarVisibleKeys.has(key)) { visibleSetChanged = true; break; }
+      }
     }
-    if (
+    const sameDesired =
       !hadHeldRelief &&
       this.heldReliefParents.size === 0 &&
-      (!this.panParents.size || planarPan) &&
       target.length === this.desired.length &&
-      target.every((t, i) => this.desired[i].key === t.key)
-    ) return;
-    // 快速平移可能短暂离开全部缓存。保持已就绪的层级，折返时可立即复用细图。
-    const keepDetail = planarPan && target[0].z === this.imageryLevel;
-    this.panParents.clear();
+      target.every((t, i) => this.desired[i].key === t.key);
+    if (sameDesired && !visibleSetChanged) return;
+
+    this.planarVisibleKeys.clear();
+    if (nextPlanarVisible) {
+      for (const key of nextPlanarVisible) this.planarVisibleKeys.add(key);
+    }
+    const nextOrder = target !== this.roots
+      ? this.sortTargetForDownload(target, lon, lat, this.planarVisibleKeys)
+      : target;
+
+    if (sameDesired) {
+      // 目标矩阵不变但平移使屏外边框瓦片进入视口：立即刷新可见集合与下载优先级，不中断在途请求。
+      this.downloadOrder = nextOrder;
+      this.pump();
+      return;
+    }
+
     this.desired = target;
+    this.downloadOrder = nextOrder;
     this.pinned.clear();
     for (const coord of this.roots) this.pinned.add(coord.key);
     // 钉住地形拉远期间暂留的清晰子块，防止下载父块时把子块淘汰出 LRU。
@@ -1182,28 +1301,29 @@ export class UnifiedRaster {
     for (const coord of target) {
       this.pinned.add(coord.key);
       const cached = this.touchCache(coord.key);
-      if (!cached && keepDetail) {
-        // 只有同级平移可以分区更新。冷启动和更换层级仍原子地替换完整覆盖。
+      if (!cached && !this.perspectiveMode && (this.planarVisibleKeys.size === 0 || this.planarVisibleKeys.has(coord.key))) {
+        // 保护 2D 渐进渲染所需最近已缓存祖先，防止下载新瓦片时把当前屏内回退底图淘汰出 LRU。
         for (let z = coord.z - 1; z >= this.roots[0].z; z--) {
           const factor = 2 ** (coord.z - z);
           const key = z + '/' + Math.floor(coord.x / factor) + '/' + Math.floor(coord.y / factor);
-          const parent = this.cache.get(key);
-          if (!parent) continue;
-          this.panParents.set(coord.key, parent);
+          if (!this.cache.has(key)) continue;
           this.pinned.add(key);
           break;
         }
       }
     }
-    // 透视 2.5D/3D 模式下，连续缩放或中键变倾角会微调目标集合；保留少量真正能提升新目标的
-    // 祖先（比现有缓存祖先更细）或未就绪目标的直接子块，减少重复中止并自然预热中间层金字塔。
+    // 连续缩放或中键变倾角会微调目标集合；保留少量真正能提升新目标的在途祖先（比现有缓存祖先更细）
+    // 或未就绪可见目标的直接子块，减少 2D/2.5D/3D 快速缩放时的重复中止并自然预热中间层金字塔。
     let retain = this.pinned;
-    if (this.perspectiveMode && this.activeTiles.size > 0) {
+    if (this.activeTiles.size > 0) {
+      const relevantTargets = !this.perspectiveMode && this.planarVisibleKeys.size > 0
+        ? target.filter((leaf) => this.planarVisibleKeys.has(leaf.key))
+        : target;
       let retainedExtra = 0;
       for (const [key, activeTile] of this.activeTiles) {
         if (this.pinned.has(key)) continue;
         if (retainedExtra >= RETAINED_INFLIGHT_LIMIT) break;
-        const useful = target.some((leaf) => {
+        const useful = relevantTargets.some((leaf) => {
           if (!isAncestorOrNearChild(activeTile, leaf)) return false;
           if (activeTile.z < leaf.z) return activeTile.z > this.nearestCachedLevel(leaf);
           return !this.cache.has(leaf.key);
@@ -1274,35 +1394,55 @@ export class UnifiedRaster {
 
   /**
    * Start the next group of downloads. Missing `&n=z`/404 detail tiles promote their parent level
-   * immediately instead of blocking for 30s; severe resolution-deficit holes jump ahead of minor
-   * 1-level upgrades; rapid 3D zoom jumps also preload midpoint stepping-stone ancestors; and LRU
+   * immediately instead of blocking for 30s; in 2D, on-screen center-out tiles finish with 100%
+   * priority before offscreen prefetch border tiles consume any slots; in 2.5D/3D, severe
+   * resolution-deficit holes jump ahead and preload midpoint stepping-stone ancestors; and LRU
    * eviction preserves low-zoom regional pyramid ancestors before dropping deep stale leaves.
    * @example this.pump()
    */
   private pump(): void {
     if (this.disposed || this.generation) return;
     let complete = true;
-    const promotedAncestors: Tile[] = [];
+    let visibleNeedsWork = false;
+    const promotedVisible: Tile[] = [];
+    const promotedPrefetch: Tile[] = [];
     const severeDeficit: Tile[] = [];
-    const regularDownloads: Tile[] = [];
+    const visibleDownloads: Tile[] = [];
+    const prefetchDownloads: Tile[] = [];
     const seenQueue = new Set<string>();
+    const hasPlanarSplit = !this.perspectiveMode && this.planarVisibleKeys.size > 0;
+    this.visiblePromotedKeys.clear();
     let maxDeficit = 0;
 
-    for (const coord of this.desired) {
+    const ordered = this.downloadOrder.length === this.desired.length ? this.downloadOrder : this.desired;
+    for (const coord of ordered) {
       const key = coord.key;
       if (this.cache.has(key)) continue;
+      const isVisible = !hasPlanarSplit || this.planarVisibleKeys.has(key);
       if (this.missing.has(key)) {
         // 缺失的高缩放叶节点直接回退至最近未标记缺失的祖先，立即下载真实可用的次高层影像。
         const fallback = this.resolveNonMissingAncestor(coord);
-        if (this.cache.has(fallback.key)) continue;
+        if (this.cache.has(fallback.key)) {
+          this.pinned.add(fallback.key);
+          continue;
+        }
         complete = false;
+        this.pinned.add(fallback.key);
+        if (isVisible) {
+          this.visiblePromotedKeys.add(fallback.key);
+          if (!this.retries.has(fallback.key)) visibleNeedsWork = true;
+        }
         if (!seenQueue.has(fallback.key)) {
           seenQueue.add(fallback.key);
-          promotedAncestors.push(fallback);
+          if (isVisible) promotedVisible.push(fallback);
+          else promotedPrefetch.push(fallback);
         }
         continue;
       }
       complete = false;
+      if (isVisible && !this.retries.has(key)) {
+        visibleNeedsWork = true;
+      }
       if (!seenQueue.has(key)) {
         seenQueue.add(key);
         if (this.perspectiveMode) {
@@ -1315,11 +1455,12 @@ export class UnifiedRaster {
             continue;
           }
         }
-        regularDownloads.push(coord);
+        if (isVisible) visibleDownloads.push(coord);
+        else prefetchDownloads.push(coord);
       }
     }
 
-    // 任意显著落差空洞群（>= 3 块落差 >= 3 级，或存在 >= 5 级极端跨度空洞）均按几何中点
+    // 2.5D/3D 任意显著落差空洞群（>= 3 块落差 >= 3 级，或存在 >= 5 级极端跨度空洞）均按几何中点
     // 插入最多 3 块区域垫脚石祖先，不受 50% 兄弟缓存阈值限制，彻底消灭 z=1 纯色/马赛克闪块。
     const steppingStones: Tile[] = [];
     if (
@@ -1344,20 +1485,31 @@ export class UnifiedRaster {
       }
     }
 
-    // 优先级顺序：404 替代父块 → 区域中点垫脚石 → 落差 >= 3 级显眼空洞 → 常规由近及远提锐。
-    const workQueue = promotedAncestors.length || steppingStones.length || severeDeficit.length
-      ? [...promotedAncestors, ...steppingStones, ...severeDeficit, ...regularDownloads]
-      : regularDownloads;
+    // 2D 屏内可见瓦片全部进入缓存之前，暂缓派发屏外 1 圈预取边框，把 100% 并发流和 Worker
+    // 带宽留给当前视口；一旦全部非退避可见瓦片就绪，立即利用后台带宽预热屏外边框以支撑丝滑平移。
+    const allowPrefetch = !hasPlanarSplit || !visibleNeedsWork;
+    const workQueue: Array<{ readonly coord: Tile; readonly priority: 'high' | 'normal' | 'prefetch' }> = [];
+    for (const coord of promotedVisible) workQueue.push({ coord, priority: 'high' });
+    for (const coord of steppingStones) workQueue.push({ coord, priority: 'high' });
+    for (const coord of severeDeficit) workQueue.push({ coord, priority: 'high' });
+    for (const coord of visibleDownloads) {
+      workQueue.push({ coord, priority: hasPlanarSplit ? 'high' : 'normal' });
+    }
+    if (allowPrefetch) {
+      for (const coord of promotedPrefetch) workQueue.push({ coord, priority: 'prefetch' });
+      for (const coord of prefetchDownloads) workQueue.push({ coord, priority: 'prefetch' });
+    }
 
-    for (const coord of workQueue) {
+    for (const item of workQueue) {
+      const { coord, priority } = item;
       const key = coord.key;
       if (this.cache.has(key)) continue;
-      if (this.active.size >= CONCURRENCY) break;
+      if (this.active.size >= this.maxActive) break;
       if (this.active.has(key) || this.retries.has(key)) continue;
       const controller = new AbortController();
       this.active.set(key, controller);
       this.activeTiles.set(key, coord);
-      void this.load(coord, controller).then(entry => {
+      void this.load(coord, controller, undefined, priority).then(entry => {
         if (this.active.get(key) !== controller) { entry.draw.destroy(); return; }
         this.cache.set(key, entry);
         this.bytes += entry.bytes;
@@ -1365,8 +1517,17 @@ export class UnifiedRaster {
           // 暂留子块所等待的较粗父影像已到达：清空视角缓存，下一帧无缝切换为父网格。
           this.previous.fill(NaN);
         }
-        if (this.relief || this.panParents.size || this.perspectiveMode) {
-          // A single completed bitmap improves its own patch immediately in relief, 2D pan, and 2.5D/3D progressive modes.
+        const desiredZ = this.desired[0]?.z;
+        const affectsVisible =
+          this.perspectiveMode ||
+          this.relief !== undefined ||
+          this.planarVisibleKeys.size === 0 ||
+          this.planarVisibleKeys.has(key) ||
+          this.visiblePromotedKeys.has(key) ||
+          (desiredZ !== undefined && coord.z !== desiredZ);
+        if (affectsVisible) {
+          // A single completed visible bitmap improves its own patch immediately in 2D, 2.5D, and 3D modes;
+          // pure offscreen prefetch completions stay quiet to avoid wasted WebGPU frame submissions.
           this.bound = undefined;
           this.options.dirty();
         }
@@ -1384,7 +1545,7 @@ export class UnifiedRaster {
           this.retries.delete(key);
           this.pump();
         }, RETRY_MS));
-        if (this.relief || this.perspectiveMode) this.options.dirty();
+        if (this.relief || this.perspectiveMode || this.planarVisibleKeys.has(key)) this.options.dirty();
         this.options.report(cause instanceof GeoForgeError ? cause : new GeoForgeError(
           GeoForgeErrorCode.TILE_LOAD_FAILED, 'Raster detail failed.', { key }, cause instanceof Error ? cause : undefined));
       }).finally(() => {
@@ -1398,14 +1559,13 @@ export class UnifiedRaster {
       this.evictCache();
     }
     if (complete && this.visible !== this.desired) {
-      this.panParents.clear();
       this.visible = this.desired;
       this.options.dirty();
     }
   }
 
   /**
-   * 两阶段分级 LRU 淘汰：保护当前在用纹理（`pinned` / `draped` / `perspectiveResident` / 活跃地形补丁），
+   * 两阶段分级 LRU 淘汰：保护当前在用纹理（`pinned` / `draped` / `frameResident` / 活跃地形补丁），
    * 第一轮优先释放深层陈旧叶瓦片（保留 `roots.z + PYRAMID_PROTECT_SPAN` 以内的区域金字塔祖先），
    * 仅在仍超限时才执行第二轮全量 LRU 淘汰，确保严格遵守 96 MiB 上限同时防止快速拉远闪回 z=1。
    * @example this.evictCache()
@@ -1421,7 +1581,7 @@ export class UnifiedRaster {
     const isProtected = (key: string): boolean =>
       this.pinned.has(key) ||
       this.draped.has(key) ||
-      this.perspectiveResident.has(key) ||
+      this.frameResident.has(key) ||
       liveReliefTextures.has(key);
 
     const pyramidMaxZ = Math.min(this.source.maxZoom, this.roots[0].z + PYRAMID_PROTECT_SPAN);
@@ -1532,25 +1692,22 @@ export class UnifiedRaster {
       return;
     }
     if (preload) return;
-    // 透视 2.5D/3D 非地形路径：使用四叉树渐进不重叠绘制（对标 Cesium QuadtreePrimitive），
-    // 已就绪前景高清瓦片始终保持清晰，不因个别邻居或远景瓦片在途/404 而整球坍缩回 z=1。
+    // 透视 2.5D/3D 非地形路径：使用四叉树渐进不重叠绘制（对标 Cesium QuadtreePrimitive）；
+    // 2D 正交路径：使用同级渐进 + 拉远子块保真 + 亚像素裁剪祖先补齐，消除整批阻塞与 404 黑洞。
     if (style.perspective > 0 && this.desired.length > 0 && this.source.maxZoom > this.roots[0].z) {
       this.encodePerspective(pass, style, opacity, harmonics);
     } else {
-      for (const coord of this.panParents.size ? this.desired : this.visible) {
-        const entry = this.cache.get(coord.key);
-        if (entry) {
-          if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) this.drawn++;
-        } else {
-          const parent = this.panParents.get(coord.key);
-          if (parent) this.drawGap(pass, style, opacity, coord, parent);
-        }
-      }
+      this.encodePlanar(pass, style, opacity, harmonics);
     }
     if (this.drawn > 0) {
       this.flatBridge = true;
-      // 仅记录完整无拼缝的精细 2D 覆盖，平移缺口或世界根层不覆盖已有清晰快照。
-      if (!this.panParents.size && this.visible !== this.roots && this.visible.length > 0) {
+      // 仅记录完整无缺口且全部驻留的精细 2D 覆盖，避免部分加载、404 缺失或世界根层覆盖清晰快照。
+      if (
+        this.visible !== this.roots &&
+        this.visible.length > 0 &&
+        this.visible === this.desired &&
+        this.visible.every((t) => this.cache.has(t.key))
+      ) {
         this.bridgeTiles = this.visible;
       }
     }
@@ -1914,13 +2071,13 @@ export class UnifiedRaster {
       touchedRoots.add(cur.key);
     }
 
-    this.perspectiveResident.clear();
+    this.frameResident.clear();
     // 冷启动或缓存中仅有根层时直接提交完整世界根矩阵，保持零额外几何与全球完整兜底。
     if (!anyCachedBelowRoots) {
       for (const root of this.roots) {
         const entry = this.cache.get(root.key);
         if (!entry) continue;
-        this.perspectiveResident.add(root.key);
+        this.frameResident.add(root.key);
         if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
           this.drawn++;
         }
@@ -1961,14 +2118,14 @@ export class UnifiedRaster {
       if (item.kind === 'resident') {
         const entry = this.touchCache(item.tile.key);
         if (!entry) continue;
-        this.perspectiveResident.add(item.tile.key);
+        this.frameResident.add(item.tile.key);
         if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
           this.drawn++;
         }
       } else {
         const entry = this.touchCache(item.ancestor.key);
         if (!entry) continue;
-        this.perspectiveResident.add(item.ancestor.key);
+        this.frameResident.add(item.ancestor.key);
         usedFallbacks.add(item.tile.key);
         const patch = this.acquireFallbackPatch(item.tile, item.ancestor);
         if (entry.draw.encode(pass, style, 0, opacity, false, false, false, patch, false, harmonics)) {
@@ -1986,7 +2143,153 @@ export class UnifiedRaster {
         this.releaseFallbackPatch(patch);
       }
     }
-    // 本帧已将 perspectiveResident 刷新为精确在用集合；若总缓存超限，立即回收上一视角的陈旧纹理。
+    // 本帧已将 frameResident 刷新为精确在用集合；若总缓存超限，立即回收上一视角的陈旧纹理。
+    if (this.bytes > CACHE_BYTES) {
+      this.evictCache();
+    }
+  }
+
+  /**
+   * 递归绘制 2D 缺失屏内瓦片：拉远时优先复用下方已缓存的清晰子象限（深度不超过 `depthLeft`），
+   * 对真正无子孙缓存的矩形区域查找最近已缓存祖先并按精确亚像素边界裁剪绘制，实现零重叠、零接缝、零黑洞。
+   * @param pass 共享的场景几何通道。
+   * @param style 当前正交视口及相机。
+   * @param opacity 图层不透明度。
+   * @param coord 尚未驻留的规范目标或子象限瓦片。
+   * @param depthLeft 允许向下复用缓存子孙的最大深度。
+   * @param harmonics 墨卡托极区二阶谐波系数（可选）。
+   * @example this.drawPlanarMissing(pass, style, 1, coord, 2, harmonics)
+   */
+  private drawPlanarMissing(
+    pass: GPURenderPassEncoder,
+    style: UnifiedStyle,
+    opacity: number,
+    coord: Tile,
+    depthLeft: number,
+    harmonics?: Float32Array,
+  ): void {
+    if (depthLeft > 0 && coord.z < this.source.maxZoom && this.hasCachedDescendantWithin(coord, depthLeft)) {
+      const childZ = coord.z + 1;
+      const baseX = coord.x * 2;
+      const baseY = coord.y * 2;
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const child = tile(childZ, baseX + dx, baseY + dy);
+          const hit = this.touchCache(child.key);
+          if (hit) {
+            this.frameResident.add(child.key);
+            if (hit.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+              this.drawn++;
+            }
+          } else {
+            this.drawPlanarMissing(pass, style, opacity, child, depthLeft - 1, harmonics);
+          }
+        }
+      }
+      return;
+    }
+    for (let z = coord.z - 1; z >= this.roots[0].z; z--) {
+      const factor = 2 ** (coord.z - z);
+      const ancKey = z + '/' + Math.floor(coord.x / factor) + '/' + Math.floor(coord.y / factor);
+      const parent = this.touchCache(ancKey);
+      if (!parent) continue;
+      this.frameResident.add(ancKey);
+      this.drawGap(pass, style, opacity, coord, parent);
+      return;
+    }
+  }
+
+  /**
+   * 编码 2D 正交视图的无重叠渐进瓦片集合：
+   * - 稳态全部就绪：直接按规范顺序提交，零裁剪与额外遍历开销；
+   * - 0 块屏内细节就绪（缩放首帧或大幅平移离开缓存）：直接提交完整统一祖先矩阵，零 scissor 开销；
+   * - 部分就绪 / 局部缺失（缩放加载中、平移缺口、解码失败或 404/`&n=z` 缺块）：已就绪块立即清晰上屏，
+   *   屏外未就绪预取块直接跳过，屏内缺口优先复用拉远清晰子块否则用精确亚像素 `drawGap()` 补齐。
+   * @param pass 共享的场景几何通道。
+   * @param style 当前帧正交投影与相机。
+   * @param opacity 图层不透明度。
+   * @param harmonics 墨卡托极区二阶谐波系数（可选）。
+   * @example this.encodePlanar(pass, style, 1, harmonics)
+   */
+  private encodePlanar(
+    pass: GPURenderPassEncoder,
+    style: UnifiedStyle,
+    opacity: number,
+    harmonics?: Float32Array,
+  ): void {
+    this.frameResident.clear();
+    if (!this.desired.length || this.desired === this.roots || this.source.maxZoom === this.roots[0].z) {
+      const set = this.visible.length ? this.visible : this.roots;
+      for (const coord of set) {
+        const entry = this.touchCache(coord.key);
+        if (!entry) continue;
+        this.frameResident.add(coord.key);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+          this.drawn++;
+        }
+      }
+      return;
+    }
+
+    const fallback = this.visible.length && this.visible !== this.desired ? this.visible : this.roots;
+    const fallbackValid = fallback.length > 0 && fallback.every((t) => this.cache.has(t.key));
+    const fallbackZ = fallbackValid ? fallback[0].z : -1;
+
+    let allResident = true;
+    let hasVisibleDetail = !fallbackValid;
+    const hasSplit = this.planarVisibleKeys.size > 0;
+    for (const coord of this.desired) {
+      const inCache = this.cache.has(coord.key);
+      if (!inCache) {
+        allResident = false;
+      }
+      if (!hasVisibleDetail && (!hasSplit || this.planarVisibleKeys.has(coord.key))) {
+        if (
+          inCache ||
+          this.hasCachedDescendantWithin(coord, PLANAR_DESCENDANT_REUSE_DEPTH) ||
+          this.nearestCachedLevel(coord) > fallbackZ
+        ) {
+          hasVisibleDetail = true;
+        }
+      }
+    }
+
+    if (allResident) {
+      for (const coord of this.desired) {
+        const entry = this.touchCache(coord.key);
+        if (!entry) continue;
+        this.frameResident.add(coord.key);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+          this.drawn++;
+        }
+      }
+      return;
+    }
+
+    if (!hasVisibleDetail) {
+      for (const coord of fallback) {
+        const entry = this.touchCache(coord.key);
+        if (!entry) continue;
+        this.frameResident.add(coord.key);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+          this.drawn++;
+        }
+      }
+      return;
+    }
+
+    for (const coord of this.desired) {
+      const entry = this.touchCache(coord.key);
+      if (entry) {
+        this.frameResident.add(coord.key);
+        if (entry.draw.encode(pass, style, 0, opacity, false, false, false, undefined, false, harmonics)) {
+          this.drawn++;
+        }
+      } else if (!hasSplit || this.planarVisibleKeys.has(coord.key)) {
+        this.drawPlanarMissing(pass, style, opacity, coord, PLANAR_DESCENDANT_REUSE_DEPTH, harmonics);
+      }
+    }
+
     if (this.bytes > CACHE_BYTES) {
       this.evictCache();
     }
@@ -2173,8 +2476,9 @@ export class UnifiedRaster {
    */
   suspend(): void {
     this.cancelDetails();
-    this.panParents.clear();
-    this.perspectiveResident.clear();
+    this.frameResident.clear();
+    this.planarVisibleKeys.clear();
+    this.visiblePromotedKeys.clear();
     this.heldReliefParents.clear();
     this.complementPatchesRef = undefined;
     this.complementMeshRef = undefined;
@@ -2185,6 +2489,7 @@ export class UnifiedRaster {
     this.focus = undefined;
     this.previous.fill(NaN);
     this.desired = [];
+    this.downloadOrder = [];
   }
 
   /**
@@ -2209,20 +2514,21 @@ export class UnifiedRaster {
     this.requests.cancelAll();
     this.clearFallbackPatches();
     this.missing.clear();
-    this.perspectiveResident.clear();
+    this.frameResident.clear();
+    this.planarVisibleKeys.clear();
+    this.visiblePromotedKeys.clear();
     this.heldReliefParents.clear();
     this.complementPatchesRef = undefined;
     this.complementMeshRef = undefined;
     this.complementCache = [];
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();
-    this.panParents.clear();
     this.flatBridge = false;
     this.bridgeTiles = [];
     this.pinned.clear();
     this.draped.clear();
     this.bound = undefined;
-    this.visible = this.desired = [];
+    this.visible = this.desired = this.downloadOrder = [];
     this.drawn = this.bytes = 0;
   }
 }
