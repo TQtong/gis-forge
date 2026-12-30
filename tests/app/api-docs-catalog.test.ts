@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import catalogRaw from '../../src/studio/api-docs/api-catalog.generated.json';
 import searchIndexRaw from '../../src/studio/api-docs/api-search-index.generated.json';
+import { resolveTypeLink, searchApiCatalog } from '../../src/studio/api-docs/catalog.ts';
+import { searchLightweightApiIndex } from '../../src/studio/api-docs/search-index.ts';
 import type { ApiCatalog, ApiSearchIndexEntry } from '../../src/studio/api-docs/types.ts';
 
 const catalog = catalogRaw as unknown as ApiCatalog;
@@ -67,6 +69,38 @@ describe('generated API documentation catalog', () => {
     expect(searchIndex.length).toBe(catalog.symbolCount);
     expect(searchIndex.some((e) => e.pkg === 'preset-full' && e.name === 'MapFull')).toBe(true);
     expect(searchIndex.some((e) => e.pkg === 'analysis' && e.name === 'BufferOps')).toBe(true);
+  });
+
+  it('supports cross-package search, member lookup, and clickable type resolution', () => {
+    const mapFullHits = searchApiCatalog({
+      query: 'MapFull.setMode',
+      group: 'all',
+      kind: 'all',
+      stability: 'all',
+    });
+    expect(mapFullHits[0]?.symbol.name).toBe('MapFull');
+    expect(mapFullHits[0]?.matchedMember?.name).toBe('setMode');
+
+    const bufferHits = searchApiCatalog({
+      query: 'pointBuffer',
+      group: 'L0',
+      kind: 'const',
+      stability: 'all',
+    });
+    expect(bufferHits[0]?.pkg).toBe('analysis');
+    expect(bufferHits[0]?.symbol.name).toBe('BufferOps');
+    expect(bufferHits[0]?.matchedMember?.name).toBe('pointBuffer');
+
+    expect(resolveTypeLink('MapFullOptions', 'preset-full')).toEqual({
+      pkg: 'preset-full',
+      name: 'MapFullOptions',
+      kind: 'interface',
+    });
+    expect(resolveTypeLink('CameraState', 'preset-full')?.pkg).toBe('core');
+
+    const cmdHits = searchLightweightApiIndex(searchIndex, 'BufferOps', 5);
+    expect(cmdHits[0]?.entry.pkg).toBe('analysis');
+    expect(cmdHits[0]?.entry.name).toBe('BufferOps');
   });
 
   it('generates browsable Markdown API reference files under doc/api/', () => {
