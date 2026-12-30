@@ -47,6 +47,53 @@ const ATMO_ORTHO_FALLBACK_DIST_M = 1e9;
 const TERRAIN_CIRCLE_BIAS_SCALE = 3.5;
 /** Maximum hardware anisotropic filtering ratio for oblique 2.5D/3D imagery (WebGPU standard cap: 16). */
 const MAX_IMAGERY_ANISOTROPY = 16;
+
+/** Per-device cached WebGPU samplers shared across UnifiedDraw tile instances. */
+interface DeviceSamplerCache {
+  /** Trilinear + 16x anisotropic clamped sampler shared by all raster imagery tiles. */
+  imagery?: GPUSampler;
+  /** Bilinear sampler shared by 1x1 white solid vector/cartography batches. */
+  solid?: GPUSampler;
+}
+
+/** WeakMap keyed by GPUDevice so cached samplers release automatically after device loss or recreation. */
+const DEVICE_SAMPLERS = new WeakMap<GPUDevice, DeviceSamplerCache>();
+
+/**
+ * Acquire or lazily create a device-scoped WebGPU sampler for UnifiedDraw batches.
+ * Sharing samplers per GPUDevice eliminates per-tile `createSampler()` churn during 2D/3D streaming
+ * while preserving exact isolation across distinct or rebuilt GPUDevice instances.
+ * @param device Active WebGPU device owning the sampler.
+ * @param isImagery True for raster imagery tiles (trilinear + 16x anisotropic clamp-to-edge); false for solid vector batches.
+ * @returns Shared GPUSampler bound to `device`.
+ * @example acquireSharedSampler(device, true)
+ */
+function acquireSharedSampler(device: GPUDevice, isImagery: boolean): GPUSampler {
+  let entry = DEVICE_SAMPLERS.get(device);
+  if (!entry) {
+    entry = {};
+    DEVICE_SAMPLERS.set(device, entry);
+  }
+  if (isImagery) {
+    if (!entry.imagery) {
+      // Raster imagery enables trilinear mipmapping + 16x hardware anisotropic filtering with
+      // clamp-to-edge borders (aligned with CesiumJS) to prevent oblique horizon aliasing & smearing.
+      entry.imagery = device.createSampler({
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+        minFilter: 'linear',
+        magFilter: 'linear',
+        mipmapFilter: 'linear',
+        maxAnisotropy: MAX_IMAGERY_ANISOTROPY,
+      });
+    }
+    return entry.imagery;
+  }
+  if (!entry.solid) {
+    entry.solid = device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
+  }
+  return entry.solid;
+}
 const VERTEX = `
 struct VertexInput {
   @builtin(instance_index) world: u32,
@@ -507,18 +554,7 @@ export class UnifiedDraw {
       'world-mesh',
     );
     try {
-      // Raster imagery enables trilinear mipmapping + 16x hardware anisotropic filtering with
-      // clamp-to-edge borders (aligned with CesiumJS) to prevent oblique horizon aliasing & smearing.
-      const sampler = bitmap
-        ? device.createSampler({
-            addressModeU: 'clamp-to-edge',
-            addressModeV: 'clamp-to-edge',
-            minFilter: 'linear',
-            magFilter: 'linear',
-            mipmapFilter: 'linear',
-            maxAnisotropy: MAX_IMAGERY_ANISOTROPY,
-          })
-        : device.createSampler({ minFilter: 'linear', magFilter: 'linear' });
+      const sampler = acquireSharedSampler(device, Boolean(bitmap));
       this.selection = services.bufferPool.acquire(
         this.bits.byteLength,
         GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,

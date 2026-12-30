@@ -967,4 +967,71 @@ describe('GPU vertex-displacement terrain pipeline & numerical precision', () =>
     );
     draw.destroy();
   });
+
+  it('reuses device-scoped imagery and solid GPUSamplers across UnifiedDraw instances without cross-device sharing', async () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 32, UNIFORM: 64, STORAGE: 128, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16, COPY_SRC: 1 });
+    const { UnifiedDraw } = await import('../../src/packages/scene/src/unified-draw.ts');
+
+    const makeMockDevice = (prefix: string) => {
+      let nextSampler = 0;
+      const boundSamplers: unknown[] = [];
+      const createSampler = vi.fn(() => ({ id: `${prefix}-sampler-${++nextSampler}` }) as unknown as GPUSampler);
+      const createBindGroup = vi.fn((desc: GPUBindGroupDescriptor) => {
+        for (const entry of desc.entries) {
+          if (entry.binding === 1 && typeof entry.resource === 'object' && entry.resource && 'id' in entry.resource) {
+            boundSamplers.push(entry.resource);
+          }
+        }
+        return { id: `${prefix}-bg` } as unknown as GPUBindGroup;
+      });
+      return {
+        device: { createSampler, createBindGroup } as unknown as GPUDevice,
+        createSampler,
+        boundSamplers,
+      };
+    };
+
+    const release = vi.fn();
+    const drawServices = {
+      bufferPool: {
+        acquire: vi.fn((size: number) => ({ buffer: { size } as unknown as GPUBuffer, size })),
+        release,
+      },
+      textureManager: { release },
+      uploader: {
+        uploadFromTransferable: vi.fn((buf: ArrayBuffer) => ({ buffer: buf as unknown as GPUBuffer, size: buf.byteLength })),
+        writeUniform: vi.fn(),
+        uploadTexture: vi.fn(() => ({ texture: {} as GPUTexture, view: {} as GPUTextureView, width: 256, height: 256, format: 'rgba8unorm' })),
+        uploadTextureFromBuffer: vi.fn(() => ({ texture: {} as GPUTexture, view: {} as GPUTextureView, width: 1, height: 1, format: 'rgba8unorm' })),
+        generateMipmaps: vi.fn(),
+      },
+    } as unknown as RenderResourceServices;
+    const fakePipe = { getBindGroupLayout: vi.fn(() => ({})) } as unknown as GPURenderPipeline;
+    const fakeBitmap = { width: 256, height: 256, close: vi.fn() } as unknown as ImageBitmap;
+
+    const devA = makeMockDevice('devA');
+    const devB = makeMockDevice('devB');
+
+    // 同设备创建 3 块影像瓦片 + 2 个矢量批次：影像采样器仅创建 1 次，纯色采样器仅创建 1 次。
+    const img1 = new UnifiedDraw(devA.device, drawServices, new Float32Array(3 * UNIFIED_VERTEX_FLOATS), [fakePipe], fakeBitmap);
+    const img2 = new UnifiedDraw(devA.device, drawServices, new Float32Array(3 * UNIFIED_VERTEX_FLOATS), [fakePipe], fakeBitmap);
+    const img3 = new UnifiedDraw(devA.device, drawServices, new Float32Array(3 * UNIFIED_VERTEX_FLOATS), [fakePipe], fakeBitmap);
+    expect(devA.createSampler).toHaveBeenCalledTimes(1);
+    expect(devA.boundSamplers[0]).toBe(devA.boundSamplers[1]);
+    expect(devA.boundSamplers[1]).toBe(devA.boundSamplers[2]);
+
+    const solid1 = new UnifiedDraw(devA.device, drawServices, new Float32Array(3 * UNIFIED_VERTEX_FLOATS), [fakePipe]);
+    const solid2 = new UnifiedDraw(devA.device, drawServices, new Float32Array(3 * UNIFIED_VERTEX_FLOATS), [fakePipe]);
+    expect(devA.createSampler).toHaveBeenCalledTimes(2);
+    expect(devA.boundSamplers[3]).toBe(devA.boundSamplers[4]);
+    expect(devA.boundSamplers[3]).not.toBe(devA.boundSamplers[0]);
+
+    // 另一设备（如设备丢失重建后）独立创建专属采样器，绝不跨设备复用。
+    const imgB = new UnifiedDraw(devB.device, drawServices, new Float32Array(3 * UNIFIED_VERTEX_FLOATS), [fakePipe], fakeBitmap);
+    expect(devB.createSampler).toHaveBeenCalledTimes(1);
+    expect(devB.boundSamplers[0]).not.toBe(devA.boundSamplers[0]);
+
+    for (const draw of [img1, img2, img3, solid1, solid2, imgB]) draw.destroy();
+  });
 });

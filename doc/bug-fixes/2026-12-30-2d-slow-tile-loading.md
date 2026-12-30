@@ -67,10 +67,16 @@
     - 合并 `perspectiveResident` 为 `frameResident`，保护 2D 与 2.5D/3D 当前绘制中的全部纹理与祖先不被 LRU 淘汰。
   - `tests/scene/unified-raster.test.ts`：更新旧原子等待用例并新增 5 项 2D 渐进渲染、屏内中心优先/屏外静默预取、拉远子块保活、2D 404/`&n=z` 父块升级与防黑洞、主机感知并发（12 vs 6）及小幅平移无中止提权单元测试。
 
+### 5.2 按 `GPUDevice` 复用共享 `GPUSampler`（`UnifiedDraw`）
+
+- 已完成并提交：
+  - `src/packages/scene/src/unified-draw.ts`：通过模块级 `WeakMap<GPUDevice, DeviceSamplerCache>` 与 `acquireSharedSampler(device, isImagery)` 按设备懒创建并复用三线性 16× 各向异性影像采样器及纯色双线性采样器，消除每瓦片上传重复调用 `device.createSampler()` 的驱动开销，同时在设备丢失重建时自动随旧设备释放且严格不跨设备共享。
+  - `tests/scene/unified-terrain-gpu.test.ts`：新增单元测试验证同设备多影像瓦片与矢量批次分别仅创建 1 次采样器、不同设备严格隔离。
+
 ## 6. 修复验证与回归
 
 - Step 1：`npx vitest run tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts`（72/72 通过）、`npx tsc --noEmit` 通过。
-- 其余步骤与实时 WebGPU 浏览器对比数据待后续提交完成后补充。
+- Step 2：`npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`（73/73 通过）、`npx tsc --noEmit` 通过。
 
 ## 7. 结论与后续状态
 
