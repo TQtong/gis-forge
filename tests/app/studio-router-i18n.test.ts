@@ -172,8 +172,12 @@ describe('Studio router, i18n, and telemetry store', () => {
     }
   });
 
-  it('keeps both Examples Lab and Workbench preset cases cleared to 0 while enabling default 3D terrain on base canvas', () => {
-    expect(STUDIO_EXAMPLES).toHaveLength(0);
+  it('registers the foundational service-terrain-switch example while keeping default 3D terrain on base canvas', () => {
+    expect(STUDIO_EXAMPLES.some((item) => item.id === 'service-terrain-switch')).toBe(true);
+    const ex = STUDIO_EXAMPLES.find((item) => item.id === 'service-terrain-switch')!;
+    expect(/[\u4e00-\u9fff]/.test(ex.titleEn)).toBe(false);
+    expect(/[\u4e00-\u9fff]/.test(ex.descEn)).toBe(false);
+    expect(/[\u4e00-\u9fff]/.test(ex.getInitialCode?.('en') ?? '')).toBe(false);
     expect(STUDIO_SCENES).toHaveLength(0);
     expect(WORKBENCH_BOOKMARKS).toHaveLength(0);
     expect(DEFAULT_WORKBENCH_SCENE.hasTerrain).toBe(true);

@@ -1,8 +1,6 @@
 /**
  * @file GIS-Forge 功能实验室（Sandcastle 交互示例中心）。
- * 当前案例库已按需求清零（`STUDIO_EXAMPLES.length === 0`），仅保留纯净的目录检索、分类筛选、
- * 实时 WebGPU 舞台宿主、TypeScript 代码区与运行日志框架，后续新增的真实示例只需实现
- * `StudioExampleDefinition.mount` 生命周期并注册到 `STUDIO_EXAMPLES` 即可接入。
+ * 提供目录检索、分类筛选、实时 WebGPU 舞台宿主、悬浮控制层、实时同步 TypeScript 代码区与运行日志框架。
  */
 
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
@@ -20,6 +18,12 @@ import {
   Terminal,
 } from 'lucide-react';
 import { probeWebGPUAdapterInfo } from './telemetry-store.ts';
+import {
+  buildDefaultServiceTerrainCode,
+  mountServiceTerrainExample,
+  ServiceTerrainExampleDeck,
+  type ServiceTerrainExampleBridge,
+} from './service-terrain/ServiceTerrainExampleDeck.tsx';
 import type { StudioLocale, StudioSceneId } from './types.ts';
 
 /** 功能实验室分类标签类型。 */
@@ -28,7 +32,7 @@ export type ExampleCategory = 'all' | 'view' | 'terrain' | 'vector' | 'analysis'
 /** 控制台日志级别。 */
 export type ExampleLogLevel = 'info' | 'ok' | 'warn';
 
-/** 示例挂载上下文：向未来新增的真实 WebGPU 案例提供容器、日志和帧率回传接口。 */
+/** 示例挂载上下文：向真实 WebGPU 案例提供容器、日志、帧率、代码同步与交互桥接回调。 */
 export interface StudioExampleMountContext {
   /** WebGPU 画布挂载宿主容器。 */
   readonly container: HTMLDivElement;
@@ -38,6 +42,10 @@ export interface StudioExampleMountContext {
   readonly onFps: (fps: number) => void;
   /** 当前界面语言。 */
   readonly locale: StudioLocale;
+  /** 可选实时代码同步回调（示例内部切换服务或参数时更新右侧 TypeScript SDK 代码区）。 */
+  readonly onCodeChange?: (code: string) => void;
+  /** 可选交互控制层桥接回调（将控制器句柄安全暴露给示例叠加面板）。 */
+  readonly onBridgeReady?: (bridge: unknown) => void;
 }
 
 /** 单个可运行示例标准契约（后续按需逐项新增并接入）。 */
@@ -58,10 +66,17 @@ export interface StudioExampleDefinition {
   readonly engineBadge: string;
   /** 可选关联的工作台场景 ID（供“在工作台打开”跳转）。 */
   readonly workbenchScene?: StudioSceneId;
-  /** 展示给开发者的 TypeScript 示例代码。 */
+  /** 展示给开发者的 TypeScript 示例代码（英文模式下可选按语言生成）。 */
   readonly code: string;
+  /** 按语言返回初始示例代码（可选，未提供时回退至 `code`）。 */
+  readonly getInitialCode?: (locale: StudioLocale) => string;
   /** 挂载真实 WebGPU 示例并返回资源销毁清理函数。 */
   readonly mount: (ctx: StudioExampleMountContext) => Promise<() => void>;
+  /** 可选舞台悬浮交互面板渲染器。 */
+  readonly renderOverlay?: (ctx: {
+    readonly bridge: unknown;
+    readonly locale: StudioLocale;
+  }) => ReactElement | null;
 }
 
 /** 控制台单条日志记录。 */
@@ -90,9 +105,40 @@ export interface ExamplesPageProps {
 
 /**
  * 功能实验室示例注册表。
- * 当前按要求清空为 0 个示例，等待后续逐个按真实需求实现与验收后接入。
+ * 首批已接入基础核心案例：多源地图服务与三维地形切换（`service-terrain-switch`）。
  */
-export const STUDIO_EXAMPLES: readonly StudioExampleDefinition[] = [];
+export const STUDIO_EXAMPLES: readonly StudioExampleDefinition[] = [
+  {
+    id: 'service-terrain-switch',
+    category: 'terrain',
+    titleZh: '多源服务与三维地形切换',
+    titleEn: 'Service & Terrain Switcher',
+    descZh:
+      '在同一 WebGPU 画布上实时热切换 Esri / OSM / CARTO / 离线底图，以及 Quantized-Mesh 1.0 与 AWS Terrarium RGB DEM 三维地形源，并支持自定义服务 URL。',
+    descEn:
+      'Hot-swap Esri, OSM, CARTO, and offline basemaps alongside Quantized-Mesh 1.0 and AWS Terrarium RGB DEM 3D terrain on one live WebGPU canvas, including custom service URLs.',
+    engineBadge: 'MapFull',
+    workbenchScene: 'service-terrain-switch',
+    code: buildDefaultServiceTerrainCode('zh'),
+    getInitialCode: buildDefaultServiceTerrainCode,
+    mount: (ctx) =>
+      mountServiceTerrainExample({
+        container: ctx.container,
+        locale: ctx.locale,
+        log: ctx.log,
+        onFps: ctx.onFps,
+        onCodeChange: ctx.onCodeChange,
+        onBridgeReady: (bridge) => ctx.onBridgeReady?.(bridge),
+      }),
+    renderOverlay: ({ bridge, locale }) =>
+      bridge ? (
+        <ServiceTerrainExampleDeck
+          bridge={bridge as ServiceTerrainExampleBridge}
+          locale={locale}
+        />
+      ) : null,
+  },
+];
 
 const CATEGORIES: readonly {
   readonly id: ExampleCategory;
@@ -158,18 +204,21 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
   const [fps, setFps] = useState(0);
   const [copied, setCopied] = useState(false);
   const [logs, setLogs] = useState<ConsoleLogEntry[]>([]);
+  const [activeBridge, setActiveBridge] = useState<unknown>(null);
 
   const activeExample = useMemo<StudioExampleDefinition | null>(() => {
     if (!selectedId || STUDIO_EXAMPLES.length === 0) return null;
     return STUDIO_EXAMPLES.find((item) => item.id === selectedId) ?? STUDIO_EXAMPLES[0] ?? null;
   }, [selectedId]);
 
-  const [editableCode, setEditableCode] = useState<string>(() => activeExample?.code ?? '');
+  const [editableCode, setEditableCode] = useState<string>(
+    () => activeExample?.getInitialCode?.(locale) ?? activeExample?.code ?? '',
+  );
 
-  // 切换示例时同步更新代码区内容
+  // 切换示例或语言时同步更新初始代码区内容
   useEffect(() => {
-    setEditableCode(activeExample?.code ?? '');
-  }, [activeExample]);
+    setEditableCode(activeExample?.getInitialCode?.(locale) ?? activeExample?.code ?? '');
+  }, [activeExample, locale]);
 
   // 若外部路由指定了新示例 ID，同步切换
   useEffect(() => {
@@ -219,6 +268,7 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
     setErrorMsg('');
     setFps(0);
     setLogs([]);
+    setActiveBridge(null);
 
     let mounted = true;
     let dispose: (() => void) | null = null;
@@ -246,6 +296,12 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
           onFps: (nextFps) => {
             if (mounted) setFps(nextFps);
           },
+          onCodeChange: (nextCode) => {
+            if (mounted) setEditableCode(nextCode);
+          },
+          onBridgeReady: (bridge) => {
+            if (mounted) setActiveBridge(bridge);
+          },
         })
         .then((cleanup) => {
           if (!mounted) {
@@ -271,6 +327,7 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
     return () => {
       mounted = false;
       window.clearTimeout(bootTimer);
+      setActiveBridge(null);
       try {
         dispose?.();
       } catch {
@@ -456,7 +513,11 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
             </div>
             <div className="ml-2 flex shrink-0 items-center gap-1.5">
               <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--accent)] tabular-nums">
-                {activeExample && fps > 0 ? `${fps}\u00A0FPS` : '0 Cases'}
+                {activeExample
+                  ? fps > 0
+                    ? `${fps}\u00A0FPS`
+                    : 'WebGPU'
+                  : '0 Cases'}
               </span>
               {activeExample?.workbenchScene && (
                 <button
@@ -471,32 +532,36 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
             </div>
           </div>
 
-          <div ref={stageRef} className="relative flex-1 w-full">
-            {!activeExample && (
-              <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-6 text-center">
-                <span className="inline-flex size-14 items-center justify-center rounded-2xl border border-[var(--border-active)] bg-[var(--accent-soft)] text-[var(--accent)] shadow-[0_0_32px_-8px_var(--accent-glow)]">
-                  <FlaskConical aria-hidden="true" className="size-6" />
-                </span>
-                <div className="max-w-sm space-y-1.5">
-                  <h2 className="font-display text-base font-bold text-slate-100">
-                    {isEn ? 'Examples Lab is Clean (0 Cases)' : '功能实验室当前案例数为 0'}
-                  </h2>
-                  <p className="text-xs leading-relaxed text-slate-400">
-                    {isEn
-                      ? 'All previous demo cases have been removed. Add new verified WebGPU cases whenever you are ready.'
-                      : '原有预置案例已全部移除，后续按你的具体需求逐一构建并挂载至本实验室。'}
-                  </p>
+          <div className="relative flex-1 w-full">
+            <div ref={stageRef} className="relative h-full w-full">
+              {!activeExample && (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-4 px-6 text-center">
+                  <span className="inline-flex size-14 items-center justify-center rounded-2xl border border-[var(--border-active)] bg-[var(--accent-soft)] text-[var(--accent)] shadow-[0_0_32px_-8px_var(--accent-glow)]">
+                    <FlaskConical aria-hidden="true" className="size-6" />
+                  </span>
+                  <div className="max-w-sm space-y-1.5">
+                    <h2 className="font-display text-base font-bold text-slate-100">
+                      {isEn ? 'Examples Lab is Clean (0 Cases)' : '功能实验室当前案例数为 0'}
+                    </h2>
+                    <p className="text-xs leading-relaxed text-slate-400">
+                      {isEn
+                        ? 'All previous demo cases have been removed. Add new verified WebGPU cases whenever you are ready.'
+                        : '原有预置案例已全部移除，后续按你的具体需求逐一构建并挂载至本实验室。'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => props.onOpenInWorkbench()}
+                    className="btn-photonic inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold"
+                  >
+                    <Compass aria-hidden="true" className="size-3.5" />
+                    <span>{isEn ? 'Go to Live Studio' : '前往在线体验工作台'}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => props.onOpenInWorkbench()}
-                  className="btn-photonic inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold"
-                >
-                  <Compass aria-hidden="true" className="size-3.5" />
-                  <span>{isEn ? 'Go to Live Studio' : '前往在线体验工作台'}</span>
-                </button>
-              </div>
-            )}
+              )}
+            </div>
+            {status === 'ready' &&
+              activeExample?.renderOverlay?.({ bridge: activeBridge, locale })}
           </div>
 
           {status === 'loading' && (
@@ -541,7 +606,9 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
               <button
                 type="button"
                 disabled={!activeExample}
-                onClick={() => setEditableCode(activeExample?.code ?? '')}
+                onClick={() =>
+                  setEditableCode(activeExample?.getInitialCode?.(locale) ?? activeExample?.code ?? '')
+                }
                 title={isEn ? 'Reset code' : '重置示例代码'}
                 aria-label={isEn ? 'Reset code' : '重置示例代码'}
                 className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
