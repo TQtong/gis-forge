@@ -66,13 +66,25 @@
 - `src/studio/CommandPalette.tsx`、`src/studio/ExamplesPage.tsx`：修复 `⌘K` 经纬度候选文案（`Fly to Coordinates`）、功能实验室运行日志双语输出及 `descEn` 检索覆盖。
 - 回归测试：`tests/app/studio-router-i18n.test.ts` 与 `tests/app/studio-analysis-codegen.test.ts` 新增英文模式零 CJK 字符断言；执行 `npx vitest run tests/app/` 全部 11 文件 108 项测试通过，`npx tsc --noEmit` 零错误。
 
-### 阶段二：49 个子包 API 文档全量英文翻译与双语渲染（待执行）
-- 待记录双语 schema、翻译字典生成与校验、双语搜索与渲染接入细节。
+### 阶段二：49 个子包 API 文档全量英文翻译与双语渲染（已完成）
+- **双语数据契约（`src/studio/api-docs/types.ts`）**：为 `ApiPackageDoc`（`docCommentEn`）、`ApiSymbolDoc`（`summaryEn`、`deprecatedEn`、`examplesEn`）、`ApiMemberDoc`（`summaryEn`、`deprecatedEn`、`examplesEn`）、`ApiParamDoc`（`descriptionEn`）、`ApiReturnDoc`（`descriptionEn`）及 `ApiSearchIndexEntry`（`summaryEn`）补充可选英文译文字段；仅当原文本含 CJK 汉字时输出对应 `*En` 字段，英文原生注释直接复用主字段以控制包体大小。
+- **全量英译词典与严格生成门禁（`scripts/api-docs-i18n/en-part-01.json` ～ `en-part-25.json`、`scripts/generate-api-docs.ts`）**：
+  - 按分片词典完成当前全仓库 **49 个子包、1,160 个导出符号、4,822 个公开成员** 涉及的全部 **5,832 条** 去重中文 JSDoc / `@example` 注释的完整英文翻译，累计填充 **7,618 个** 英文文档字段，含 209 条含中文注释代码示例（保持 TypeScript 代码 100% 语法等价，仅翻译注释与中文示例标签），并覆盖同期合入的 `DamReservoirLayer` 水库仿真 API；
+  - `scripts/generate-api-docs.ts` 自动按文件名序加载 `scripts/api-docs-i18n/*.json` 并启用严格校验门禁（默认若存在任何未翻译 CJK 条目或译文含 CJK 即以非零状态退出，防止日后中文回流）；同时生成双语 `api-catalog.generated.json` 与 `api-search-index.generated.json`。
+- **双语前端展示与跨语种检索（`src/studio/api-docs/{SymbolDetailView.tsx,PackageOverviewView.tsx,catalog.ts,search-index.ts}`、`src/studio/ApiDocsPage.tsx`、`src/studio/CommandPalette.tsx`）**：
+  - `SymbolDetailView` 与 `PackageOverviewView` 在 `locale === 'en'` 时全面消费 `*En ?? primary`（包头部说明、符号主描述、废弃警示、参数说明、返回值说明、示例代码与全部公开成员描述/参数/返回值/示例），成员实时筛选同时匹配中英文描述；
+  - `ApiDocsPage` 搜索结果摘要切换双语显示，搜索框占位符动态使用 `API_CATALOG.symbolCount.toLocaleString()` 取代写死的 `1,054`；
+  - `catalog.ts`、`search-index.ts` 与 `CommandPalette.tsx` 同步检索并按语言展示英文摘要，使英文关键词（如 `Bowring geodetic`）在 `#api` 与 `⌘K` 全局命令面板均可直接命中对应符号。
+- **全量零中文回归测试（`tests/app/api-docs-catalog.test.ts`）**：新增自动化遍历校验，覆盖全部 49 个包、全部符号、全部成员、参数、返回值、废弃提示、示例与轻量搜索索引，断言英文模式解析结果 **0 个 CJK 字符**，并专项断言用户截图中的 `@gis-forge/core` → `ecefToGeodetic` 返回含 `Bowring` 的纯英文说明。
 
 ## 6. 修复验证与回归
 
-- 待完成修复后执行单元测试、类型检查、依赖边界检查、生产构建与真实浏览器英文模式全页巡检并记录真实结果。
+- **阶段一提交**：`d03a510`（`fix(studio): eliminate remaining Chinese text leaks in English mode`）
+- **API 文档生成**：`npm run docs:api` 通过（严格模式退出码 0：49 packages, 1,160 symbols, 4,822 members, 7,618 EN fields populated from 5,832 translations，0 missing, 0 CJK in EN）。
+- **自动化测试**：`npx vitest run tests/app/` 全部 **11 个测试文件、109 项测试通过**（含 Studio 英文 UI / 代码生成 / 空间分析 / 底图提示 / 遥测格式化零 CJK 断言，及全库 49 包 API 文档零 CJK 与英文搜索回归测试）。
+- **类型检查与生产构建**：`npx tsc --noEmit` 0 错误；`npm run build`（`tsc && vite build`）成功（9.44s），`ApiDocsPage` 与 `api-search-index.generated` 维持独立懒加载 chunk，首页初始包体零膨胀。
+- **真实浏览器英文模式全页巡检**：待下一阶段启动 Vite 开发服务器并逐页实测验证。
 
 ## 7. 结论与后续状态
 
-- 当前状态：已完成全项目 AST 与 API 目录审计，开始按小步提交顺序实施修复。
+- 当前状态：阶段一与阶段二代码与单元测试全部完成，即将进入阶段三真实浏览器英文模式全页实测与最终收口。

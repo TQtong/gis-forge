@@ -38,6 +38,10 @@ const PACKAGES_ROOT = join(PROJECT_ROOT, 'src', 'packages');
 const STUDIO_OUTPUT_DIR = join(PROJECT_ROOT, 'src', 'studio', 'api-docs');
 /** Markdown API 参考文档输出目录。 */
 const DOC_API_DIR = join(PROJECT_ROOT, 'doc', 'api');
+/** API 文档中文到英文静态词典分片目录。 */
+const API_I18N_DIR = join(PROJECT_ROOT, 'scripts', 'api-docs-i18n');
+/** 匹配需要英文译文的 CJK 汉字范围。 */
+const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 
 /** 类型字符串打印上限，防止极端展开联合类型撑爆单行签名与 JSON 体积。 */
 const MAX_TYPE_STRING_LENGTH = 260;
@@ -2086,6 +2090,146 @@ function renderApiReadme(catalog: ApiCatalog): string {
 }
 
 /**
+ * 从 `scripts/api-docs-i18n/*.json` 按文件名顺序加载全部 API 文档英译词典。
+ *
+ * @returns 原文（精确匹配）到英文译文的只读映射表
+ * @example loadEnglishTranslationMap()
+ */
+function loadEnglishTranslationMap(): Map<string, string> {
+  const dict = new Map<string, string>();
+  if (!existsSync(API_I18N_DIR)) {
+    return dict;
+  }
+  const files = readdirSync(API_I18N_DIR)
+    .filter((f) => f.endsWith('.json'))
+    .sort((a, b) => a.localeCompare(b));
+  for (const file of files) {
+    const raw = JSON.parse(readFileSync(join(API_I18N_DIR, file), 'utf8')) as Record<string, unknown>;
+    for (const [zh, en] of Object.entries(raw)) {
+      if (typeof en === 'string' && en.trim().length > 0) {
+        dict.set(zh, en);
+      }
+    }
+  }
+  return dict;
+}
+
+/**
+ * 为全量 API 包集合挂载英文译文字段（仅当原文包含 CJK 汉字时输出 `*En` 字段，
+ * 英文原生注释直接复用主字段以控制 JSON 体积）。
+ *
+ * @param packages - 原始 AST 提取出的包文档数组
+ * @param dict - 中英精确译文映射表
+ * @returns 挂载译文后的新包数组与校验统计
+ * @example applyEnglishTranslations(packages, dict)
+ */
+function applyEnglishTranslations(
+  packages: readonly ApiPackageDoc[],
+  dict: ReadonlyMap<string, string>,
+): {
+  readonly packages: ApiPackageDoc[];
+  readonly translatedFields: number;
+  readonly missingKeys: Set<string>;
+  readonly invalidCjkValues: Set<string>;
+} {
+  let translatedFields = 0;
+  const missingKeys = new Set<string>();
+  const invalidCjkValues = new Set<string>();
+
+  const lookupEn = (text: string | undefined): string | undefined => {
+    if (!text || !CJK_CHAR_RE.test(text)) {
+      return undefined;
+    }
+    const en = dict.get(text);
+    if (!en) {
+      missingKeys.add(text);
+      return undefined;
+    }
+    if (CJK_CHAR_RE.test(en)) {
+      invalidCjkValues.add(text);
+      return undefined;
+    }
+    translatedFields += 1;
+    return en;
+  };
+
+  const localizeParams = (
+    params: readonly ApiParamDoc[] | undefined,
+  ): ApiParamDoc[] | undefined => {
+    if (!params) return undefined;
+    return params.map((p) => {
+      const descriptionEn = lookupEn(p.description);
+      return descriptionEn ? { ...p, descriptionEn } : p;
+    });
+  };
+
+  const localizeReturns = (ret: ApiReturnDoc | undefined): ApiReturnDoc | undefined => {
+    if (!ret) return undefined;
+    const descriptionEn = lookupEn(ret.description);
+    return descriptionEn ? { ...ret, descriptionEn } : ret;
+  };
+
+  const localizeExamples = (
+    examples: readonly string[] | undefined,
+  ): string[] | undefined => {
+    if (!examples || !examples.some((ex) => CJK_CHAR_RE.test(ex))) {
+      return undefined;
+    }
+    return examples.map((ex) => lookupEn(ex) ?? ex);
+  };
+
+  const localizeMember = (m: ApiMemberDoc): ApiMemberDoc => {
+    const summaryEn = lookupEn(m.summary);
+    const deprecatedEn = lookupEn(m.deprecated);
+    const params = localizeParams(m.params);
+    const returns = localizeReturns(m.returns);
+    const examplesEn = localizeExamples(m.examples);
+    return {
+      ...m,
+      ...(summaryEn ? { summaryEn } : {}),
+      ...(deprecatedEn ? { deprecatedEn } : {}),
+      ...(params ? { params } : {}),
+      ...(returns ? { returns } : {}),
+      ...(examplesEn ? { examplesEn } : {}),
+    };
+  };
+
+  const localizeSymbol = (sym: ApiSymbolDoc): ApiSymbolDoc => {
+    const summaryEn = lookupEn(sym.summary);
+    const deprecatedEn = lookupEn(sym.deprecated);
+    const params = localizeParams(sym.params);
+    const returns = localizeReturns(sym.returns);
+    const examplesEn = localizeExamples(sym.examples);
+    const members = sym.members ? sym.members.map(localizeMember) : undefined;
+    return {
+      ...sym,
+      ...(summaryEn ? { summaryEn } : {}),
+      ...(deprecatedEn ? { deprecatedEn } : {}),
+      ...(params ? { params } : {}),
+      ...(returns ? { returns } : {}),
+      ...(examplesEn ? { examplesEn } : {}),
+      ...(members ? { members } : {}),
+    };
+  };
+
+  const localizedPackages = packages.map((pkg) => {
+    const docCommentEn = lookupEn(pkg.docComment);
+    return {
+      ...pkg,
+      ...(docCommentEn ? { docCommentEn } : {}),
+      symbols: pkg.symbols.map(localizeSymbol),
+    };
+  });
+
+  return {
+    packages: localizedPackages,
+    translatedFields,
+    missingKeys,
+    invalidCjkValues,
+  };
+}
+
+/**
  * 构建完整 API 目录并写入 JSON 索引与 Markdown 参考文件。
  *
  * @returns 进程退出码（0 表示成功）
@@ -2191,23 +2335,45 @@ function main(): number {
     return a.id.localeCompare(b.id);
   });
 
-  const symbolCount = packages.reduce((acc, p) => acc + p.symbols.length, 0);
-  const memberCount = packages.reduce(
+  // 3.5 加载并挂载英文译文，默认严格校验 100% CJK 覆盖（传入 --allow-missing-i18n 时仅告警）
+  const allowMissingI18n = process.argv.includes('--allow-missing-i18n');
+  const enDict = loadEnglishTranslationMap();
+  const i18nResult = applyEnglishTranslations(packages, enDict);
+  const localizedPackages = i18nResult.packages;
+
+  if (
+    !allowMissingI18n &&
+    (i18nResult.missingKeys.size > 0 || i18nResult.invalidCjkValues.size > 0)
+  ) {
+    console.error(
+      `API docs English i18n validation failed: ${i18nResult.missingKeys.size} missing translations, ${i18nResult.invalidCjkValues.size} values still contain CJK.`,
+    );
+    for (const sample of [...i18nResult.missingKeys].slice(0, 10)) {
+      console.error(`  [missing] ${JSON.stringify(sample)}`);
+    }
+    for (const sample of [...i18nResult.invalidCjkValues].slice(0, 10)) {
+      console.error(`  [cjk-in-en] ${JSON.stringify(sample)}`);
+    }
+    return 1;
+  }
+
+  const symbolCount = localizedPackages.reduce((acc, p) => acc + p.symbols.length, 0);
+  const memberCount = localizedPackages.reduce(
     (acc, p) => acc + p.symbols.reduce((mAcc, s) => mAcc + (s.members?.length ?? 0), 0),
     0,
   );
 
   const catalog: ApiCatalog = {
     schemaVersion: 1,
-    packageCount: packages.length,
+    packageCount: localizedPackages.length,
     symbolCount,
     memberCount,
-    packages,
+    packages: localizedPackages,
   };
 
-  // 4. 构建供 ⌘K 命令面板秒级检索的轻量索引
+  // 4. 构建供 ⌘K 命令面板秒级检索的轻量索引（含中英双语摘要）
   const searchIndex: ApiSearchIndexEntry[] = [];
-  for (const pkg of packages) {
+  for (const pkg of localizedPackages) {
     for (const sym of pkg.symbols) {
       const memberNames =
         sym.members && sym.members.length > 0
@@ -2216,13 +2382,19 @@ function main(): number {
               .slice(0, MAX_INDEX_MEMBERS)
               .map((m) => m.name)
           : undefined;
+      const zhSummary = compactText(sym.summary || pkg.summaryZh, MAX_INDEX_SUMMARY_LENGTH);
+      const enSummary = compactText(
+        (sym.summaryEn ?? sym.summary) || pkg.summaryEn,
+        MAX_INDEX_SUMMARY_LENGTH,
+      );
       searchIndex.push({
         pkg: pkg.id,
         pkgName: pkg.name,
         name: sym.name,
         kind: sym.kind,
         layer: sym.layer,
-        summary: compactText(sym.summary || pkg.summaryZh, MAX_INDEX_SUMMARY_LENGTH),
+        summary: zhSummary,
+        ...(enSummary !== zhSummary ? { summaryEn: enSummary } : {}),
         ...(memberNames && memberNames.length > 0 ? { memberNames } : {}),
       });
     }
@@ -2240,7 +2412,7 @@ function main(): number {
 
   writeFileSync(join(DOC_API_DIR, 'README.md'), renderApiReadme(catalog), 'utf8');
   for (const spec of GROUP_MARKDOWN_SPEC) {
-    const groupPkgs = packages.filter((p) => p.group === spec.group);
+    const groupPkgs = localizedPackages.filter((p) => p.group === spec.group);
     const md = renderGroupMarkdown(spec.group, spec.title, spec.subtitle, groupPkgs);
     writeFileSync(join(DOC_API_DIR, spec.file), md, 'utf8');
   }
@@ -2248,7 +2420,7 @@ function main(): number {
   const catalogKb = (Buffer.byteLength(JSON.stringify(catalog), 'utf8') / 1024).toFixed(1);
   const indexKb = (Buffer.byteLength(JSON.stringify(searchIndex), 'utf8') / 1024).toFixed(1);
   console.log(
-    `Generated GIS-Forge API docs: ${catalog.packageCount} packages, ${catalog.symbolCount} symbols, ${catalog.memberCount} members.`,
+    `Generated GIS-Forge API docs: ${catalog.packageCount} packages, ${catalog.symbolCount} symbols, ${catalog.memberCount} members (${i18nResult.translatedFields} EN fields populated from ${enDict.size} translations).`,
   );
   console.log(`  - ${toPosixRel(catalogPath)} (${catalogKb} KB)`);
   console.log(`  - ${toPosixRel(indexPath)} (${indexKb} KB)`);

@@ -353,8 +353,8 @@ export function ApiDocsPage({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={
                 isEn
-                  ? 'Search 1,054 symbols & methods (e.g. MapFull, setMode, BufferOps)…'
-                  : '检索全部 1,054 个符号与方法（如 MapFull、setMode、BufferOps、vec3）…'
+                  ? `Search ${API_CATALOG.symbolCount.toLocaleString()} symbols & methods (e.g. MapFull, setMode, BufferOps)…`
+                  : `检索全部 ${API_CATALOG.symbolCount.toLocaleString()} 个符号与方法（如 MapFull、setMode、BufferOps、vec3）…`
               }
               aria-label={isEn ? 'Search API documentation' : '搜索 API 文档'}
               className="h-8.5 w-full rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] pr-9 pl-8.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
@@ -543,9 +543,15 @@ export function ApiDocsPage({
                 <div className="divide-y divide-[var(--border)] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-panel)]/75">
                   {searchHits.map((hit) => {
                     const meta = SYMBOL_KIND_META[hit.symbol.kind];
+                    const memberSummary = isEn
+                      ? (hit.matchedMember?.summaryEn ?? hit.matchedMember?.summary)
+                      : hit.matchedMember?.summary;
+                    const symSummary = isEn
+                      ? (hit.symbol.summaryEn ?? hit.symbol.summary)
+                      : hit.symbol.summary;
                     const desc =
-                      hit.matchedMember?.summary?.split('\n')[0] ||
-                      hit.symbol.summary.split('\n')[0] ||
+                      memberSummary?.split('\n')[0] ||
+                      symSummary.split('\n')[0] ||
                       hit.symbol.signature;
                     return (
                       <button

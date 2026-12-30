@@ -65,6 +65,7 @@ export function searchLightweightApiIndex(
     const nameLower = entry.name.toLowerCase();
     const pkgLower = entry.pkgName.toLowerCase();
     const sumLower = entry.summary.toLowerCase();
+    const sumEnLower = entry.summaryEn ? entry.summaryEn.toLowerCase() : '';
 
     let score = 0;
     let matchedMember: string | undefined;
@@ -87,7 +88,7 @@ export function searchLightweightApiIndex(
         score += hit && hit.toLowerCase() === token ? 105 : 50;
       } else if (pkgLower.includes(token)) {
         score += 20;
-      } else if (sumLower.includes(token)) {
+      } else if (sumLower.includes(token) || sumEnLower.includes(token)) {
         score += 14;
       } else {
         ok = false;

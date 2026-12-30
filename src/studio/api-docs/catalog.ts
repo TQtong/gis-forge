@@ -171,6 +171,7 @@ function scoreSymbolMatch(
   const nameLower = sym.name.toLowerCase();
   const pkgLower = pkg.name.toLowerCase();
   const summaryLower = sym.summary.toLowerCase();
+  const summaryEnLower = sym.summaryEn ? sym.summaryEn.toLowerCase() : '';
   const sigLower = sym.signature.toLowerCase();
 
   let score = 0;
@@ -206,7 +207,8 @@ function scoreSymbolMatch(
     const memberHit = sym.members?.find(
       (m) =>
         m.name.toLowerCase().includes(token) ||
-        (m.summary ? m.summary.toLowerCase().includes(token) : false),
+        (m.summary ? m.summary.toLowerCase().includes(token) : false) ||
+        (m.summaryEn ? m.summaryEn.toLowerCase().includes(token) : false),
     );
     if (memberHit) {
       score += memberHit.name.toLowerCase() === token ? 110 : 55;
@@ -219,7 +221,7 @@ function scoreSymbolMatch(
       score += 24;
       continue;
     }
-    if (summaryLower.includes(token) || sigLower.includes(token)) {
+    if (summaryLower.includes(token) || summaryEnLower.includes(token) || sigLower.includes(token)) {
       score += 18;
       continue;
     }

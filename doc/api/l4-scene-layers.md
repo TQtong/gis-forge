@@ -8,7 +8,7 @@
 
 | 包名 | 架构层 | 公共符号数 | 职责说明 |
 | --- | --- | ---: | --- |
-| [`@gis-forge/scene`](#gis-forgescene) | `L4` | 63 | 场景图、图层/数据源管理器、样式编译、注记避让、统一地形与空间查询 |
+| [`@gis-forge/scene`](#gis-forgescene) | `L4` | 144 | 场景图、图层/数据源管理器、样式编译、注记避让、统一地形与空间查询 |
 | [`@gis-forge/globe`](#gis-forgeglobe) | `L4` | 58 | WGS84 椭球瓦片网格、太阳/月球天体光照、大气与星空渲染模块 |
 | [`@gis-forge/layer-tile-raster`](#gis-forgelayer-tile-raster) | `L4` | 6 | 栅格瓦片图层（XYZ/TMS/WMTS 异步纹理上传与渐进回退） |
 | [`@gis-forge/layer-tile-vector`](#gis-forgelayer-tile-vector) | `L4` | 9 | MVT 矢量瓦片解码与多维度统一渲染图层 |
@@ -33,6 +33,71 @@
 - **架构层**: `L4`（分组 `L4`）
 - **入口文件**: [`src/packages/scene/src/index.ts`](../../src/packages/scene/src/index.ts)
 - **职责**: 场景图、图层/数据源管理器、样式编译、注记避让、统一地形与空间查询
+
+### `DamReservoirLayer` `class` `@experimental`
+
+金沙峡谷水利枢纽 · 真实降雨蓄水与泄洪仿真 WebGPU 统一自定义图层。
+通过 `map.addCustomLayer(layer)` 直接挂载至 `MapFull`，支持 3D/2.5D/2D 无缝变形与 GPU Color-ID 拾取。
+
+```ts
+class DamReservoirLayer implements UnifiedCustomLayer
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L277`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L277)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `id` | `property` | `readonly id: string` | 图层唯一 id（与样式文档中 `id` 一致） |
+| `type` | `property` | `readonly type: "custom"` | 图层类型固定为 `'custom'`，用于与内置矢量/栅格/地形图层区分。 |
+| `source` | `property` | `readonly source: string` | 绑定的数据源 id |
+| `projection` | `property` | `readonly projection: "geodetic"` | 投影标识；`ui-overlay` 表示屏幕叠加 Pass |
+| `visible` | `property` | `visible: boolean` | 是否参与渲染（false 时仍保留在树中，便于快速开关） |
+| `opacity` | `property` | `opacity: number` | 不透明度，范围通常 [0, 1] |
+| `zIndex` | `property` | `zIndex: number` | 同投影内排序主键（越大越靠上） |
+| `renderOrder` | `property` | `renderOrder: number` | 全局渲染次序（通常由 LayerManager 与 zIndex 同步） |
+| `isTransparent` | `property` | `readonly isTransparent: true` | 是否包含半透明内容（用于合成排序提示） |
+| `pickTokenCount` | `property` | `readonly pickTokenCount: 20` | 本图层占用的最大局部拾取 token 数量（正整数，不含背景 0）。 引擎将为其分配不冲突的 `[pickTokenBase + 1, pickTokenBase + pickTokenCount]` 区间。 缺省或为 `0` 表示不参与 Color-ID 拾取。 |
+| `isLoaded` | `getter` | `get isLoaded(): boolean` | 是否已完成 WebGPU 全部管线与初始缓冲加载。 |
+| `terrain` | `property` | `readonly terrain: CanyonTerrainData` | 共享的高精峡谷水文地形数据。 |
+| `damBundle` | `property` | `readonly damBundle: DamModelBundle` | 参数化 3D 大坝与 5 孔可动弧形闸门网格包。 |
+| `hydrology` | `property` | `readonly hydrology: HydrologyEngine` | 严格质量守恒的水文产汇流与泄洪水力学求解器。 |
+| `constructor` | `constructor` | `constructor(options: DamReservoirLayerOptions = {})` | 创建水库大坝 WebGPU 综合仿真图层。 |
+| `needsContinuousRender` | `getter` | `get needsContinuousRender(): boolean` | 指示 MapFull 当前帧是否需要持续 rAF 重绘。 当管线正在异步编译、水文物理活跃（降雨/泄洪/闸门启闭/汇流）或有刚修改的视觉参数时返回 `true`。 |
+| `quality` | `getter` | `get quality(): ReservoirQualityTier` | 返回当前生效的粒子性能质量档位。 |
+| `whenReady` | `method` | `whenReady(): Promise<void>` | 等待全部 Render 与 Compute 管线异步编译就绪。 |
+| `setPreset` | `method` | `setPreset(preset: ReservoirScenarioPreset, resetState: boolean = false): void` | 切换内置调度工况预设（默认无缝衔接当前水位演进）。 |
+| `resetSimulation` | `method` | `resetSimulation(preset?: ReservoirScenarioPreset): void` | 重置仿真回指定工况典型初始水位与空历史过程线。 |
+| `setRainIntensity` | `method` | `setRainIntensity(mmPerHour: number): void` | 调整实时降雨强度（mm/h，0–220）。 |
+| `setWind` | `method` | `setWind(speedMS: number, directionDeg: number): void` | 调整峡谷风速（m/s）与风向（度）。 |
+| `setLightningEnabled` | `method` | `setLightningEnabled(enabled: boolean): void` | 开关暴雨云内闪电效果。 |
+| `setAllGatesOpening` | `method` | `setAllGatesOpening(opening01: number): void` | 统一设定 5 孔弧形钢闸门目标开度 `[0, 1]`。 |
+| `setGateOpening` | `method` | `setGateOpening(gateIndex: number, opening01: number): void` | 独立控制指定泄洪闸孔（`0..4`，对应 #1–#5 孔）开度，并自动驱动坝顶黄色门式启闭机移至该孔上方。 |
+| `setTurbineEnabled` | `method` | `setTurbineEnabled(enabled: boolean): void` | 开关坝后水电站深孔发电引水。 |
+| `setHydroTimeScale` | `method` | `setHydroTimeScale(scale: number): void` | 设定水文时钟加速倍率（`1× – 600×`），不影响 1× 视觉雨丝与水波流速。 |
+| `setSubLayerVisibility` | `method` | `setSubLayerVisibility(key: ReservoirSubLayerKey, visible: boolean): void` | 切换单个子系统渲染可见性（地形 / 大坝 / 水体 / 泄洪水流与水雾 / 降雨与乌云）。 |
+| `getSubLayerVisibility` | `method` | `getSubLayerVisibility(key: ReservoirSubLayerKey): boolean` | 查询指定子系统当前可见状态。 |
+| `setQualityTier` | `method` | `setQualityTier(tier: ReservoirQualityTier): void` | 手动设定粒子性能档位（高 / 中 / 低）。 |
+| `getTelemetry` | `method` | `getTelemetry(): ReservoirTelemetry` | 获取当前水文与工程遥测快照。 |
+| `onAdd` | `method` | `onAdd(ctx: LayerContext): void` | 图层加入场景时调用一次，可创建 GPU 资源。 |
+| `onUpdate` | `method` | `onUpdate(dt: number, _camera: CameraState): void` | 每帧更新（动画、瓦片状态等）。 |
+| `encode` | `method` | `encode(_pass: GPURenderPassEncoder, _camera: CameraState): void` | 将绘制命令编码进当前 RenderPass。 |
+| `encodeCompute` | `method` | `encodeCompute(encoder: GPUCommandEncoder, style: UnifiedStyle, dt: number): void` | 可选 GPU Compute 阶段编码入口，在主场景 `world` RenderPass 之前、同一 CommandEncoder 内执行。 适用于粒子物理更新（降雨、泄洪水花/水雾）、GPU 视锥剔除或高度场计算。 |
+| `encodeUnified` | `method` | `encodeUnified(pass: GPURenderPassEncoder, style: UnifiedStyle, pickTokenBase: number): void` | 主场景 RenderPass 绘制编码入口。 必须输出至与 `UnifiedFrame` 匹配的 MRT 目标（`color` + `identity`）并遵守有限 Reversed-Z。 |
+| `resolvePickedFeature` | `method` | `resolvePickedFeature(localToken: number): Feature \| null` | 可选拾取反查：当 `queryRenderedFeatures` 命中本图层 token 区间时， 将局部 1-based token（`hitToken - pickTokenBase`）还原为标准 GeoJSON `Feature`。 |
+| `onRemove` | `method` | `onRemove(): void` | 图层从场景移除时调用，应释放 GPU 资源。 |
+| `setPaintProperty` | `method` | `setPaintProperty(_name: string, _value: unknown): void` | 设置 paint 属性（样式规范 v8） |
+| `setLayoutProperty` | `method` | `setLayoutProperty(name: string, value: unknown): void` | 设置 layout 属性 |
+| `getPaintProperty` | `method` | `getPaintProperty(_name: string): unknown` | 读取 paint 属性 |
+| `getLayoutProperty` | `method` | `getLayoutProperty(name: string): unknown` | 读取 layout 属性 |
+
+**示例**:
+
+```ts
+const layer = new DamReservoirLayer({ initialPreset: 'rain-impound' });
+map.addCustomLayer(layer);
+```
 
 ### `GlobeEffectsState` `class` `@experimental`
 
@@ -59,6 +124,48 @@ class GlobeEffectsState
 
 ```ts
 const state = new GlobeEffectsState({ sky: { enabled: false } });
+```
+
+### `HydrologyEngine` `class` `@experimental`
+
+高山峡谷水库降雨产汇流与泄洪水力学仿真引擎。
+
+```ts
+class HydrologyEngine
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L474`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L474)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `ratingCurve` | `property` | `readonly ratingCurve: BasinRatingCurve` | 流域库容曲线（由 256×256 地形数值积分生成）。 |
+| `watershedAreaM2` | `property` | `readonly watershedAreaM2: number` | 流域等效总集水面积（m²）。 |
+| `normalStorageM3` | `property` | `readonly normalStorageM3: number` | 正常蓄水位对应库容（m³）。 |
+| `minStorageM3` | `property` | `readonly minStorageM3: number` | 死水位对应最小库容（m³）。 |
+| `maxStorageM3` | `property` | `readonly maxStorageM3: number` | 允许最高蓄水库容（坝顶以下保留 1.5 m 安全超高）。 |
+| `constructor` | `constructor` | `constructor(terrain: CanyonTerrainData, options: HydrologyEngineOptions = {})` | 创建水库水文水力学求解器实例。 |
+| `applyPreset` | `method` | `applyPreset(preset: ReservoirScenarioPreset, resetState: boolean = false): void` | 切换内置调度工况预设。 默认保持当前水位自然衔接演进；传入 `resetState = true` 时按该工况典型演示水位重置。 |
+| `resetSimulation` | `method` | `resetSimulation(preset: ReservoirScenarioPreset = this.preset): void` | 重置仿真至指定预设与初始状态（清空历史过程线）。 |
+| `setRainIntensity` | `method` | `setRainIntensity(mmPerHour: number): void` | 设定实时降雨强度（mm/h，0 为无雨，最高 220 mm/h）。 |
+| `setWind` | `method` | `setWind(speedMS: number, directionDeg: number): void` | 设定峡谷气象风速与风向。 |
+| `setLightningEnabled` | `method` | `setLightningEnabled(enabled: boolean): void` | 开启或关闭暴雨云内闪电效果。 |
+| `setAllGatesOpening` | `method` | `setAllGatesOpening(opening01: number): void` | 统一设定 5 孔泄洪表孔目标开度（[0, 1]）。 |
+| `setGateOpening` | `method` | `setGateOpening(gateIndex: number, opening01: number): void` | 独立设定指定孔号（0..4，对应 #1–#5 孔）弧形闸门目标开度。 |
+| `setTurbineEnabled` | `method` | `setTurbineEnabled(enabled: boolean): void` | 开关坝后水电站深孔发电引水。 |
+| `setHydroTimeScale` | `method` | `setHydroTimeScale(scale: number): void` | 调整水文演进时钟倍率（视觉物理时钟恒为 1×，水文积分时钟 = 视觉秒 × 倍率）。 |
+| `clearRunoffStorageForTest` | `method` | `clearRunoffStorageForTest(): void` | 清空流域坡面余水蓄量（主要供单元测试严格检验纯干态质量守恒）。 |
+| `isActive` | `method` | `isActive(): boolean` | 判断当前物理状态是否需要连续动画渲染。 只要仍在下雨、云雾过渡、闸门启闭、存在泄洪或径流汇入，均返回 `true`。 |
+| `step` | `method` | `step(dtVisualSec: number): ReservoirTelemetry` | 推进一个仿真步长：同步演进闸门机械位置、降雨产汇流双水库、质量守恒水位积分、尾水与消落带湿润状态。 |
+| `getTelemetry` | `method` | `getTelemetry(): ReservoirTelemetry` | 获取当前帧完整的只读水文与工程遥测快照。 |
+
+**示例**:
+
+```ts
+const engine = new HydrologyEngine(terrain);
+engine.applyPreset('rain-impound');
+engine.step(0.016);
 ```
 
 ### `TerrainGridGeometry` `class` `@internal`
@@ -217,6 +324,73 @@ class UnifiedTerrainRenderer
 const renderer = new UnifiedTerrainRenderer(device, services, terrainPipeline)
 ```
 
+### `buildBasinRatingCurve` `function` `@experimental`
+
+根据 256×256 真实峡谷高程场数值积分构建水库 `V(H)` 与 `A(H)` 特征曲线。
+仅对 `basinMask > 0.5` 的上游闭合库盆单元积分，保证严密物理一致性与严格单调性。
+
+```ts
+function buildBasinRatingCurve(terrain: CanyonTerrainData): BasinRatingCurve
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L283`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L283)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `terrain` | `CanyonTerrainData` | 必填 | 预构建峡谷地形数据 |
+
+**返回值**: `BasinRatingCurve`
+
+**示例**:
+
+```ts
+const curve = buildBasinRatingCurve(terrain);
+```
+
+### `buildCanyonTerrainData` `function` `@experimental`
+
+构建单个高精局部峡谷地形及全部 GPU 辅助数据（顶点、索引、法线、D8 汇流、流域掩码）。
+
+```ts
+function buildCanyonTerrainData(resolution: number = CANYON_GRID_RESOLUTION): CanyonTerrainData
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L486`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L486)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `resolution` | `number` | 可选 | 网格分辨率（必须 >= 16 且为整数，默认 `CANYON_GRID_RESOLUTION = 256`） |
+
+**返回值**: `CanyonTerrainData` — 完整的 CanyonTerrainData
+
+**示例**:
+
+```ts
+const terrain = buildCanyonTerrainData();
+```
+
+### `buildDamModelBundle` `function` `@experimental`
+
+构建完整参数化 3D 拱形混凝土重力坝与 5 孔可动弧形钢闸门几何集合。
+
+```ts
+function buildDamModelBundle(): DamModelBundle
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1267`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1267)
+
+**返回值**: `DamModelBundle`
+
+**示例**:
+
+```ts
+const dam = buildDamModelBundle();
+```
+
 ### `buildTerrainGridBuffers` `function` `@internal`
 
 Build CPU-side static indexed grid arrays: `(segments + 1)²` surface vertices,
@@ -244,6 +418,30 @@ function buildTerrainGridBuffers(segments: number): { readonly vertices: Float32
 const grid = buildTerrainGridBuffers(32)
 ```
 
+### `classifyRainGrade` `function` `@experimental`
+
+根据 1 小时降雨强度（mm/h）映射气象等级中文标签。
+
+```ts
+function classifyRainGrade(rainMmH: number): RainGradeLabel
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L454`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L454)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `rainMmH` | `number` | 必填 | 降雨强度（mm/h） |
+
+**返回值**: `RainGradeLabel`
+
+**示例**:
+
+```ts
+classifyRainGrade(120); // '暴雨'
+```
+
 ### `collectGlobeEffectsStats` `function` `@experimental`
 
 Report current resource readiness separately from the last successfully submitted work.
@@ -267,6 +465,111 @@ function collectGlobeEffectsStats(input: GlobeEffectsStatsInput): GlobeEffectsSt
 
 ```ts
 const snapshot = collectGlobeEffectsStats(input);
+```
+
+### `computeFlipBucketExitSpeed` `function` `@experimental`
+
+计算挑流鼻坎出口水流速度（m/s），直接驱动 3D 挑流水舌的真实抛物线射程。
+
+```ts
+function computeFlipBucketExitSpeed(reservoirLevelM: number, activeSpillwayFlowM3s: number): number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L436`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L436)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `reservoirLevelM` | `number` | 必填 | 水库水位海拔（米） |
+| `activeSpillwayFlowM3s` | `number` | 必填 | 表孔总泄流量（m³/s） |
+
+**返回值**: `number` — 鼻坎出口水流速度（m/s），无表孔过流时为 0
+
+**示例**:
+
+```ts
+const vExit = computeFlipBucketExitSpeed(548, 4200);
+```
+
+### `computeGantryCraneMatrix` `function` `@experimental`
+
+计算坝顶门式启闭机在指定拱轴弧长 `arcPositionM` 处的 Column-Major 4×4 局部→站点变换矩阵。
+
+```ts
+function computeGantryCraneMatrix(out: Float32Array, arcPositionM: number): Float32Array
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1397`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1397)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `out` | `Float32Array` | 必填 | 目标 16 元素 Float32Array（Column-Major） |
+| `arcPositionM` | `number` | 必填 | 沿大坝拱轴的位置（米，推荐范围 `[-95, +95]`） |
+
+**返回值**: `Float32Array` — `out`
+
+**示例**:
+
+```ts
+computeGantryCraneMatrix(matOut, 0);
+```
+
+### `computeRadialGateMatrix` `function` `@experimental`
+
+计算指定闸孔在给定机械开度 `opening01 ∈ [0, 1]` 下的 Column-Major 4×4 局部→站点变换矩阵。
+写入目标 Float32Array（热路径零分配，直接供 GPU Uniform 上传）。
+
+```ts
+function computeRadialGateMatrix(out: Float32Array, bay: SpillwayBayDescriptor, opening01: number): Float32Array
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1341`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1341)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `out` | `Float32Array` | 必填 | 目标 16 元素 Float32Array（Column-Major） |
+| `bay` | `SpillwayBayDescriptor` | 必填 | 闸孔描述符 |
+| `opening01` | `number` | 必填 | 当前机械开度 `[0, 1]` |
+
+**返回值**: `Float32Array` — `out`
+
+**示例**:
+
+```ts
+computeRadialGateMatrix(matOut, dam.bays[2], 0.75);
+```
+
+### `computeSpillwayGateDischarge` `function` `@experimental`
+
+按标准水力学公式计算单个溢流表孔的实时出库流量（m³/s）。
+- 当水位低于堰顶（518 m）或闸门全关时返回 0；
+- 当闸门开高 `e < 0.65 h` 时按有压闸孔出流计算；
+- 当 `e >= 0.65 h` 时平滑过渡为 WES 实用堰自由溢流，避免流量跳变。
+
+```ts
+function computeSpillwayGateDischarge(reservoirLevelM: number, gateOpening01: number): number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L402`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L402)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `reservoirLevelM` | `number` | 必填 | 水库当前水位海拔（米） |
+| `gateOpening01` | `number` | 必填 | 单孔闸门当前机械开度 `[0, 1]` |
+
+**返回值**: `number` — 该孔实时泄流量（m³/s）
+
+**示例**:
+
+```ts
+const q = computeSpillwayGateDischarge(548, 0.8);
 ```
 
 ### `createA11yManager` `function`
@@ -321,6 +624,31 @@ function createAntiMeridianHandler(): AntiMeridianHandler
 
 ```ts
 const h = createAntiMeridianHandler();
+```
+
+### `createCanyonElevationSampler` `function` `@experimental`
+
+供 `MapFullOptions.elevation` 使用的零分配高程采样回调（返回 `zLocal` 局部米制高度，
+与 3D 地形渲染网格及大坝高程完全一致，从而自动赋能相机防穿地碰撞）。
+
+```ts
+function createCanyonElevationSampler(terrain: CanyonTerrainData): (lon: number, lat: number) => number | null
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L727`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L727)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `terrain` | `CanyonTerrainData` | 必填 | 预构建峡谷地形数据 |
+
+**返回值**: `(lon: number, lat: number) => number | null` — `(lon: number, lat: number) => number | null` 采样函数
+
+**示例**:
+
+```ts
+const elevation = createCanyonElevationSampler(terrain);
 ```
 
 ### `createDefaultGlobeEffectsOptions` `function` `@experimental`
@@ -581,6 +909,108 @@ function createTerrainGpuPatch(device: GPUDevice, services: RenderResourceServic
 const gpu = createTerrainGpuPatch(device, services, pipeline, tile, false, 32, heights)
 ```
 
+### `damAxisTangentAngle` `function` `@experimental`
+
+计算大坝拱轴在横向坐标 `x` 处的切线方位角（相对 +X 轴的弧度，向上游偏转为正）。
+
+```ts
+function damAxisTangentAngle(xM: number): number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L256`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L256)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `xM` | `number` | 必填 | 局部东向坐标（米） |
+
+**返回值**: `number` — 切线倾角（弧度）
+
+**示例**:
+
+```ts
+const angle = damAxisTangentAngle(0); // 0
+```
+
+### `damAxisY` `function` `@experimental`
+
+计算拱形重力坝拱轴在给定横向坐标 `x`（米）处的纵向位置 `y`（米）。
+拱顶位于 `(0, 0)`，圆心位于下游 `(0, -DAM_ARCH_RADIUS_M)`，使迎水面向着上游 `+Y` 拱起，
+将水库静水推力真实传递至两岸陡峭基岩坝肩。
+
+```ts
+function damAxisY(xM: number): number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L242`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L242)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `xM` | `number` | 必填 | 局部东向坐标（米），有效范围 `[-DAM_HALF_SPAN_M, DAM_HALF_SPAN_M]` |
+
+**返回值**: `number` — 对应拱轴中心线的局部北向坐标 `y`（米）
+
+**示例**:
+
+```ts
+const crownY = damAxisY(0); // 0
+```
+
+### `evaluateCanyonZLocal` `function` `@experimental`
+
+解析求值任意局部平面点 `(xM, yM)` 的峡谷地形局部高程 `zLocal`（米，相对 400 m 基准面）。
+该函数保证确定性、C¹ 连续，且在边界 `max(|x|, |y|) >= 1965 m` 平滑衰减为 0，
+与 MapFull 全球 WGS84 地球无缝衔接。
+
+```ts
+function evaluateCanyonZLocal(xM: number, yM: number): number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L355`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L355)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `xM` | `number` | 必填 | 局部东向坐标（米） |
+| `yM` | `number` | 必填 | 局部北向坐标（米） |
+
+**返回值**: `number` — 局部高程 zLocal（米，>= 0）
+
+**示例**:
+
+```ts
+const z = evaluateCanyonZLocal(0, 0); // ~30 m (display 430 m)
+```
+
+### `evaluateRatingCurve` `function` `@experimental`
+
+给定海拔高程 `elevationM`，在线性插值库容曲线上查询对应库容（m³）与水面面积（m²）。
+
+```ts
+function evaluateRatingCurve(curve: BasinRatingCurve, elevationM: number): { volumeM3: number; areaM2: number }
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L334`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L334)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `curve` | `BasinRatingCurve` | 必填 | 流域库容曲线 |
+| `elevationM` | `number` | 必填 | 库水位海拔（米） |
+
+**返回值**: `{ volumeM3: number; areaM2: number }` — `{ volumeM3, areaM2 }`
+
+**示例**:
+
+```ts
+const { volumeM3, areaM2 } = evaluateRatingCurve(curve, 540);
+```
+
 ### `evaluateTerrainVertexCPU` `function` `@internal`
 
 Pure CPU reference mirror of the WGSL `processVertex` math using `Math.fround`
@@ -612,6 +1042,49 @@ function evaluateTerrainVertexCPU(frame: Float32Array, patch: Float32Array, heig
 evaluateTerrainVertexCPU(frame, patch, heights, 16, 16)
 ```
 
+### `geodeticToSiteLocal` `function` `@experimental`
+
+将 WGS84 经纬度 `(lonDeg, latDeg)` 换算为站点局部 ENU 平面坐标 `[xM, yM]`（米）。
+
+```ts
+function geodeticToSiteLocal(lonDeg: number, latDeg: number): [number, number]
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L675`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L675)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `lonDeg` | `number` | 必填 | 经度（度） |
+| `latDeg` | `number` | 必填 | 纬度（度） |
+
+**返回值**: `[number, number]` — `[xM, yM]` 站点局部米制坐标
+
+**示例**:
+
+```ts
+const [x, y] = geodeticToSiteLocal(102.905, 27.223); // [0, 0]
+```
+
+### `getSharedCanyonTerrainData` `function` `@experimental`
+
+获取共享的默认 256×256 高精峡谷地形实例（懒初始化）。
+
+```ts
+function getSharedCanyonTerrainData(): CanyonTerrainData
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L751`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L751)
+
+**返回值**: `CanyonTerrainData` — 默认 CanyonTerrainData
+
+**示例**:
+
+```ts
+const terrain = getSharedCanyonTerrainData();
+```
+
 ### `initializeL4` `function`
 
 初始化 L4 场景层的所有模块。
@@ -629,6 +1102,58 @@ function initializeL4(): L4Context
 ```ts
 const l4 = initializeL4();
 l4.layerManager.addLayer({ id: 'test', type: 'fill', source: 'streets' });
+```
+
+### `invertRatingCurveVolume` `function` `@experimental`
+
+已知蓄水量 `volumeM3`，通过单调二分查找反算精确库水位海拔（米）。
+
+```ts
+function invertRatingCurveVolume(curve: BasinRatingCurve, volumeM3: number): number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L364`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L364)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `curve` | `BasinRatingCurve` | 必填 | 流域库容曲线 |
+| `volumeM3` | `number` | 必填 | 蓄水库容（m³） |
+
+**返回值**: `number` — 对应海拔高程（米），钳位在 `[minElevationM, maxElevationM]`
+
+**示例**:
+
+```ts
+const levelM = invertRatingCurveVolume(curve, 25_000_000);
+```
+
+### `isUnifiedCustomLayer` `function` `@experimental`
+
+运行时类型守卫：判断任意 `Layer` 实例是否实现了 {@link UnifiedCustomLayer} 契约。
+用于 `MapFull` 帧循环与拾取路径安全分流，避免类型断言掩盖缺损实现。
+
+```ts
+function isUnifiedCustomLayer(layer: unknown): layer is UnifiedCustomLayer
+```
+
+源码定位: [`src/packages/scene/src/unified-custom-layer.ts#L87`](../../src/packages/scene/src/unified-custom-layer.ts#L87)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `layer` | `unknown` | 必填 | 待检测图层对象 |
+
+**返回值**: `layer is UnifiedCustomLayer` — 若满足 `type === 'custom'` 且具备 `encodeUnified` 方法则返回 `true`
+
+**示例**:
+
+```ts
+if (isUnifiedCustomLayer(layer)) {
+  layer.encodeUnified(pass, style, pickOffset);
+}
 ```
 
 ### `packTerrainFrameUniform` `function` `@internal`
@@ -713,6 +1238,84 @@ function releaseTerrainGpuPatch(services: RenderResourceServices, gpu: TerrainGp
 releaseTerrainGpuPatch(services, patch.gpu)
 ```
 
+### `riverCenterX` `function` `@experimental`
+
+计算主河道中心线在给定纵向坐标 `y`（米）处的横向坐标 `x`（米）。
+坝址核心段 `y ∈ [-260, 220]` 强制收束居中，确保大坝对称嵌合于最窄峡口；
+上游库区与下游河谷呈现自然蜿蜒河湾。
+
+```ts
+function riverCenterX(yM: number): number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L273`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L273)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `yM` | `number` | 必填 | 局部北向坐标（米），`> 0` 为上游，`< 0` 为下游 |
+
+**返回值**: `number` — 主河槽中心线东向坐标 `x`（米）
+
+**示例**:
+
+```ts
+const cx = riverCenterX(600);
+```
+
+### `sampleTerrainZLocal` `function` `@experimental`
+
+在预计算的 256×256 网格上双线性采样局部地形高程 `zLocal`（米）。
+超出 4 km × 4 km 范围返回 `null`，供 MapFull 地形碰撞与高程读数回退使用。
+
+```ts
+function sampleTerrainZLocal(terrain: CanyonTerrainData, xM: number, yM: number): number | null
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L693`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L693)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `terrain` | `CanyonTerrainData` | 必填 | 预构建峡谷地形数据 |
+| `xM` | `number` | 必填 | 站点局部东向坐标（米） |
+| `yM` | `number` | 必填 | 站点局部北向坐标（米） |
+
+**返回值**: `number | null` — 局部高程 `zLocal`（米），越界或非法输入返回 `null`
+
+**示例**:
+
+```ts
+const z = sampleTerrainZLocal(terrain, 0, 120);
+```
+
+### `siteLocalToGeodetic` `function` `@experimental`
+
+将站点局部 ENU 平面坐标 `(xM, yM)` 换算为 WGS84 经纬度 `[lonDeg, latDeg]`。
+
+```ts
+function siteLocalToGeodetic(xM: number, yM: number): [number, number]
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L659`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L659)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `xM` | `number` | 必填 | 东向偏移（米） |
+| `yM` | `number` | 必填 | 北向偏移（米） |
+
+**返回值**: `[number, number]` — `[lonDeg, latDeg]` WGS84 经纬度（度）
+
+**示例**:
+
+```ts
+const [lon, lat] = siteLocalToGeodetic(0, 0); // [102.905, 27.223]
+```
+
 ### `unifiedTerrainPipeline` `function` `@internal`
 
 Register the modular GPU vertex-displacement terrain WGSL modules with ShaderAssembler
@@ -737,6 +1340,442 @@ function unifiedTerrainPipeline(services: RenderResourceServices): Promise<GPURe
 ```ts
 const pipeline = await unifiedTerrainPipeline(services)
 ```
+
+### `CANYON_GRID_RESOLUTION` `const`
+
+局部地形高程网格分辨率（256 × 256 顶点，130,050 三角形，约 15.69 m/格）。
+
+```ts
+const CANYON_GRID_RESOLUTION: 256 = 256
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L26`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L26)
+
+### `CANYON_HALF_EXTENT_M` `const`
+
+局部水文峡谷域半边长（米），总覆盖范围 4000 m × 4000 m。
+
+```ts
+const CANYON_HALF_EXTENT_M: 2000 = 2000.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L23`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L23)
+
+### `CANYON_VERTEX_BYTES` `const`
+
+地形顶点字节步幅（8 × 4 = 32 bytes）。
+
+```ts
+const CANYON_VERTEX_BYTES: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L32`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L32)
+
+### `CANYON_VERTEX_FLOATS` `const`
+
+地形顶点浮点步幅：[x, y, zLocal, nx, ny, nz, d8FlowNorm, basinMask]。
+
+```ts
+const CANYON_VERTEX_FLOATS: 8 = 8
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L29`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L29)
+
+### `DAM_ARCH_RADIUS_M` `const`
+
+拱形重力坝拱轴曲率半径（米）；拱顶在 (0, 0)，圆心在下游 (0, -380)，迎水面向上游 (+Y) 拱起。
+
+```ts
+const DAM_ARCH_RADIUS_M: 380 = 380.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L35`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L35)
+
+### `DAM_CREST_LOCAL_Z` `const`
+
+门机与静态大坝共用常量导出（供测试与渲染器读取）。
+
+```ts
+const DAM_CREST_LOCAL_Z: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1426`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1426)
+
+### `DAM_FLIP_BUCKET_LOCAL_Z` `const`
+
+```ts
+const DAM_FLIP_BUCKET_LOCAL_Z: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1428`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1428)
+
+### `DAM_HALF_SPAN_M` `const`
+
+大坝横跨峡谷半弧弦跨度（米）；左右坝肩延伸至 ±248 m，深嵌两岸陡峭山体。
+
+```ts
+const DAM_HALF_SPAN_M: 248 = 248.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L38`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L38)
+
+### `DAM_PICK_BODY` `const`
+
+GPU Color-ID 局部拾取 Token：拱形混凝土大坝主体。
+
+```ts
+const DAM_PICK_BODY: 1 = 1
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L51`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L51)
+
+### `DAM_PICK_CREST_CRANE` `const`
+
+GPU Color-ID 局部拾取 Token：坝顶交通桥与门式启闭机。
+
+```ts
+const DAM_PICK_CREST_CRANE: 3 = 3
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L55`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L55)
+
+### `DAM_PICK_GATE_BASE` `const`
+
+GPU Color-ID 局部拾取 Token 基址：#1–#5 孔弧形钢闸门（分别占用 11..15）。
+
+```ts
+const DAM_PICK_GATE_BASE: 11 = 11
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L63`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L63)
+
+### `DAM_PICK_POWERHOUSE` `const`
+
+GPU Color-ID 局部拾取 Token：坝后水电站厂房与压力钢管。
+
+```ts
+const DAM_PICK_POWERHOUSE: 4 = 4
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L57`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L57)
+
+### `DAM_PICK_RESERVOIR_WATER` `const`
+
+GPU Color-ID 局部拾取 Token：上游水库水体。
+
+```ts
+const DAM_PICK_RESERVOIR_WATER: 16 = 16
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L65`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L65)
+
+### `DAM_PICK_SPILLWAY` `const`
+
+GPU Color-ID 局部拾取 Token：5 孔 WES 溢流坝段与挑流鼻坎。
+
+```ts
+const DAM_PICK_SPILLWAY: 2 = 2
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L53`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L53)
+
+### `DAM_PICK_STAFF_GAUGE` `const`
+
+GPU Color-ID 局部拾取 Token：上游水位标尺塔。
+
+```ts
+const DAM_PICK_STAFF_GAUGE: 6 = 6
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L61`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L61)
+
+### `DAM_PICK_STILLING_BASIN` `const`
+
+GPU Color-ID 局部拾取 Token：下游消力池护坦与导墙。
+
+```ts
+const DAM_PICK_STILLING_BASIN: 5 = 5
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L59`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L59)
+
+### `DAM_PICK_TAILWATER` `const`
+
+GPU Color-ID 局部拾取 Token：下游尾水河道。
+
+```ts
+const DAM_PICK_TAILWATER: 17 = 17
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L67`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L67)
+
+### `DAM_RADIAL_GATE_HEIGHT_M` `const`
+
+```ts
+const DAM_RADIAL_GATE_HEIGHT_M: 21
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1429`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1429)
+
+### `DAM_SPILLWAY_CREST_LOCAL_Z` `const`
+
+```ts
+const DAM_SPILLWAY_CREST_LOCAL_Z: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1427`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1427)
+
+### `DAM_TOTAL_PICK_TOKENS` `const`
+
+水库大坝图层向 MapFull 申请的局部拾取 Token 总数。
+
+```ts
+const DAM_TOTAL_PICK_TOKENS: 20 = 20
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L69`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L69)
+
+### `DAM_VERTEX_BYTES` `const`
+
+大坝网格顶点字节步幅（40 bytes）。
+
+```ts
+const DAM_VERTEX_BYTES: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L29`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L29)
+
+### `DAM_VERTEX_FLOATS` `const`
+
+大坝网格交错顶点浮点步幅：`[x, y, zLocal, nx, ny, nz, u, v, materialId, partToken]`。
+
+```ts
+const DAM_VERTEX_FLOATS: 10 = 10
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L26`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L26)
+
+### `EFFECTIVE_WATERSHED_AREA_M2` `const`
+
+汇入本峡谷水库的上游集水区等效产流面积（m²，220 km²）。
+视觉渲染的 4 km × 4 km 高精峡谷位于该 220 km² 山地流域出口，
+使中暴雨（80–160 mm/h）产生真实量级入库洪水并与 5 孔大坝泄流能力相匹配。
+
+```ts
+const EFFECTIVE_WATERSHED_AREA_M2: 220000000 = 220_000_000.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L75`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L75)
+
+### `ELEV_CHECK_FLOOD_M` `const`
+
+校核洪水位海拔高程（米，对应 zLocal = 167 m）。
+
+```ts
+const ELEV_CHECK_FLOOD_M: 567 = 567.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L59`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L59)
+
+### `ELEV_DAM_CREST_M` `const`
+
+大坝坝顶交通桥海拔高程（米，对应 zLocal = 175 m）。
+
+```ts
+const ELEV_DAM_CREST_M: 575 = 575.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L62`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L62)
+
+### `ELEV_DEAD_LEVEL_M` `const`
+
+死水位海拔高程（米，对应 zLocal = 75 m；深孔发电进水口下限）。
+
+```ts
+const ELEV_DEAD_LEVEL_M: 475 = 475.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L44`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L44)
+
+### `ELEV_FLIP_BUCKET_M` `const`
+
+溢流表孔挑流鼻坎出口海拔高程（米，对应 zLocal = 74 m）。
+
+```ts
+const ELEV_FLIP_BUCKET_M: 474 = 474.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L47`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L47)
+
+### `ELEV_FLOOD_LIMIT_M` `const`
+
+汛期防洪限制水位海拔高程（米，对应 zLocal = 135 m）。
+
+```ts
+const ELEV_FLOOD_LIMIT_M: 535 = 535.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L53`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L53)
+
+### `ELEV_NORMAL_POOL_M` `const`
+
+兴利正常蓄水位海拔高程（米，对应 zLocal = 155 m）。
+
+```ts
+const ELEV_NORMAL_POOL_M: 555 = 555.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L56`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L56)
+
+### `ELEV_RIVERBED_M` `const`
+
+坝基河床海拔高程（米，对应 zLocal = 30 m）。
+
+```ts
+const ELEV_RIVERBED_M: 430 = 430.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L41`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L41)
+
+### `ELEV_SPILLWAY_CREST_M` `const`
+
+5 孔 WES 溢流堰顶海拔高程（米，对应 zLocal = 118 m）。
+
+```ts
+const ELEV_SPILLWAY_CREST_M: 518 = 518.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L50`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L50)
+
+### `ELEV_TAILWATER_BASE_M` `const`
+
+下游消力池枯水基准尾水位海拔高程（米，对应 zLocal = 36 m）。
+
+```ts
+const ELEV_TAILWATER_BASE_M: 436 = 436.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L65`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L65)
+
+### `FLIP_BUCKET_ANGLE_RAD` `const`
+
+挑流鼻坎上翘挑角（弧度，28°）。
+
+```ts
+const FLIP_BUCKET_ANGLE_RAD: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L56`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L56)
+
+### `GRAVITY_MS2` `const`
+
+重力加速度（m/s²）。
+
+```ts
+const GRAVITY_MS2: 9.80665 = 9.80665
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L29`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L29)
+
+### `MAX_HYDRO_TIME_SCALE` `const`
+
+```ts
+const MAX_HYDRO_TIME_SCALE: 600 = 600.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L112`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L112)
+
+### `MAX_RAIN_INTENSITY_MMH` `const`
+
+降雨强度上限（mm/h，对应特大暴雨极值）。
+
+```ts
+const MAX_RAIN_INTENSITY_MMH: 220 = 220.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L108`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L108)
+
+### `MIN_HYDRO_TIME_SCALE` `const`
+
+水文演进倍率允许范围 [1×, 600×]。
+
+```ts
+const MIN_HYDRO_TIME_SCALE: 1 = 1.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L111`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L111)
+
+### `RADIAL_GATE_MAX_ROTATION_RAD` `const`
+
+弧形闸门全开最大绕铰轴旋转角（弧度，约 54°，完全脱离急流水面）。
+
+```ts
+const RADIAL_GATE_MAX_ROTATION_RAD: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L107`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L107)
+
+### `RESERVOIR_BASE_DATUM_M` `const`
+
+显示海拔基准偏移（米）。
+MapFull 全局地球基准面位于 zLocal = 0；局部峡谷外缘平滑羽化至 zLocal = 0，
+而河床置于 zLocal = 30 m（对应海拔 430 m），从而彻底避免边缘断崖与地球椭球穿透河床。
+
+```ts
+const RESERVOIR_BASE_DATUM_M: 400 = 400.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L20`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L20)
+
+### `RESERVOIR_SITE_ORIGIN` `const`
+
+案例场景 WGS84 地理锚点 [lonDeg, latDeg]（西南金沙江典型高山深切峡谷段）。
+
+```ts
+const RESERVOIR_SITE_ORIGIN: readonly [number, number]
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L13`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L13)
+
+### `SPILLWAY_BAY_PITCH_M` `const`
+
+相邻溢流孔中心沿拱弧间距（米，14 m 净宽 + 4.6 m 闸墩 = 18.6 m）。
+
+```ts
+const SPILLWAY_BAY_PITCH_M: number
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L92`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L92)
+
+### `SPILLWAY_GATE_COUNT` `const`
+
+泄洪表孔数量（5 孔独立弧形钢闸门）。
+
+```ts
+const SPILLWAY_GATE_COUNT: 5 = 5
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L32`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L32)
+
+### `SPILLWAY_GATE_MAX_OPENING_M` `const`
+
+单孔弧形闸门最大垂直开启高度（米）。
+
+```ts
+const SPILLWAY_GATE_MAX_OPENING_M: 18 = 18.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L38`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L38)
+
+### `SPILLWAY_GATE_WIDTH_M` `const`
+
+单孔泄洪表孔净宽（米）。
+
+```ts
+const SPILLWAY_GATE_WIDTH_M: 14 = 14.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L35`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L35)
 
 ### `A11yManager` `interface`
 
@@ -890,6 +1929,52 @@ const h = createAntiMeridianHandler();
 const lon = h.normalizeLongitude(190);
 ```
 
+### `BasinRatingCurve` `interface`
+
+单个高程切片的真实流域库容-面积查找表。
+
+```ts
+interface BasinRatingCurve
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L144`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L144)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `minElevationM` | `property` | `readonly minElevationM: number` | 最低起始海拔（米，等于河床高程 430 m）。 |
+| `maxElevationM` | `property` | `readonly maxElevationM: number` | 最高海拔（米，等于坝顶高程 575 m）。 |
+| `stepM` | `property` | `readonly stepM: number` | 切片间隔（米，默认 1.0 m）。 |
+| `volumesM3` | `property` | `readonly volumesM3: Float64Array` | 各切片对应的累计库容（m³），严格单调非减。 |
+| `areasM2` | `property` | `readonly areasM2: Float64Array` | 各切片对应的水面水平投影面积（m²），严格单调非减。 |
+
+### `CanyonTerrainData` `interface`
+
+局部峡谷地形与水文基础数据集（CPU 侧查询与 GPU 上传单一数据源）。
+
+```ts
+interface CanyonTerrainData
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L96`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L96)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `resolution` | `property` | `readonly resolution: number` | 网格分辨率（每边顶点数，默认 256）。 |
+| `halfExtentM` | `property` | `readonly halfExtentM: number` | 覆盖半边长（米，默认 2000）。 |
+| `cellSizeM` | `property` | `readonly cellSizeM: number` | 相邻网格节点间距（米）。 |
+| `zLocalGrid` | `property` | `readonly zLocalGrid: Float32Array` | 每个格点的局部高程 zLocal（米，相对 RESERVOIR_BASE_DATUM_M），长度 resolution²。 |
+| `d8FlowGrid` | `property` | `readonly d8FlowGrid: Float32Array` | 每个格点的归一化 D8 汇流累积指数 [0, 1]，高值对应冲沟与河槽，长度 resolution²。 |
+| `basinMaskGrid` | `property` | `readonly basinMaskGrid: Float32Array` | 每个格点的流域掩码：+1 上游库区流域，-1 下游尾水河道，0 外缘或坝体区，长度 resolution²。 |
+| `gpuHeightfieldVec4` | `property` | `readonly gpuHeightfieldVec4: Float32Array` | 打包为 GPU Storage Buffer 的 `vec4f` 数组，长度 resolution² × 4： `[zLocalM, d8FlowNorm, slopeSin, basinMask]`，支持全阶段手动双线性采样。 |
+| `vertices` | `property` | `readonly vertices: Float32Array` | 渲染用交错顶点数组，步幅 8 floats：`[x, y, zLocal, nx, ny, nz, d8FlowNorm, basinMask]`。 |
+| `indices` | `property` | `readonly indices: Uint32Array` | 渲染用三角形索引数组（CCW 朝上），长度 `(resolution - 1)² × 6`。 |
+| `maxZLocalM` | `property` | `readonly maxZLocalM: number` | 地形局部最高点 zLocal（米）。 |
+| `minZLocalM` | `property` | `readonly minZLocalM: number` | 地形局部最低点 zLocal（米）。 |
+
 ### `CompiledStyle` `interface`
 
 编译后的样式着色器片段与元数据。
@@ -910,6 +1995,46 @@ interface CompiledStyle
 | `dependsOnZoom` | `property` | `readonly dependsOnZoom: boolean` | 表达式是否引用 zoom 或 interpolate 依赖 zoom。 |
 | `dependsOnFeature` | `property` | `readonly dependsOnFeature: boolean` | 表达式是否包含 get/feature 相关依赖。 |
 | `requiredAttributes` | `property` | `readonly requiredAttributes: readonly string[]` | 顶点/实例所需属性名列表（供 ShaderAssembler 绑定）。 |
+
+### `DamModelBundle` `interface`
+
+完整大坝三维工程模型集合（静态主坝 + 可旋转单扇闸门原型 + 可移动门机 + 5 孔泄槽挑流带）。
+
+```ts
+interface DamModelBundle
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L150`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L150)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `staticDamMesh` | `property` | `readonly staticDamMesh: PackedIndexedMesh` | 静态主体网格（主拱坝、溢流堰、6 闸墩、坝顶桥、护栏灯柱、厂房与钢管、消力池、标尺塔）。 |
+| `radialGateLocalMesh` | `property` | `readonly radialGateLocalMesh: PackedIndexedMesh` | 单扇弧形钢闸门局部空间网格（原点位于支铰轴，围绕局部 X 轴旋转即可真实启闭）。 |
+| `gantryCraneLocalMesh` | `property` | `readonly gantryCraneLocalMesh: PackedIndexedMesh` | 坝顶黄色门式启闭机局部空间网格（原点位于坝顶轨道中心，可沿拱轴平移）。 |
+| `spillwayWaterRibbonMesh` | `property` | `readonly spillwayWaterRibbonMesh: PackedIndexedMesh` | 5 孔泄槽高速急流 + 抛物线挑流水舌共享基础网格。 `meta.x = bayIndex (0..4)`，`meta.y = isBallisticJet (0 = 贴壁泄槽, 1 = 自由挑流抛物线)`。 |
+| `bays` | `property` | `readonly bays: readonly SpillwayBayDescriptor[]` | 5 孔溢流表孔支铰与鼻坎出口完整运动学描述符。 |
+
+### `DamReservoirLayerOptions` `interface`
+
+`DamReservoirLayer` 构造参数。
+
+```ts
+interface DamReservoirLayerOptions extends HydrologyEngineOptions
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L101`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L101)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `id` | `property` | `readonly id?: string` | 图层唯一 ID（默认 `'reservoir-dam-sim'`）。 |
+| `terrain` | `property` | `readonly terrain?: CanyonTerrainData` | 自定义地形数据（默认复用全局共享 256×256 峡谷地形）。 |
+| `quality` | `property` | `readonly quality?: ReservoirQualityTier` | 初始粒子与视觉质量档位（默认 `'high'`）。 |
+| `adaptiveQuality` | `property` | `readonly adaptiveQuality?: boolean` | 是否开启基于帧耗时的自适应粒子预算降级（默认 `true`）。 |
+| `onTelemetry` | `property` | `readonly onTelemetry?: (telemetry: ReservoirTelemetry) => void` | 可选遥测回调（每帧或节流推送给 HUD，零轮询）。 |
 
 ### `FeatureStateManager` `interface`
 
@@ -1041,6 +2166,44 @@ const m: GlyphMetrics = {
   atlasRegion: { u0: 0, v0: 0, u1: 0.1, v1: 0.1 },
 };
 ```
+
+### `HydrographSample` `interface`
+
+水文过程线单帧历史采样点（用于 HUD 实时双曲线）。
+
+```ts
+interface HydrographSample
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L160`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L160)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `timeSec` | `property` | `readonly timeSec: number` | 累计运行视觉时间（秒）。 |
+| `inflowM3s` | `property` | `readonly inflowM3s: number` | 入库流量（m³/s）。 |
+| `outflowM3s` | `property` | `readonly outflowM3s: number` | 出库流量（m³/s）。 |
+| `levelM` | `property` | `readonly levelM: number` | 库水位（米）。 |
+
+### `HydrologyEngineOptions` `interface`
+
+水文引擎初始化配置选项。
+
+```ts
+interface HydrologyEngineOptions
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L260`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L260)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `initialLevelM` | `property` | `readonly initialLevelM?: number` | 初始库水位海拔（米，默认 526.0 m，略高于 518 m 堰顶，便于快速演示蓄水与开闸泄洪）。 |
+| `initialPreset` | `property` | `readonly initialPreset?: ReservoirScenarioPreset` | 初始工况预设（默认 `'rain-impound'`）。 |
+| `hydroTimeScale` | `property` | `readonly hydroTimeScale?: number` | 初始水文倍率（默认 120×）。 |
+| `watershedAreaM2` | `property` | `readonly watershedAreaM2?: number` | 流域等效产流面积覆盖值（m²，默认 `EFFECTIVE_WATERSHED_AREA_M2`）。 |
 
 ### `L4Context` `interface`
 
@@ -1266,6 +2429,25 @@ interface LayerSpec
 | `layout` | `property` | `readonly layout?: Record<string, any>` | layout 属性表 |
 | `metadata` | `property` | `readonly metadata?: Record<string, any>` | 任意元数据 |
 
+### `PackedIndexedMesh` `interface`
+
+打包好的索引三角形网格数据，可直接上传至 WebGPU GPUBuffer。
+
+```ts
+interface PackedIndexedMesh
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L114`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L114)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `vertices` | `property` | `readonly vertices: Float32Array` | 交错顶点数组（步幅 `DAM_VERTEX_FLOATS = 10` floats）。 |
+| `indices` | `property` | `readonly indices: Uint32Array` | 三角形索引数组（CCW 外法向）。 |
+| `vertexCount` | `property` | `readonly vertexCount: number` | 顶点数量。 |
+| `indexCount` | `property` | `readonly indexCount: number` | 索引数量。 |
+
 ### `PlacedLabel` `interface`
 
 解析后的屏幕标注：供渲染与拾取。
@@ -1324,6 +2506,61 @@ interface QueryOptions
 ```ts
 const q: QueryOptions = { layers: ['roads'], limit: 50, tolerance: 2 };
 ```
+
+### `ReservoirTelemetry` `interface`
+
+供渲染器与 UI 消费的实时水文与工程遥测快照（只读）。
+
+```ts
+interface ReservoirTelemetry
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L174`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L174)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `preset` | `property` | `readonly preset: ReservoirScenarioPreset` | 当前工况预设标识。 |
+| `reservoirLevelM` | `property` | `readonly reservoirLevelM: number` | 水库当前水位海拔（米）。 |
+| `reservoirZLocalM` | `property` | `readonly reservoirZLocalM: number` | 水库当前水位局部高程 zLocal（米，相对 400 m 基准面）。 |
+| `tailwaterLevelM` | `property` | `readonly tailwaterLevelM: number` | 下游尾水当前海拔（米）。 |
+| `tailwaterZLocalM` | `property` | `readonly tailwaterZLocalM: number` | 下游尾水局部高程 zLocal（米）。 |
+| `highWaterMarkM` | `property` | `readonly highWaterMarkM: number` | 近期历史高水位标记海拔（米，用于渲染退水消落带湿润岩壁）。 |
+| `drawdownWetness01` | `property` | `readonly drawdownWetness01: number` | 退水消落带岩壁湿润程度 [0, 1]。 |
+| `storageM3` | `property` | `readonly storageM3: number` | 当前蓄水库容（m³）。 |
+| `normalStorageM3` | `property` | `readonly normalStorageM3: number` | 正常蓄水位（555 m）对应兴利总库容（m³）。 |
+| `storageRatio` | `property` | `readonly storageRatio: number` | 相对正常蓄水位的蓄水率 [0, ~1.25]。 |
+| `waterAreaM2` | `property` | `readonly waterAreaM2: number` | 当前水库水面面积（m²）。 |
+| `rainIntensityMmH` | `property` | `readonly rainIntensityMmH: number` | 实时降雨强度（mm/h）。 |
+| `rainNorm01` | `property` | `readonly rainNorm01: number` | 归一化降雨强度 [0, 1]（0–180 mm/h 线性映射并钳位）。 |
+| `rainGrade` | `property` | `readonly rainGrade: RainGradeLabel` | 降雨等级中文标签。 |
+| `cloudCover01` | `property` | `readonly cloudCover01: number` | 乌云覆盖度 [0, 1]（随降雨平滑演进）。 |
+| `terrainWetness01` | `property` | `readonly terrainWetness01: number` | 山体与大坝表面湿润度 [0, 1]。 |
+| `gullyRunoffNorm01` | `property` | `readonly gullyRunoffNorm01: number` | 坡面汇流强度归一化 [0, 1]（驱动沟谷可见径流溪水）。 |
+| `windSpeedMS` | `property` | `readonly windSpeedMS: number` | 风速（m/s）。 |
+| `windDirectionDeg` | `property` | `readonly windDirectionDeg: number` | 风向角（度，0°=正北风向南吹，顺时针）。 |
+| `windVelX` | `property` | `readonly windVelX: number` | 风速局部矢量 X 分量（东向 m/s）。 |
+| `windVelY` | `property` | `readonly windVelY: number` | 风速局部矢量 Y 分量（北向 m/s）。 |
+| `lightningEnabled` | `property` | `readonly lightningEnabled: boolean` | 是否开启暴雨云内闪电效果。 |
+| `lightningFlash01` | `property` | `readonly lightningFlash01: number` | 当前帧闪电脉冲亮度 [0, 1]。 |
+| `directRainInflowM3s` | `property` | `readonly directRainInflowM3s: number` | 库面直接降雨入流（m³/s）。 |
+| `slopeRunoffInflowM3s` | `property` | `readonly slopeRunoffInflowM3s: number` | 山地坡面汇流入流（m³/s）。 |
+| `totalInflowM3s` | `property` | `readonly totalInflowM3s: number` | 总入库流量（m³/s）。 |
+| `gateTargetOpenings` | `property` | `readonly gateTargetOpenings: readonly [number, number, number, number, number]` | 5 孔表孔目标开度数组 [0, 1]。 |
+| `gateCurrentOpenings` | `property` | `readonly gateCurrentOpenings: readonly [number, number, number, number, number]` | 5 孔表孔当前机械开度数组 [0, 1]。 |
+| `gateDischargesM3s` | `property` | `readonly gateDischargesM3s: readonly [number, number, number, number, number]` | 5 孔表孔各自瞬时泄流量（m³/s）。 |
+| `spillwayOutflowM3s` | `property` | `readonly spillwayOutflowM3s: number` | 5 孔表孔总泄流量（m³/s）。 |
+| `turbineEnabled` | `property` | `readonly turbineEnabled: boolean` | 是否启用深孔水轮机发电引水。 |
+| `turbineOutflowM3s` | `property` | `readonly turbineOutflowM3s: number` | 深孔发电引水流量（m³/s）。 |
+| `hydropowerMW` | `property` | `readonly hydropowerMW: number` | 估算水电站实时发电出力（MW）。 |
+| `totalOutflowM3s` | `property` | `readonly totalOutflowM3s: number` | 总出库流量（m³/s）。 |
+| `flipBucketExitSpeedMS` | `property` | `readonly flipBucketExitSpeedMS: number` | 挑流鼻坎出射水流速度（m/s，表孔断流时为 0）。 |
+| `levelRateMPerHydroHour` | `property` | `readonly levelRateMPerHydroHour: number` | 水库净水位变化速率（米/水文小时，正值蓄升、负值降落）。 |
+| `hydroTimeScale` | `property` | `readonly hydroTimeScale: number` | 水文时钟演进倍率（1× – 600×）。 |
+| `floodAlert` | `property` | `readonly floodAlert: FloodAlertLevel` | 防洪告警状态。 |
+| `elapsedVisualSec` | `property` | `readonly elapsedVisualSec: number` | 累计视觉运行时间（秒）。 |
+| `history` | `property` | `readonly history: readonly HydrographSample[]` | 近 60 秒水文过程线采样快照。 |
 
 ### `SceneGraph` `interface`
 
@@ -1479,6 +2716,29 @@ const sq = createSpatialQuery();
 const hits = sq.queryAtPoint([100, 200], {});
 ```
 
+### `SpillwayBayDescriptor` `interface`
+
+单孔可动弧形钢闸门的支铰安装位姿与挑流鼻坎出口运动学参数。
+
+```ts
+interface SpillwayBayDescriptor
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L128`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L128)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `bayIndex` | `property` | `readonly bayIndex: number` | 闸孔索引 `0..4`（对应 #1–#5 泄洪孔）。 |
+| `arcPositionM` | `property` | `readonly arcPositionM: number` | 沿大坝拱轴的弧长坐标（米，中孔为 0）。 |
+| `archThetaRad` | `property` | `readonly archThetaRad: number` | 沿拱轴方位角（弧度）。 |
+| `hingeOrigin` | `property` | `readonly hingeOrigin: readonly [number, number, number]` | 弧形闸门支铰中心站点局部坐标 `[x, y, zLocal]`（米）。 |
+| `bucketLipOrigin` | `property` | `readonly bucketLipOrigin: readonly [number, number, number]` | 挑流鼻坎出口中心站点局部坐标 `[x, y, zLocal]`（米）。 |
+| `bucketExitDir` | `property` | `readonly bucketExitDir: readonly [number, number, number]` | 挑流鼻坎出射单位方向矢量 `[dx, dy, dz]`（已包含 28° 向上挑角）。 |
+| `tangentDir` | `property` | `readonly tangentDir: readonly [number, number, number]` | 闸孔宽度方向单位切矢量 `[tx, ty, 0]`。 |
+| `pickToken` | `property` | `readonly pickToken: number` | GPU 拾取局部 Token（11..15）。 |
+
 ### `StyleEngine` `interface`
 
 StyleEngine 接口：编译、缓存与求值。
@@ -1525,6 +2785,36 @@ interface SurfacePatch
 | `demRevision` | `property` | `demRevision?: number` | Last DEM revision verified for this patch, used to skip redundant resampling. |
 | `seamKey` | `property` | `seamKey?: string` | Sorted keys of coarser neighbours aligned onto this patch's edges. |
 | `styleKey` | `property` | `styleKey?: string` | Style signature (exaggeration/hillshade/light) baked into CPU vertices, or 'gpu' in GPU mode. |
+
+### `UnifiedCustomLayer` `interface` `@experimental`
+
+统一多维自定义 WebGPU 图层契约（供 `MapFull.addCustomLayer()` 挂载）。
+
+与内置 `UnifiedLayer` 共用同一个 `UnifiedFrame` 渲染通道：
+- 颜色附件：`rgba8unorm`（预乘 alpha）
+- 拾取附件：`rgba8unorm`（RGB8 编码 1..16777215 要素 token，0 为背景）
+- 深度附件：`depth32float`（有限远平面 Reversed-Z，`clear = 0.0`，不透明用 `greater`，透明用 `greater-equal`）
+
+所有 GPU Buffer / Texture / Pipeline 仍必须经由 `onAdd(ctx)` 注入的
+`ctx.renderServices`（L1 `BufferPool` / `TextureManager` / `GPUUploader` 与
+L2 `ShaderAssembler` / `PipelineCache`）统一管理，禁止绕过资源体系。
+
+```ts
+interface UnifiedCustomLayer extends Layer
+```
+
+源码定位: [`src/packages/scene/src/unified-custom-layer.ts#L27`](../../src/packages/scene/src/unified-custom-layer.ts#L27)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `type` | `property` | `readonly type: 'custom'` | 图层类型固定为 `'custom'`，用于与内置矢量/栅格/地形图层区分。 |
+| `needsContinuousRender` | `property` | `readonly needsContinuousRender: boolean` | 当前是否需要连续动画帧驱动（例如降雨粒子、水面波浪、泄洪水流运动中）。 返回 `true` 时 `MapFull` 会持续请求下一帧重绘；返回 `false` 时恢复按需渲染以节约功耗。 |
+| `pickTokenCount` | `property` | `readonly pickTokenCount?: number` | 本图层占用的最大局部拾取 token 数量（正整数，不含背景 0）。 引擎将为其分配不冲突的 `[pickTokenBase + 1, pickTokenBase + pickTokenCount]` 区间。 缺省或为 `0` 表示不参与 Color-ID 拾取。 |
+| `encodeCompute` | `method` | `encodeCompute?(encoder: GPUCommandEncoder, style: UnifiedStyle, deltaTime: number): void` | 可选 GPU Compute 阶段编码入口，在主场景 `world` RenderPass 之前、同一 CommandEncoder 内执行。 适用于粒子物理更新（降雨、泄洪水花/水雾）、GPU 视锥剔除或高度场计算。 |
+| `encodeUnified` | `method` | `encodeUnified(pass: GPURenderPassEncoder, style: UnifiedStyle, pickTokenBase: number): void` | 主场景 RenderPass 绘制编码入口。 必须输出至与 `UnifiedFrame` 匹配的 MRT 目标（`color` + `identity`）并遵守有限 Reversed-Z。 |
+| `resolvePickedFeature` | `method` | `resolvePickedFeature?(localToken: number): Feature \| null` | 可选拾取反查：当 `queryRenderedFeatures` 命中本图层 token 区间时， 将局部 1-based token（`hitToken - pickTokenBase`）还原为标准 GeoJSON `Feature`。 |
 
 ### `UnifiedStyle` `interface`
 
@@ -1619,6 +2909,56 @@ interface WorldLayerOptions
 | `dirty` | `property` | `dirty: () => void` | Invalidate the current frame. |
 | `state` | `property` | `state: (id: string \| number) => Record<string, unknown>` | Persistent application state. |
 | `sampleTerrain` | `property` | `sampleTerrain?: (lon: number, lat: number) => number \| null` | Optional exaggerated terrain height sampler (metres) for clamping surface circle markers. |
+
+### `FloodAlertLevel` `type`
+
+水库防洪告警级别。
+
+```ts
+type FloodAlertLevel = 'normal' | 'flood-limit' | 'check-flood'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L139`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L139)
+
+### `RainGradeLabel` `type`
+
+气象降雨强度等级标签（遵循中国气象局 1 小时降水量标准分级）。
+
+```ts
+type RainGradeLabel = '晴朗无雨' | '小雨' | '中雨' | '大雨' | '暴雨' | '特大暴雨'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L134`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L134)
+
+### `ReservoirQualityTier` `type`
+
+粒子质量预算档位（遵循性能预算自适应降级与恢复约束）。
+
+```ts
+type ReservoirQualityTier = 'high' | 'medium' | 'low'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L93`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L93)
+
+### `ReservoirScenarioPreset` `type`
+
+四个内置工程调度场景工况预设。
+
+```ts
+type ReservoirScenarioPreset = | 'rain-impound' | 'flood-discharge' | 'balanced-dispatch' | 'clear-calm'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L125`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L125)
+
+### `ReservoirSubLayerKey` `type`
+
+子系统可见性开关标识（供 Studio 图层树独立控制）。
+
+```ts
+type ReservoirSubLayerKey = 'terrain' | 'dam' | 'water' | 'spillway' | 'rainfall'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L96`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L96)
 
 ### `RenderResourceScope` `interface` re-exported from `@gis-forge/runtime`
 

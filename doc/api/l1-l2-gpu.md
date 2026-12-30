@@ -173,7 +173,7 @@ class UnifiedFrame
 | --- | --- | --- | --- |
 | `colorTexture` | `getter` | `get colorTexture(): TextureHandle \| null` | Borrowed world color attachment after the latest allocation. |
 | `depthTexture` | `getter` | `get depthTexture(): TextureHandle \| null` | Borrowed reversed-Z depth attachment after the latest allocation. |
-| `constructor` | `constructor` | `constructor(device: GPUDevice, canvas: HTMLCanvasElement, format: GPUTextureFormat, services: CompositorServices, depth: DepthManager, projection: FrameProjection, encode: (pass: GPURenderPassEncoder) => void)` | Borrow the device and scope of the map. Layer callbacks may only encode draw commands. |
+| `constructor` | `constructor` | `constructor(device: GPUDevice, canvas: HTMLCanvasElement, format: GPUTextureFormat, services: CompositorServices, depth: DepthManager, projection: FrameProjection, encode: (pass: GPURenderPassEncoder) => void, encodeCompute?: (encoder: GPUCommandEncoder) => void)` | Borrow the device and scope of the map. Layer callbacks may only encode draw commands. |
 | `render` | `method` | `render(camera: CameraState, viewport: Viewport, index: number): Promise<void>` | Encode one synchronized scene and asynchronous picking snapshot. |
 | `pick` | `method` | `async pick(box?: readonly [number, number, number, number]): Promise<Set<number>>` | Read exactly the covered pixels from the last submitted frame, before any subsequent draw. |
 | `depthAt` | `method` | `async depthAt(x: number, y: number): Promise<number\|null>` | Read depth only for subscribed events. |

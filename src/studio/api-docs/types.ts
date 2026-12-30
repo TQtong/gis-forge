@@ -49,6 +49,8 @@ export interface ApiParamDoc {
   readonly defaultValue?: string;
   /** 来自 JSDoc `@param` 的参数说明。 */
   readonly description?: string;
+  /** 参数说明的英文译文（仅当原说明包含中文时输出）。 */
+  readonly descriptionEn?: string;
 }
 
 /** 函数或方法返回值文档项。 */
@@ -57,6 +59,8 @@ export interface ApiReturnDoc {
   readonly type: string;
   /** 来自 JSDoc `@returns` 的说明。 */
   readonly description?: string;
+  /** 返回值说明的英文译文（仅当原说明包含中文时输出）。 */
+  readonly descriptionEn?: string;
 }
 
 /** 符号成员文档项（构造函数、方法、属性、getter/setter、枚举成员、命名空间导出等）。 */
@@ -71,16 +75,22 @@ export interface ApiMemberDoc {
   readonly type?: string;
   /** 来自 JSDoc 的主描述文本。 */
   readonly summary?: string;
+  /** 主描述文本的英文译文（仅当原描述包含中文时输出）。 */
+  readonly summaryEn?: string;
   /** 参数列表（构造函数、方法、命名空间函数适用）。 */
   readonly params?: readonly ApiParamDoc[];
   /** 返回值说明（方法、命名空间函数适用）。 */
   readonly returns?: ApiReturnDoc;
   /** `@example` 代码示例列表。 */
   readonly examples?: readonly string[];
+  /** `@example` 代码示例的英文注释版列表（仅当原示例包含中文注释时输出）。 */
+  readonly examplesEn?: readonly string[];
   /** 稳定性标签。 */
   readonly stability?: ApiStability;
   /** `@deprecated` 废弃提示。 */
   readonly deprecated?: string;
+  /** `@deprecated` 废弃提示的英文译文（仅当原提示包含中文时输出）。 */
+  readonly deprecatedEn?: string;
   /** 是否为可选成员。 */
   readonly optional?: boolean;
   /** 是否为静态成员。 */
@@ -109,10 +119,14 @@ export interface ApiSymbolDoc {
   readonly signature: string;
   /** 主描述（来自 JSDoc，已清理注释星号与多余缩进）。 */
   readonly summary: string;
+  /** 主描述的英文译文（仅当原描述包含中文时输出）。 */
+  readonly summaryEn?: string;
   /** 稳定性标注。 */
   readonly stability: ApiStability;
   /** 废弃提示（若有 `@deprecated` 标签）。 */
   readonly deprecated?: string;
+  /** 废弃提示的英文译文（仅当原提示包含中文时输出）。 */
+  readonly deprecatedEn?: string;
   /** 泛型参数文本（如 `<T extends Geometry>`）。 */
   readonly typeParams?: string;
   /** 继承基类或父接口列表。 */
@@ -125,6 +139,8 @@ export interface ApiSymbolDoc {
   readonly returns?: ApiReturnDoc;
   /** `@example` 代码示例列表。 */
   readonly examples?: readonly string[];
+  /** `@example` 代码示例的英文注释版列表（仅当原示例包含中文注释时输出）。 */
+  readonly examplesEn?: readonly string[];
   /** 成员列表（类、接口、枚举、命名空间、对象常量与对象类型别名适用）。 */
   readonly members?: readonly ApiMemberDoc[];
   /** 声明源文件相对仓库根目录的 POSIX 路径。 */
@@ -155,6 +171,8 @@ export interface ApiPackageDoc {
   readonly entryPath: string;
   /** 入口文件级 `@packageDocumentation` / 头部注释说明（若存在）。 */
   readonly docComment?: string;
+  /** 入口文件级注释说明的英文译文（仅当原说明包含中文时输出）。 */
+  readonly docCommentEn?: string;
   /** 该包全部公共导出符号列表。 */
   readonly symbols: readonly ApiSymbolDoc[];
 }
@@ -187,6 +205,8 @@ export interface ApiSearchIndexEntry {
   readonly layer: ApiLayerId;
   /** 简短摘要（截断至适合面板预览）。 */
   readonly summary: string;
+  /** 英文简短摘要（仅当与 `summary` 不同时输出，供英文模式 `⌘K` 与检索使用）。 */
+  readonly summaryEn?: string;
   /** 核心公开成员名列表，便于通过方法名直接反查所属类。 */
   readonly memberNames?: readonly string[];
 }

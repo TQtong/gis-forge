@@ -121,7 +121,7 @@ export function PackageOverviewView({
 
         {pkg.docComment && (
           <p className="max-w-[74ch] whitespace-pre-line border-l-2 border-[var(--border-active)] pl-3.5 text-[13px] leading-relaxed text-[var(--text-muted)]">
-            {pkg.docComment}
+            {isEn ? (pkg.docCommentEn ?? pkg.docComment) : pkg.docComment}
           </p>
         )}
 
@@ -238,7 +238,8 @@ function PackageKindSection({
 
       <div className="divide-y divide-[var(--border)] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg-panel)]/75">
         {items.map((sym) => {
-          const firstLine = sym.summary.split('\n')[0] ?? '';
+          const localizedSummary = isEn ? (sym.summaryEn ?? sym.summary) : sym.summary;
+          const firstLine = localizedSummary.split('\n')[0] ?? '';
           return (
             <button
               key={sym.name}

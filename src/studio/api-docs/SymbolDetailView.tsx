@@ -197,7 +197,7 @@ function ParamsTable({
                 </code>
               </td>
               <td className="px-3.5 py-2.5 leading-relaxed text-[var(--text-secondary)]">
-                {p.description || (
+                {(isEn ? (p.descriptionEn ?? p.description) : p.description) || (
                   <span className="text-[var(--text-muted)]">
                     {p.optional ? (isEn ? 'Optional' : '可选参数') : '—'}
                   </span>
@@ -291,7 +291,8 @@ export function SymbolDetailView({
         return (
           member.name.toLowerCase().includes(q) ||
           member.signature.toLowerCase().includes(q) ||
-          (member.summary ? member.summary.toLowerCase().includes(q) : false)
+          (member.summary ? member.summary.toLowerCase().includes(q) : false) ||
+          (member.summaryEn ? member.summaryEn.toLowerCase().includes(q) : false)
         );
       });
   }, [allMembers, memberFilter, memberKindFilter]);
@@ -461,7 +462,7 @@ export function SymbolDetailView({
                 <strong className="font-semibold">
                   {isEn ? 'Deprecated: ' : '已废弃：'}
                 </strong>
-                <span>{symbol.deprecated}</span>
+                <span>{isEn ? (symbol.deprecatedEn ?? symbol.deprecated) : symbol.deprecated}</span>
               </div>
             </div>
           )}
@@ -498,7 +499,7 @@ export function SymbolDetailView({
           <section id="api-section-overview" className="scroll-mt-6 space-y-2">
             <p className="max-w-[74ch] whitespace-pre-line text-[14.5px] leading-[1.75] text-[var(--text-primary)]/90">
               <FormattedDocText
-                text={symbol.summary}
+                text={isEn ? (symbol.summaryEn ?? symbol.summary) : symbol.summary}
                 currentPkg={pkg.id}
                 currentSymbol={symbol.name}
                 onNavigateSymbol={onSelectSymbol}
@@ -563,7 +564,11 @@ export function SymbolDetailView({
                 />
               </code>
               {symbol.returns.description && (
-                <span className="text-[var(--text-secondary)]">{symbol.returns.description}</span>
+                <span className="text-[var(--text-secondary)]">
+                  {isEn
+                    ? (symbol.returns.descriptionEn ?? symbol.returns.description)
+                    : symbol.returns.description}
+                </span>
               )}
             </div>
           </section>
@@ -576,7 +581,7 @@ export function SymbolDetailView({
               {isEn ? 'Examples' : '使用示例'}
             </h2>
             <div className="space-y-3">
-              {symbol.examples.map((ex, idx) => (
+              {(isEn ? (symbol.examplesEn ?? symbol.examples) : symbol.examples).map((ex, idx) => (
                 <ApiCodeBlock
                   key={idx}
                   code={ex}
@@ -803,7 +808,7 @@ export function SymbolDetailView({
                       {member.summary && (
                         <p className="mt-2.5 max-w-[74ch] whitespace-pre-line text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
                           <FormattedDocText
-                            text={member.summary}
+                            text={isEn ? (member.summaryEn ?? member.summary) : member.summary}
                             currentPkg={pkg.id}
                             currentSymbol={symbol.name}
                             onNavigateSymbol={onSelectSymbol}
@@ -814,7 +819,7 @@ export function SymbolDetailView({
                       {member.deprecated && (
                         <p className="mt-2 text-xs text-[var(--error)]">
                           {isEn ? 'Deprecated: ' : '已废弃：'}
-                          {member.deprecated}
+                          {isEn ? (member.deprecatedEn ?? member.deprecated) : member.deprecated}
                         </p>
                       )}
 
@@ -848,24 +853,32 @@ export function SymbolDetailView({
                               onNavigateSymbol={onSelectSymbol}
                             />
                           </code>
-                          {member.returns.description && <span>{member.returns.description}</span>}
+                          {member.returns.description && (
+                            <span>
+                              {isEn
+                                ? (member.returns.descriptionEn ?? member.returns.description)
+                                : member.returns.description}
+                            </span>
+                          )}
                         </div>
                       )}
 
                       {/* 成员示例 */}
                       {member.examples && member.examples.length > 0 && (
                         <div className="mt-3 space-y-2">
-                          {member.examples.map((ex, exIdx) => (
-                            <ApiCodeBlock
-                              key={exIdx}
-                              code={ex}
-                              label={isEn ? 'Example' : '示例'}
-                              locale={locale}
-                              currentPkg={pkg.id}
-                              currentSymbol={symbol.name}
-                              onNavigateSymbol={onSelectSymbol}
-                            />
-                          ))}
+                          {(isEn ? (member.examplesEn ?? member.examples) : member.examples).map(
+                            (ex, exIdx) => (
+                              <ApiCodeBlock
+                                key={exIdx}
+                                code={ex}
+                                label={isEn ? 'Example' : '示例'}
+                                locale={locale}
+                                currentPkg={pkg.id}
+                                currentSymbol={symbol.name}
+                                onNavigateSymbol={onSelectSymbol}
+                              />
+                            ),
+                          )}
                         </div>
                       )}
                     </section>

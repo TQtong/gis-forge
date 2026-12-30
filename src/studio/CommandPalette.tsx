@@ -369,7 +369,7 @@ export function CommandPalette({
                         {matchedMember ? `.${matchedMember}` : ''}
                       </span>
                       <span className="ml-2 text-[11px] text-[var(--text-muted)]">
-                        {entry.summary}
+                        {isEn ? (entry.summaryEn ?? entry.summary) : entry.summary}
                       </span>
                     </span>
                   </span>

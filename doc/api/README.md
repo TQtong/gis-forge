@@ -1,15 +1,15 @@
 # GIS-Forge API 参考文档
 
-> 本目录覆盖 GIS-Forge 全部 **49** 个官方子包、**1054** 个公共导出符号及 **4541** 个公开成员。
+> 本目录覆盖 GIS-Forge 全部 **49** 个官方子包、**1160** 个公共导出符号及 **4822** 个公开成员。
 > 所有文档均由 `npm run docs:api`（[`scripts/generate-api-docs.ts`](../../scripts/generate-api-docs.ts)）直接解析 TypeScript 源码 AST 自动生成，确保与代码签名 100% 同步。
 
 ## 按架构层浏览
 
 | 架构层分组 | 文档链接 | 包含包数 | 公共符号数 | 说明 |
 | --- | --- | ---: | ---: | --- |
-| `L6` | [GIS-Forge API 参考 — L6 预设层（Presets）](./l6-presets.md) | 4 | 120 | 面向业务应用的开箱即用地图入口：MapFull、Map2D、Map25D、Globe3D 与内置控件。 |
+| `L6` | [GIS-Forge API 参考 — L6 预设层（Presets）](./l6-presets.md) | 4 | 145 | 面向业务应用的开箱即用地图入口：MapFull、Map2D、Map25D、Globe3D 与内置控件。 |
 | `L5` | [GIS-Forge API 参考 — L5 扩展、交互、后处理与数据源](./l5-extensions.md) | 18 | 183 | EP1–EP6 扩展注册表与生命周期、绘制/量测/编辑交互、WebGPU 后处理与 OGC/云原生数据源。 |
-| `L4` | [GIS-Forge API 参考 — L4 场景、地球模型与图层](./l4-scene-layers.md) | 17 | 226 | 场景图、样式编译、注记避让、WGS84 椭球模型以及 15 类原生 WebGPU 地图图层。 |
+| `L4` | [GIS-Forge API 参考 — L4 场景、地球模型与图层](./l4-scene-layers.md) | 17 | 307 | 场景图、样式编译、注记避让、WGS84 椭球模型以及 15 类原生 WebGPU 地图图层。 |
 | `L3` | [GIS-Forge API 参考 — L3 调度、相机与视图变形](./l3-runtime-camera.md) | 5 | 122 | 帧调度器、瓦片/请求调度、WorkerPool、内存预算、2D/2.5D/3D 相机与连续 ViewMorph。 |
 | `L1-L2` | [GIS-Forge API 参考 — L1/L2 WebGPU 资源与渲染管线](./l1-l2-gpu.md) | 1 | 193 | WebGPU 设备管理、显存缓冲池、纹理图集、ShaderAssembler、RenderGraph、Reversed-Z 与 GPU 拾取。 |
 | `L0` | [GIS-Forge API 参考 — L0 核心内核、空间分析与平台兼容](./l0-core-analysis.md) | 4 | 210 | 全局共享类型、零分配向量矩阵数学、WGS84/Mercator、算法、空间索引、9 类空间分析与移动端适配。 |
@@ -18,7 +18,7 @@
 
 | 包名 | 层级 | 符号数 | 成员数 | 职责说明 |
 | --- | --- | ---: | ---: | --- |
-| [`@gis-forge/preset-full`](./l6-presets.md#gis-forgepreset-full) | `L6` | 40 | 341 | 统一 2D / 2.5D / 3D 单画布全量预设入口（MapFull 与全套预设类） |
+| [`@gis-forge/preset-full`](./l6-presets.md#gis-forgepreset-full) | `L6` | 65 | 469 | 统一 2D / 2.5D / 3D 单画布全量预设入口（MapFull 与全套预设类） |
 | [`@gis-forge/preset-2d`](./l6-presets.md#gis-forgepreset-2d) | `L6` | 44 | 216 | 轻量 2D 平面正交地图预设、内置控件工厂与引擎初始化编排器 |
 | [`@gis-forge/preset-25d`](./l6-presets.md#gis-forgepreset-25d) | `L6` | 6 | 24 | 2.5D 透视倾斜与光照阴影建筑白模地图预设（Map25D） |
 | [`@gis-forge/preset-3d`](./l6-presets.md#gis-forgepreset-3d) | `L6` | 30 | 257 | WGS84 真实椭球数字地球、大气散射与后处理特效预设（Globe3D） |
@@ -40,7 +40,7 @@
 | [`@gis-forge/source-pmtiles`](./l5-extensions.md#gis-forgesource-pmtiles) | `L5` | 13 | 59 | 单文件云原生 PMTiles HTTP Range 瓦片数据源 |
 | [`@gis-forge/source-cog`](./l5-extensions.md#gis-forgesource-cog) | `L5` | 5 | 15 | 云优化 GeoTIFF（COG）流式影像与高程数据源 |
 | [`@gis-forge/source-realtime`](./l5-extensions.md#gis-forgesource-realtime) | `L5` | 4 | 14 | WebSocket / SSE 实时流式动态目标数据源 |
-| [`@gis-forge/scene`](./l4-scene-layers.md#gis-forgescene) | `L4` | 63 | 362 | 场景图、图层/数据源管理器、样式编译、注记避让、统一地形与空间查询 |
+| [`@gis-forge/scene`](./l4-scene-layers.md#gis-forgescene) | `L4` | 144 | 515 | 场景图、图层/数据源管理器、样式编译、注记避让、统一地形与空间查询 |
 | [`@gis-forge/globe`](./l4-scene-layers.md#gis-forgeglobe) | `L4` | 58 | 90 | WGS84 椭球瓦片网格、太阳/月球天体光照、大气与星空渲染模块 |
 | [`@gis-forge/layer-tile-raster`](./l4-scene-layers.md#gis-forgelayer-tile-raster) | `L4` | 6 | 49 | 栅格瓦片图层（XYZ/TMS/WMTS 异步纹理上传与渐进回退） |
 | [`@gis-forge/layer-tile-vector`](./l4-scene-layers.md#gis-forgelayer-tile-vector) | `L4` | 9 | 28 | MVT 矢量瓦片解码与多维度统一渲染图层 |

@@ -8,7 +8,7 @@
 
 | 包名 | 架构层 | 公共符号数 | 职责说明 |
 | --- | --- | ---: | --- |
-| [`@gis-forge/preset-full`](#gis-forgepreset-full) | `L6` | 40 | 统一 2D / 2.5D / 3D 单画布全量预设入口（MapFull 与全套预设类） |
+| [`@gis-forge/preset-full`](#gis-forgepreset-full) | `L6` | 65 | 统一 2D / 2.5D / 3D 单画布全量预设入口（MapFull 与全套预设类） |
 | [`@gis-forge/preset-2d`](#gis-forgepreset-2d) | `L6` | 44 | 轻量 2D 平面正交地图预设、内置控件工厂与引擎初始化编排器 |
 | [`@gis-forge/preset-25d`](#gis-forgepreset-25d) | `L6` | 6 | 2.5D 透视倾斜与光照阴影建筑白模地图预设（Map25D） |
 | [`@gis-forge/preset-3d`](#gis-forgepreset-3d) | `L6` | 30 | WGS84 真实椭球数字地球、大气散射与后处理特效预设（Globe3D） |
@@ -29,7 +29,7 @@ Persistent geodetic map. Device, sources, interaction bindings and scene graph s
 class MapFull extends Map25D
 ```
 
-源码定位: [`src/packages/preset-full/src/map-full.ts#L115`](../../src/packages/preset-full/src/map-full.ts#L115)
+源码定位: [`src/packages/preset-full/src/map-full.ts#L145`](../../src/packages/preset-full/src/map-full.ts#L145)
 
 **公开成员**:
 
@@ -57,6 +57,7 @@ class MapFull extends Map25D
 | `cartographicToScreen` | `method` | `cartographicToScreen(lon: number, lat: number, height: number = 0): [number, number] \| null` | Project an elevated feature, returning null behind the world. |
 | `screenToCartographic` | `method` | `screenToCartographic(x: number, y: number): [number, number] \| null` | Report empty space explicitly for coordinate readouts and click navigation. |
 | `unproject` | `method` | `unproject(point: [number, number]): [number, number]` | 反投影屏幕坐标，保留历史元组接口在天空方向返回中心的约定。 |
+| `addCustomLayer` | `method` | `addCustomLayer(layer: UnifiedCustomLayer, beforeId?: string): this` | 挂载一个原生 WebGPU 统一多维自定义图层（可含前置 GPU Compute 通道）。 该图层共享 `MapFull` 的 `UnifiedFrame` 渲染目标（颜色、Color-ID 拾取与有限 Reversed-Z 深度）， 并按 `zIndex` 与内置栅格/矢量/地形图层自然融合，随 2D / 2.5D / 3D 变形同步渲染。 |
 | `removeLayer` | `method` | `removeLayer(id: string): this` | 移除图层。 |
 | `moveLayer` | `method` | `moveLayer(id: string, beforeId?: string): this` | 移动图层顺序。 |
 | `triggerRepaint` | `method` | `triggerRepaint(): void` | Wake the next scheduled frame after asynchronous content or style changes. |
@@ -86,7 +87,7 @@ Full map configuration. A single geographic scene survives all view changes.
 interface MapFullOptions extends Map25DOptions
 ```
 
-源码定位: [`src/packages/preset-full/src/map-full.ts#L82`](../../src/packages/preset-full/src/map-full.ts#L82)
+源码定位: [`src/packages/preset-full/src/map-full.ts#L112`](../../src/packages/preset-full/src/map-full.ts#L112)
 
 **公开成员**:
 
@@ -115,6 +116,71 @@ class AttributionControl implements IControl
 | `onAdd` | `method` | `onAdd(_map: Map2D): HTMLElement` | 控件添加到地图时调用，返回根 DOM 元素。 |
 | `onRemove` | `method` | `onRemove(_map: Map2D): void` | 控件从地图移除时调用，负责解绑事件与清理。 |
 | `getDefaultPosition` | `method` | `getDefaultPosition(): ControlPosition` | 默认建议停靠位置。 |
+
+### `DamReservoirLayer` `class` `@experimental` re-exported from `@gis-forge/scene`
+
+金沙峡谷水利枢纽 · 真实降雨蓄水与泄洪仿真 WebGPU 统一自定义图层。
+通过 `map.addCustomLayer(layer)` 直接挂载至 `MapFull`，支持 3D/2.5D/2D 无缝变形与 GPU Color-ID 拾取。
+
+```ts
+class DamReservoirLayer implements UnifiedCustomLayer
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L277`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L277)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `id` | `property` | `readonly id: string` | 图层唯一 id（与样式文档中 `id` 一致） |
+| `type` | `property` | `readonly type: "custom"` | 图层类型固定为 `'custom'`，用于与内置矢量/栅格/地形图层区分。 |
+| `source` | `property` | `readonly source: string` | 绑定的数据源 id |
+| `projection` | `property` | `readonly projection: "geodetic"` | 投影标识；`ui-overlay` 表示屏幕叠加 Pass |
+| `visible` | `property` | `visible: boolean` | 是否参与渲染（false 时仍保留在树中，便于快速开关） |
+| `opacity` | `property` | `opacity: number` | 不透明度，范围通常 [0, 1] |
+| `zIndex` | `property` | `zIndex: number` | 同投影内排序主键（越大越靠上） |
+| `renderOrder` | `property` | `renderOrder: number` | 全局渲染次序（通常由 LayerManager 与 zIndex 同步） |
+| `isTransparent` | `property` | `readonly isTransparent: true` | 是否包含半透明内容（用于合成排序提示） |
+| `pickTokenCount` | `property` | `readonly pickTokenCount: 20` | 本图层占用的最大局部拾取 token 数量（正整数，不含背景 0）。 引擎将为其分配不冲突的 `[pickTokenBase + 1, pickTokenBase + pickTokenCount]` 区间。 缺省或为 `0` 表示不参与 Color-ID 拾取。 |
+| `isLoaded` | `getter` | `get isLoaded(): boolean` | 是否已完成 WebGPU 全部管线与初始缓冲加载。 |
+| `terrain` | `property` | `readonly terrain: CanyonTerrainData` | 共享的高精峡谷水文地形数据。 |
+| `damBundle` | `property` | `readonly damBundle: DamModelBundle` | 参数化 3D 大坝与 5 孔可动弧形闸门网格包。 |
+| `hydrology` | `property` | `readonly hydrology: HydrologyEngine` | 严格质量守恒的水文产汇流与泄洪水力学求解器。 |
+| `constructor` | `constructor` | `constructor(options: DamReservoirLayerOptions = {})` | 创建水库大坝 WebGPU 综合仿真图层。 |
+| `needsContinuousRender` | `getter` | `get needsContinuousRender(): boolean` | 指示 MapFull 当前帧是否需要持续 rAF 重绘。 当管线正在异步编译、水文物理活跃（降雨/泄洪/闸门启闭/汇流）或有刚修改的视觉参数时返回 `true`。 |
+| `quality` | `getter` | `get quality(): ReservoirQualityTier` | 返回当前生效的粒子性能质量档位。 |
+| `whenReady` | `method` | `whenReady(): Promise<void>` | 等待全部 Render 与 Compute 管线异步编译就绪。 |
+| `setPreset` | `method` | `setPreset(preset: ReservoirScenarioPreset, resetState: boolean = false): void` | 切换内置调度工况预设（默认无缝衔接当前水位演进）。 |
+| `resetSimulation` | `method` | `resetSimulation(preset?: ReservoirScenarioPreset): void` | 重置仿真回指定工况典型初始水位与空历史过程线。 |
+| `setRainIntensity` | `method` | `setRainIntensity(mmPerHour: number): void` | 调整实时降雨强度（mm/h，0–220）。 |
+| `setWind` | `method` | `setWind(speedMS: number, directionDeg: number): void` | 调整峡谷风速（m/s）与风向（度）。 |
+| `setLightningEnabled` | `method` | `setLightningEnabled(enabled: boolean): void` | 开关暴雨云内闪电效果。 |
+| `setAllGatesOpening` | `method` | `setAllGatesOpening(opening01: number): void` | 统一设定 5 孔弧形钢闸门目标开度 `[0, 1]`。 |
+| `setGateOpening` | `method` | `setGateOpening(gateIndex: number, opening01: number): void` | 独立控制指定泄洪闸孔（`0..4`，对应 #1–#5 孔）开度，并自动驱动坝顶黄色门式启闭机移至该孔上方。 |
+| `setTurbineEnabled` | `method` | `setTurbineEnabled(enabled: boolean): void` | 开关坝后水电站深孔发电引水。 |
+| `setHydroTimeScale` | `method` | `setHydroTimeScale(scale: number): void` | 设定水文时钟加速倍率（`1× – 600×`），不影响 1× 视觉雨丝与水波流速。 |
+| `setSubLayerVisibility` | `method` | `setSubLayerVisibility(key: ReservoirSubLayerKey, visible: boolean): void` | 切换单个子系统渲染可见性（地形 / 大坝 / 水体 / 泄洪水流与水雾 / 降雨与乌云）。 |
+| `getSubLayerVisibility` | `method` | `getSubLayerVisibility(key: ReservoirSubLayerKey): boolean` | 查询指定子系统当前可见状态。 |
+| `setQualityTier` | `method` | `setQualityTier(tier: ReservoirQualityTier): void` | 手动设定粒子性能档位（高 / 中 / 低）。 |
+| `getTelemetry` | `method` | `getTelemetry(): ReservoirTelemetry` | 获取当前水文与工程遥测快照。 |
+| `onAdd` | `method` | `onAdd(ctx: LayerContext): void` | 图层加入场景时调用一次，可创建 GPU 资源。 |
+| `onUpdate` | `method` | `onUpdate(dt: number, _camera: CameraState): void` | 每帧更新（动画、瓦片状态等）。 |
+| `encode` | `method` | `encode(_pass: GPURenderPassEncoder, _camera: CameraState): void` | 将绘制命令编码进当前 RenderPass。 |
+| `encodeCompute` | `method` | `encodeCompute(encoder: GPUCommandEncoder, style: UnifiedStyle, dt: number): void` | 可选 GPU Compute 阶段编码入口，在主场景 `world` RenderPass 之前、同一 CommandEncoder 内执行。 适用于粒子物理更新（降雨、泄洪水花/水雾）、GPU 视锥剔除或高度场计算。 |
+| `encodeUnified` | `method` | `encodeUnified(pass: GPURenderPassEncoder, style: UnifiedStyle, pickTokenBase: number): void` | 主场景 RenderPass 绘制编码入口。 必须输出至与 `UnifiedFrame` 匹配的 MRT 目标（`color` + `identity`）并遵守有限 Reversed-Z。 |
+| `resolvePickedFeature` | `method` | `resolvePickedFeature(localToken: number): Feature \| null` | 可选拾取反查：当 `queryRenderedFeatures` 命中本图层 token 区间时， 将局部 1-based token（`hitToken - pickTokenBase`）还原为标准 GeoJSON `Feature`。 |
+| `onRemove` | `method` | `onRemove(): void` | 图层从场景移除时调用，应释放 GPU 资源。 |
+| `setPaintProperty` | `method` | `setPaintProperty(_name: string, _value: unknown): void` | 设置 paint 属性（样式规范 v8） |
+| `setLayoutProperty` | `method` | `setLayoutProperty(name: string, value: unknown): void` | 设置 layout 属性 |
+| `getPaintProperty` | `method` | `getPaintProperty(_name: string): unknown` | 读取 paint 属性 |
+| `getLayoutProperty` | `method` | `getLayoutProperty(name: string): unknown` | 读取 layout 属性 |
+
+**示例**:
+
+```ts
+const layer = new DamReservoirLayer({ initialPreset: 'rain-impound' });
+map.addCustomLayer(layer);
+```
 
 ### `FullscreenControl` `class` re-exported from `@gis-forge/preset-2d`
 
@@ -243,6 +309,48 @@ class Globe3D
 | `morphTo3D` | `method` | `morphTo3D(options?: { duration?: number }): void` | 从当前视图过渡到 3D 球体模式。 |
 | `on` | `method` | `on<T extends string>(type: T, callback: (e: GlobeEventPayload<T>) => void): void` | 注册事件监听器。 |
 | `off` | `method` | `off<T extends string>(type: T, callback: (e: GlobeEventPayload<T>) => void): void` | 移除事件监听器。 |
+
+### `HydrologyEngine` `class` `@experimental` re-exported from `@gis-forge/scene`
+
+高山峡谷水库降雨产汇流与泄洪水力学仿真引擎。
+
+```ts
+class HydrologyEngine
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L474`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L474)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `ratingCurve` | `property` | `readonly ratingCurve: BasinRatingCurve` | 流域库容曲线（由 256×256 地形数值积分生成）。 |
+| `watershedAreaM2` | `property` | `readonly watershedAreaM2: number` | 流域等效总集水面积（m²）。 |
+| `normalStorageM3` | `property` | `readonly normalStorageM3: number` | 正常蓄水位对应库容（m³）。 |
+| `minStorageM3` | `property` | `readonly minStorageM3: number` | 死水位对应最小库容（m³）。 |
+| `maxStorageM3` | `property` | `readonly maxStorageM3: number` | 允许最高蓄水库容（坝顶以下保留 1.5 m 安全超高）。 |
+| `constructor` | `constructor` | `constructor(terrain: CanyonTerrainData, options: HydrologyEngineOptions = {})` | 创建水库水文水力学求解器实例。 |
+| `applyPreset` | `method` | `applyPreset(preset: ReservoirScenarioPreset, resetState: boolean = false): void` | 切换内置调度工况预设。 默认保持当前水位自然衔接演进；传入 `resetState = true` 时按该工况典型演示水位重置。 |
+| `resetSimulation` | `method` | `resetSimulation(preset: ReservoirScenarioPreset = this.preset): void` | 重置仿真至指定预设与初始状态（清空历史过程线）。 |
+| `setRainIntensity` | `method` | `setRainIntensity(mmPerHour: number): void` | 设定实时降雨强度（mm/h，0 为无雨，最高 220 mm/h）。 |
+| `setWind` | `method` | `setWind(speedMS: number, directionDeg: number): void` | 设定峡谷气象风速与风向。 |
+| `setLightningEnabled` | `method` | `setLightningEnabled(enabled: boolean): void` | 开启或关闭暴雨云内闪电效果。 |
+| `setAllGatesOpening` | `method` | `setAllGatesOpening(opening01: number): void` | 统一设定 5 孔泄洪表孔目标开度（[0, 1]）。 |
+| `setGateOpening` | `method` | `setGateOpening(gateIndex: number, opening01: number): void` | 独立设定指定孔号（0..4，对应 #1–#5 孔）弧形闸门目标开度。 |
+| `setTurbineEnabled` | `method` | `setTurbineEnabled(enabled: boolean): void` | 开关坝后水电站深孔发电引水。 |
+| `setHydroTimeScale` | `method` | `setHydroTimeScale(scale: number): void` | 调整水文演进时钟倍率（视觉物理时钟恒为 1×，水文积分时钟 = 视觉秒 × 倍率）。 |
+| `clearRunoffStorageForTest` | `method` | `clearRunoffStorageForTest(): void` | 清空流域坡面余水蓄量（主要供单元测试严格检验纯干态质量守恒）。 |
+| `isActive` | `method` | `isActive(): boolean` | 判断当前物理状态是否需要连续动画渲染。 只要仍在下雨、云雾过渡、闸门启闭、存在泄洪或径流汇入，均返回 `true`。 |
+| `step` | `method` | `step(dtVisualSec: number): ReservoirTelemetry` | 推进一个仿真步长：同步演进闸门机械位置、降雨产汇流双水库、质量守恒水位积分、尾水与消落带湿润状态。 |
+| `getTelemetry` | `method` | `getTelemetry(): ReservoirTelemetry` | 获取当前帧完整的只读水文与工程遥测快照。 |
+
+**示例**:
+
+```ts
+const engine = new HydrologyEngine(terrain);
+engine.applyPreset('rain-impound');
+engine.step(0.016);
+```
 
 ### `Map25D` `class` re-exported from `@gis-forge/preset-25d`
 
@@ -401,6 +509,48 @@ class ScaleControl implements IControl
 | `setUnit` | `method` | `setUnit(unit: string): void` | 切换显示单位（metric / imperial / nautical）。 |
 | `getDefaultPosition` | `method` | `getDefaultPosition(): ControlPosition` | 默认建议停靠位置。 |
 
+### `buildCanyonTerrainData` `function` `@experimental` re-exported from `@gis-forge/scene`
+
+构建单个高精局部峡谷地形及全部 GPU 辅助数据（顶点、索引、法线、D8 汇流、流域掩码）。
+
+```ts
+function buildCanyonTerrainData(resolution: number = CANYON_GRID_RESOLUTION): CanyonTerrainData
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L486`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L486)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `resolution` | `number` | 可选 | 网格分辨率（必须 >= 16 且为整数，默认 `CANYON_GRID_RESOLUTION = 256`） |
+
+**返回值**: `CanyonTerrainData` — 完整的 CanyonTerrainData
+
+**示例**:
+
+```ts
+const terrain = buildCanyonTerrainData();
+```
+
+### `buildDamModelBundle` `function` `@experimental` re-exported from `@gis-forge/scene`
+
+构建完整参数化 3D 拱形混凝土重力坝与 5 孔可动弧形钢闸门几何集合。
+
+```ts
+function buildDamModelBundle(): DamModelBundle
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-geometry.ts#L1267`](../../src/packages/scene/src/reservoir/dam-geometry.ts#L1267)
+
+**返回值**: `DamModelBundle`
+
+**示例**:
+
+```ts
+const dam = buildDamModelBundle();
+```
+
 ### `clampPitchDeg` `function` re-exported from `@gis-forge/preset-25d`
 
 将俯仰角限制在 [0, maxPitchDeg]（度）。
@@ -449,6 +599,31 @@ function createAttributionControl(options?: AttributionControlOptions): Attribut
 ```ts
 const attr = createAttributionControl({ customAttribution: '© OpenStreetMap' });
 map.addControl(attr);
+```
+
+### `createCanyonElevationSampler` `function` `@experimental` re-exported from `@gis-forge/scene`
+
+供 `MapFullOptions.elevation` 使用的零分配高程采样回调（返回 `zLocal` 局部米制高度，
+与 3D 地形渲染网格及大坝高程完全一致，从而自动赋能相机防穿地碰撞）。
+
+```ts
+function createCanyonElevationSampler(terrain: CanyonTerrainData): (lon: number, lat: number) => number | null
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L727`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L727)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `terrain` | `CanyonTerrainData` | 必填 | 预构建峡谷地形数据 |
+
+**返回值**: `(lon: number, lat: number) => number | null` — `(lon: number, lat: number) => number | null` 采样函数
+
+**示例**:
+
+```ts
+const elevation = createCanyonElevationSampler(terrain);
 ```
 
 ### `createFullscreenControl` `function` `@stable` re-exported from `@gis-forge/preset-2d`
@@ -551,6 +726,24 @@ const scale = createScaleControl({ unit: 'imperial', maxWidth: 120 });
 map.addControl(scale, 'bottom-right');
 ```
 
+### `getSharedCanyonTerrainData` `function` `@experimental` re-exported from `@gis-forge/scene`
+
+获取共享的默认 256×256 高精峡谷地形实例（懒初始化）。
+
+```ts
+function getSharedCanyonTerrainData(): CanyonTerrainData
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L751`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L751)
+
+**返回值**: `CanyonTerrainData` — 默认 CanyonTerrainData
+
+**示例**:
+
+```ts
+const terrain = getSharedCanyonTerrainData();
+```
+
 ### `initializeEngine` `function` `@experimental` re-exported from `@gis-forge/preset-2d`
 
 引擎初始化编排：按 L0→L1→L2→L3→L4→L5 顺序创建所有管理器。
@@ -576,6 +769,33 @@ async function initializeEngine(canvas: HTMLCanvasElement, config: EngineConfig 
 const canvas = document.querySelector('canvas')!;
 const engine = await initializeEngine(canvas, { powerPreference: 'high-performance' });
 engine.l3.start();
+```
+
+### `isUnifiedCustomLayer` `function` `@experimental` re-exported from `@gis-forge/scene`
+
+运行时类型守卫：判断任意 `Layer` 实例是否实现了 {@link UnifiedCustomLayer} 契约。
+用于 `MapFull` 帧循环与拾取路径安全分流，避免类型断言掩盖缺损实现。
+
+```ts
+function isUnifiedCustomLayer(layer: unknown): layer is UnifiedCustomLayer
+```
+
+源码定位: [`src/packages/scene/src/unified-custom-layer.ts#L87`](../../src/packages/scene/src/unified-custom-layer.ts#L87)
+
+**参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `layer` | `unknown` | 必填 | 待检测图层对象 |
+
+**返回值**: `layer is UnifiedCustomLayer` — 若满足 `type === 'custom'` 且具备 `encodeUnified` 方法则返回 `true`
+
+**示例**:
+
+```ts
+if (isUnifiedCustomLayer(layer)) {
+  layer.encodeUnified(pass, style, pickOffset);
+}
 ```
 
 ### `mergeLight` `function` re-exported from `@gis-forge/preset-25d`
@@ -627,6 +847,86 @@ function normalizeBearingDeg(deg: number): number
 normalizeBearingDeg(370); // 10
 ```
 
+### `ELEV_CHECK_FLOOD_M` `const` re-exported from `@gis-forge/scene`
+
+校核洪水位海拔高程（米，对应 zLocal = 167 m）。
+
+```ts
+const ELEV_CHECK_FLOOD_M: 567 = 567.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L59`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L59)
+
+### `ELEV_DAM_CREST_M` `const` re-exported from `@gis-forge/scene`
+
+大坝坝顶交通桥海拔高程（米，对应 zLocal = 175 m）。
+
+```ts
+const ELEV_DAM_CREST_M: 575 = 575.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L62`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L62)
+
+### `ELEV_DEAD_LEVEL_M` `const` re-exported from `@gis-forge/scene`
+
+死水位海拔高程（米，对应 zLocal = 75 m；深孔发电进水口下限）。
+
+```ts
+const ELEV_DEAD_LEVEL_M: 475 = 475.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L44`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L44)
+
+### `ELEV_FLOOD_LIMIT_M` `const` re-exported from `@gis-forge/scene`
+
+汛期防洪限制水位海拔高程（米，对应 zLocal = 135 m）。
+
+```ts
+const ELEV_FLOOD_LIMIT_M: 535 = 535.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L53`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L53)
+
+### `ELEV_NORMAL_POOL_M` `const` re-exported from `@gis-forge/scene`
+
+兴利正常蓄水位海拔高程（米，对应 zLocal = 155 m）。
+
+```ts
+const ELEV_NORMAL_POOL_M: 555 = 555.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L56`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L56)
+
+### `ELEV_RIVERBED_M` `const` re-exported from `@gis-forge/scene`
+
+坝基河床海拔高程（米，对应 zLocal = 30 m）。
+
+```ts
+const ELEV_RIVERBED_M: 430 = 430.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L41`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L41)
+
+### `ELEV_SPILLWAY_CREST_M` `const` re-exported from `@gis-forge/scene`
+
+5 孔 WES 溢流堰顶海拔高程（米，对应 zLocal = 118 m）。
+
+```ts
+const ELEV_SPILLWAY_CREST_M: 518 = 518.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L50`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L50)
+
+### `ELEV_TAILWATER_BASE_M` `const` re-exported from `@gis-forge/scene`
+
+下游消力池枯水基准尾水位海拔高程（米，对应 zLocal = 36 m）。
+
+```ts
+const ELEV_TAILWATER_BASE_M: 436 = 436.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L65`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L65)
+
 ### `GeoForgeErrorCode` `const` re-exported from `@gis-forge/preset-2d`
 
 GIS-Forge 错误码（L6 预设层子集）。
@@ -653,6 +953,28 @@ const GeoForgeErrorCode: { SOURCE_LOAD_FAILED, SOURCE_PARSE_FAILED, GPU_INIT_FAI
 | `CONFIG_NOT_FOUND` | `property` | `CONFIG_NOT_FOUND: 'CONFIG_NOT_FOUND'` | 引用的 source / layer 不存在。 |
 | `MAP_DESTROYED` | `property` | `MAP_DESTROYED: 'MAP_DESTROYED'` | 地图实例已销毁仍被调用。 |
 | `FEATURE_NOT_IMPLEMENTED` | `property` | `FEATURE_NOT_IMPLEMENTED: 'FEATURE_NOT_IMPLEMENTED'` | 调用了尚未接入稳定渲染链路的公开能力。 |
+
+### `RESERVOIR_BASE_DATUM_M` `const` re-exported from `@gis-forge/scene`
+
+显示海拔基准偏移（米）。
+MapFull 全局地球基准面位于 zLocal = 0；局部峡谷外缘平滑羽化至 zLocal = 0，
+而河床置于 zLocal = 30 m（对应海拔 430 m），从而彻底避免边缘断崖与地球椭球穿透河床。
+
+```ts
+const RESERVOIR_BASE_DATUM_M: 400 = 400.0
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L20`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L20)
+
+### `RESERVOIR_SITE_ORIGIN` `const` re-exported from `@gis-forge/scene`
+
+案例场景 WGS84 地理锚点 [lonDeg, latDeg]（西南金沙江典型高山深切峡谷段）。
+
+```ts
+const RESERVOIR_SITE_ORIGIN: readonly [number, number]
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L13`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L13)
 
 ### `AnimationOptions` `interface` re-exported from `@gis-forge/preset-2d`
 
@@ -698,6 +1020,52 @@ interface BBox2D
 ```ts
 const bbox: BBox2D = { west: -180, south: -85, east: 180, north: 85 };
 ```
+
+### `CanyonTerrainData` `interface` re-exported from `@gis-forge/scene`
+
+局部峡谷地形与水文基础数据集（CPU 侧查询与 GPU 上传单一数据源）。
+
+```ts
+interface CanyonTerrainData
+```
+
+源码定位: [`src/packages/scene/src/reservoir/canyon-terrain.ts#L96`](../../src/packages/scene/src/reservoir/canyon-terrain.ts#L96)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `resolution` | `property` | `readonly resolution: number` | 网格分辨率（每边顶点数，默认 256）。 |
+| `halfExtentM` | `property` | `readonly halfExtentM: number` | 覆盖半边长（米，默认 2000）。 |
+| `cellSizeM` | `property` | `readonly cellSizeM: number` | 相邻网格节点间距（米）。 |
+| `zLocalGrid` | `property` | `readonly zLocalGrid: Float32Array` | 每个格点的局部高程 zLocal（米，相对 RESERVOIR_BASE_DATUM_M），长度 resolution²。 |
+| `d8FlowGrid` | `property` | `readonly d8FlowGrid: Float32Array` | 每个格点的归一化 D8 汇流累积指数 [0, 1]，高值对应冲沟与河槽，长度 resolution²。 |
+| `basinMaskGrid` | `property` | `readonly basinMaskGrid: Float32Array` | 每个格点的流域掩码：+1 上游库区流域，-1 下游尾水河道，0 外缘或坝体区，长度 resolution²。 |
+| `gpuHeightfieldVec4` | `property` | `readonly gpuHeightfieldVec4: Float32Array` | 打包为 GPU Storage Buffer 的 `vec4f` 数组，长度 resolution² × 4： `[zLocalM, d8FlowNorm, slopeSin, basinMask]`，支持全阶段手动双线性采样。 |
+| `vertices` | `property` | `readonly vertices: Float32Array` | 渲染用交错顶点数组，步幅 8 floats：`[x, y, zLocal, nx, ny, nz, d8FlowNorm, basinMask]`。 |
+| `indices` | `property` | `readonly indices: Uint32Array` | 渲染用三角形索引数组（CCW 朝上），长度 `(resolution - 1)² × 6`。 |
+| `maxZLocalM` | `property` | `readonly maxZLocalM: number` | 地形局部最高点 zLocal（米）。 |
+| `minZLocalM` | `property` | `readonly minZLocalM: number` | 地形局部最低点 zLocal（米）。 |
+
+### `DamReservoirLayerOptions` `interface` re-exported from `@gis-forge/scene`
+
+`DamReservoirLayer` 构造参数。
+
+```ts
+interface DamReservoirLayerOptions extends HydrologyEngineOptions
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L101`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L101)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `id` | `property` | `readonly id?: string` | 图层唯一 ID（默认 `'reservoir-dam-sim'`）。 |
+| `terrain` | `property` | `readonly terrain?: CanyonTerrainData` | 自定义地形数据（默认复用全局共享 256×256 峡谷地形）。 |
+| `quality` | `property` | `readonly quality?: ReservoirQualityTier` | 初始粒子与视觉质量档位（默认 `'high'`）。 |
+| `adaptiveQuality` | `property` | `readonly adaptiveQuality?: boolean` | 是否开启基于帧耗时的自适应粒子预算降级（默认 `true`）。 |
+| `onTelemetry` | `property` | `readonly onTelemetry?: (telemetry: ReservoirTelemetry) => void` | 可选遥测回调（每帧或节流推送给 HUD，零轮询）。 |
 
 ### `EngineConfig` `interface` re-exported from `@gis-forge/preset-2d`
 
@@ -871,6 +1239,25 @@ interface Globe3DOptions
 | `bearing` | `property` | `readonly bearing?: number` | 初始方位角（度），正北为 0 |
 | `pitch` | `property` | `readonly pitch?: number` | 初始俯仰（度），俯视常为负 |
 | `accessibleTitle` | `property` | `readonly accessibleTitle?: string` | 读屏软件用的 `canvas` `aria-label` |
+
+### `HydrographSample` `interface` re-exported from `@gis-forge/scene`
+
+水文过程线单帧历史采样点（用于 HUD 实时双曲线）。
+
+```ts
+interface HydrographSample
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L160`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L160)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `timeSec` | `property` | `readonly timeSec: number` | 累计运行视觉时间（秒）。 |
+| `inflowM3s` | `property` | `readonly inflowM3s: number` | 入库流量（m³/s）。 |
+| `outflowM3s` | `property` | `readonly outflowM3s: number` | 出库流量（m³/s）。 |
+| `levelM` | `property` | `readonly levelM: number` | 库水位（米）。 |
 
 ### `IControl` `interface` re-exported from `@gis-forge/preset-2d`
 
@@ -1062,6 +1449,61 @@ interface PaddingOptions
 | `left` | `property` | `left?: number` | 左内边距，默认 0，范围 [0, +∞)。 |
 | `right` | `property` | `right?: number` | 右内边距，默认 0，范围 [0, +∞)。 |
 
+### `ReservoirTelemetry` `interface` re-exported from `@gis-forge/scene`
+
+供渲染器与 UI 消费的实时水文与工程遥测快照（只读）。
+
+```ts
+interface ReservoirTelemetry
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L174`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L174)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `preset` | `property` | `readonly preset: ReservoirScenarioPreset` | 当前工况预设标识。 |
+| `reservoirLevelM` | `property` | `readonly reservoirLevelM: number` | 水库当前水位海拔（米）。 |
+| `reservoirZLocalM` | `property` | `readonly reservoirZLocalM: number` | 水库当前水位局部高程 zLocal（米，相对 400 m 基准面）。 |
+| `tailwaterLevelM` | `property` | `readonly tailwaterLevelM: number` | 下游尾水当前海拔（米）。 |
+| `tailwaterZLocalM` | `property` | `readonly tailwaterZLocalM: number` | 下游尾水局部高程 zLocal（米）。 |
+| `highWaterMarkM` | `property` | `readonly highWaterMarkM: number` | 近期历史高水位标记海拔（米，用于渲染退水消落带湿润岩壁）。 |
+| `drawdownWetness01` | `property` | `readonly drawdownWetness01: number` | 退水消落带岩壁湿润程度 [0, 1]。 |
+| `storageM3` | `property` | `readonly storageM3: number` | 当前蓄水库容（m³）。 |
+| `normalStorageM3` | `property` | `readonly normalStorageM3: number` | 正常蓄水位（555 m）对应兴利总库容（m³）。 |
+| `storageRatio` | `property` | `readonly storageRatio: number` | 相对正常蓄水位的蓄水率 [0, ~1.25]。 |
+| `waterAreaM2` | `property` | `readonly waterAreaM2: number` | 当前水库水面面积（m²）。 |
+| `rainIntensityMmH` | `property` | `readonly rainIntensityMmH: number` | 实时降雨强度（mm/h）。 |
+| `rainNorm01` | `property` | `readonly rainNorm01: number` | 归一化降雨强度 [0, 1]（0–180 mm/h 线性映射并钳位）。 |
+| `rainGrade` | `property` | `readonly rainGrade: RainGradeLabel` | 降雨等级中文标签。 |
+| `cloudCover01` | `property` | `readonly cloudCover01: number` | 乌云覆盖度 [0, 1]（随降雨平滑演进）。 |
+| `terrainWetness01` | `property` | `readonly terrainWetness01: number` | 山体与大坝表面湿润度 [0, 1]。 |
+| `gullyRunoffNorm01` | `property` | `readonly gullyRunoffNorm01: number` | 坡面汇流强度归一化 [0, 1]（驱动沟谷可见径流溪水）。 |
+| `windSpeedMS` | `property` | `readonly windSpeedMS: number` | 风速（m/s）。 |
+| `windDirectionDeg` | `property` | `readonly windDirectionDeg: number` | 风向角（度，0°=正北风向南吹，顺时针）。 |
+| `windVelX` | `property` | `readonly windVelX: number` | 风速局部矢量 X 分量（东向 m/s）。 |
+| `windVelY` | `property` | `readonly windVelY: number` | 风速局部矢量 Y 分量（北向 m/s）。 |
+| `lightningEnabled` | `property` | `readonly lightningEnabled: boolean` | 是否开启暴雨云内闪电效果。 |
+| `lightningFlash01` | `property` | `readonly lightningFlash01: number` | 当前帧闪电脉冲亮度 [0, 1]。 |
+| `directRainInflowM3s` | `property` | `readonly directRainInflowM3s: number` | 库面直接降雨入流（m³/s）。 |
+| `slopeRunoffInflowM3s` | `property` | `readonly slopeRunoffInflowM3s: number` | 山地坡面汇流入流（m³/s）。 |
+| `totalInflowM3s` | `property` | `readonly totalInflowM3s: number` | 总入库流量（m³/s）。 |
+| `gateTargetOpenings` | `property` | `readonly gateTargetOpenings: readonly [number, number, number, number, number]` | 5 孔表孔目标开度数组 [0, 1]。 |
+| `gateCurrentOpenings` | `property` | `readonly gateCurrentOpenings: readonly [number, number, number, number, number]` | 5 孔表孔当前机械开度数组 [0, 1]。 |
+| `gateDischargesM3s` | `property` | `readonly gateDischargesM3s: readonly [number, number, number, number, number]` | 5 孔表孔各自瞬时泄流量（m³/s）。 |
+| `spillwayOutflowM3s` | `property` | `readonly spillwayOutflowM3s: number` | 5 孔表孔总泄流量（m³/s）。 |
+| `turbineEnabled` | `property` | `readonly turbineEnabled: boolean` | 是否启用深孔水轮机发电引水。 |
+| `turbineOutflowM3s` | `property` | `readonly turbineOutflowM3s: number` | 深孔发电引水流量（m³/s）。 |
+| `hydropowerMW` | `property` | `readonly hydropowerMW: number` | 估算水电站实时发电出力（MW）。 |
+| `totalOutflowM3s` | `property` | `readonly totalOutflowM3s: number` | 总出库流量（m³/s）。 |
+| `flipBucketExitSpeedMS` | `property` | `readonly flipBucketExitSpeedMS: number` | 挑流鼻坎出射水流速度（m/s，表孔断流时为 0）。 |
+| `levelRateMPerHydroHour` | `property` | `readonly levelRateMPerHydroHour: number` | 水库净水位变化速率（米/水文小时，正值蓄升、负值降落）。 |
+| `hydroTimeScale` | `property` | `readonly hydroTimeScale: number` | 水文时钟演进倍率（1× – 600×）。 |
+| `floodAlert` | `property` | `readonly floodAlert: FloodAlertLevel` | 防洪告警状态。 |
+| `elapsedVisualSec` | `property` | `readonly elapsedVisualSec: number` | 累计视觉运行时间（秒）。 |
+| `history` | `property` | `readonly history: readonly HydrographSample[]` | 近 60 秒水文过程线采样快照。 |
+
 ### `SourceSpec` `interface` re-exported from `@gis-forge/preset-2d`
 
 简化数据源规格。
@@ -1089,6 +1531,36 @@ interface SourceSpec
 | `rootLevel` | `property` | `readonly rootLevel?: number` | 可选的全球基础根瓦片层级（整数，范围 [0, maxzoom]）。 用于在冷启动时优先加载低分辨率全球根层（如 NaturalEarthII z=0 两张瓦片）， 首帧出图后再在后台按视口渐进细化到更高层级。 |
 | `attribution` | `property` | `readonly attribution?: string` | 归属/版权显示字符串。 |
 
+### `UnifiedCustomLayer` `interface` `@experimental` re-exported from `@gis-forge/scene`
+
+统一多维自定义 WebGPU 图层契约（供 `MapFull.addCustomLayer()` 挂载）。
+
+与内置 `UnifiedLayer` 共用同一个 `UnifiedFrame` 渲染通道：
+- 颜色附件：`rgba8unorm`（预乘 alpha）
+- 拾取附件：`rgba8unorm`（RGB8 编码 1..16777215 要素 token，0 为背景）
+- 深度附件：`depth32float`（有限远平面 Reversed-Z，`clear = 0.0`，不透明用 `greater`，透明用 `greater-equal`）
+
+所有 GPU Buffer / Texture / Pipeline 仍必须经由 `onAdd(ctx)` 注入的
+`ctx.renderServices`（L1 `BufferPool` / `TextureManager` / `GPUUploader` 与
+L2 `ShaderAssembler` / `PipelineCache`）统一管理，禁止绕过资源体系。
+
+```ts
+interface UnifiedCustomLayer extends Layer
+```
+
+源码定位: [`src/packages/scene/src/unified-custom-layer.ts#L27`](../../src/packages/scene/src/unified-custom-layer.ts#L27)
+
+**公开成员**:
+
+| 成员 | 类型 | 签名 | 说明 |
+| --- | --- | --- | --- |
+| `type` | `property` | `readonly type: 'custom'` | 图层类型固定为 `'custom'`，用于与内置矢量/栅格/地形图层区分。 |
+| `needsContinuousRender` | `property` | `readonly needsContinuousRender: boolean` | 当前是否需要连续动画帧驱动（例如降雨粒子、水面波浪、泄洪水流运动中）。 返回 `true` 时 `MapFull` 会持续请求下一帧重绘；返回 `false` 时恢复按需渲染以节约功耗。 |
+| `pickTokenCount` | `property` | `readonly pickTokenCount?: number` | 本图层占用的最大局部拾取 token 数量（正整数，不含背景 0）。 引擎将为其分配不冲突的 `[pickTokenBase + 1, pickTokenBase + pickTokenCount]` 区间。 缺省或为 `0` 表示不参与 Color-ID 拾取。 |
+| `encodeCompute` | `method` | `encodeCompute?(encoder: GPUCommandEncoder, style: UnifiedStyle, deltaTime: number): void` | 可选 GPU Compute 阶段编码入口，在主场景 `world` RenderPass 之前、同一 CommandEncoder 内执行。 适用于粒子物理更新（降雨、泄洪水花/水雾）、GPU 视锥剔除或高度场计算。 |
+| `encodeUnified` | `method` | `encodeUnified(pass: GPURenderPassEncoder, style: UnifiedStyle, pickTokenBase: number): void` | 主场景 RenderPass 绘制编码入口。 必须输出至与 `UnifiedFrame` 匹配的 MRT 目标（`color` + `identity`）并遵守有限 Reversed-Z。 |
+| `resolvePickedFeature` | `method` | `resolvePickedFeature?(localToken: number): Feature \| null` | 可选拾取反查：当 `queryRenderedFeatures` 命中本图层 token 区间时， 将局部 1-based token（`hitToken - pickTokenBase`）还原为标准 GeoJSON `Feature`。 |
+
 ### `ControlPosition` `type` re-exported from `@gis-forge/preset-2d`
 
 控件停靠角位置。
@@ -1108,6 +1580,36 @@ type MapEventType = | 'click' | 'dblclick' | 'contextmenu' | 'mousedown' | 'mous
 ```
 
 源码定位: [`src/packages/preset-2d/src/map-2d.ts#L321`](../../src/packages/preset-2d/src/map-2d.ts#L321)
+
+### `ReservoirQualityTier` `type` re-exported from `@gis-forge/scene`
+
+粒子质量预算档位（遵循性能预算自适应降级与恢复约束）。
+
+```ts
+type ReservoirQualityTier = 'high' | 'medium' | 'low'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L93`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L93)
+
+### `ReservoirScenarioPreset` `type` re-exported from `@gis-forge/scene`
+
+四个内置工程调度场景工况预设。
+
+```ts
+type ReservoirScenarioPreset = | 'rain-impound' | 'flood-discharge' | 'balanced-dispatch' | 'clear-calm'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/hydrology-engine.ts#L125`](../../src/packages/scene/src/reservoir/hydrology-engine.ts#L125)
+
+### `ReservoirSubLayerKey` `type` re-exported from `@gis-forge/scene`
+
+子系统可见性开关标识（供 Studio 图层树独立控制）。
+
+```ts
+type ReservoirSubLayerKey = 'terrain' | 'dam' | 'water' | 'spillway' | 'rainfall'
+```
+
+源码定位: [`src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L96`](../../src/packages/scene/src/reservoir/dam-reservoir-layer.ts#L96)
 
 ---
 

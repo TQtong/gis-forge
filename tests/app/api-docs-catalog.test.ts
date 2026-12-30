@@ -101,6 +101,80 @@ describe('generated API documentation catalog', () => {
     const cmdHits = searchLightweightApiIndex(searchIndex, 'BufferOps', 5);
     expect(cmdHits[0]?.entry.pkg).toBe('analysis');
     expect(cmdHits[0]?.entry.name).toBe('BufferOps');
+
+    // English keyword queries must match translated English API documentation
+    const enBowringHits = searchApiCatalog({
+      query: 'Bowring geodetic',
+      group: 'L0',
+      kind: 'function',
+      stability: 'all',
+    });
+    expect(enBowringHits.some((h) => h.symbol.name === 'ecefToGeodetic')).toBe(true);
+
+    const enCmdHits = searchLightweightApiIndex(searchIndex, 'Bowring', 5);
+    expect(enCmdHits.some((h) => h.entry.name === 'ecefToGeodetic')).toBe(true);
+  });
+
+  it('provides complete zero-CJK English translations across all packages, symbols, members, examples, and search index', () => {
+    const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+    const leaks: string[] = [];
+
+    const assertNoCjk = (label: string, text: string | undefined): void => {
+      if (text && CJK_RE.test(text)) {
+        leaks.push(`${label}: ${text.slice(0, 80)}`);
+      }
+    };
+
+    for (const pkg of catalog.packages) {
+      assertNoCjk(`${pkg.id}.summaryEn`, pkg.summaryEn);
+      assertNoCjk(`${pkg.id}.docComment`, pkg.docCommentEn ?? pkg.docComment);
+
+      for (const sym of pkg.symbols) {
+        const sBase = `${pkg.id}.${sym.name}`;
+        assertNoCjk(`${sBase}.summary`, sym.summaryEn ?? sym.summary);
+        assertNoCjk(`${sBase}.deprecated`, sym.deprecatedEn ?? sym.deprecated);
+        for (const p of sym.params ?? []) {
+          assertNoCjk(`${sBase}(${p.name})`, p.descriptionEn ?? p.description);
+        }
+        if (sym.returns) {
+          assertNoCjk(`${sBase}.returns`, sym.returns.descriptionEn ?? sym.returns.description);
+        }
+        for (const [i, ex] of (sym.examplesEn ?? sym.examples ?? []).entries()) {
+          assertNoCjk(`${sBase}.examples[${i}]`, ex);
+        }
+        for (const m of sym.members ?? []) {
+          const mBase = `${sBase}.${m.name}`;
+          assertNoCjk(`${mBase}.summary`, m.summaryEn ?? m.summary);
+          assertNoCjk(`${mBase}.deprecated`, m.deprecatedEn ?? m.deprecated);
+          for (const p of m.params ?? []) {
+            assertNoCjk(`${mBase}(${p.name})`, p.descriptionEn ?? p.description);
+          }
+          if (m.returns) {
+            assertNoCjk(`${mBase}.returns`, m.returns.descriptionEn ?? m.returns.description);
+          }
+          for (const [i, ex] of (m.examplesEn ?? m.examples ?? []).entries()) {
+            assertNoCjk(`${mBase}.examples[${i}]`, ex);
+          }
+        }
+      }
+    }
+
+    for (const entry of searchIndex) {
+      assertNoCjk(
+        `searchIndex:${entry.pkg}.${entry.name}`,
+        entry.summaryEn ?? entry.summary,
+      );
+    }
+
+    expect(leaks.slice(0, 20)).toEqual([]);
+    expect(leaks.length).toBe(0);
+
+    // Spot-check the exact symbol from user report: @gis-forge/core -> ecefToGeodetic
+    const corePkg = catalog.packages.find((p) => p.id === 'core');
+    const ecefToGeodetic = corePkg?.symbols.find((s) => s.name === 'ecefToGeodetic');
+    expect(ecefToGeodetic?.summaryEn).toBeTruthy();
+    expect(ecefToGeodetic?.summaryEn).not.toMatch(CJK_RE);
+    expect(ecefToGeodetic?.summaryEn).toContain('Bowring');
   });
 
   it('generates browsable Markdown API reference files under doc/api/', () => {
