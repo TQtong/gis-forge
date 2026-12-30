@@ -4,7 +4,7 @@
 
 - **问题标题**：切换英文（`EN`）模式后，API 文档 JSDoc 正文与工作台多处动态文案/代码注释仍显示中文
 - **发现日期**：2026-12-30
-- **当前状态**：修复中
+- **当前状态**：已修复并验证
 - **影响模块**：
   - `scripts/generate-api-docs.ts`、`src/studio/api-docs/*`（API 目录生成、搜索索引、详情页与包总览页）
   - `src/studio/CommandPalette.tsx`、`src/studio/HomePage.tsx`、`src/studio/ExamplesPage.tsx`、`src/studio/TelemetryPage.tsx`、`src/studio/telemetry-store.ts`、`src/studio/StudioShell.tsx`、`src/studio/StudioApp.tsx`
@@ -80,11 +80,19 @@
 ## 6. 修复验证与回归
 
 - **阶段一提交**：`d03a510`（`fix(studio): eliminate remaining Chinese text leaks in English mode`）
+- **阶段二提交**：`c854eb7`（`feat(docs): add complete English API documentation translations and bilingual UI`）
 - **API 文档生成**：`npm run docs:api` 通过（严格模式退出码 0：49 packages, 1,160 symbols, 4,822 members, 7,618 EN fields populated from 5,832 translations，0 missing, 0 CJK in EN）。
 - **自动化测试**：`npx vitest run tests/app/` 全部 **11 个测试文件、109 项测试通过**（含 Studio 英文 UI / 代码生成 / 空间分析 / 底图提示 / 遥测格式化零 CJK 断言，及全库 49 包 API 文档零 CJK 与英文搜索回归测试）。
 - **类型检查与生产构建**：`npx tsc --noEmit` 0 错误；`npm run build`（`tsc && vite build`）成功（9.44s），`ApiDocsPage` 与 `api-search-index.generated` 维持独立懒加载 chunk，首页初始包体零膨胀。
-- **真实浏览器英文模式全页巡检**：待下一阶段启动 Vite 开发服务器并逐页实测验证。
+- **真实浏览器英文模式全页巡检**（`http://localhost:3018/`，单标签实测，排除语言切换按钮 `中文`）：
+  - `document.documentElement.lang === "en"`，`document.title === "GIS-Forge — Unified 2D/2.5D/3D Native WebGPU GIS Engine"`（0 CJK）；
+  - `#home`（含全部 4 个 Quick Start 代码页签）：**0 CJK**，0 控制台错误；
+  - `#workbench`（含左侧 Scenes / Layers & Data / Draw & Measure / Spatial Analysis（Jenks `4 classes`）/ 3D Effects、右侧 Attributes / Style / Live Code 英文注释及底部状态条）：**0 CJK**，0 控制台错误；
+  - `#telemetry`（GPU 适配器标签 `intel · gen-12lp` 与数据来源标签 `Studio Workbench · Live Workbench`）：**0 CJK**，0 控制台错误；
+  - `⌘K` 全局命令面板（空态、搜索 `ecefToGeodetic` 英文摘要、搜索 `116.40, 39.91` 显示 `Fly to Coordinates`）与 `Guide` 操作指南弹窗：**0 CJK**，0 控制台错误；
+  - `#api`（`preset-full` 包总览、`BufferOps`、`ShaderAssembler`、英文检索 `Bowring` 及用户原反馈页面 `#api?pkg=core&symbol=ecefToGeodetic` 完整概述/签名/参数表/返回值/示例）：**0 CJK**，0 控制台错误；
+  - `#examples`：页面外壳、侧栏与代码编辑器均为 **0 CJK**（巡检期间仅观测到同期并行任务引入的实验性水库着色器 `meta` 保留字触发的引擎底层中文错误串，该并行改动不属于本任务范围）。
 
 ## 7. 结论与后续状态
 
-- 当前状态：阶段一与阶段二代码与单元测试全部完成，即将进入阶段三真实浏览器英文模式全页实测与最终收口。
+- 当前状态：已修复并验证。Studio 全站英文 UI、辅助工具/实时代码生成以及全部 49 个子包的 API 文档均已完成英文国际化并通过自动化测试、构建与真实浏览器巡检；严格校验门禁已内置于 `npm run docs:api` 与 `tests/app/api-docs-catalog.test.ts`，防止后续中文回流。
