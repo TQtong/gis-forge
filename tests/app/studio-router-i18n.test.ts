@@ -47,6 +47,20 @@ describe('Studio router, i18n, and telemetry store', () => {
     });
     expect(formatStudioHash(ex)).toBe('#examples?example=terrain-gpu');
 
+    const apiDeep = parseStudioHash('#api?pkg=preset-full&symbol=MapFull&member=setMode');
+    expect(apiDeep).toEqual({
+      page: 'api',
+      scene: 'default',
+      rail: 'scenes',
+      apiPkg: 'preset-full',
+      apiSymbol: 'MapFull',
+      apiMember: 'setMode',
+    });
+    expect(formatStudioHash(apiDeep)).toBe('#api?pkg=preset-full&symbol=MapFull&member=setMode');
+
+    // Legacy #docs bookmark redirects cleanly to #api
+    expect(parseStudioHash('#docs').page).toBe('api');
+
     expect(formatStudioHash(DEFAULT_STUDIO_ROUTE)).toBe('#home');
   });
 
@@ -55,10 +69,12 @@ describe('Studio router, i18n, and telemetry store', () => {
     const en = getStudioMessages('en');
     expect(zh.nav.home).toBe('首页');
     expect(zh.nav.workbench).toBe('在线体验');
+    expect(zh.nav.api).toBe('API 文档');
     expect(zh.nav.github).toBe('GitHub');
     expect(zh.nav.githubAria).toContain('GitHub');
     expect(en.nav.home).toBe('Home');
     expect(en.nav.workbench).toBe('Live Studio');
+    expect(en.nav.api).toBe('API Docs');
     expect(en.nav.github).toBe('GitHub');
     expect(en.nav.githubAria).toContain('GitHub');
     expect(GITHUB_REPO_URL).toBe('https://github.com/TQtong/gis-forge');

@@ -206,7 +206,7 @@ function PackageKindSection({
   const meta = SYMBOL_KIND_META[kind];
 
   return (
-    <section id={`pkg-kind-${kind}`} className="scroll-mt-28 space-y-2.5">
+    <section id={`pkg-kind-${kind}`} className="scroll-mt-6 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-[15px] font-semibold text-[var(--text-primary)]">
           <span

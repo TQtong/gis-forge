@@ -393,7 +393,7 @@ export function SymbolDetailView({
 
         {/* 描述正文 */}
         {symbol.summary && (
-          <section id="api-section-overview" className="scroll-mt-28 space-y-2">
+          <section id="api-section-overview" className="scroll-mt-6 space-y-2">
             <p className="max-w-[74ch] whitespace-pre-line text-[14.5px] leading-[1.75] text-[var(--text-primary)]/90">
               {symbol.summary}
             </p>
@@ -401,7 +401,7 @@ export function SymbolDetailView({
         )}
 
         {/* TypeScript 完整声明签名（支持交互式类型跳转） */}
-        <section id="api-section-signature" className="scroll-mt-28 space-y-2.5">
+        <section id="api-section-signature" className="scroll-mt-6 space-y-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
               {isEn ? 'Signature' : '类型签名'}
@@ -424,7 +424,7 @@ export function SymbolDetailView({
 
         {/* 顶层函数参数与返回值 */}
         {symbol.params && symbol.params.length > 0 && (
-          <section id="api-section-params" className="scroll-mt-28 space-y-2.5">
+          <section id="api-section-params" className="scroll-mt-6 space-y-2.5">
             <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
               {isEn ? 'Parameters' : '参数说明'}
             </h2>
@@ -439,7 +439,7 @@ export function SymbolDetailView({
         )}
 
         {symbol.returns && (
-          <section id="api-section-returns" className="scroll-mt-28 space-y-2">
+          <section id="api-section-returns" className="scroll-mt-6 space-y-2">
             <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
               {isEn ? 'Returns' : '返回值'}
             </h2>
@@ -464,7 +464,7 @@ export function SymbolDetailView({
 
         {/* 顶层代码示例 */}
         {symbol.examples && symbol.examples.length > 0 && (
-          <section id="api-section-examples" className="scroll-mt-28 space-y-3">
+          <section id="api-section-examples" className="scroll-mt-6 space-y-3">
             <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
               {isEn ? 'Examples' : '使用示例'}
             </h2>
@@ -493,7 +493,7 @@ export function SymbolDetailView({
 
         {/* 公开成员规格列表 */}
         {allMembers.length > 0 && (
-          <section id="api-section-members" className="scroll-mt-28 space-y-4">
+          <section id="api-section-members" className="scroll-mt-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
               <div className="flex items-baseline gap-2.5">
                 <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">
@@ -591,7 +591,7 @@ export function SymbolDetailView({
                     <section
                       key={anchorId}
                       id={anchorId}
-                      className={`scroll-mt-28 py-5 transition-colors ${
+                      className={`scroll-mt-6 py-5 transition-colors ${
                         isHighlighted
                           ? 'border-l-2 border-l-[var(--accent)] bg-[var(--accent-soft)]/35 pl-4 -ml-4 pr-2 rounded-r-lg'
                           : ''
@@ -770,7 +770,7 @@ export function SymbolDetailView({
         aria-label={isEn ? 'Symbol outline' : '本页目录'}
         className="hidden xl:block"
       >
-        <div className="sticky top-28 max-h-[calc(100vh-8rem)] overflow-y-auto border-l border-[var(--border)] pl-4 text-xs">
+        <div className="sticky top-6 max-h-[calc(100vh-9rem)] overflow-y-auto border-l border-[var(--border)] pl-4 text-xs">
           <div className="mb-2.5 font-semibold text-[var(--text-primary)]">
             {isEn ? 'Outline' : '本页目录'}
           </div>

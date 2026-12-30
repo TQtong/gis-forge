@@ -1,7 +1,7 @@
 /**
  * @file GIS-Forge 门户与 Studio 根应用组件（StudioApp）。
  * 负责将第一界面（产品官网首页 `#home`）与第二界面（在线体验 `#workbench`、
- * 功能实验室 `#examples`、开发者中心 `#docs`、引擎监控台 `#telemetry`）通过
+ * 功能实验室 `#examples`、API 文档 `#api`、引擎监控台 `#telemetry`）通过
  * Hash 路由、全局主题/语言状态、⌘K 命令搜索和 30 秒操作指南无缝串联。
  */
 
@@ -38,8 +38,8 @@ const LazyWorkbenchPage = lazy(() =>
 const LazyExamplesPage = lazy(() =>
   import('./ExamplesPage.tsx').then((m) => ({ default: m.ExamplesPage })),
 );
-const LazyDevDocsPage = lazy(() =>
-  import('./DevDocsPage.tsx').then((m) => ({ default: m.DevDocsPage })),
+const LazyApiDocsPage = lazy(() =>
+  import('./ApiDocsPage.tsx').then((m) => ({ default: m.ApiDocsPage })),
 );
 const LazyTelemetryPage = lazy(() =>
   import('./TelemetryPage.tsx').then((m) => ({ default: m.TelemetryPage })),
@@ -185,6 +185,9 @@ export function StudioApp(): ReactElement {
         scene?: StudioSceneId;
         rail?: WorkbenchRailId;
         exampleId?: string;
+        apiPkg?: string;
+        apiSymbol?: string;
+        apiMember?: string;
         flyTo?: [number, number];
         zoom?: number;
       },
@@ -209,6 +212,9 @@ export function StudioApp(): ReactElement {
         scene: nextScene,
         rail: nextRail,
         ...(options?.exampleId ? { exampleId: options.exampleId } : {}),
+        ...(page === 'api' && options?.apiPkg ? { apiPkg: options.apiPkg } : {}),
+        ...(page === 'api' && options?.apiSymbol ? { apiSymbol: options.apiSymbol } : {}),
+        ...(page === 'api' && options?.apiMember ? { apiMember: options.apiMember } : {}),
       });
     },
     [commitRoute, route.rail, route.scene],
@@ -275,18 +281,22 @@ export function StudioApp(): ReactElement {
         </Suspense>
       )}
 
-      {route.page === 'docs' && (
+      {route.page === 'api' && (
         <Suspense fallback={<RouteFallback locale={locale} />}>
-          <LazyDevDocsPage
+          <LazyApiDocsPage
             locale={locale}
-            onOpenWorkbench={(sceneId) => {
-              const targetScene = sceneId ?? DEFAULT_WORKBENCH_SCENE.id;
-              handleNavigate('workbench', {
-                scene: targetScene,
-                rail: getStudioScene(targetScene).defaultRail,
-              });
-            }}
-            onOpenExamples={() => handleNavigate('examples')}
+            initialPkg={route.apiPkg}
+            initialSymbol={route.apiSymbol}
+            initialMember={route.apiMember}
+            onRouteSync={(apiPkg, apiSymbol, apiMember) =>
+              commitRoute({
+                ...route,
+                page: 'api',
+                apiPkg,
+                ...(apiSymbol ? { apiSymbol } : { apiSymbol: undefined }),
+                ...(apiMember ? { apiMember } : { apiMember: undefined }),
+              })
+            }
           />
         </Suspense>
       )}

@@ -87,7 +87,7 @@ export function ApiDocsPage({
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const mainTopRef = useRef<HTMLDivElement | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   // 响应外部深链（浏览器前进后退、⌘K 命令面板直跳）同步选中状态
   useEffect(() => {
@@ -167,7 +167,7 @@ export function ApiDocsPage({
       setExpandedGroups((prev) => ({ ...prev, [group]: true }));
     }
     onRouteSync(pkgId);
-    mainTopRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const navigateToSymbol = (pkgId: string, symbolName: string, memberName?: string): void => {
@@ -185,7 +185,7 @@ export function ApiDocsPage({
     }
     onRouteSync(pkgId, symbolName, memberName);
     if (!memberName) {
-      mainTopRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' });
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     }
   };
 
@@ -322,9 +322,9 @@ export function ApiDocsPage({
   );
 
   return (
-    <div ref={mainTopRef} className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)]">
-      {/* 顶部吸顶检索引擎与多维过滤栏 */}
-      <div className="sticky top-14 z-30 border-b border-[var(--border)] bg-[var(--bg-panel)]/92 backdrop-blur-md">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      {/* 顶部固定检索引擎与多维过滤栏 */}
+      <div className="shrink-0 border-b border-[var(--border)] bg-[var(--bg-panel)]/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1480px] flex-wrap items-center gap-2.5 px-4 py-2.5 sm:px-6">
           {/* 移动端包目录抽屉开关 */}
           <button
@@ -481,17 +481,18 @@ export function ApiDocsPage({
         </div>
       )}
 
-      {/* 主体两栏/三栏工作区 */}
-      <div className="mx-auto grid max-w-[1480px] grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)]">
+      {/* 主体两栏/三栏独立滚动工作区 */}
+      <div className="mx-auto flex min-h-0 w-full max-w-[1480px] flex-1 overflow-hidden">
         {/* 桌面左侧包与符号目录树 */}
-        <aside className="hidden border-r border-[var(--border)] bg-[var(--bg-panel)]/45 lg:block">
-          <div className="sticky top-[106px] max-h-[calc(100vh-106px)] overflow-y-auto overscroll-contain px-4 py-5">
-            {renderSidebarTree()}
-          </div>
+        <aside className="hidden w-[276px] shrink-0 overflow-y-auto overscroll-contain border-r border-[var(--border)] bg-[var(--bg-panel)]/45 px-4 py-5 lg:block">
+          {renderSidebarTree()}
         </aside>
 
         {/* 中央内容与可选右侧大纲 */}
-        <main className="min-w-0 px-4 py-7 sm:px-8 lg:px-10">
+        <main
+          ref={mainScrollRef}
+          className="min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 py-7 sm:px-8 lg:px-10"
+        >
           {isFiltering ? (
             /* 跨包实时检索结果面板 */
             <section className="space-y-5">

@@ -1,12 +1,12 @@
 /**
  * @file GIS-Forge 门户与 Studio 全局共享类型定义。
- * 统一规范首页门户、在线体验工作台、功能实验室、开发者中心与引擎监控台的状态契约。
+ * 统一规范首页门户、在线体验工作台、功能实验室、API 文档与引擎监控台的状态契约。
  */
 
 import type { Feature } from '../packages/core/src/types/feature.ts';
 
 /** 顶栏 5 大一级页面标识。 */
-export type StudioPageId = 'home' | 'workbench' | 'examples' | 'docs' | 'telemetry';
+export type StudioPageId = 'home' | 'workbench' | 'examples' | 'api' | 'telemetry';
 
 /** 工作台场景标识（`'default'` 表示无预置案例时的纯净基础工作台）。 */
 export type StudioSceneId = string;
@@ -185,4 +185,10 @@ export interface StudioRouteState {
   readonly rail: WorkbenchRailId;
   /** 可选预选的功能实验室示例 ID。 */
   readonly exampleId?: string;
+  /** 可选 API 文档目标包 ID（如 `preset-full`）。 */
+  readonly apiPkg?: string;
+  /** 可选 API 文档目标导出符号名（如 `MapFull`）。 */
+  readonly apiSymbol?: string;
+  /** 可选 API 文档目标成员名（如 `setMode`）。 */
+  readonly apiMember?: string;
 }

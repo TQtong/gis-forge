@@ -1,7 +1,7 @@
 /**
  * @file 门户与 Studio Hash 路由解析与序列化工具。
- * 默认入口 `#home`（第一界面：产品官网首页），二级界面 `#workbench` / `#examples` / `#docs` / `#telemetry`
- * 支持携带 `scene`、`rail`、`example` 参数，保证页面刷新与分享链接不丢失上下文。
+ * 默认入口 `#home`（第一界面：产品官网首页），二级界面 `#workbench` / `#examples` / `#api` / `#telemetry`
+ * 支持携带 `scene`、`rail`、`example`、`pkg`、`symbol`、`member` 参数，保证页面刷新与分享链接不丢失上下文。
  */
 
 import { DEFAULT_WORKBENCH_SCENE, STUDIO_SCENES } from './scenes.ts';
@@ -17,7 +17,7 @@ const VALID_PAGES: ReadonlySet<string> = new Set<StudioPageId>([
   'home',
   'workbench',
   'examples',
-  'docs',
+  'api',
   'telemetry',
 ]);
 
@@ -65,7 +65,9 @@ export function parseStudioHash(rawHash: string): StudioRouteState {
   }
 
   const [rawPath, rawQuery = ''] = cleaned.split('?');
-  const pageCandidate = rawPath.toLowerCase();
+  const rawCandidate = rawPath.toLowerCase();
+  // 历史 `#docs` 书签平滑重定向至正式 API 文档页 `#api`
+  const pageCandidate = rawCandidate === 'docs' ? 'api' : rawCandidate;
   const page: StudioPageId = VALID_PAGES.has(pageCandidate)
     ? (pageCandidate as StudioPageId)
     : 'home';
@@ -74,6 +76,9 @@ export function parseStudioHash(rawHash: string): StudioRouteState {
   const sceneParam = params.get('scene')?.trim() ?? '';
   const railParam = params.get('rail')?.trim() ?? '';
   const exampleParam = params.get('example')?.trim();
+  const apiPkgParam = params.get('pkg')?.trim();
+  const apiSymbolParam = params.get('symbol')?.trim();
+  const apiMemberParam = params.get('member')?.trim();
 
   const scene: StudioSceneId = isRegisteredSceneId(sceneParam)
     ? sceneParam
@@ -87,6 +92,9 @@ export function parseStudioHash(rawHash: string): StudioRouteState {
     scene,
     rail,
     ...(exampleParam ? { exampleId: exampleParam } : {}),
+    ...(page === 'api' && apiPkgParam ? { apiPkg: apiPkgParam } : {}),
+    ...(page === 'api' && apiSymbolParam ? { apiSymbol: apiSymbolParam } : {}),
+    ...(page === 'api' && apiMemberParam ? { apiMember: apiMemberParam } : {}),
   };
 }
 
@@ -96,7 +104,7 @@ export function parseStudioHash(rawHash: string): StudioRouteState {
  *
  * @param route - 目标路由状态
  * @returns 以 `#` 开头的规范化哈希字符串
- * @example formatStudioHash({ page: 'workbench', scene: 'default', rail: 'layers' })
+ * @example formatStudioHash({ page: 'api', scene: 'default', rail: 'scenes', apiPkg: 'preset-full', apiSymbol: 'MapFull' })
  * @stability internal
  */
 export function formatStudioHash(route: StudioRouteState): string {
@@ -110,6 +118,16 @@ export function formatStudioHash(route: StudioRouteState): string {
     }
   } else if (route.page === 'examples' && route.exampleId) {
     params.set('example', route.exampleId);
+  } else if (route.page === 'api') {
+    if (route.apiPkg) {
+      params.set('pkg', route.apiPkg);
+    }
+    if (route.apiSymbol) {
+      params.set('symbol', route.apiSymbol);
+    }
+    if (route.apiMember) {
+      params.set('member', route.apiMember);
+    }
   }
 
   const qs = params.toString();

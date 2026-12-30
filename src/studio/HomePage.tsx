@@ -61,7 +61,7 @@ import type {
 export interface HomePageProps {
   /** 当前界面语言。 */
   readonly locale: StudioLocale;
-  /** 导航至二级页面（在线体验 / 功能实验室 / 开发者中心 / 引擎监控台）。 */
+  /** 导航至二级页面（在线体验 / 功能实验室 / API 文档 / 引擎监控台）。 */
   readonly onNavigate: (
     page: StudioPageId,
     options?: { scene?: StudioSceneId; rail?: WorkbenchRailId; exampleId?: string },
@@ -944,11 +944,11 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
 
             <div className="flex flex-wrap gap-2">
               <a
-                href="#docs"
-                onClick={(ev) => handleLink(ev, 'docs')}
+                href="#api"
+                onClick={(ev) => handleLink(ev, 'api')}
                 className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-active)] bg-[var(--bg-panel)] px-4 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
               >
-                <span>{t.nav.docs}</span>
+                <span>{t.nav.api}</span>
                 <ArrowRight aria-hidden="true" className="size-3.5" />
               </a>
               <a
@@ -1106,11 +1106,11 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
               {t.nav.examples}
             </a>
             <a
-              href="#docs"
-              onClick={(ev) => handleLink(ev, 'docs')}
+              href="#api"
+              onClick={(ev) => handleLink(ev, 'api')}
               className="transition-colors hover:text-[var(--accent)]"
             >
-              {t.nav.docs}
+              {t.nav.api}
             </a>
             <a
               href="#telemetry"

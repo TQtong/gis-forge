@@ -1,13 +1,14 @@
 /**
- * @file 全局命令与地名/坐标快速跳转面板（⌘K / Ctrl+K）。
- * 整合现有离线 Natural Earth 地名与度分秒坐标解析（place-search / local-places）及门户全部快捷入口。
+ * @file 全局命令、地名/坐标与 API 符号快速跳转面板（⌘K / Ctrl+K）。
+ * 整合离线 Natural Earth 地名与度分秒坐标解析（place-search / local-places）、
+ * 按需懒加载的全库 API 轻量符号索引以及门户全部快捷入口。
  */
 
 import * as React from 'react';
 import {
   Activity,
-  BookOpen,
   Compass,
+  FileCode2,
   FlaskConical,
   Home,
   MapPin,
@@ -20,6 +21,12 @@ import {
   parseSearchInput,
   type SearchCandidate,
 } from '../components/toolbar/place-search.ts';
+import {
+  loadApiSearchIndex,
+  searchLightweightApiIndex,
+  type LightweightApiHit,
+} from './api-docs/search-index.ts';
+import type { ApiSearchIndexEntry } from './api-docs/types.ts';
 import type {
   StudioLocale,
   StudioPageId,
@@ -35,10 +42,18 @@ export interface CommandPaletteProps {
   readonly locale: StudioLocale;
   /** 关闭回调。 */
   readonly onClose: () => void;
-  /** 导航至指定一级页面与可选场景/抽屉。 */
+  /** 导航至指定一级页面与可选场景/抽屉/API 符号目标。 */
   readonly onNavigate: (
     page: StudioPageId,
-    options?: { scene?: StudioSceneId; rail?: WorkbenchRailId; flyTo?: [number, number]; zoom?: number },
+    options?: {
+      scene?: StudioSceneId;
+      rail?: WorkbenchRailId;
+      apiPkg?: string;
+      apiSymbol?: string;
+      apiMember?: string;
+      flyTo?: [number, number];
+      zoom?: number;
+    },
   ) => void;
 }
 
@@ -62,7 +77,7 @@ interface QuickAction {
 
 /**
  * 渲染全局 `⌘K` 命令面板：支持输入任意坐标（十进制度/度分秒）、世界城镇地名、
- * 或关键词快速进入在线场景、空间分析、功能实验室、开发者中心和引擎监控台。
+ * API 符号/方法名（如 `MapFull`、`BufferOps`、`setMode`）或模块关键词快速直达。
  *
  * @param props - 开关状态与导航回调
  * @returns 命令面板对话框元素
@@ -80,12 +95,27 @@ export function CommandPalette({
   const [query, setQuery] = React.useState('');
   const [placeResults, setPlaceResults] = React.useState<SearchCandidate[]>([]);
   const [searching, setSearching] = React.useState(false);
+  const [apiIndex, setApiIndex] = React.useState<readonly ApiSearchIndexEntry[] | null>(null);
 
   const endpoint = import.meta.env.VITE_GEOCODER_URL as string | undefined;
   const placeSearch = React.useMemo(
     () => createPlaceSearch(searchLocalPlaces, endpoint),
     [endpoint],
   );
+
+  // 打开面板时按需懒加载轻量 API 符号索引（仅首次触发一次网络/chunk 加载）。
+  React.useEffect(() => {
+    if (!open || apiIndex) return;
+    let alive = true;
+    void loadApiSearchIndex().then((entries) => {
+      if (alive) {
+        setApiIndex(entries);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [open, apiIndex]);
 
   // 打开面板时自动聚焦并清空旧查询；监听 Escape 关闭。
   React.useEffect(() => {
@@ -183,14 +213,14 @@ export function CommandPalette({
         run: () => onNavigate('examples'),
       },
       {
-        id: 'go-docs',
-        titleZh: '查看开发者中心（L6 选型向导 & L0–L6 七层架构）',
-        titleEn: 'Open Developer Center (Presets & 7-Layer Architecture)',
-        groupZh: '开发',
-        groupEn: 'Developers',
-        keywords: 'docs 文档 api architecture 架构 preset map2d map25d globe3d mapfull',
-        icon: BookOpen,
-        run: () => onNavigate('docs'),
+        id: 'go-api',
+        titleZh: '查阅 API 文档（49 个子包与全部公开符号参考）',
+        titleEn: 'Open API Docs (49 Packages & Public Symbol Reference)',
+        groupZh: 'API 文档',
+        groupEn: 'API Docs',
+        keywords: 'api docs 文档 接口 参考 reference preset map2d map25d globe3d mapfull core analysis',
+        icon: FileCode2,
+        run: () => onNavigate('api'),
       },
       {
         id: 'go-telemetry',
@@ -205,6 +235,11 @@ export function CommandPalette({
     ],
     [onNavigate],
   );
+
+  const apiHits: readonly LightweightApiHit[] = React.useMemo(() => {
+    if (!apiIndex || !query.trim()) return [];
+    return searchLightweightApiIndex(apiIndex, query, 6);
+  }, [apiIndex, query]);
 
   if (!open) return null;
 
@@ -246,8 +281,8 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               isEn
-                ? 'Type a place, coordinates (116.40, 39.91), workbench or module…'
-                : '输入地名、经纬度（116.40, 39.91）、工作台或模块…'
+                ? 'Search places, coordinates (116.40, 39.91), or API symbols (MapFull, BufferOps)…'
+                : '输入地名、经纬度（116.40, 39.91）或 API 符号（MapFull、setMode、BufferOps）…'
             }
             className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
@@ -300,15 +335,58 @@ export function CommandPalette({
             </div>
           )}
 
+          {/* 实时 API 符号直达候选 */}
+          {apiHits.length > 0 && (
+            <div className="mb-2">
+              <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                {isEn ? 'API Reference Symbols' : 'API 公开符号直达'}
+              </div>
+              {apiHits.map(({ entry, matchedMember }) => (
+                <button
+                  key={`${entry.pkg}:${entry.name}:${matchedMember ?? ''}`}
+                  type="button"
+                  onClick={() => {
+                    onNavigate('api', {
+                      apiPkg: entry.pkg,
+                      apiSymbol: entry.name,
+                      ...(matchedMember ? { apiMember: matchedMember } : {}),
+                    });
+                    onClose();
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <FileCode2 aria-hidden="true" className="size-4 shrink-0 text-[var(--accent)]" />
+                    <span className="min-w-0 truncate">
+                      <span translate="no" className="font-mono font-semibold text-[var(--text-primary)]">
+                        {entry.name}
+                        {matchedMember ? `.${matchedMember}` : ''}
+                      </span>
+                      <span className="ml-2 text-[11px] text-[var(--text-muted)]">
+                        {entry.summary}
+                      </span>
+                    </span>
+                  </span>
+                  <span
+                    translate="no"
+                    className="shrink-0 rounded bg-[var(--bg-input)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--accent)]"
+                  >
+                    {entry.pkg}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* 快捷场景与功能跳转 */}
           <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
-            {isEn ? 'Scenes, Tools & Docs' : '场景与功能直达'}
+            {isEn ? 'Navigation & Modules' : '页面与功能直达'}
           </div>
-          {filteredActions.length === 0 ? (
+          {filteredActions.length === 0 && apiHits.length === 0 && placeResults.length === 0 ? (
             <div aria-live="polite" className="px-2.5 py-4 text-center text-[var(--text-secondary)]">
               {isEn
-                ? 'No match found. Try coordinates like 116.40, 39.91 or a city name.'
-                : '未找到匹配项。可尝试输入经纬度（如 116.40, 39.91）或城市名。'}
+                ? 'No match found. Try an API symbol (MapFull, BufferOps) or coordinates (116.40, 39.91).'
+                : '未找到匹配项。可尝试输入 API 符号（如 MapFull、BufferOps）或经纬度（116.40, 39.91）。'}
             </div>
           ) : (
             filteredActions.map((item) => {

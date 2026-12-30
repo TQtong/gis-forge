@@ -9,8 +9,8 @@
 import * as React from 'react';
 import {
   Activity,
-  BookOpen,
   Compass,
+  FileCode2,
   FlaskConical,
   HelpCircle,
   Home,
@@ -106,7 +106,7 @@ export function StudioShell({
     { id: 'home', href: '#home', label: t.nav.home, icon: Home },
     { id: 'workbench', href: '#workbench', label: t.nav.workbench, icon: Compass },
     { id: 'examples', href: '#examples', label: t.nav.examples, icon: FlaskConical },
-    { id: 'docs', href: '#docs', label: t.nav.docs, icon: BookOpen },
+    { id: 'api', href: '#api', label: t.nav.api, icon: FileCode2 },
     { id: 'telemetry', href: '#telemetry', label: t.nav.telemetry, icon: Activity },
   ];
 

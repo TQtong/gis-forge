@@ -12,7 +12,7 @@ export interface StudioMessages {
     readonly home: string;
     readonly workbench: string;
     readonly examples: string;
-    readonly docs: string;
+    readonly api: string;
     readonly telemetry: string;
     readonly searchPlaceholder: string;
     readonly guide: string;
@@ -30,7 +30,7 @@ export interface StudioMessages {
     readonly subtitle: string;
     readonly ctaWorkbench: string;
     readonly ctaExamples: string;
-    readonly ctaDocs: string;
+    readonly ctaApi: string;
     readonly previewTitle: string;
     readonly previewFullscreen: string;
     readonly previewBadge: string;
@@ -84,7 +84,7 @@ const ZH_MESSAGES: StudioMessages = {
     home: '首页',
     workbench: '在线体验',
     examples: '功能实验室',
-    docs: '开发者中心',
+    api: 'API 文档',
     telemetry: '引擎监控台',
     searchPlaceholder: '搜索地点、场景或 API…',
     guide: '操作指南',
@@ -102,7 +102,7 @@ const ZH_MESSAGES: StudioMessages = {
       '单一渲染管线同时驱动正交二维地图、倾斜城市模型与 WGS84 三维地球。零外部引擎依赖，内置 GPU 顶点位移地形与九类纯前端空间分析。',
     ctaWorkbench: '打开在线工作台',
     ctaExamples: '浏览功能实验室',
-    ctaDocs: '阅读开发文档',
+    ctaApi: '查阅 API 文档',
     previewTitle: '实时 WebGPU 视口',
     previewFullscreen: '全屏打开工作台',
     previewBadge: '直接拖拽旋转地球，点击底部按钮切换维度',
@@ -154,7 +154,7 @@ const EN_MESSAGES: StudioMessages = {
     home: 'Home',
     workbench: 'Live Studio',
     examples: 'Examples Lab',
-    docs: 'Developers',
+    api: 'API Docs',
     telemetry: 'GPU Monitor',
     searchPlaceholder: 'Search places, scenes, or APIs…',
     guide: 'Guide',
@@ -172,7 +172,7 @@ const EN_MESSAGES: StudioMessages = {
       'Drive orthographic 2D maps, tilted city extrusions, and full WGS84 globes from one rendering pipeline. Zero external engine dependencies, with GPU vertex-displacement terrain and nine built-in spatial analysis modules.',
     ctaWorkbench: 'Open Live Studio',
     ctaExamples: 'Browse Examples',
-    ctaDocs: 'Read Documentation',
+    ctaApi: 'Explore API Docs',
     previewTitle: 'Live WebGPU Viewport',
     previewFullscreen: 'Open Full Studio',
     previewBadge: 'Drag to orbit the globe or switch projections below',
