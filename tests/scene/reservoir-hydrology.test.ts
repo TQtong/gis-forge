@@ -65,6 +65,8 @@ describe('Canyon terrain bathymetry & D8 flow accumulation', () => {
     let upstreamCount = 0;
     let downstreamCount = 0;
     let strongGullyCount = 0;
+    let invalidNormals = 0;
+    let invalidFlows = 0;
 
     for (let i = 0; i < terrain.zLocalGrid.length; i++) {
       const base = i * CANYON_VERTEX_FLOATS;
@@ -72,19 +74,21 @@ describe('Canyon terrain bathymetry & D8 flow accumulation', () => {
       const ny = terrain.vertices[base + 4]!;
       const nz = terrain.vertices[base + 5]!;
       const normLen = Math.hypot(nx, ny, nz);
-      expect(Number.isFinite(normLen)).toBe(true);
-      expect(Math.abs(normLen - 1.0)).toBeLessThan(1e-4);
-      expect(nz).toBeGreaterThan(0);
+      if (!Number.isFinite(normLen) || Math.abs(normLen - 1.0) >= 1e-4 || nz <= 0) {
+        invalidNormals++;
+      }
 
       const flow = terrain.d8FlowGrid[i]!;
-      expect(flow).toBeGreaterThanOrEqual(0);
-      expect(flow).toBeLessThanOrEqual(1);
+      if (!Number.isFinite(flow) || flow < 0 || flow > 1) invalidFlows++;
       if (flow > 0.35) strongGullyCount++;
 
       const mask = terrain.basinMaskGrid[i]!;
       if (mask > 0.5) upstreamCount++;
       if (mask < -0.5) downstreamCount++;
     }
+
+    expect(invalidNormals).toBe(0);
+    expect(invalidFlows).toBe(0);
 
     expect(upstreamCount).toBeGreaterThan(1000);
     expect(downstreamCount).toBeGreaterThan(500);

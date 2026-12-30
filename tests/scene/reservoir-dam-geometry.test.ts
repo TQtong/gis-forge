@@ -28,15 +28,21 @@ function assertValidMesh(mesh: PackedIndexedMesh, requireUnitNormals = true): vo
   expect(mesh.indexCount % 3).toBe(0);
   expect(mesh.vertices.length).toBe(mesh.vertexCount * DAM_VERTEX_FLOATS);
 
+  let invalidFloats = 0;
   for (let i = 0; i < mesh.vertices.length; i++) {
-    expect(Number.isFinite(mesh.vertices[i]!)).toBe(true);
+    if (!Number.isFinite(mesh.vertices[i]!)) invalidFloats++;
   }
+  expect(invalidFloats).toBe(0);
+
+  let outOfBoundsIndices = 0;
   for (let i = 0; i < mesh.indices.length; i++) {
     const idx = mesh.indices[i]!;
-    expect(idx).toBeGreaterThanOrEqual(0);
-    expect(idx).toBeLessThan(mesh.vertexCount);
+    if (idx < 0 || idx >= mesh.vertexCount) outOfBoundsIndices++;
   }
+  expect(outOfBoundsIndices).toBe(0);
+
   if (requireUnitNormals) {
+    let badNormals = 0;
     for (let v = 0; v < mesh.vertexCount; v++) {
       const base = v * DAM_VERTEX_FLOATS;
       const len = Math.hypot(
@@ -44,8 +50,9 @@ function assertValidMesh(mesh: PackedIndexedMesh, requireUnitNormals = true): vo
         mesh.vertices[base + 4]!,
         mesh.vertices[base + 5]!,
       );
-      expect(Math.abs(len - 1.0)).toBeLessThan(1e-3);
+      if (Math.abs(len - 1.0) >= 1e-3) badNormals++;
     }
+    expect(badNormals).toBe(0);
   }
 }
 
