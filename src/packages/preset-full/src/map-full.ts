@@ -1242,7 +1242,11 @@ export class MapFull extends Map25D {
       this.redraw = false;
       const camera = this.synchronize();
       this._cameraState = camera;
-      for (const terrain of this.terrainLayers.values()) terrain.onUpdate(dt, camera);
+      // 3D/2.5D → 2D 变形过渡期间保留已有地形缓存用于平滑展平，避免无谓触发新 `.terrain` 请求；
+      // 过渡结束进入 2D 正交态（this.world.running === false）后正常通知 terrain.onUpdate，由其检测正交投影并挂起在途请求。
+      if (!(this.mode === '2d' && this.world.running)) {
+        for (const terrain of this.terrainLayers.values()) terrain.onUpdate(dt, camera);
+      }
       vp.width = this.pose.width;
       vp.height = this.pose.height;
       vp.physicalWidth = this._canvas.width;

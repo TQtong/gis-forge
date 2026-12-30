@@ -1029,4 +1029,55 @@ describe('MapFull 2.5D/3D terrain collision avoidance', () => {
       map.remove();
     }
   });
+
+  it('skips new terrain onUpdate fetches while morphing from 3D to 2D and suspends terrain once orthographic settles', async () => {
+    let nowMs = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const { map } = await createFullMap(
+      {
+        mode: '3d',
+        center: [108, 34],
+        zoom: 4,
+        bearing: 0,
+        pitch: 30,
+      },
+      true,
+    );
+
+    try {
+      const terrain = attachTerrain(map, () => 800, 1.8);
+      const onUpdateSpy = vi.spyOn(terrain, 'onUpdate');
+      const renderFrame = (map as unknown as { _renderFrame: () => void })._renderFrame.bind(map);
+
+      // 稳态 3D 帧正常驱动 terrain.onUpdate。
+      renderFrame();
+      expect(onUpdateSpy).toHaveBeenCalledTimes(1);
+      onUpdateSpy.mockClear();
+
+      // 启动 3D -> 2D 变形动画（950 ms）：过渡帧期间不得触发新的 terrain.onUpdate，避免发出多余 .terrain 请求。
+      map.setMode('2d', { duration: 950 });
+      for (const stepMs of [150, 450, 750]) {
+        nowMs = 1000 + stepMs;
+        renderFrame();
+      }
+      expect(onUpdateSpy).not.toHaveBeenCalled();
+
+      // 变形结束后（t >= 1950 ms），进入正交 2D 稳态，正常通知 terrain.onUpdate 以执行正交挂起。
+      nowMs = 2000;
+      renderFrame();
+      expect(onUpdateSpy).toHaveBeenCalledTimes(1);
+      const orthoCamera = onUpdateSpy.mock.calls[0]![1];
+      expect(orthoCamera.projectionMatrix[11] === 0).toBe(true);
+
+      // 反向切回 3D 变形期间立即恢复 terrain.onUpdate 调度。
+      onUpdateSpy.mockClear();
+      map.setMode('3d', { duration: 950 });
+      nowMs = 2200;
+      renderFrame();
+      expect(onUpdateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      nowSpy.mockRestore();
+      map.remove();
+    }
+  });
 });

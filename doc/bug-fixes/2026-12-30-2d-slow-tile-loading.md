@@ -73,10 +73,17 @@
   - `src/packages/scene/src/unified-draw.ts`：通过模块级 `WeakMap<GPUDevice, DeviceSamplerCache>` 与 `acquireSharedSampler(device, isImagery)` 按设备懒创建并复用三线性 16× 各向异性影像采样器及纯色双线性采样器，消除每瓦片上传重复调用 `device.createSampler()` 的驱动开销，同时在设备丢失重建时自动随旧设备释放且严格不跨设备共享。
   - `tests/scene/unified-terrain-gpu.test.ts`：新增单元测试验证同设备多影像瓦片与矢量批次分别仅创建 1 次采样器、不同设备严格隔离。
 
+### 5.3 3D/2.5D → 2D 变形期间跳过新地形请求（`MapFull`）
+
+- 已完成并提交：
+  - `src/packages/preset-full/src/map-full.ts`：在 `renderWorld()` 中当 `this.mode === '2d' && this.world.running` 时跳过 `terrain.onUpdate(dt, camera)`，避免 3D→2D 展平动画期间继续发起注定被中止的 `.terrain` 网络请求；动画结束进入 2D 正交态后立即正常调用 `terrain.onUpdate`，由 `TerrainElevationLayer` 检测 `projectionMatrix[11] === 0` 并挂起地形；反向切回 2.5D/3D 时保持即时恢复。
+  - `tests/preset-full/terrain-camera.test.ts`：新增单元测试覆盖 3D 稳态、3D→2D 变形帧跳过、2D 正交收敛挂起及 2D→3D 立即恢复完整路径。
+
 ## 6. 修复验证与回归
 
 - Step 1：`npx vitest run tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts`（72/72 通过）、`npx tsc --noEmit` 通过。
 - Step 2：`npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`（73/73 通过）、`npx tsc --noEmit` 通过。
+- Step 3：`npx vitest run tests/preset-full/terrain-camera.test.ts`（12/12 通过）、`npx tsc --noEmit` 通过。
 
 ## 7. 结论与后续状态
 
