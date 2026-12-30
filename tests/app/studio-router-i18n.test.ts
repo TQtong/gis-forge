@@ -172,9 +172,14 @@ describe('Studio router, i18n, and telemetry store', () => {
     }
   });
 
-  it('registers the verified reservoir-dam case scene and bookmarks with CJK-free English metadata while keeping default 3D terrain on base canvas', () => {
+  it('registers the verified reservoir-dam case scene, bookmarks, and Examples Lab entry with CJK-free English metadata while keeping default 3D terrain on base canvas', () => {
     const cjk = /[\u4e00-\u9fff]/;
-    expect(STUDIO_EXAMPLES).toHaveLength(0);
+    expect(STUDIO_EXAMPLES.some((e) => e.id === 'reservoir-dam')).toBe(true);
+    const reservoirExample = STUDIO_EXAMPLES.find((e) => e.id === 'reservoir-dam')!;
+    expect(reservoirExample.workbenchScene).toBe('reservoir-dam');
+    expect(cjk.test(reservoirExample.titleEn)).toBe(false);
+    expect(cjk.test(reservoirExample.descEn)).toBe(false);
+
     expect(STUDIO_SCENES.some((s) => s.id === 'reservoir-dam')).toBe(true);
     const reservoirScene = getStudioScene('reservoir-dam');
     expect(reservoirScene.id).toBe('reservoir-dam');
