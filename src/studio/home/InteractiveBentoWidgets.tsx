@@ -80,6 +80,72 @@ export interface TiltPortalCardProps {
  * @returns 装饰性 SVG 图形
  */
 function SceneHologramArtwork({ sceneId }: { readonly sceneId: StudioSceneId }): ReactElement {
+  if (sceneId === 'service-terrain-switch') {
+    return (
+      <svg viewBox="0 0 320 120" className="h-28 w-full text-[var(--accent)]" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="sts-relief" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        {/* 左侧堆叠多源地图瓦片平面（XYZ / ArcGIS REST / TMS） */}
+        <polygon
+          points="24,86 78,68 124,82 70,100"
+          fill="currentColor"
+          fillOpacity="0.08"
+          stroke="currentColor"
+          strokeOpacity="0.45"
+          strokeWidth="1.2"
+        />
+        <polygon
+          points="24,68 78,50 124,64 70,82"
+          fill="#6366f1"
+          fillOpacity="0.14"
+          stroke="#818cf8"
+          strokeOpacity="0.72"
+          strokeWidth="1.3"
+        />
+        <polygon
+          points="24,50 78,32 124,46 70,64"
+          fill="currentColor"
+          fillOpacity="0.18"
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+        <line x1="51" y1="41" x2="97" y2="55" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1" />
+        <line x1="47" y1="57" x2="101" y2="39" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1" />
+        {/* 数据流向连接线 */}
+        <path
+          d="M126 56 C146 56, 146 56, 166 56"
+          stroke="#f59e0b"
+          strokeWidth="1.6"
+          strokeDasharray="4 3"
+          className="animate-signal-dash"
+        />
+        <circle cx="146" cy="56" r="3" fill="#f59e0b" />
+        {/* 右侧三维地形起伏剖面与等高线网格 */}
+        <path
+          d="M168 102 L192 78 L218 46 L242 62 L268 22 L292 52 L314 38 L314 106 L168 106 Z"
+          fill="url(#sts-relief)"
+        />
+        <path
+          d="M168 102 L192 78 L218 46 L242 62 L268 22 L292 52 L314 38"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        />
+        <path
+          d="M168 106 L196 86 L222 60 L246 74 L270 42 L294 66 L314 54"
+          stroke="#818cf8"
+          strokeOpacity="0.65"
+          strokeWidth="1.15"
+        />
+        <circle cx="268" cy="22" r="3.5" fill="currentColor" />
+        <circle cx="268" cy="22" r="9" stroke="currentColor" strokeOpacity="0.45" className="animate-glow-breathe" />
+        <line x1="268" y1="26" x2="268" y2="104" stroke="currentColor" strokeDasharray="3 3" strokeOpacity="0.45" />
+      </svg>
+    );
+  }
   if (sceneId === 'huashan') {
     return (
       <svg viewBox="0 0 320 120" className="h-28 w-full text-[var(--accent)]" fill="none" aria-hidden="true">

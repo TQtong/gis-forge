@@ -3,7 +3,7 @@
  * 包含：精选场景与相机书签、图层与本地 GeoJSON 导入、标绘与测地线量测、9 大空间分析、三维物理特效。
  */
 
-import { useRef, type ChangeEvent, type ReactElement } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -14,10 +14,13 @@ import {
   FlaskConical,
   Globe2,
   Layers,
+  LoaderCircle,
   MapPin,
+  Mountain,
   MousePointerClick,
   PenTool,
   Play,
+  Plus,
   Ruler,
   Sparkles,
   Sun,
@@ -32,6 +35,16 @@ import {
   STUDIO_SCENES,
   type StudioSceneDefinition,
 } from './scenes.ts';
+import {
+  IMAGERY_SERVICE_PRESETS,
+  TERRAIN_LANDMARKS,
+  TERRAIN_SERVICE_PRESETS,
+  validateCustomRasterService,
+  validateCustomTerrainService,
+  type ImageryServicePreset,
+  type TerrainServicePreset,
+} from './service-terrain/catalog.ts';
+import type { ServiceSwitchStatus } from './service-terrain/controller.ts';
 import type {
   AnalysisRunRecord,
   AnalysisTaskId,
@@ -89,6 +102,16 @@ export interface WorkbenchLeftDrawerProps {
   readonly onChangeBasemap: (basemap: BasemapPresetId) => void;
   /** 底图来源状态提示。 */
   readonly basemapNotice: string;
+  /** 当前选中的具体栅格地图服务（MapFull 模式）。 */
+  readonly imageryService?: ImageryServicePreset;
+  /** 当前地图服务切换状态。 */
+  readonly imageryStatus?: ServiceSwitchStatus;
+  /** 切换栅格地图服务（预置或自定义）。 */
+  readonly onSelectImageryService?: (service: ImageryServicePreset) => void;
+  /** 当前选中的三维地形数据源（MapFull 模式）。 */
+  readonly terrainService?: TerrainServicePreset;
+  /** 切换三维地形数据源（预置或自定义）。 */
+  readonly onSelectTerrainService?: (service: TerrainServicePreset) => void;
   /** 当前受管图层列表。 */
   readonly layers: readonly ManagedLayerItem[];
   /** 切换图层可见性。 */
@@ -147,9 +170,20 @@ export interface WorkbenchLeftDrawerProps {
 
 /**
  * 快捷视点书签注册表。
- * 随在线体验预置案例同步清空（0 条），后续按需随新场景注册。
+ * 为多源服务与三维地形切换场景提供 4 处典型高起伏山地观测点。
  */
-export const WORKBENCH_BOOKMARKS: readonly CameraBookmarkItem[] = [];
+export const WORKBENCH_BOOKMARKS: readonly CameraBookmarkItem[] = TERRAIN_LANDMARKS.map(
+  (landmark) => ({
+    id: landmark.id,
+    labelZh: `${landmark.nameZh} · ${landmark.peakElevationM}m`,
+    labelEn: `${landmark.nameEn} · ${landmark.peakElevationM}m`,
+    sceneId: 'service-terrain-switch',
+    center: landmark.center,
+    zoom: landmark.zoom,
+    pitch: landmark.pitch,
+    bearing: landmark.bearing,
+  }),
+);
 
 const TOOL_LIST: readonly {
   readonly id: WorkbenchToolId;
@@ -179,6 +213,58 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
   const { locale, scene, activeRail, open } = props;
   const t = getStudioMessages(locale);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // 自定义栅格地图服务表单状态
+  const [showCustomRasterForm, setShowCustomRasterForm] = useState(false);
+  const [customRasterName, setCustomRasterName] = useState('');
+  const [customRasterUrl, setCustomRasterUrl] = useState('');
+  const [customRasterScheme, setCustomRasterScheme] = useState<'webmercator' | 'geographic'>('webmercator');
+  const [customRasterFlipY, setCustomRasterFlipY] = useState(false);
+  const [customRasterMaxZoom, setCustomRasterMaxZoom] = useState(19);
+  const [customRasterError, setCustomRasterError] = useState<string | null>(null);
+
+  // 自定义三维地形数据源表单状态
+  const [showCustomTerrainForm, setShowCustomTerrainForm] = useState(false);
+  const [customTerrainKind, setCustomTerrainKind] = useState<'raster-dem' | 'cesium-terrain'>('raster-dem');
+  const [customTerrainName, setCustomTerrainName] = useState('');
+  const [customTerrainUrl, setCustomTerrainUrl] = useState('');
+  const [customTerrainEncoding, setCustomTerrainEncoding] = useState<'terrarium' | 'mapbox'>('terrarium');
+  const [customTerrainError, setCustomTerrainError] = useState<string | null>(null);
+
+  const handleSubmitCustomRaster = (ev: FormEvent<HTMLFormElement>): void => {
+    ev.preventDefault();
+    const res = validateCustomRasterService({
+      name: customRasterName,
+      url: customRasterUrl,
+      scheme: customRasterScheme,
+      tmsFlipY: customRasterFlipY,
+      maxzoom: customRasterMaxZoom,
+    });
+    if (!res.ok) {
+      setCustomRasterError(locale === 'en' ? res.errorEn : res.errorZh);
+      return;
+    }
+    setCustomRasterError(null);
+    setShowCustomRasterForm(false);
+    props.onSelectImageryService?.(res.value);
+  };
+
+  const handleSubmitCustomTerrain = (ev: FormEvent<HTMLFormElement>): void => {
+    ev.preventDefault();
+    const res = validateCustomTerrainService({
+      name: customTerrainName,
+      kind: customTerrainKind,
+      url: customTerrainUrl,
+      encoding: customTerrainEncoding,
+    });
+    if (!res.ok) {
+      setCustomTerrainError(locale === 'en' ? res.errorEn : res.errorZh);
+      return;
+    }
+    setCustomTerrainError(null);
+    setShowCustomTerrainForm(false);
+    props.onSelectTerrainService?.(res.value);
+  };
 
   const railItems: readonly {
     readonly id: WorkbenchRailId;
@@ -334,6 +420,18 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                         </button>
                       );
                     })}
+
+                    {scene.id !== DEFAULT_WORKBENCH_SCENE.id && (
+                      <button
+                        type="button"
+                        onClick={() => props.onSelectScene(DEFAULT_WORKBENCH_SCENE.id)}
+                        className="w-full rounded-lg border border-dashed border-[var(--border)] bg-[var(--bg-elevated)]/65 px-3 py-2 text-left text-[11.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)]/60 hover:text-[var(--text-primary)]"
+                      >
+                        {locale === 'en'
+                          ? 'Return to Clean Base Earth Canvas'
+                          : '返回纯净基础地球画布'}
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -367,40 +465,363 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
             {activeRail === 'layers' && (
               <>
                 {scene.engine === 'map-full' && (
-                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
-                    <div className="mb-2 flex items-center justify-between gap-2">
-                      <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-                        {locale === 'en' ? 'Basemap Source' : '底图数据源'}
+                  <div className="space-y-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                        <Globe2 aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        <span>{locale === 'en' ? 'Map Imagery Service' : '地图影像服务'}</span>
                       </span>
-                      <span className="truncate text-[10px] text-[var(--text-muted)]">{props.basemapNotice}</span>
+                      {props.imageryStatus === 'loading' ? (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--accent)]">
+                          <LoaderCircle aria-hidden="true" className="h-3 w-3 animate-spin" />
+                          <span>{locale === 'en' ? 'Loading' : '切换中'}</span>
+                        </span>
+                      ) : (
+                        <span className="max-w-[116px] truncate font-mono text-[10px] text-[var(--text-muted)]">
+                          {props.imageryService?.protocol ?? props.basemapNotice}
+                        </span>
+                      )}
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {(
-                        [
-                          { id: 'online', zh: '在线高清影像', en: 'Online Aerial' },
-                          { id: 'natural-earth', zh: '离线自然地球', en: 'Offline Earth' },
-                        ] as const
-                      ).map((opt) => (
+
+                    {props.onSelectImageryService ? (
+                      <>
+                        <div className="space-y-1">
+                          {IMAGERY_SERVICE_PRESETS.map((svc) => {
+                            const active = props.imageryService?.id === svc.id;
+                            return (
+                              <button
+                                key={svc.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => props.onSelectImageryService?.(svc)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors ${
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                                    : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent)]/45 hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  {active && (
+                                    <Check
+                                      aria-hidden="true"
+                                      className="h-3 w-3 shrink-0 text-[var(--accent)]"
+                                    />
+                                  )}
+                                  <span className="truncate text-[11.5px] font-medium">
+                                    {locale === 'en' ? svc.nameEn : svc.nameZh}
+                                  </span>
+                                </span>
+                                <span
+                                  translate="no"
+                                  className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]"
+                                >
+                                  {svc.protocol}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {props.imageryService?.id === 'custom-raster' && (
+                          <div className="rounded-md border border-[var(--accent)]/50 bg-[var(--accent-soft)]/60 px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]">
+                            <div className="flex items-center justify-between gap-2 font-medium">
+                              <span className="truncate">
+                                {locale === 'en'
+                                  ? props.imageryService.nameEn
+                                  : props.imageryService.nameZh}
+                              </span>
+                              <span className="shrink-0 font-mono text-[9.5px] text-[var(--accent)]">
+                                {props.imageryService.protocol}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        {props.imageryStatus === 'fallback' && props.basemapNotice && (
+                          <div
+                            role="status"
+                            className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-1.5 text-[10.5px] leading-snug text-amber-300"
+                          >
+                            {props.basemapNotice}
+                          </div>
+                        )}
+
                         <button
-                          key={opt.id}
                           type="button"
-                          aria-pressed={props.basemap === opt.id}
-                          onClick={() => props.onChangeBasemap(opt.id)}
-                          className={`rounded-md border px-2 py-1.5 text-[11.5px] font-medium transition-colors ${
-                            props.basemap === opt.id
-                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                              : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                          }`}
+                          aria-expanded={showCustomRasterForm}
+                          onClick={() => {
+                            setShowCustomRasterForm((v) => !v);
+                            setCustomRasterError(null);
+                          }}
+                          className="inline-flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-[var(--border-active)] bg-[var(--bg-panel)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                         >
-                          {locale === 'en' ? opt.en : opt.zh}
+                          <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                          <span>
+                            {locale === 'en' ? 'Add Custom Raster URL' : '接入自定义栅格服务 URL'}
+                          </span>
                         </button>
-                      ))}
-                    </div>
+
+                        {showCustomRasterForm && (
+                          <form
+                            onSubmit={handleSubmitCustomRaster}
+                            className="space-y-2 rounded-md border border-[var(--border-active)] bg-[var(--bg-panel)] p-2.5"
+                          >
+                            <input
+                              type="text"
+                              value={customRasterName}
+                              onChange={(ev) => setCustomRasterName(ev.target.value)}
+                              placeholder={locale === 'en' ? 'Service name (optional)' : '服务名称（可选）'}
+                              className="w-full rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={customRasterUrl}
+                              onChange={(ev) => setCustomRasterUrl(ev.target.value)}
+                              placeholder="https://example.com/{z}/{x}/{y}.png"
+                              aria-label={locale === 'en' ? 'Custom raster tile URL template' : '自定义栅格瓦片 URL 模板'}
+                              className="w-full rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <select
+                                value={customRasterScheme}
+                                onChange={(ev) =>
+                                  setCustomRasterScheme(ev.target.value as 'webmercator' | 'geographic')
+                                }
+                                aria-label={locale === 'en' ? 'Tile projection scheme' : '瓦片坐标系方案'}
+                                className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1.5 py-1 text-[10.5px] text-[var(--text-primary)]"
+                              >
+                                <option value="webmercator">Web Mercator</option>
+                                <option value="geographic">Geographic 4326</option>
+                              </select>
+                              <input
+                                type="number"
+                                min={0}
+                                max={22}
+                                value={customRasterMaxZoom}
+                                onChange={(ev) => setCustomRasterMaxZoom(Number(ev.target.value))}
+                                aria-label={locale === 'en' ? 'Max zoom' : '最大缩放级别'}
+                                className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-primary)] tabular-nums"
+                              />
+                            </div>
+                            <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)]">
+                              <input
+                                type="checkbox"
+                                checked={customRasterFlipY}
+                                onChange={(ev) => setCustomRasterFlipY(ev.target.checked)}
+                                className="accent-[var(--accent)]"
+                              />
+                              <span>{locale === 'en' ? 'TMS Flip-Y origin' : '启用 TMS 南起行号翻转'}</span>
+                            </label>
+                            {customRasterError && (
+                              <div role="alert" className="text-[10.5px] text-[var(--error)]">
+                                {customRasterError}
+                              </div>
+                            )}
+                            <button
+                              type="submit"
+                              className="w-full rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
+                            >
+                              {locale === 'en' ? 'Apply Service' : '加载该底图服务'}
+                            </button>
+                          </form>
+                        )}
+                      </>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            { id: 'online', zh: '在线高清影像', en: 'Online Aerial' },
+                            { id: 'natural-earth', zh: '离线自然地球', en: 'Offline Earth' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={props.basemap === opt.id}
+                            onClick={() => props.onChangeBasemap(opt.id)}
+                            className={`rounded-md border px-2 py-1.5 text-[11.5px] font-medium transition-colors ${
+                              props.basemap === opt.id
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {locale === 'en' ? opt.en : opt.zh}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {scene.hasTerrain && (
-                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+                  <div className="space-y-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] p-3">
+                    {props.onSelectTerrainService && (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                            <Mountain aria-hidden="true" className="h-3.5 w-3.5 text-[var(--accent)]" />
+                            <span>{locale === 'en' ? '3D Terrain Elevation' : '三维地形数据源'}</span>
+                          </span>
+                          <span
+                            translate="no"
+                            className="max-w-[116px] truncate font-mono text-[10px] text-[var(--text-muted)]"
+                          >
+                            {props.terrainService?.protocol ?? 'Quantized-Mesh'}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1">
+                          {TERRAIN_SERVICE_PRESETS.map((trn) => {
+                            const active = props.terrainService?.id === trn.id;
+                            return (
+                              <button
+                                key={trn.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => props.onSelectTerrainService?.(trn)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors ${
+                                  active
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                                    : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent)]/45 hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  {active && (
+                                    <Check
+                                      aria-hidden="true"
+                                      className="h-3 w-3 shrink-0 text-[var(--accent)]"
+                                    />
+                                  )}
+                                  <span className="truncate text-[11.5px] font-medium">
+                                    {locale === 'en' ? trn.nameEn : trn.nameZh}
+                                  </span>
+                                </span>
+                                <span
+                                  translate="no"
+                                  className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]"
+                                >
+                                  {trn.kind === 'none'
+                                    ? 'Off'
+                                    : trn.kind === 'raster-dem'
+                                      ? 'DEM'
+                                      : 'QM 1.0'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {props.terrainService?.id === 'custom-terrain' && (
+                          <div className="rounded-md border border-[var(--accent)]/50 bg-[var(--accent-soft)]/60 px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]">
+                            <div className="flex items-center justify-between gap-2 font-medium">
+                              <span className="truncate">
+                                {locale === 'en'
+                                  ? props.terrainService.nameEn
+                                  : props.terrainService.nameZh}
+                              </span>
+                              <span className="shrink-0 font-mono text-[9.5px] text-[var(--accent)]">
+                                {props.terrainService.protocol}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          aria-expanded={showCustomTerrainForm}
+                          onClick={() => {
+                            setShowCustomTerrainForm((v) => !v);
+                            setCustomTerrainError(null);
+                          }}
+                          className="inline-flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-[var(--border-active)] bg-[var(--bg-panel)] px-2 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+                        >
+                          <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                          <span>
+                            {locale === 'en' ? 'Add Custom Terrain URL' : '接入自定义三维地形 URL'}
+                          </span>
+                        </button>
+
+                        {showCustomTerrainForm && (
+                          <form
+                            onSubmit={handleSubmitCustomTerrain}
+                            className="space-y-2 rounded-md border border-[var(--border-active)] bg-[var(--bg-panel)] p-2.5"
+                          >
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                aria-pressed={customTerrainKind === 'raster-dem'}
+                                onClick={() => setCustomTerrainKind('raster-dem')}
+                                className={`rounded border px-2 py-1 text-[10.5px] font-medium ${
+                                  customTerrainKind === 'raster-dem'
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                Raster DEM
+                              </button>
+                              <button
+                                type="button"
+                                aria-pressed={customTerrainKind === 'cesium-terrain'}
+                                onClick={() => setCustomTerrainKind('cesium-terrain')}
+                                className={`rounded border px-2 py-1 text-[10.5px] font-medium ${
+                                  customTerrainKind === 'cesium-terrain'
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                Quantized-Mesh
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={customTerrainName}
+                              onChange={(ev) => setCustomTerrainName(ev.target.value)}
+                              placeholder={locale === 'en' ? 'Terrain name (optional)' : '地形源名称（可选）'}
+                              className="w-full rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              value={customTerrainUrl}
+                              onChange={(ev) => setCustomTerrainUrl(ev.target.value)}
+                              placeholder={
+                                customTerrainKind === 'raster-dem'
+                                  ? 'https://.../terrarium/{z}/{x}/{y}.png'
+                                  : 'https://.../terrain-root/'
+                              }
+                              aria-label={locale === 'en' ? 'Custom terrain URL' : '自定义三维地形服务地址'}
+                              className="w-full rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            {customTerrainKind === 'raster-dem' && (
+                              <select
+                                value={customTerrainEncoding}
+                                onChange={(ev) =>
+                                  setCustomTerrainEncoding(ev.target.value as 'terrarium' | 'mapbox')
+                                }
+                                aria-label={locale === 'en' ? 'RGB DEM encoding formula' : 'RGB DEM 高程编码'}
+                                className="w-full rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1.5 py-1 text-[10.5px] text-[var(--text-primary)]"
+                              >
+                                <option value="terrarium">Terrarium RGB PNG</option>
+                                <option value="mapbox">Mapbox Terrain-RGB</option>
+                              </select>
+                            )}
+                            {customTerrainError && (
+                              <div role="alert" className="text-[10.5px] text-[var(--error)]">
+                                {customTerrainError}
+                              </div>
+                            )}
+                            <button
+                              type="submit"
+                              className="w-full rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-ink)] transition-opacity hover:opacity-92"
+                            >
+                              {locale === 'en' ? 'Apply Terrain' : '加载该地形服务'}
+                            </button>
+                          </form>
+                        )}
+
+                        <div className="border-t border-[var(--border)] pt-2" />
+                      </>
+                    )}
+
                     <div className="flex items-center justify-between text-[11.5px]">
                       <label htmlFor="wb-terrain-exag" className="font-semibold text-[var(--text-primary)]">
                         {locale === 'en' ? 'Terrain Exaggeration' : '地形高程夸张'}
@@ -415,9 +836,10 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                       min={0}
                       max={3}
                       step={0.1}
+                      disabled={props.terrainService?.kind === 'none'}
                       value={props.terrainExaggeration}
                       onChange={(ev) => props.onChangeTerrainExaggeration(Number(ev.target.value))}
-                      className="mt-2 w-full accent-[var(--accent)]"
+                      className="w-full accent-[var(--accent)] disabled:opacity-40"
                     />
                   </div>
                 )}
@@ -476,7 +898,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                             </button>
                           )}
                         </div>
-                        {layer.visible && layer.kind !== 'cesium-terrain' && (
+                        {layer.visible &&
+                          layer.kind !== 'cesium-terrain' &&
+                          layer.kind !== 'raster-dem' && (
                           <div className="mt-1.5 flex items-center gap-2">
                             <span className="text-[10px] text-[var(--text-muted)]">
                               {locale === 'en' ? 'Alpha' : '透明'}

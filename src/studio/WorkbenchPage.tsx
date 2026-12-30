@@ -33,15 +33,29 @@ import type { Globe3D } from '../packages/preset-3d/src/globe-3d.ts';
 import { MapFull } from '../packages/preset-full/src/map-full.ts';
 import {
   addLocalEarth,
-  connectWorkbenchImagery,
   EARTH_LAYER,
   isRecoverableImageryError,
-  type WorkbenchImagery,
 } from '../workbench-imagery.ts';
 import { getAnalysisSpec } from './analysis-catalog.ts';
 import { generateLiveWorkbenchCode } from './codegen.ts';
 import { getStudioMessages } from './i18n.ts';
-import { DEFAULT_TERRAIN_URL, DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
+import { DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
+import {
+  DEFAULT_IMAGERY_SERVICE_ID,
+  DEFAULT_TERRAIN_SERVICE_ID,
+  getImageryServicePreset,
+  getTerrainServicePreset,
+  type ImageryServicePreset,
+  type TerrainServicePreset,
+} from './service-terrain/catalog.ts';
+import {
+  createServiceTerrainController,
+  isManagedServiceImageryError,
+  MANAGED_IMAGERY_LAYER_PREFIX,
+  MANAGED_TERRAIN_LAYER_PREFIX,
+  type ServiceSwitchStatus,
+  type ServiceTerrainController,
+} from './service-terrain/controller.ts';
 import { probeWebGPUAdapterInfo, publishTelemetry } from './telemetry-store.ts';
 import type {
   ActiveStyleState,
@@ -119,12 +133,6 @@ const SKETCH_LAYER_IDS = [
   'studio-sketch-line',
   'studio-sketch-points',
 ] as const;
-
-/** 工作台默认全局三维地形数据源 ID。 */
-const TERRAIN_SOURCE_ID = 'ugis-terrain';
-
-/** 工作台默认全局三维地形图层 ID。 */
-const TERRAIN_LAYER_ID = 'terrain-3d';
 
 /** 相机 HUD 交互期间节流刷新间隔（毫秒），兼顾实时反馈与低 React 开销。 */
 const CAMERA_HUD_THROTTLE_MS = 100;
@@ -330,7 +338,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
   const cursorLabelRef = useRef<HTMLSpanElement>(null);
   const mapRef = useRef<MapFull | null>(null);
   const globeRef = useRef<Globe3D | null>(null);
-  const imageryRef = useRef<WorkbenchImagery | null>(null);
+  const serviceCtrlRef = useRef<ServiceTerrainController | null>(null);
   const pointerDownPosRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const activeToolRef = useRef<WorkbenchToolId>('pan');
   const sketchRef = useRef<SketchSessionState>(EMPTY_SKETCH_STATE);
@@ -353,6 +361,14 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
   const [viewMode, setViewMode] = useState<StudioViewMode>(scene.defaultMode);
   const [basemap, setBasemap] = useState<BasemapPresetId>('online');
   const [basemapNotice, setBasemapNotice] = useState<string>('Natural Earth II');
+  const [basemapNoticeEn, setBasemapNoticeEn] = useState<string>('Natural Earth II');
+  const [imageryService, setImageryService] = useState<ImageryServicePreset>(() =>
+    getImageryServicePreset(DEFAULT_IMAGERY_SERVICE_ID),
+  );
+  const [imageryStatus, setImageryStatus] = useState<ServiceSwitchStatus>('idle');
+  const [terrainService, setTerrainService] = useState<TerrainServicePreset>(() =>
+    getTerrainServicePreset(scene.hasTerrain ? DEFAULT_TERRAIN_SERVICE_ID : 'flat-ellipsoid'),
+  );
   const [layers, setLayers] = useState<ManagedLayerItem[]>([]);
   const [activeTool, setActiveTool] = useState<WorkbenchToolId>('pan');
   const [sketch, setSketch] = useState<SketchSessionState>(EMPTY_SKETCH_STATE);
@@ -516,6 +532,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
             ]);
             setBasemap('natural-earth');
             setBasemapNotice('Natural Earth II');
+            setBasemapNoticeEn('Natural Earth II');
 
             const onRender = (): void => {
               if (!mounted) return;
@@ -725,7 +742,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         };
 
         const onError = (ev: { error?: unknown }): void => {
-          if (isRecoverableImageryError(ev.error)) return;
+          if (isRecoverableImageryError(ev.error) || isManagedServiceImageryError(ev.error)) return;
           if (!mounted) return;
           const code = (ev.error as { code?: unknown } | undefined)?.code;
           const msg = ev.error instanceof Error ? ev.error.message : String(ev.error ?? '');
@@ -952,53 +969,70 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           .then(() => {
             if (!mounted || abort.signal.aborted) return;
             setEngineStatus('ready');
-            imageryRef.current = connectWorkbenchImagery(map, import.meta.env, (credit) => {
-              if (!mounted) return;
-              setBasemap(credit.online ? 'online' : 'natural-earth');
-              setBasemapNotice(credit.notice ?? credit.attribution);
-            });
 
-            // 首帧就绪后再异步挂载全球 Quantized-Mesh 真实高程地形：
-            // 保持冷启动零网络等待，并借助 flatBridge + 懒编译地形管线平滑过渡到 GPU 顶点位移 3D 地形。
-            if (scene.hasTerrain) {
-              if (!map.getSource(TERRAIN_SOURCE_ID)) {
-                map.addSource(TERRAIN_SOURCE_ID, {
-                  type: 'cesium-terrain',
-                  url: DEFAULT_TERRAIN_URL,
+            // 依据环境开关决定首帧后是否自动热切换在线高清底图；始终保留本地 Natural Earth II 兜底
+            const envImageryOff =
+              (import.meta.env.VITE_GLOBE_IMAGERY_URL ?? '').trim().toLowerCase() === 'off';
+            const initialImagery = getImageryServicePreset(
+              envImageryOff ? 'natural-earth-offline' : DEFAULT_IMAGERY_SERVICE_ID,
+            );
+            const initialTerrain = getTerrainServicePreset(
+              scene.hasTerrain ? DEFAULT_TERRAIN_SERVICE_ID : 'flat-ellipsoid',
+            );
+
+            setImageryService(initialImagery);
+            setTerrainService(initialTerrain);
+
+            // 使用统一的多源服务与三维地形切换控制器托管底图和地形热切换，确保零闪屏替换与资源释放
+            const ctrl = createServiceTerrainController(map, {
+              baseUrl: import.meta.env.BASE_URL ?? '/',
+              initialImagery,
+              initialTerrain,
+              initialExaggeration: styleStateRef.current.terrainExaggeration,
+              onStateChange: (nextState) => {
+                if (!mounted) return;
+                setImageryService(nextState.imagery);
+                setImageryStatus(nextState.imageryStatus);
+                setTerrainService(nextState.terrain);
+                setBasemap(nextState.renderedImagery.offlineReady ? 'natural-earth' : 'online');
+                setBasemapNotice(nextState.noticeZh ?? nextState.renderedImagery.attribution);
+                setBasemapNoticeEn(nextState.noticeEn ?? nextState.renderedImagery.attribution);
+
+                // 同步受管图层面板中的活跃底图与地形条目，保留用户上传 GeoJSON 和分析结果图层
+                setLayers((prev) => {
+                  const userLayers = prev.filter(
+                    (item) =>
+                      item.id !== EARTH_LAYER &&
+                      !item.id.startsWith(MANAGED_IMAGERY_LAYER_PREFIX) &&
+                      !item.id.startsWith(MANAGED_TERRAIN_LAYER_PREFIX) &&
+                      item.kind !== 'cesium-terrain' &&
+                      item.kind !== 'raster-dem',
+                  );
+                  const activeImageryEntry: ManagedLayerItem = {
+                    id: nextState.activeImageryLayerId ?? EARTH_LAYER,
+                    name: nextState.renderedImagery.nameZh,
+                    nameEn: nextState.renderedImagery.nameEn,
+                    kind: 'raster',
+                    visible: true,
+                    opacity: 1,
+                  };
+                  const managed: ManagedLayerItem[] = [activeImageryEntry];
+                  if (nextState.activeTerrainLayerId && nextState.terrain.kind !== 'none') {
+                    managed.push({
+                      id: nextState.activeTerrainLayerId,
+                      name: nextState.terrain.nameZh,
+                      nameEn: nextState.terrain.nameEn,
+                      kind: nextState.terrain.kind,
+                      visible: true,
+                      opacity: 1,
+                    });
+                  }
+                  return [...managed, ...userLayers];
                 });
-              }
-              if (!map.getLayer(TERRAIN_LAYER_ID)) {
-                map.addLayer({
-                  id: TERRAIN_LAYER_ID,
-                  type: 'cesium-terrain',
-                  source: TERRAIN_SOURCE_ID,
-                  paint: {
-                    'terrain-exaggeration': styleStateRef.current.terrainExaggeration,
-                    'terrain-ambient': 0.3,
-                    'terrain-light-direction': [-0.5, -0.7, 1],
-                  },
-                  layout: {
-                    'terrain-max-screen-space-error': 4,
-                  },
-                });
-              }
-              setLayers((prev) =>
-                prev.some((item) => item.id === TERRAIN_LAYER_ID)
-                  ? prev
-                  : [
-                      ...prev,
-                      {
-                        id: TERRAIN_LAYER_ID,
-                        name: '全球 3D 地形 (Quantized-Mesh)',
-                        nameEn: 'Global 3D Terrain (Quantized-Mesh)',
-                        kind: 'cesium-terrain',
-                        visible: true,
-                        opacity: 1,
-                        sourceId: TERRAIN_SOURCE_ID,
-                      },
-                    ],
-              );
-            }
+              },
+            });
+            serviceCtrlRef.current = ctrl;
+            void ctrl.initialize();
 
             // 首帧后立即刷新一次真实相机与瓦片遥测，防止空窗显示 0 tiles。
             syncCameraAndTiles();
@@ -1031,8 +1065,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         window.cancelAnimationFrame(cursorRafId);
         cursorRafId = null;
       }
-      imageryRef.current?.dispose();
-      imageryRef.current = null;
+      serviceCtrlRef.current?.dispose();
+      serviceCtrlRef.current = null;
       if (mapRef.current) {
         try {
           mapRef.current.remove();
@@ -1117,6 +1151,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           maximumLevel: 19,
         });
         setBasemapNotice('OpenStreetMap XYZ');
+        setBasemapNoticeEn('OpenStreetMap XYZ');
       } else {
         globe.addImageryLayer({
           id: layerId,
@@ -1124,16 +1159,29 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           type: 'xyz',
         });
         setBasemapNotice('Natural Earth II');
+        setBasemapNoticeEn('Natural Earth II');
       }
       return;
     }
-    if (imageryRef.current) {
-      imageryRef.current.setOnline(next === 'online');
-    } else if (mapRef.current && next === 'online') {
-      imageryRef.current = connectWorkbenchImagery(mapRef.current, import.meta.env, (credit) => {
-        setBasemapNotice(credit.notice ?? credit.attribution);
-      });
+    if (serviceCtrlRef.current) {
+      const target =
+        next === 'natural-earth'
+          ? getImageryServicePreset('natural-earth-offline')
+          : imageryService.offlineReady
+            ? getImageryServicePreset(DEFAULT_IMAGERY_SERVICE_ID)
+            : imageryService;
+      void serviceCtrlRef.current.applyImagery(target);
     }
+  };
+
+  const handleSelectImageryService = (service: ImageryServicePreset): void => {
+    setImageryService(service);
+    void serviceCtrlRef.current?.applyImagery(service);
+  };
+
+  const handleSelectTerrainService = (service: TerrainServicePreset): void => {
+    setTerrainService(service);
+    serviceCtrlRef.current?.applyTerrain(service);
   };
 
   const handleToggleLayerVisible = (layerId: string): void => {
@@ -1182,7 +1230,9 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
   const handleChangeTerrainExaggeration = (value: number): void => {
     setStyleState((prev) => ({ ...prev, terrainExaggeration: value }));
-    if (mapRef.current) {
+    if (serviceCtrlRef.current) {
+      serviceCtrlRef.current.setExaggeration(value);
+    } else if (mapRef.current) {
       mapRef.current.setTerrainExaggeration(value);
     }
   };
@@ -1511,7 +1561,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       const map = mapRef.current;
       if (map) {
         if (patch.terrainExaggeration !== undefined && scene.hasTerrain) {
-          map.setTerrainExaggeration(next.terrainExaggeration);
+          if (serviceCtrlRef.current) {
+            serviceCtrlRef.current.setExaggeration(next.terrainExaggeration);
+          } else {
+            map.setTerrainExaggeration(next.terrainExaggeration);
+          }
         }
         const targetFill = map.getLayer('studio-analysis-fill')
           ? 'studio-analysis-fill'
@@ -1561,7 +1615,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     }
   };
 
-  // 实时生成 TypeScript 代码（随语言切换实时更新代码注释语言）
+  // 实时生成 TypeScript 代码（随语言、地图服务与三维地形切换实时更新）
   const liveCode = useMemo(
     () =>
       generateLiveWorkbenchCode(
@@ -1570,6 +1624,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           mode: viewMode,
           camera,
           basemap,
+          imageryService: scene.engine === 'map-full' ? imageryService : undefined,
+          terrainService: scene.engine === 'map-full' ? terrainService : undefined,
           layers,
           style: styleState,
           effects,
@@ -1578,12 +1634,29 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         },
         locale,
       ),
-    [sceneId, viewMode, camera, basemap, layers, styleState, effects, activeTool, lastAnalysis, locale],
+    [
+      sceneId,
+      scene.engine,
+      viewMode,
+      camera,
+      basemap,
+      imageryService,
+      terrainService,
+      layers,
+      styleState,
+      effects,
+      activeTool,
+      lastAnalysis,
+      locale,
+    ],
   );
 
   const displayBasemapNotice = useMemo(
-    () => localizeBasemapNotice(basemapNotice, locale),
-    [basemapNotice, locale],
+    () =>
+      locale === 'en'
+        ? localizeBasemapNotice(basemapNoticeEn, 'en')
+        : basemapNotice,
+    [basemapNotice, basemapNoticeEn, locale],
   );
 
   const handleZoomStep = (delta: number): void => {
@@ -1627,6 +1700,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         basemap={basemap}
         onChangeBasemap={handleChangeBasemap}
         basemapNotice={displayBasemapNotice}
+        imageryService={imageryService}
+        imageryStatus={imageryStatus}
+        onSelectImageryService={handleSelectImageryService}
+        terrainService={terrainService}
+        onSelectTerrainService={handleSelectTerrainService}
         layers={layers}
         onToggleLayerVisible={handleToggleLayerVisible}
         onChangeLayerOpacity={handleChangeLayerOpacity}
@@ -1869,7 +1947,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         onSelectTab={setInspectorTab}
         viewMode={viewMode}
         supportsExtrusion={scene.hasExtrusionBuildings}
-        supportsTerrain={scene.hasTerrain}
+        supportsTerrain={scene.hasTerrain && terrainService.kind !== 'none'}
         camera={camera}
         selectedFeature={selectedFeature}
         styleState={styleState}

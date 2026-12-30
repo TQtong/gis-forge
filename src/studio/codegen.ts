@@ -5,6 +5,12 @@
  */
 
 import { DEFAULT_TERRAIN_URL, getStudioScene } from './scenes.ts';
+import {
+  AWS_TERRARIUM_DEM_URL,
+  resolveImageryServiceUrl,
+  type ImageryServicePreset,
+  type TerrainServicePreset,
+} from './service-terrain/catalog.ts';
 import type {
   ActiveStyleState,
   AnalysisRunRecord,
@@ -28,6 +34,10 @@ export interface LiveCodegenState {
   readonly camera: CameraTelemetry;
   /** 底图预设（在线卫星影像或离线自然地球）。 */
   readonly basemap: BasemapPresetId;
+  /** 可选当前选中的具体栅格地图服务（提供后按实际协议与模板精确生成代码）。 */
+  readonly imageryService?: ImageryServicePreset;
+  /** 可选当前选中的三维地形数据源（支持 Quantized-Mesh / Raster DEM / 关闭地形）。 */
+  readonly terrainService?: TerrainServicePreset;
   /** 受管图层列表。 */
   readonly layers: readonly ManagedLayerItem[];
   /** 当前样式调节状态。 */
@@ -193,24 +203,60 @@ console.log('Picked geodetic:', pos);`;
     `});`,
     `await map.ready();`,
     ``,
-    isEn
-      ? `// Basemap imagery (active: ${state.basemap === 'online' ? 'Online Satellite Imagery' : 'Offline Natural Earth Raster'})`
-      : `// 底图影像配置（当前: ${state.basemap === 'online' ? '在线高清卫星影像' : '离线 Natural Earth 栅格'}）`,
-    `map.addSource('basemap', {`,
-    `  type: 'raster',`,
-    `  tiles: [${state.basemap === 'online' ? `'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'` : `'/natural-earth-2k.png'`}],`,
-    `});`,
-    `map.addLayer({ id: 'basemap-layer', type: 'raster', source: 'basemap' });`,
   ];
 
-  const hasTerrainLayer = state.layers.some((layer) => layer.kind === 'cesium-terrain');
-  if (hasTerrainLayer) {
+  // 底图服务代码：优先依据精确的 ImageryServicePreset 输出协议、坐标方案与瓦片模板
+  if (state.imageryService) {
+    const svc = state.imageryService;
+    const tileUrl = resolveImageryServiceUrl(svc, '/');
+    const svcLabel = isEn ? svc.nameEn : svc.nameZh;
+    lines.push(
+      isEn
+        ? `// Basemap imagery service (${svcLabel} · ${svc.protocol})`
+        : `// 地图影像服务配置（${svcLabel} · ${svc.protocol}）`,
+      `map.addSource('basemap', {`,
+      `  type: 'raster',`,
+      `  tiles: ['${tileUrl}'],`,
+    );
+    if (svc.scheme === 'geographic') {
+      lines.push(`  scheme: 'geographic',`);
+    }
+    if (svc.tmsFlipY) {
+      lines.push(`  tmsFlipY: true,`);
+    }
+    lines.push(
+      `  maxzoom: ${svc.maxzoom},`,
+      `});`,
+      `map.addLayer({ id: 'basemap-layer', type: 'raster', source: 'basemap' });`,
+    );
+  } else {
+    lines.push(
+      isEn
+        ? `// Basemap imagery (active: ${state.basemap === 'online' ? 'Online Satellite Imagery' : 'Offline Natural Earth Raster'})`
+        : `// 底图影像配置（当前: ${state.basemap === 'online' ? '在线高清卫星影像' : '离线 Natural Earth 栅格'}）`,
+      `map.addSource('basemap', {`,
+      `  type: 'raster',`,
+      `  tiles: [${state.basemap === 'online' ? `'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'` : `'/natural-earth-2k.png'`}],`,
+      `});`,
+      `map.addLayer({ id: 'basemap-layer', type: 'raster', source: 'basemap' });`,
+    );
+  }
+
+  // 三维地形代码：支持 Quantized-Mesh 1.0、原生 Raster DEM（Terrarium/Mapbox）或关闭地形
+  const terrainSvc = state.terrainService;
+  const inferredDemLayer = state.layers.some((layer) => layer.kind === 'raster-dem');
+  const inferredCesiumLayer = state.layers.some((layer) => layer.kind === 'cesium-terrain');
+
+  if (terrainSvc ? terrainSvc.kind === 'cesium-terrain' : inferredCesiumLayer) {
+    const terrainUrl = terrainSvc?.url || DEFAULT_TERRAIN_URL;
+    const terrainMaxZoom = terrainSvc?.maxzoom ?? 14;
     lines.push(
       ``,
       `// ${isEn ? 'Live Quantized-Mesh 3D terrain (GPU vertex displacement + hillshade normals)' : '真实 Quantized-Mesh 地形（GPU 顶点位移 + 法线山影）'}`,
       `map.addSource('ugis-terrain', {`,
       `  type: 'cesium-terrain',`,
-      `  url: '${DEFAULT_TERRAIN_URL}',`,
+      `  url: '${terrainUrl}',`,
+      `  maxzoom: ${terrainMaxZoom},`,
       `});`,
       `map.addLayer({`,
       `  id: 'terrain-3d',`,
@@ -218,6 +264,34 @@ console.log('Picked geodetic:', pos);`;
       `  source: 'ugis-terrain',`,
       `  paint: { 'terrain-exaggeration': ${state.style.terrainExaggeration.toFixed(1)}, 'terrain-ambient': 0.3, 'terrain-light-direction': [-0.5, -0.7, 1] },`,
       `  layout: { 'terrain-max-screen-space-error': 4 },`,
+      `});`,
+      `map.setTerrainExaggeration(${state.style.terrainExaggeration.toFixed(1)});`,
+    );
+  } else if (terrainSvc ? terrainSvc.kind === 'raster-dem' : inferredDemLayer) {
+    const demUrl = terrainSvc?.url || AWS_TERRARIUM_DEM_URL;
+    const demEncoding = terrainSvc?.encoding ?? 'terrarium';
+    const demMinZoom = terrainSvc?.minzoom ?? 0;
+    const demMaxZoom = terrainSvc?.maxzoom ?? 15;
+    lines.push(
+      ``,
+      `// ${isEn ? `Native Raster DEM 3D terrain (${demEncoding} RGB PNG · GPU vertex displacement)` : `原生 Raster DEM 三维地形（${demEncoding} RGB PNG · GPU 顶点位移）`}`,
+      `map.addSource('raster-dem-terrain', {`,
+      `  type: 'raster-dem',`,
+      `  tiles: ['${demUrl}'],`,
+      `  encoding: '${demEncoding}',`,
+      `  minzoom: ${demMinZoom},`,
+      `  maxzoom: ${demMaxZoom},`,
+    );
+    if (terrainSvc?.tmsFlipY) {
+      lines.push(`  tmsFlipY: true,`);
+    }
+    lines.push(
+      `});`,
+      `map.addLayer({`,
+      `  id: 'terrain-3d',`,
+      `  type: 'raster-dem',`,
+      `  source: 'raster-dem-terrain',`,
+      `  paint: { 'terrain-exaggeration': ${state.style.terrainExaggeration.toFixed(1)}, 'terrain-ambient': 0.3 },`,
       `});`,
       `map.setTerrainExaggeration(${state.style.terrainExaggeration.toFixed(1)});`,
     );

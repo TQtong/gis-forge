@@ -1,7 +1,7 @@
 /**
  * @file 门户与工作台共享的场景注册表与默认纯净工作台配置。
- * 当前在线体验预置案例已按需求清空（`STUDIO_SCENES.length === 0`），工作台默认启动纯净原生 WebGPU
- * `MapFull` 基础地球画布；后续按需逐项实现的场景只需追加注册至 `STUDIO_SCENES` 即可自动接入。
+ * 工作台默认提供纯净原生 WebGPU `MapFull` 基础地球画布，并在 `STUDIO_SCENES` 中注册可一键进入的实战案例；
+ * 首页传送门、路由校验与工作台场景抽屉统一读取本注册表，保持单一数据源。
  */
 
 import type { StudioSceneId, StudioViewMode, WorkbenchRailId } from './types.ts';
@@ -48,9 +48,8 @@ export const DEFAULT_TERRAIN_URL =
   'https://sooncps.xwbuilders.com/api/ugis-dataprocess/v1/terrain/NhBLlMx3/';
 
 /**
- * 无预置案例时的默认纯净工作台配置。
- * 启动基础原生 WebGPU `MapFull` 地球画布、默认全球 Quantized-Mesh 真实地形与通用交互工具，
- * 不预挂载任何演示案例资产（`STUDIO_SCENES.length === 0`）。
+ * 默认纯净工作台配置。
+ * 启动基础原生 WebGPU `MapFull` 地球画布、默认全球 Quantized-Mesh 真实地形与通用交互工具。
  */
 export const DEFAULT_WORKBENCH_SCENE: StudioSceneDefinition = {
   id: 'default',
@@ -72,9 +71,29 @@ export const DEFAULT_WORKBENCH_SCENE: StudioSceneDefinition = {
 
 /**
  * 在线体验预置场景注册表。
- * 当前按需求清零（0 个预置案例），等待后续按用户具体需求逐一构建并注册。
+ * 首页门户传送门、Hash 路由与工作台场景列表共用此表。
  */
-export const STUDIO_SCENES: readonly StudioSceneDefinition[] = [];
+export const STUDIO_SCENES: readonly StudioSceneDefinition[] = [
+  {
+    id: 'service-terrain-switch',
+    engine: 'map-full',
+    nameZh: '多源服务与三维地形切换',
+    nameEn: 'Service & Terrain Switcher',
+    tag: 'MapFull · ArcGIS / XYZ / TMS · Quantized-Mesh / Terrarium DEM',
+    descZh:
+      '在同一 WebGPU 画布中热切换多源地图瓦片服务（ArcGIS REST、OSM XYZ、CARTO、离线本地及自定义 URL）与三维地形高程源（Quantized-Mesh 1.0、AWS Terrarium RGB DEM 与平滑椭球），实时调节高程夸张并查看同步代码。',
+    descEn:
+      'Hot-swap multiple raster map services (ArcGIS REST, OSM XYZ, CARTO, offline local, and custom URLs) alongside 3D terrain elevation data (Quantized-Mesh 1.0, AWS Terrarium RGB DEM, and flat ellipsoid) on one WebGPU canvas with live exaggeration and SDK code sync.',
+    defaultMode: '3d',
+    center: [110.08, 34.485],
+    zoom: 12.2,
+    pitch: 58,
+    bearing: 18,
+    hasTerrain: true,
+    hasExtrusionBuildings: false,
+    defaultRail: 'layers',
+  },
+];
 
 /**
  * 按 ID 查找已注册的在线体验场景定义；未匹配或场景库为空时返回默认纯净工作台配置。

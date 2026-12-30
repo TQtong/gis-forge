@@ -14,6 +14,10 @@ import {
   parseUploadedGeoJSON,
 } from '../../src/studio/workbench-tools.ts';
 import { generateLiveWorkbenchCode } from '../../src/studio/codegen.ts';
+import {
+  getImageryServicePreset,
+  getTerrainServicePreset,
+} from '../../src/studio/service-terrain/catalog.ts';
 
 describe('GIS-Forge Studio spatial analysis runner', () => {
   it('executes all 9 real @gis-forge/analysis tasks and produces valid WebGPU overlays', () => {
@@ -217,5 +221,53 @@ describe('GIS-Forge Studio live code generator', () => {
     }
     expect(caughtErr).toContain('Invalid GeoJSON');
     expect(cjk.test(caughtErr)).toBe(false);
+  });
+
+  it('generates exact raster-dem, quantized-mesh, and flat ellipsoid code for switched services', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+
+    const demCodeEn = generateLiveWorkbenchCode(
+      {
+        sceneId: 'service-terrain-switch',
+        mode: '3d',
+        camera: { center: [110.08, 34.485], zoom: 12.2, pitch: 58, bearing: 18 },
+        basemap: 'online',
+        imageryService: getImageryServicePreset('osm-standard'),
+        terrainService: getTerrainServicePreset('aws-terrarium-dem'),
+        layers: [],
+        style: { primaryColor: '#38bdf8', opacity: 0.85, extrusionHeight: 140, terrainExaggeration: 1.6 },
+        effects: { atmosphere: true, clouds: false, cloudCoverage: 0.25, shadows: true, sunHour: 13.5 },
+        activeTool: 'pan',
+        lastAnalysis: null,
+      },
+      'en',
+    );
+    expect(demCodeEn).toContain('https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+    expect(demCodeEn).toContain("type: 'raster-dem'");
+    expect(demCodeEn).toContain("encoding: 'terrarium'");
+    expect(demCodeEn).toContain('setTerrainExaggeration(1.6)');
+    expect(cjk.test(demCodeEn)).toBe(false);
+
+    const flatCodeZh = generateLiveWorkbenchCode(
+      {
+        sceneId: 'service-terrain-switch',
+        mode: '25d',
+        camera: { center: [138.7274, 35.3606], zoom: 11.8, pitch: 60, bearing: -25 },
+        basemap: 'natural-earth',
+        imageryService: getImageryServicePreset('natural-earth-offline'),
+        terrainService: getTerrainServicePreset('flat-ellipsoid'),
+        layers: [],
+        style: { primaryColor: '#38bdf8', opacity: 0.85, extrusionHeight: 140, terrainExaggeration: 1.0 },
+        effects: { atmosphere: true, clouds: false, cloudCoverage: 0.25, shadows: false, sunHour: 13.5 },
+        activeTool: 'pan',
+        lastAnalysis: null,
+      },
+      'zh',
+    );
+    expect(flatCodeZh).toContain('/NaturalEarthII/{z}/{x}/{y}.jpg');
+    expect(flatCodeZh).toContain("scheme: 'geographic'");
+    expect(flatCodeZh).toContain('tmsFlipY: true');
+    expect(flatCodeZh).not.toContain("type: 'cesium-terrain'");
+    expect(flatCodeZh).not.toContain("type: 'raster-dem'");
   });
 });

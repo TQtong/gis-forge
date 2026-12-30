@@ -781,6 +781,86 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
                   actionLabel={t.home.showcaseEnter}
                 />
               ))}
+
+              {/* 单案例时配对一张交互式代码示例入口卡片，保持双栏节奏并直达 Examples Lab 代码沙盒 */}
+              {STUDIO_SCENES.length === 1 && (
+                <SpotlightCard className="flex flex-col justify-between gap-5 p-6">
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        translate="no"
+                        className="rounded-full border border-[var(--border-active)] bg-[var(--bg-elevated)] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--text-secondary)]"
+                      >
+                        Examples Lab · Live TypeScript
+                      </span>
+                      <span className="font-mono text-[11px] text-[var(--accent)]">
+                        {isEn ? 'Interactive Code' : '交互代码沙盒'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      <h3 className="font-display text-lg font-semibold text-[var(--text-primary)]">
+                        {isEn
+                          ? 'Compare Protocols & Copy Live SDK Code'
+                          : '边切换底图与地形协议，边查看可运行 SDK 代码'}
+                      </h3>
+                      <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                        {isEn
+                          ? 'Switch between ArcGIS REST, OSM XYZ, CARTO, local offline TMS, Quantized-Mesh 1.0, and AWS Terrarium RGB DEM with instant elevation sampling and custom URL validation.'
+                          : '在功能实验室中实时对照 ArcGIS REST、OSM XYZ、CARTO、离线本地瓦片与 Quantized-Mesh / AWS Terrarium DEM，支持输入任意自定义服务地址并复制同步代码。'}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)]/85 px-3 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {isEn ? 'Imagery' : '地图服务'}
+                        </div>
+                        <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                          {isEn ? '7 + Custom' : '7 预设 + 自定义'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)]/85 px-3 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {isEn ? 'Terrain' : '三维地形'}
+                        </div>
+                        <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                          QM / DEM
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)]/85 px-3 py-2">
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {isEn ? 'Landmarks' : '山地地标'}
+                        </div>
+                        <div className="mt-0.5 font-semibold text-[var(--text-primary)]">
+                          {isEn ? '4 Peaks' : '4 处险峰'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 border-t border-[var(--border)] pt-4">
+                    <a
+                      href="#examples?example=service-terrain-switch"
+                      onClick={(ev) =>
+                        handleLink(ev, 'examples', { exampleId: 'service-terrain-switch' })
+                      }
+                      className="btn-photonic inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold"
+                    >
+                      <Code2 aria-hidden="true" className="size-3.5" />
+                      <span>{isEn ? 'Open in Examples Lab' : '在功能实验室中打开'}</span>
+                    </a>
+                    <a
+                      href="#workbench"
+                      onClick={(ev) => handleLink(ev, 'workbench')}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-active)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--accent)]"
+                    >
+                      <span>{isEn ? 'Clean Base Canvas' : '进入纯净基础画布'}</span>
+                      <ArrowRight aria-hidden="true" className="size-3.5" />
+                    </a>
+                  </div>
+                </SpotlightCard>
+              )}
             </div>
           ) : (
             <SpotlightCard className="p-6 sm:p-8">

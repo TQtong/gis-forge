@@ -37,19 +37,28 @@ describe('Studio router, i18n, and telemetry store', () => {
     expect(wb).toEqual({ page: 'workbench', scene: 'default', rail: 'analysis' });
     expect(formatStudioHash(wb)).toBe('#workbench?rail=analysis');
 
+    // Registered service-terrain-switch scene round-trips cleanly with its layers rail
+    const svcScene = parseStudioHash('#workbench?scene=service-terrain-switch&rail=layers');
+    expect(svcScene).toEqual({
+      page: 'workbench',
+      scene: 'service-terrain-switch',
+      rail: 'layers',
+    });
+    expect(formatStudioHash(svcScene)).toBe('#workbench?scene=service-terrain-switch&rail=layers');
+
     // Removed legacy preset scene IDs must gracefully fall back to default workbench scene
     const stale = parseStudioHash('#workbench?scene=harbor&rail=layers');
     expect(stale).toEqual({ page: 'workbench', scene: 'default', rail: 'layers' });
     expect(formatStudioHash(stale)).toBe('#workbench?rail=layers');
 
-    const ex = parseStudioHash('#examples?example=terrain-gpu');
+    const ex = parseStudioHash('#examples?example=service-terrain-switch');
     expect(ex).toEqual({
       page: 'examples',
       scene: 'default',
       rail: 'scenes',
-      exampleId: 'terrain-gpu',
+      exampleId: 'service-terrain-switch',
     });
-    expect(formatStudioHash(ex)).toBe('#examples?example=terrain-gpu');
+    expect(formatStudioHash(ex)).toBe('#examples?example=service-terrain-switch');
 
     const apiDeep = parseStudioHash('#api?pkg=preset-full&symbol=MapFull&member=setMode');
     expect(apiDeep).toEqual({
@@ -172,16 +181,31 @@ describe('Studio router, i18n, and telemetry store', () => {
     }
   });
 
-  it('registers the foundational service-terrain-switch example while keeping default 3D terrain on base canvas', () => {
+  it('registers the foundational service-terrain-switch case across Examples, Workbench scenes, and bookmarks with CJK-free English metadata', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+
     expect(STUDIO_EXAMPLES.some((item) => item.id === 'service-terrain-switch')).toBe(true);
     const ex = STUDIO_EXAMPLES.find((item) => item.id === 'service-terrain-switch')!;
-    expect(/[\u4e00-\u9fff]/.test(ex.titleEn)).toBe(false);
-    expect(/[\u4e00-\u9fff]/.test(ex.descEn)).toBe(false);
-    expect(/[\u4e00-\u9fff]/.test(ex.getInitialCode?.('en') ?? '')).toBe(false);
-    expect(STUDIO_SCENES).toHaveLength(0);
-    expect(WORKBENCH_BOOKMARKS).toHaveLength(0);
+    expect(cjk.test(ex.titleEn)).toBe(false);
+    expect(cjk.test(ex.descEn)).toBe(false);
+    expect(cjk.test(ex.getInitialCode?.('en') ?? '')).toBe(false);
+
+    expect(STUDIO_SCENES.some((scene) => scene.id === 'service-terrain-switch')).toBe(true);
+    for (const scene of STUDIO_SCENES) {
+      expect(cjk.test(scene.nameEn)).toBe(false);
+      expect(cjk.test(scene.descEn)).toBe(false);
+      expect(cjk.test(scene.tag)).toBe(false);
+    }
+
+    expect(WORKBENCH_BOOKMARKS.length).toBe(4);
+    for (const bm of WORKBENCH_BOOKMARKS) {
+      expect(bm.sceneId).toBe('service-terrain-switch');
+      expect(cjk.test(bm.labelEn)).toBe(false);
+    }
+
     expect(DEFAULT_WORKBENCH_SCENE.hasTerrain).toBe(true);
     expect(DEFAULT_TERRAIN_URL).toContain('/terrain/NhBLlMx3/');
+    expect(getStudioScene('service-terrain-switch').id).toBe('service-terrain-switch');
     expect(getStudioScene('huashan')).toEqual(DEFAULT_WORKBENCH_SCENE);
     expect(getStudioScene()).toEqual(DEFAULT_WORKBENCH_SCENE);
   });
