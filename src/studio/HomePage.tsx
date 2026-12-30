@@ -77,14 +77,15 @@ const QUICK_CODE_SNIPPETS: Record<
     readonly labelZh: string;
     readonly labelEn: string;
     readonly fileName: string;
-    readonly code: string;
+    readonly codeZh: string;
+    readonly codeEn: string;
   }
 > = {
   mapfull: {
     labelZh: '多维 MapFull',
     labelEn: 'MapFull Morph',
     fileName: 'morph-scene.ts',
-    code: `import { MapFull } from '@gis-forge/preset-full';
+    codeZh: `import { MapFull } from '@gis-forge/preset-full';
 
 const map = new MapFull({
   container: '#map',
@@ -96,14 +97,40 @@ await map.ready();
 
 // 单画布 700ms 丝滑变形至 2.5D 倾斜视角，图层与瓦片缓存零重建
 map.setMode('25d', { duration: 700, zoom: 15.2, pitch: 52 });`,
+    codeEn: `import { MapFull } from '@gis-forge/preset-full';
+
+const map = new MapFull({
+  container: '#map',
+  mode: '3d',
+  center: [121.495, 31.24],
+  zoom: 2.35,
+});
+await map.ready();
+
+// Morph smoothly to a tilted 2.5D view in 700ms without rebuilding layers or tile caches
+map.setMode('25d', { duration: 700, zoom: 15.2, pitch: 52 });`,
   },
   analysis: {
     labelZh: '自研空间分析',
     labelEn: 'Spatial Analysis',
     fileName: 'spatial-ops.ts',
-    code: `import { BufferOps, BooleanOps, GridOps } from '@gis-forge/analysis';
+    codeZh: `import { BufferOps, BooleanOps, GridOps } from '@gis-forge/analysis';
 
 // 零外部依赖：WGS84 Vincenty 缓冲 + Martinez 多边形布尔交集
+const zone = BufferOps.pointBuffer(poiFeature, 800, 64);
+const overlap = BooleanOps.martinezBoolean(
+  zone, parcelPolygon, 'intersection',
+);
+const hexes = GridOps.hexGrid(
+  { west: 116.37, south: 39.89, east: 116.43, north: 39.93 },
+  0.008,
+);
+
+map.addSource('analysis-out', { type: 'geojson', data: overlap });
+map.addLayer({ id: 'analysis-fill', type: 'fill', source: 'analysis-out' });`,
+    codeEn: `import { BufferOps, BooleanOps, GridOps } from '@gis-forge/analysis';
+
+// Zero external dependencies: WGS84 Vincenty buffer + Martinez polygon boolean intersection
 const zone = BufferOps.pointBuffer(poiFeature, 800, 64);
 const overlap = BooleanOps.martinezBoolean(
   zone, parcelPolygon, 'intersection',
@@ -120,7 +147,18 @@ map.addLayer({ id: 'analysis-fill', type: 'fill', source: 'analysis-out' });`,
     labelZh: '物理地球 Globe3D',
     labelEn: 'Globe3D',
     fileName: 'orbital-globe.ts',
-    code: `import { Globe3D } from '@gis-forge/preset-3d';
+    codeZh: `import { Globe3D } from '@gis-forge/preset-3d';
+
+const globe = new Globe3D({
+  container: '#globe',
+  center: [116.3974, 39.9093],
+  altitude: 16_000_000,
+  atmosphere: true,
+  skybox: true,
+});
+await globe.ready();
+globe.setEffects({ clouds: { enabled: true, coverage: 0.35 }, shadows: { enabled: true } });`,
+    codeEn: `import { Globe3D } from '@gis-forge/preset-3d';
 
 const globe = new Globe3D({
   container: '#globe',
@@ -136,9 +174,16 @@ globe.setEffects({ clouds: { enabled: true, coverage: 0.35 }, shadows: { enabled
     labelZh: 'WGSL 着色器扩展',
     labelEn: 'WGSL Hook',
     fileName: 'custom-hook.ts',
-    code: `import { ShaderAssembler } from '@gis-forge/gpu';
+    codeZh: `import { ShaderAssembler } from '@gis-forge/gpu';
 
 // 模块化 WGSL 注入，所有扩展回调经 ExtensionLifecycle 自动熔断隔离
+assembler.registerHook('fragment_color_after_style', \`
+  let pulse = 0.14 * sin(frame.time * 3.0);
+  color = vec4<f32>(color.rgb + vec3<f32>(0.0, pulse, pulse * 0.8), color.a);
+\`);`,
+    codeEn: `import { ShaderAssembler } from '@gis-forge/gpu';
+
+// Modular WGSL hook injection with ExtensionLifecycle fault isolation
 assembler.registerHook('fragment_color_after_style', \`
   let pulse = 0.14 * sin(frame.time * 3.0);
   color = vec4<f32>(color.rgb + vec3<f32>(0.0, pulse, pulse * 0.8), color.a);
@@ -327,9 +372,10 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
   };
 
   const activeSnippet = QUICK_CODE_SNIPPETS[codeTab];
+  const activeSnippetCode = isEn ? activeSnippet.codeEn : activeSnippet.codeZh;
 
   const handleCopyCode = (): void => {
-    void navigator.clipboard?.writeText(activeSnippet.code).catch(() => undefined);
+    void navigator.clipboard?.writeText(activeSnippetCode).catch(() => undefined);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
   };
@@ -1033,7 +1079,7 @@ export function HomePage({ locale, onNavigate }: HomePageProps): ReactElement {
                 })}
               </div>
 
-              <HighlightedCodeBlock code={activeSnippet.code} />
+              <HighlightedCodeBlock code={activeSnippetCode} />
             </div>
           </div>
         </RevealSection>

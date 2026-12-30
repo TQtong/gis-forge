@@ -149,8 +149,10 @@ export interface AnalysisRunRecord {
 
 /** 引擎监控台实时遥测快照（由真实 WebGPU 渲染循环写入）。 */
 export interface EngineTelemetrySnapshot {
-  /** 数据来源标识（如 Home Preview / MapFull Workbench / Globe3D / Sandcastle）。 */
+  /** 数据来源中文标识（如 首页预览 / MapFull 工作台 / Globe3D / Sandcastle）。 */
   readonly sourceName: string;
+  /** 数据来源英文标识（可选，未提供时回退至 `sourceName`）。 */
+  readonly sourceNameEn?: string;
   /** 当前活跃投影模式。 */
   readonly mode: StudioViewMode;
   /** 实时帧率（FPS）。 */
@@ -165,8 +167,10 @@ export interface EngineTelemetrySnapshot {
   readonly layerCount: number;
   /** 浏览器是否支持原生 WebGPU。 */
   readonly webgpuAvailable: boolean;
-  /** WebGPU 适配器/渲染器摘要信息。 */
+  /** WebGPU 适配器/渲染器中文摘要信息。 */
   readonly adapterLabel: string;
+  /** WebGPU 适配器/渲染器英文摘要信息（可选，未提供时回退至 `adapterLabel`）。 */
+  readonly adapterLabelEn?: string;
   /** 深度策略（GIS-Forge 强制有限远平面 Reversed-Z）。 */
   readonly depthMode: 'Finite Reversed-Z (clear=0.0, greater-equal)';
   /** 最近 30 次采样的 FPS 历史序列。 */

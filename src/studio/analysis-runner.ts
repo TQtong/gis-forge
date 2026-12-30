@@ -23,7 +23,7 @@ import type {
   PolygonGeometry,
   Position,
 } from '../packages/core/src/types/index.ts';
-import type { AnalysisRunRecord, AnalysisTaskId } from './types.ts';
+import type { AnalysisRunRecord, AnalysisTaskId, StudioLocale } from './types.ts';
 import {
   ANALYSIS_CATALOG,
   getAnalysisSpec,
@@ -36,14 +36,14 @@ export { ANALYSIS_CATALOG, getAnalysisSpec, type AnalysisTaskSpec };
 const DEFAULT_ANALYSIS_POINTS: FeatureCollection<PointGeometry> = {
   type: 'FeatureCollection',
   features: [
-    { type: 'Feature', id: 'poi-1', geometry: { type: 'Point', coordinates: [116.3974, 39.9093] }, properties: { name: '中心采样点', value: 92, elevation: 54, population: 18500, color: '#38bdf8' } },
-    { type: 'Feature', id: 'poi-2', geometry: { type: 'Point', coordinates: [116.379, 39.918] }, properties: { name: '西北采样点', value: 68, elevation: 62, population: 12400, color: '#38bdf8' } },
-    { type: 'Feature', id: 'poi-3', geometry: { type: 'Point', coordinates: [116.418, 39.916] }, properties: { name: '东北采样点', value: 86, elevation: 48, population: 22100, color: '#38bdf8' } },
-    { type: 'Feature', id: 'poi-4', geometry: { type: 'Point', coordinates: [116.412, 39.896] }, properties: { name: '东南采样点', value: 54, elevation: 44, population: 9800, color: '#38bdf8' } },
-    { type: 'Feature', id: 'poi-5', geometry: { type: 'Point', coordinates: [116.382, 39.898] }, properties: { name: '西南采样点', value: 41, elevation: 58, population: 6200, color: '#38bdf8' } },
-    { type: 'Feature', id: 'poi-6', geometry: { type: 'Point', coordinates: [116.396, 39.927] }, properties: { name: '北侧采样点', value: 77, elevation: 67, population: 14900, color: '#38bdf8' } },
-    { type: 'Feature', id: 'poi-7', geometry: { type: 'Point', coordinates: [116.426, 39.905] }, properties: { name: '东侧采样点', value: 63, elevation: 45, population: 11200, color: '#38bdf8' } },
-    { type: 'Feature', id: 'poi-8', geometry: { type: 'Point', coordinates: [116.372, 39.907] }, properties: { name: '西侧采样点', value: 95, elevation: 56, population: 24300, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-1', geometry: { type: 'Point', coordinates: [116.3974, 39.9093] }, properties: { name: '中心采样点', nameEn: 'Center Sample', value: 92, elevation: 54, population: 18500, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-2', geometry: { type: 'Point', coordinates: [116.379, 39.918] }, properties: { name: '西北采样点', nameEn: 'NW Sample', value: 68, elevation: 62, population: 12400, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-3', geometry: { type: 'Point', coordinates: [116.418, 39.916] }, properties: { name: '东北采样点', nameEn: 'NE Sample', value: 86, elevation: 48, population: 22100, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-4', geometry: { type: 'Point', coordinates: [116.412, 39.896] }, properties: { name: '东南采样点', nameEn: 'SE Sample', value: 54, elevation: 44, population: 9800, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-5', geometry: { type: 'Point', coordinates: [116.382, 39.898] }, properties: { name: '西南采样点', nameEn: 'SW Sample', value: 41, elevation: 58, population: 6200, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-6', geometry: { type: 'Point', coordinates: [116.396, 39.927] }, properties: { name: '北侧采样点', nameEn: 'North Sample', value: 77, elevation: 67, population: 14900, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-7', geometry: { type: 'Point', coordinates: [116.426, 39.905] }, properties: { name: '东侧采样点', nameEn: 'East Sample', value: 63, elevation: 45, population: 11200, color: '#38bdf8' } },
+    { type: 'Feature', id: 'poi-8', geometry: { type: 'Point', coordinates: [116.372, 39.907] }, properties: { name: '西侧采样点', nameEn: 'West Sample', value: 95, elevation: 56, population: 24300, color: '#38bdf8' } },
   ],
 };
 
@@ -64,7 +64,7 @@ const DEFAULT_ANALYSIS_PARCELS: FeatureCollection<PolygonGeometry> = {
           [116.381, 39.898],
         ]],
       },
-      properties: { name: '分析多边形 A', zone: 'ZoneA', color: '#38bdf8' },
+      properties: { name: '分析多边形 A', nameEn: 'Analysis Polygon A', zone: 'ZoneA', color: '#38bdf8' },
     },
     {
       type: 'Feature',
@@ -79,7 +79,7 @@ const DEFAULT_ANALYSIS_PARCELS: FeatureCollection<PolygonGeometry> = {
           [116.394, 39.903],
         ]],
       },
-      properties: { name: '分析多边形 B', zone: 'ZoneB', color: '#22c55e' },
+      properties: { name: '分析多边形 B', nameEn: 'Analysis Polygon B', zone: 'ZoneB', color: '#22c55e' },
     },
   ],
 };
@@ -96,6 +96,8 @@ export interface AnalysisRunInput {
   readonly customPoints?: readonly (readonly [number, number])[];
   /** 可选真实地形高程采样回调（由 MapFull.getTerrainHeight 提供）。 */
   readonly sampleElevation?: (lon: number, lat: number) => number | null;
+  /** 可选界面语言（用于本地化输出要素的 `properties.name`，默认 `'zh'`）。 */
+  readonly locale?: StudioLocale;
 }
 
 /** 单次空间分析执行输出（包含 WebGPU 可渲染的矢量图层数据与统计摘要）。 */
@@ -312,19 +314,24 @@ function polygonsToOutlineLines(
 function buildLocalizedPoints(
   center: readonly [number, number],
   count = 8,
+  isEn = false,
 ): FeatureCollection<PointGeometry> {
   const baseCenter = [116.3974, 39.9093] as const;
   const dLon = center[0] - baseCenter[0];
   const dLat = center[1] - baseCenter[1];
-  const shifted: Feature<PointGeometry>[] = DEFAULT_ANALYSIS_POINTS.features.map((f, idx) => ({
-    type: 'Feature',
-    id: f.id ?? `loc-poi-${idx}`,
-    geometry: {
-      type: 'Point',
-      coordinates: [f.geometry.coordinates[0]! + dLon, f.geometry.coordinates[1]! + dLat],
-    },
-    properties: { ...(f.properties ?? {}) },
-  }));
+  const shifted: Feature<PointGeometry>[] = DEFAULT_ANALYSIS_POINTS.features.map((f, idx) => {
+    const rawProps = (f.properties ?? {}) as Record<string, unknown>;
+    const displayName = isEn ? String(rawProps.nameEn ?? rawProps.name ?? '') : String(rawProps.name ?? '');
+    return {
+      type: 'Feature',
+      id: f.id ?? `loc-poi-${idx}`,
+      geometry: {
+        type: 'Point',
+        coordinates: [f.geometry.coordinates[0]! + dLon, f.geometry.coordinates[1]! + dLat],
+      },
+      properties: { ...rawProps, name: displayName },
+    };
+  });
 
   // 若请求的密度大于内置 8 点，使用黄金角螺旋在视口内确定性补充均匀分布采样点
   for (let i = shifted.length; i < count; i++) {
@@ -338,7 +345,7 @@ function buildLocalizedPoints(
       id: `gen-poi-${i + 1}`,
       geometry: { type: 'Point', coordinates: [lon, lat] },
       properties: {
-        name: `观测节点 #${i + 1}`,
+        name: isEn ? `Observation #${i + 1}` : `观测节点 #${i + 1}`,
         value: score,
         population: 6000 + score * 210,
         color: '#38bdf8',
@@ -353,26 +360,32 @@ function buildLocalizedPoints(
  * 根据当前中心生成两块相交的规划多边形，供布尔运算测试使用。
  *
  * @param center - 目标中心 [lon, lat]
+ * @param isEn - 是否使用英文名称
  * @returns 两块相交多边形 [polyA, polyB]
  */
 function buildLocalizedParcels(
   center: readonly [number, number],
+  isEn = false,
 ): readonly [Feature<PolygonGeometry>, Feature<PolygonGeometry>] {
   const baseCenter = [116.3974, 39.9093] as const;
   const dLon = center[0] - baseCenter[0];
   const dLat = center[1] - baseCenter[1];
 
-  const shiftPoly = (f: Feature<PolygonGeometry>): Feature<PolygonGeometry> => ({
-    type: 'Feature',
-    id: f.id,
-    geometry: {
-      type: 'Polygon',
-      coordinates: f.geometry.coordinates.map((ring) =>
-        ring.map((pt) => [pt[0]! + dLon, pt[1]! + dLat] as Position),
-      ),
-    },
-    properties: { ...(f.properties ?? {}) },
-  });
+  const shiftPoly = (f: Feature<PolygonGeometry>): Feature<PolygonGeometry> => {
+    const rawProps = (f.properties ?? {}) as Record<string, unknown>;
+    const displayName = isEn ? String(rawProps.nameEn ?? rawProps.name ?? '') : String(rawProps.name ?? '');
+    return {
+      type: 'Feature',
+      id: f.id,
+      geometry: {
+        type: 'Polygon',
+        coordinates: f.geometry.coordinates.map((ring) =>
+          ring.map((pt) => [pt[0]! + dLon, pt[1]! + dLat] as Position),
+        ),
+      },
+      properties: { ...rawProps, name: displayName },
+    };
+  };
 
   return [
     shiftPoly(DEFAULT_ANALYSIS_PARCELS.features[0]!),
@@ -390,6 +403,7 @@ function buildLocalizedParcels(
  * @stability internal
  */
 export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOutput {
+  const isEn = input.locale === 'en';
   const spec = getAnalysisSpec(input.taskId);
   const safeParam = clampFinite(input.paramValue, spec.minParam, spec.maxParam, spec.defaultParam);
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -418,7 +432,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
           type: 'Feature',
           id: `buf-seed-${sIdx}`,
           geometry: { type: 'Point', coordinates: [coord[0], coord[1]] },
-          properties: { name: `缓冲中心 #${sIdx + 1}`, radiusM: safeParam },
+          properties: { name: isEn ? `Buffer Center #${sIdx + 1}` : `缓冲中心 #${sIdx + 1}`, radiusM: safeParam },
         };
         seedFeatures.push(ptFeature);
 
@@ -429,7 +443,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
               ...poly,
               id: `buf-ring-${sIdx}-${rIdx}`,
               properties: {
-                name: `${Math.round(radiusM)}m 测地缓冲区`,
+                name: isEn ? `${Math.round(radiusM)}m Geodesic Buffer` : `${Math.round(radiusM)}m 测地缓冲区`,
                 radiusM: Math.round(radiusM),
                 color: CHOROPLETH_PALETTE[rIdx % CHOROPLETH_PALETTE.length],
               },
@@ -449,7 +463,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
     case 'boolean': {
       const opIdx = Math.round(safeParam) % BOOLEAN_OP_MODES.length;
       const op = BOOLEAN_OP_MODES[opIdx]!;
-      const [polyA, polyB] = buildLocalizedParcels(input.center);
+      const [polyA, polyB] = buildLocalizedParcels(input.center, isEn);
       const result = BooleanOps.martinezBoolean(polyA, polyB, op);
       polygons = {
         type: 'FeatureCollection',
@@ -458,7 +472,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
           id: `bool-${op}-${i}`,
           properties: {
             operation: op,
-            name: `布尔运算结果 (${op}) #${i + 1}`,
+            name: isEn ? `Boolean Result (${op}) #${i + 1}` : `布尔运算结果 (${op}) #${i + 1}`,
             color: spec.fillColor,
           },
         })),
@@ -476,7 +490,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
     case 'contour': {
       const { dem, usedRealTerrain } = buildAnalysisDEM(input.center, input.sampleElevation);
       // 同时调用 IDW 对局部观测点执行插值，验证空间插值与等高线双链路
-      const localized = buildLocalizedPoints(input.center, 8);
+      const localized = buildLocalizedPoints(input.center, 8, isEn);
       const weighted: WeightedPoint[] = localized.features.map((f) => ({
         x: f.geometry.coordinates[0]!,
         y: f.geometry.coordinates[1]!,
@@ -501,7 +515,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
     case 'voronoi': {
       const pointCount = Math.round(safeParam);
       const bbox = buildCenterBBox(input.center, ANALYSIS_SPAN_LON, ANALYSIS_SPAN_LAT);
-      const localized = buildLocalizedPoints(input.center, pointCount);
+      const localized = buildLocalizedPoints(input.center, pointCount, isEn);
       // 补充 4 个外框辅助锚点，避免外围种子点因邻接三角形不足 3 个被跳过
       const positions: Position[] = [
         ...localized.features.map((f) => f.geometry.coordinates),
@@ -519,7 +533,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
           id: `voronoi-cell-${idx}`,
           properties: {
             ...(f.properties ?? {}),
-            name: `泰森服务区 #${idx + 1}`,
+            name: isEn ? `Voronoi Zone #${idx + 1}` : `泰森服务区 #${idx + 1}`,
             color: CHOROPLETH_PALETTE[idx % CHOROPLETH_PALETTE.length],
           },
         }));
@@ -537,7 +551,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
       const cosLat = Math.max(0.25, Math.cos((input.center[1] * Math.PI) / 180));
       const cellDeg = safeParam / (111_320 * cosLat);
       const rawHex = GridOps.hexGrid(bbox, Math.max(0.0015, cellDeg));
-      const localized = buildLocalizedPoints(input.center, 16);
+      const localized = buildLocalizedPoints(input.center, 16, isEn);
       const counted = AggregationOps.count(rawHex, localized);
 
       const nonEmptyCount = counted.features.filter((f) => Number(f.properties?.count ?? 0) > 0).length;
@@ -551,7 +565,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
             id: `hex-${idx}`,
             properties: {
               ...(f.properties ?? {}),
-              name: `六角单元 #${idx + 1}`,
+              name: isEn ? `Hex Cell #${idx + 1}` : `六角单元 #${idx + 1}`,
               color: CHOROPLETH_PALETTE[grade],
             },
           };
@@ -589,7 +603,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
             id: 'viewshed-observer',
             geometry: { type: 'Point', coordinates: [input.center[0], input.center[1]] },
             properties: {
-              name: `通视观察点 (+${Math.round(safeParam)} m)`,
+              name: isEn ? `Viewshed Observer (+${Math.round(safeParam)} m)` : `通视观察点 (+${Math.round(safeParam)} m)`,
               observerHeight: safeParam,
               color: '#f59e0b',
             },
@@ -631,7 +645,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
       const numClasses = Math.round(safeParam);
       const bbox = buildCenterBBox(input.center, ANALYSIS_SPAN_LON * 0.85, ANALYSIS_SPAN_LAT * 0.85);
       const grid = GridOps.squareGrid(bbox, 0.009);
-      const localized = buildLocalizedPoints(input.center, 16);
+      const localized = buildLocalizedPoints(input.center, 16, isEn);
       // 为每个网格单元计算与最近点的加权指标值，然后运行 Fisher-Jenks 断裂
       const scores: number[] = grid.features.map((poly, idx) => {
         const ring = poly.geometry.coordinates[0]!;
@@ -684,7 +698,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
         (bbox.north - bbox.south) / dim,
       );
       const zones = GridOps.squareGrid(bbox, cellSize);
-      const localized = buildLocalizedPoints(input.center, 18);
+      const localized = buildLocalizedPoints(input.center, 18, isEn);
       const withCount = AggregationOps.count(zones, localized);
       const withAvg = AggregationOps.avg(withCount, localized, 'value');
       const withSum = AggregationOps.sum(withAvg, localized, 'population');
@@ -699,7 +713,7 @@ export function runSpatialAnalysis(input: AnalysisRunInput): AnalysisExecutionOu
           ...f,
           id: `agg-zone-${idx}`,
           properties: {
-            name: `统计片区 #${idx + 1}`,
+            name: isEn ? `Summary Zone #${idx + 1}` : `统计片区 #${idx + 1}`,
             count,
             avgValue: typeof avg === 'number' ? Number(avg.toFixed(1)) : 0,
             totalPopulation: typeof popSum === 'number' ? Math.round(popSum) : 0,

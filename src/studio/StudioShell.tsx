@@ -257,8 +257,8 @@ export function StudioShell({
           <button
             type="button"
             onClick={onToggleLocale}
-            title={locale === 'en' ? '切换为中文' : 'Switch to English'}
-            aria-label={locale === 'en' ? '切换为中文' : 'Switch to English'}
+            title={locale === 'en' ? 'Switch to Chinese' : '切换为英文'}
+            aria-label={locale === 'en' ? 'Switch to Chinese' : '切换为英文'}
             className="flex h-8 items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--bg-input)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)]"
           >
             <Languages aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />

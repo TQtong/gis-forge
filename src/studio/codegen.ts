@@ -12,6 +12,7 @@ import type {
   CameraTelemetry,
   EnvironmentEffectsState,
   ManagedLayerItem,
+  StudioLocale,
   StudioSceneId,
   StudioViewMode,
   WorkbenchToolId,
@@ -44,12 +45,15 @@ export interface LiveCodegenState {
  *
  * @param record - 最近一次空间分析记录
  * @param center - 当前中心经纬度
+ * @param locale - 代码注释语言
  * @returns 可直接运行的分析代码片段
  */
 function buildAnalysisCodeBlock(
   record: AnalysisRunRecord,
   center: readonly [number, number],
+  locale: StudioLocale,
 ): string {
+  const isEn = locale === 'en';
   const lon = center[0].toFixed(4);
   const lat = center[1].toFixed(4);
   const p = Math.round(record.paramValue);
@@ -60,7 +64,7 @@ function buildAnalysisCodeBlock(
 
 const ring = BufferOps.pointBuffer(
   { type: 'Feature', geometry: { type: 'Point', coordinates: [${lon}, ${lat}] }, properties: {} },
-  ${p}, // WGS84 Vincenty 测地线半径（米）
+  ${p}, // ${isEn ? 'WGS84 Vincenty geodesic radius (m)' : 'WGS84 Vincenty 测地线半径（米）'}
   64,
 );
 if (ring) {
@@ -98,18 +102,18 @@ map.addLayer({ id: 'analysis-hex-fill', type: 'fill', source: 'analysis-hex', pa
 const vis = RasterOps.viewshed(demGrid, {
   observerRow: 10,
   observerCol: 10,
-  observerHeight: ${p}, // 观察者架高（米）
+  observerHeight: ${p}, // ${isEn ? 'Observer height above ground (m)' : '观察者架高（米）'}
   maxRadius: 10,
 });`;
     case 'slope':
       return `import { RasterOps } from '@gis-forge/analysis';
 
-const slopeDeg = RasterOps.slope(demGrid, 1.0); // Horn 3×3 梯度核
-// 筛选坡度 >= ${p}° 的陡坡风险单元并渲染为 WebGPU 矢量图层`;
+const slopeDeg = RasterOps.slope(demGrid, 1.0); // ${isEn ? 'Horn 3×3 gradient kernel' : 'Horn 3×3 梯度核'}
+// ${isEn ? `Filter steep risk cells with slope >= ${p}° and render as a WebGPU vector layer` : `筛选坡度 >= ${p}° 的陡坡风险单元并渲染为 WebGPU 矢量图层`}`;
     case 'jenks':
       return `import { ClassificationOps } from '@gis-forge/analysis';
 
-const breaks = ClassificationOps.jenks(cellScores, ${p}); // Fisher-Jenks 动态规划最优断裂`;
+const breaks = ClassificationOps.jenks(cellScores, ${p}); // ${isEn ? 'Fisher-Jenks dynamic programming natural breaks' : 'Fisher-Jenks 动态规划最优断裂'}`;
     case 'aggregate':
       return `import { GridOps, AggregationOps } from '@gis-forge/analysis';
 
@@ -122,11 +126,16 @@ const summary = AggregationOps.avg(AggregationOps.count(zones, points), points, 
  * 根据当前工作台状态实时生成完整的 TypeScript SDK 代码字符串。
  *
  * @param state - 工作台当前场景、相机、图层、特效与分析快照
+ * @param locale - 代码注释语言（默认 `'zh'`）
  * @returns 可直接复制粘贴的 TypeScript 代码
- * @example const code = generateLiveWorkbenchCode(state)
+ * @example const code = generateLiveWorkbenchCode(state, 'en')
  * @stability internal
  */
-export function generateLiveWorkbenchCode(state: LiveCodegenState): string {
+export function generateLiveWorkbenchCode(
+  state: LiveCodegenState,
+  locale: StudioLocale = 'zh',
+): string {
+  const isEn = locale === 'en';
   const scene = getStudioScene(state.sceneId);
   const lon = state.camera.center[0].toFixed(4);
   const lat = state.camera.center[1].toFixed(4);
@@ -138,7 +147,7 @@ export function generateLiveWorkbenchCode(state: LiveCodegenState): string {
   if (scene.engine === 'globe-3d') {
     const hh = Math.floor(state.effects.sunHour).toString().padStart(2, '0');
     const mm = Math.round((state.effects.sunHour % 1) * 60).toString().padStart(2, '0');
-    return `// GIS-Forge Globe3D 实时同步代码（纯 WebGPU · 有限 Reversed-Z）
+    return `// ${isEn ? 'GIS-Forge Globe3D Live Sync Code (Native WebGPU · Finite Reversed-Z)' : 'GIS-Forge Globe3D 实时同步代码（纯 WebGPU · 有限 Reversed-Z）'}
 import { Globe3D } from '@gis-forge/preset-3d';
 
 const globe = new Globe3D({
@@ -155,7 +164,7 @@ const globe = new Globe3D({
 });
 await globe.ready();
 
-// 物理大气、体积云与星历太阳光照配置
+// ${isEn ? 'Physical atmosphere, volumetric clouds, and ephemeris solar lighting' : '物理大气、体积云与星历太阳光照配置'}
 globe.setEffects({
   atmosphere: { enabled: ${state.effects.atmosphere} },
   clouds: { enabled: ${state.effects.clouds}, coverage: ${state.effects.cloudCoverage.toFixed(2)} },
@@ -163,7 +172,7 @@ globe.setEffects({
 });
 globe.setDateTime(new Date('2026-06-21T${hh}:${mm}:00+08:00'));
 
-// 屏幕坐标反算 WGS84 经纬度（射线-椭球体精确求交）
+// ${isEn ? 'Unproject screen coordinates to WGS84 lon/lat (exact ray-ellipsoid intersection)' : '屏幕坐标反算 WGS84 经纬度（射线-椭球体精确求交）'}
 const pos = globe.screenToCartographic(400, 300);
 console.log('Picked geodetic:', pos);`;
   }
@@ -171,7 +180,7 @@ console.log('Picked geodetic:', pos);`;
   // MapFull 统一 2D / 2.5D / 3D 场景
   const hiddenLayers = state.layers.filter((l) => !l.visible);
   const lines: string[] = [
-    `// GIS-Forge MapFull 实时同步代码（2D / 2.5D / 3D 同画布 · WebGPU）`,
+    `// ${isEn ? 'GIS-Forge MapFull Live Sync Code (2D / 2.5D / 3D Single Surface · WebGPU)' : 'GIS-Forge MapFull 实时同步代码（2D / 2.5D / 3D 同画布 · WebGPU）'}`,
     `import { MapFull } from '@gis-forge/preset-full';`,
     ``,
     `const map = new MapFull({`,
@@ -184,7 +193,9 @@ console.log('Picked geodetic:', pos);`;
     `});`,
     `await map.ready();`,
     ``,
-    `// 底图影像配置（当前: ${state.basemap === 'online' ? '在线高清卫星影像' : '离线 Natural Earth 栅格'}）`,
+    isEn
+      ? `// Basemap imagery (active: ${state.basemap === 'online' ? 'Online Satellite Imagery' : 'Offline Natural Earth Raster'})`
+      : `// 底图影像配置（当前: ${state.basemap === 'online' ? '在线高清卫星影像' : '离线 Natural Earth 栅格'}）`,
     `map.addSource('basemap', {`,
     `  type: 'raster',`,
     `  tiles: [${state.basemap === 'online' ? `'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'` : `'/natural-earth-2k.png'`}],`,
@@ -196,7 +207,7 @@ console.log('Picked geodetic:', pos);`;
   if (hasTerrainLayer) {
     lines.push(
       ``,
-      `// 真实 Quantized-Mesh 地形（GPU 顶点位移 + 法线山影）`,
+      `// ${isEn ? 'Live Quantized-Mesh 3D terrain (GPU vertex displacement + hillshade normals)' : '真实 Quantized-Mesh 地形（GPU 顶点位移 + 法线山影）'}`,
       `map.addSource('ugis-terrain', {`,
       `  type: 'cesium-terrain',`,
       `  url: '${DEFAULT_TERRAIN_URL}',`,
@@ -218,7 +229,7 @@ console.log('Picked geodetic:', pos);`;
   if (hasExtrusionLayer) {
     lines.push(
       ``,
-      `// 三维拉伸建筑群 + GPU Color-ID 异步拾取`,
+      `// ${isEn ? '3D extruded buildings + async GPU Color-ID picking' : '三维拉伸建筑群 + GPU Color-ID 异步拾取'}`,
       `map.addLayer({`,
       `  id: 'buildings-extrusion',`,
       `  type: 'fill-extrusion',`,
@@ -233,7 +244,7 @@ console.log('Picked geodetic:', pos);`;
   }
 
   if (hiddenLayers.length > 0) {
-    lines.push(``, `// 图层可见性同步`);
+    lines.push(``, `// ${isEn ? 'Layer visibility sync' : '图层可见性同步'}`);
     hiddenLayers.slice(0, 4).forEach((l) => {
       lines.push(`map.setLayoutProperty('${l.id}', 'visibility', 'none');`);
     });
@@ -241,7 +252,7 @@ console.log('Picked geodetic:', pos);`;
 
   lines.push(
     ``,
-    `// 物理大气与实时光照`,
+    `// ${isEn ? 'Physical atmosphere and real-time shadows' : '物理大气与实时光照'}`,
     `map.setAtmosphereEnabled(${state.effects.atmosphere});`,
     `map.setShadowsEnabled(${state.effects.shadows});`,
   );
@@ -249,22 +260,27 @@ console.log('Picked geodetic:', pos);`;
   if (state.activeTool === 'select-pick') {
     lines.push(
       ``,
-      `// 异步 GPU 渲染要素查询（禁止阻塞主线程）`,
+      `// ${isEn ? 'Async GPU rendered feature query (never blocks the main thread)' : '异步 GPU 渲染要素查询（禁止阻塞主线程）'}`,
       `const hits = await map.queryRenderedFeatures([x, y], { radius: 8 });`,
       `console.log('Picked features:', hits);`,
     );
   } else if (state.activeTool === 'measure-distance' || state.activeTool === 'measure-area') {
     lines.push(
       ``,
-      `// WGS84 测地线量测（零外部依赖）`,
+      `// ${isEn ? 'WGS84 geodesic measurement (zero external dependencies)' : 'WGS84 测地线量测（零外部依赖）'}`,
       `import { ${state.activeTool === 'measure-distance' ? 'geodesicLength' : 'geodesicArea'} } from '@gis-forge/core/geo';`,
       `const value = ${state.activeTool === 'measure-distance' ? 'geodesicLength(coords)' : 'geodesicArea(ring)'};`,
     );
   }
 
   if (state.lastAnalysis) {
-    lines.push(``, `// 最近执行的空间分析（${state.lastAnalysis.durationMs} ms）`);
-    lines.push(buildAnalysisCodeBlock(state.lastAnalysis, state.camera.center));
+    lines.push(
+      ``,
+      isEn
+        ? `// Latest spatial analysis (${state.lastAnalysis.durationMs} ms)`
+        : `// 最近执行的空间分析（${state.lastAnalysis.durationMs} ms）`,
+    );
+    lines.push(buildAnalysisCodeBlock(state.lastAnalysis, state.camera.center, locale));
   }
 
   return lines.join('\n');

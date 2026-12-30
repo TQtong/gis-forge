@@ -13,12 +13,16 @@ import {
 } from '../../src/studio/scenes.ts';
 import { getStudioMessages } from '../../src/studio/i18n.ts';
 import { GITHUB_REPO_URL } from '../../src/studio/StudioShell.tsx';
-import { formatWebGPUInitError } from '../../src/studio/WorkbenchPage.tsx';
+import { formatWebGPUInitError, localizeBasemapNotice } from '../../src/studio/WorkbenchPage.tsx';
 import {
+  formatTelemetryAdapterLabel,
+  formatTelemetrySourceName,
   getTelemetrySnapshot,
   publishTelemetry,
   subscribeTelemetry,
 } from '../../src/studio/telemetry-store.ts';
+import { GLOBE_PRESETS } from '../../src/components/layout/effects-presets.ts';
+import { ANALYSIS_CATALOG } from '../../src/studio/analysis-catalog.ts';
 import { WORKBENCH_BOOKMARKS } from '../../src/studio/WorkbenchLeftDrawer.tsx';
 
 describe('Studio router, i18n, and telemetry store', () => {
@@ -80,6 +84,44 @@ describe('Studio router, i18n, and telemetry store', () => {
     expect(GITHUB_REPO_URL).toBe('https://github.com/TQtong/gis-forge');
     expect(zh.home.headlineLine2.length).toBeGreaterThan(0);
     expect(en.home.headlineLine2.length).toBeGreaterThan(0);
+
+    // Every English UI message except the language-switch button ("中文") must contain zero CJK characters
+    const cjk = /[\u4e00-\u9fff]/;
+    for (const [section, group] of Object.entries(en)) {
+      for (const [key, val] of Object.entries(group as Record<string, string>)) {
+        if (section === 'nav' && key === 'switchLocale') continue;
+        expect(cjk.test(val), `Unexpected CJK in en.${section}.${key}: ${val}`).toBe(false);
+      }
+    }
+
+    // All Globe3D presets and analysis units must provide CJK-free English labels
+    for (const preset of GLOBE_PRESETS) {
+      expect(preset.labelEn.length).toBeGreaterThan(0);
+      expect(cjk.test(preset.labelEn), `Unexpected CJK in preset ${preset.id}`).toBe(false);
+    }
+    for (const spec of ANALYSIS_CATALOG) {
+      const unitEn = spec.paramUnitEn ?? spec.paramUnit;
+      expect(cjk.test(unitEn), `Unexpected CJK in analysis unit for ${spec.id}: ${unitEn}`).toBe(false);
+      expect(cjk.test(spec.nameEn)).toBe(false);
+      expect(cjk.test(spec.descEn)).toBe(false);
+      expect(cjk.test(spec.paramLabelEn)).toBe(false);
+    }
+
+    // Imagery notices and telemetry labels must localize cleanly to English
+    expect(localizeBasemapNotice('正在加载在线影像', 'en')).toBe('Loading online imagery');
+    expect(localizeBasemapNotice('当前离线', 'en')).toBe('Offline');
+    expect(localizeBasemapNotice('部分影像加载失败，正在重试', 'en')).toBe('Some imagery tiles failed, retrying');
+    expect(localizeBasemapNotice('正在加载在线影像', 'zh')).toBe('正在加载在线影像');
+
+    publishTelemetry({
+      sourceName: '在线工作台 · 在线工作台',
+      sourceNameEn: 'Studio Workbench · Live Workbench',
+      adapterLabel: '检测中…',
+      adapterLabelEn: 'Detecting…',
+    });
+    const snap = getTelemetrySnapshot();
+    expect(cjk.test(formatTelemetrySourceName(snap, 'en'))).toBe(false);
+    expect(cjk.test(formatTelemetryAdapterLabel(snap, 'en'))).toBe(false);
   });
 
   it('formats WebGPU bootstrap diagnostics with stage, error code, and nested cause', () => {

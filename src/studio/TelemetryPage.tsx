@@ -20,6 +20,8 @@ import {
 import { MapFull } from '../packages/preset-full/src/index.ts';
 import { addLocalEarth } from '../workbench-imagery.ts';
 import {
+  formatTelemetryAdapterLabel,
+  formatTelemetrySourceName,
   getTelemetrySnapshot,
   probeWebGPUAdapterInfo,
   publishTelemetry,
@@ -106,7 +108,8 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
           frames = 0;
           epoch = now;
           publishTelemetry({
-            sourceName: 'Telemetry Live WebGPU Probe',
+            sourceName: '监控台实时 WebGPU 探针',
+            sourceNameEn: 'Telemetry Live WebGPU Probe',
             mode: map.currentMode,
             fps,
             frameTimeMs: Number((1000 / Math.max(1, fps)).toFixed(1)),
@@ -160,8 +163,8 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
             </h1>
             <p className="mt-1.5 text-[13px] text-[var(--text-secondary)]">
               {locale === 'en'
-                ? `Active telemetry source: ${snapshot.sourceName}`
-                : `当前遥测来源：${snapshot.sourceName}，深度契约：${snapshot.depthMode}`}
+                ? `Active telemetry source: ${formatTelemetrySourceName(snapshot, locale)} · Depth contract: ${snapshot.depthMode}`
+                : `当前遥测来源：${formatTelemetrySourceName(snapshot, locale)}，深度契约：${snapshot.depthMode}`}
             </p>
           </div>
 
@@ -364,7 +367,7 @@ export function TelemetryPage(props: TelemetryPageProps): ReactElement {
               <div className="flex items-center justify-between gap-2 px-3 py-2.5">
                 <span translate="no" className="shrink-0 text-[var(--text-muted)]">GPU Adapter</span>
                 <span className="truncate font-mono text-[11px] text-[var(--text-primary)]">
-                  {snapshot.adapterLabel}
+                  {formatTelemetryAdapterLabel(snapshot, locale)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 px-3 py-2.5">

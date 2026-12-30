@@ -161,4 +161,61 @@ describe('GIS-Forge Studio live code generator', () => {
     expect(code).toContain('/natural-earth-2k.png');
     expect(code).not.toContain('setTerrainExaggeration');
   });
+
+  it('produces zero CJK characters in English mode across live codegen, spatial analysis features, and GeoJSON errors', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    const analysis = runSpatialAnalysis({
+      taskId: 'buffer',
+      center: [108.0, 34.0],
+      paramValue: 1200,
+      locale: 'en',
+    });
+    expect(cjk.test(analysis.record.summaryEn)).toBe(false);
+    for (const f of [...analysis.polygons.features, ...analysis.points.features]) {
+      const name = String(f.properties?.name ?? '');
+      expect(cjk.test(name), `Unexpected CJK in analysis feature name: ${name}`).toBe(false);
+    }
+
+    const codeEn = generateLiveWorkbenchCode(
+      {
+        sceneId: 'default',
+        mode: '3d',
+        camera: { center: [108.0, 34.0], zoom: 4.5, pitch: 35, bearing: 18 },
+        basemap: 'online',
+        layers: [{ id: 'terrain-mesh', name: '地形', nameEn: 'Terrain', kind: 'cesium-terrain', visible: false, opacity: 1 }],
+        style: { primaryColor: '#38bdf8', opacity: 0.85, extrusionHeight: 140, terrainExaggeration: 1.8 },
+        effects: { atmosphere: true, clouds: true, cloudCoverage: 0.4, shadows: true, sunHour: 14.5 },
+        activeTool: 'select-pick',
+        lastAnalysis: analysis.record,
+      },
+      'en',
+    );
+    expect(cjk.test(codeEn), `Unexpected CJK in English live code:\n${codeEn}`).toBe(false);
+
+    const sketchEn = buildSketchOverlayCollections(
+      {
+        ...EMPTY_SKETCH_STATE,
+        activeCoords: [
+          [116.39, 39.90],
+          [116.40, 39.90],
+          [116.40, 39.91],
+        ],
+      },
+      true,
+      'en',
+    );
+    for (const f of [...sketchEn.points.features, ...sketchEn.lines.features, ...sketchEn.polygons.features]) {
+      const name = String(f.properties?.name ?? '');
+      expect(cjk.test(name), `Unexpected CJK in sketch overlay name: ${name}`).toBe(false);
+    }
+
+    let caughtErr = '';
+    try {
+      parseUploadedGeoJSON('{invalid', 'en');
+    } catch (err) {
+      caughtErr = err instanceof Error ? err.message : String(err);
+    }
+    expect(caughtErr).toContain('Invalid GeoJSON');
+    expect(cjk.test(caughtErr)).toBe(false);
+  });
 });

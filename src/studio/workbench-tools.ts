@@ -13,6 +13,7 @@ import type {
   PolygonGeometry,
   Position,
 } from '../packages/core/src/types/index.ts';
+import type { StudioLocale } from './types.ts';
 
 /** 标绘与量测草图状态快照。 */
 export interface SketchSessionState {
@@ -122,18 +123,21 @@ export function formatArea(squareMeters: number): string {
  *
  * @param sketch - 当前标绘会话状态
  * @param closeActiveAsPolygon - 是否将当前活跃顶点预览为闭合多边形
+ * @param locale - 要素名称语言（默认 `'zh'`）
  * @returns 拆分后的点/线/面 GeoJSON 集合
- * @example const fc = buildSketchOverlayCollections(sketch, false)
+ * @example const fc = buildSketchOverlayCollections(sketch, false, 'en')
  * @stability internal
  */
 export function buildSketchOverlayCollections(
   sketch: SketchSessionState,
   closeActiveAsPolygon: boolean,
+  locale: StudioLocale = 'zh',
 ): {
   readonly points: FeatureCollection<PointGeometry>;
   readonly lines: FeatureCollection<LineStringGeometry>;
   readonly polygons: FeatureCollection<PolygonGeometry>;
 } {
+  const isEn = locale === 'en';
   const allPoints: Feature<PointGeometry>[] = [...sketch.points];
   const allLines: Feature<LineStringGeometry>[] = [...sketch.lines];
   const allPolygons: Feature<PolygonGeometry>[] = [...sketch.polygons];
@@ -145,7 +149,7 @@ export function buildSketchOverlayCollections(
         type: 'Feature',
         id: `sketch-vertex-${idx}`,
         geometry: { type: 'Point', coordinates: [pt[0], pt[1]] },
-        properties: { name: `顶点 #${idx + 1}`, vertexIndex: idx },
+        properties: { name: isEn ? `Vertex #${idx + 1}` : `顶点 #${idx + 1}`, vertexIndex: idx },
       });
     });
 
@@ -158,7 +162,7 @@ export function buildSketchOverlayCollections(
           id: 'sketch-active-poly',
           geometry: { type: 'Polygon', coordinates: [closedRing] },
           properties: {
-            name: '实时量测/标绘面',
+            name: isEn ? 'Active Sketch Polygon' : '实时量测/标绘面',
             areaM2: computeGeodesicAreaM2(sketch.activeCoords),
           },
         });
@@ -166,7 +170,7 @@ export function buildSketchOverlayCollections(
           type: 'Feature',
           id: 'sketch-active-ring',
           geometry: { type: 'LineString', coordinates: closedRing },
-          properties: { name: '实时边界' },
+          properties: { name: isEn ? 'Active Boundary' : '实时边界' },
         });
       } else {
         allLines.push({
@@ -174,7 +178,7 @@ export function buildSketchOverlayCollections(
           id: 'sketch-active-line',
           geometry: { type: 'LineString', coordinates: lineCoords },
           properties: {
-            name: '实时测距折线',
+            name: isEn ? 'Active Distance Polyline' : '实时测距折线',
             lengthM: computeGeodesicDistanceM(sketch.activeCoords),
           },
         });
@@ -226,21 +230,27 @@ function parsePosition(raw: unknown): Position | null {
  * 并计算包围盒中心与推荐缩放级别，便于地图一键定位。
  *
  * @param rawText - 文件原始 JSON 文本
+ * @param locale - 错误提示语言（默认 `'zh'`）
  * @returns 解析拆分结果
  * @throws 当 JSON 语法非法或不包含任何有效 GeoJSON 要素时抛出描述性错误
- * @example const parsed = parseUploadedGeoJSON(fileText)
+ * @example const parsed = parseUploadedGeoJSON(fileText, 'en')
  * @stability internal
  */
-export function parseUploadedGeoJSON(rawText: string): ParsedGeoJSONUpload {
+export function parseUploadedGeoJSON(
+  rawText: string,
+  locale: StudioLocale = 'zh',
+): ParsedGeoJSONUpload {
+  const isEn = locale === 'en';
   let json: unknown;
   try {
     json = JSON.parse(rawText);
   } catch (err) {
-    throw new Error(`GeoJSON JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`);
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(isEn ? `Invalid GeoJSON JSON syntax: ${detail}` : `GeoJSON JSON 解析失败: ${detail}`);
   }
 
   if (!json || typeof json !== 'object') {
-    throw new Error('GeoJSON 根节点必须为对象');
+    throw new Error(isEn ? 'GeoJSON root must be a JSON object' : 'GeoJSON 根节点必须为对象');
   }
 
   const root = json as Record<string, unknown>;
@@ -271,7 +281,11 @@ export function parseUploadedGeoJSON(rawText: string): ParsedGeoJSONUpload {
     // 兼容裸 Geometry 对象
     rawFeatures.push({ geometry: root, properties: {} });
   } else {
-    throw new Error('不支持的 GeoJSON 类型，需为 FeatureCollection、Feature 或 Geometry');
+    throw new Error(
+      isEn
+        ? 'Unsupported GeoJSON type: expected FeatureCollection, Feature, or Geometry'
+        : '不支持的 GeoJSON 类型，需为 FeatureCollection、Feature 或 Geometry',
+    );
   }
 
   const points: Feature<PointGeometry>[] = [];
@@ -397,7 +411,11 @@ export function parseUploadedGeoJSON(rawText: string): ParsedGeoJSONUpload {
 
   const totalFeatures = points.length + lines.length + polygons.length;
   if (totalFeatures === 0) {
-    throw new Error('未在文件中找到合法的 Point / LineString / Polygon 几何要素');
+    throw new Error(
+      isEn
+        ? 'No valid Point, LineString, or Polygon geometries found in file'
+        : '未在文件中找到合法的 Point / LineString / Polygon 几何要素',
+    );
   }
 
   const center: readonly [number, number] | null =

@@ -15,9 +15,18 @@ const Scene = query.has('harbor')
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element #root not found');
 
+let initialFallbackText = '正在载入 GIS-Forge…';
+try {
+    if (window.localStorage.getItem('gis-forge.studio.locale') === 'en') {
+        initialFallbackText = 'Loading GIS-Forge…';
+    }
+} catch {
+    // Ignore storage restriction in private browsing mode
+}
+
 createRoot(root).render(
     <StrictMode>
-        <Suspense fallback={<div role="status">正在载入 GIS-Forge</div>}>
+        <Suspense fallback={<div role="status">{initialFallbackText}</div>}>
             <Scene />
         </Suspense>
     </StrictMode>,

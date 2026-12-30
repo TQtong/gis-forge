@@ -747,7 +747,9 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                           </label>
                           <span className="font-mono font-semibold text-[var(--accent)] tabular-nums">
                             {props.analysisParam}
-                            {currentSpec.paramUnit}
+                            {locale === 'en'
+                              ? (currentSpec.paramUnitEn ?? currentSpec.paramUnit)
+                              : currentSpec.paramUnit}
                           </span>
                         </div>
                         <input
@@ -827,7 +829,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                               : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                           }`}
                         >
-                          {preset.label}
+                          {locale === 'en' ? preset.labelEn : preset.label}
                         </button>
                       ))}
                     </div>

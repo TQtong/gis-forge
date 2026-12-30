@@ -138,9 +138,13 @@ export function StudioApp(): ReactElement {
     }
   }, [theme]);
 
-  // 持久化语言选择
+  // 持久化语言选择并同步文档语言与标题
   useEffect(() => {
     document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+    document.title =
+      locale === 'en'
+        ? 'GIS-Forge — Unified 2D/2.5D/3D Native WebGPU GIS Engine'
+        : 'GIS-Forge — 统一 2D/2.5D/3D 原生 WebGPU 地理空间引擎';
     try {
       window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
     } catch {

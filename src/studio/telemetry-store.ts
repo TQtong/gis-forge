@@ -4,7 +4,7 @@
  * 引擎监控台订阅此快照即可实时展示真实 FPS、帧耗时、瓦片数与缓存显存占用。
  */
 
-import type { EngineTelemetrySnapshot } from './types.ts';
+import type { EngineTelemetrySnapshot, StudioLocale } from './types.ts';
 
 /** 保留的 FPS 历史采样点数，用于引擎监控台折线与柱状预算可视化。 */
 const MAX_FPS_HISTORY = 30;
@@ -16,6 +16,7 @@ const listeners = new Set<TelemetryListener>();
 
 let currentSnapshot: EngineTelemetrySnapshot = {
   sourceName: 'GIS-Forge WebGPU',
+  sourceNameEn: 'GIS-Forge WebGPU',
   mode: '3d',
   fps: 0,
   frameTimeMs: 0,
@@ -24,6 +25,7 @@ let currentSnapshot: EngineTelemetrySnapshot = {
   layerCount: 0,
   webgpuAvailable: typeof navigator !== 'undefined' && navigator.gpu != null,
   adapterLabel: '检测中…',
+  adapterLabelEn: 'Detecting…',
   depthMode: 'Finite Reversed-Z (clear=0.0, greater-equal)',
   fpsHistory: [],
   updatedAt: Date.now(),
@@ -46,25 +48,36 @@ export async function probeWebGPUAdapterInfo(): Promise<void> {
     publishTelemetry({
       webgpuAvailable: false,
       adapterLabel: 'WebGPU 不可用（请启用 Chromium / Edge 硬件加速）',
+      adapterLabelEn: 'WebGPU unavailable (enable hardware acceleration in Chromium / Edge)',
     });
     return;
   }
   try {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) {
-      publishTelemetry({ webgpuAvailable: false, adapterLabel: '未检测到可用 GPU 适配器' });
+      publishTelemetry({
+        webgpuAvailable: false,
+        adapterLabel: '未检测到可用 GPU 适配器',
+        adapterLabelEn: 'No compatible GPU adapter detected',
+      });
       return;
     }
     const info = (adapter as GPUAdapter & { info?: GPUAdapterInfo }).info;
     const parts = [info?.vendor, info?.architecture, info?.description]
       .map((s) => s?.trim())
       .filter((s): s is string => Boolean(s));
+    const hwLabel = parts.length > 0 ? parts.join(' · ') : 'WebGPU Hardware Adapter';
     publishTelemetry({
       webgpuAvailable: true,
-      adapterLabel: parts.length > 0 ? parts.join(' · ') : 'WebGPU Hardware Adapter',
+      adapterLabel: hwLabel,
+      adapterLabelEn: hwLabel,
     });
   } catch {
-    publishTelemetry({ webgpuAvailable: true, adapterLabel: 'WebGPU Adapter Ready' });
+    publishTelemetry({
+      webgpuAvailable: true,
+      adapterLabel: 'WebGPU Adapter Ready',
+      adapterLabelEn: 'WebGPU Adapter Ready',
+    });
   }
 }
 
@@ -121,4 +134,42 @@ export function subscribeTelemetry(listener: TelemetryListener): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * 按当前界面语言返回本地化的 WebGPU 适配器摘要文本。
+ *
+ * @param snapshot - 当前遥测快照
+ * @param locale - 目标界面语言
+ * @returns 适配当前语言的适配器状态文本
+ * @example formatTelemetryAdapterLabel(snapshot, 'en')
+ * @stability internal
+ */
+export function formatTelemetryAdapterLabel(
+  snapshot: EngineTelemetrySnapshot,
+  locale: StudioLocale,
+): string {
+  if (locale === 'en') {
+    return snapshot.adapterLabelEn ?? snapshot.adapterLabel;
+  }
+  return snapshot.adapterLabel;
+}
+
+/**
+ * 按当前界面语言返回本地化的遥测数据来源名称。
+ *
+ * @param snapshot - 当前遥测快照
+ * @param locale - 目标界面语言
+ * @returns 适配当前语言的来源名称
+ * @example formatTelemetrySourceName(snapshot, 'en')
+ * @stability internal
+ */
+export function formatTelemetrySourceName(
+  snapshot: EngineTelemetrySnapshot,
+  locale: StudioLocale,
+): string {
+  if (locale === 'en') {
+    return snapshot.sourceNameEn ?? snapshot.sourceName;
+  }
+  return snapshot.sourceName;
 }

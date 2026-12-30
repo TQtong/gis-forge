@@ -189,6 +189,7 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
         item.titleZh.toLowerCase().includes(q) ||
         item.titleEn.toLowerCase().includes(q) ||
         item.descZh.toLowerCase().includes(q) ||
+        item.descEn.toLowerCase().includes(q) ||
         item.id.toLowerCase().includes(q)
       );
     });
@@ -231,7 +232,10 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
         return;
       }
 
-      pushLog('info', `启动示例 [${activeExample.id}]…`);
+      pushLog(
+        'info',
+        isEn ? `Starting example [${activeExample.id}]…` : `启动示例 [${activeExample.id}]…`,
+      );
       void activeExample
         .mount({
           container: host,
@@ -250,14 +254,17 @@ export function ExamplesPage(props: ExamplesPageProps): ReactElement {
           }
           dispose = cleanup;
           setStatus('ready');
-          pushLog('ok', `示例 [${activeExample.id}] 初始化完成。`);
+          pushLog(
+            'ok',
+            isEn ? `Example [${activeExample.id}] initialized.` : `示例 [${activeExample.id}] 初始化完成。`,
+          );
         })
         .catch((err) => {
           if (!mounted) return;
           const msg = err instanceof Error ? err.message : String(err);
           setStatus('error');
           setErrorMsg(msg);
-          pushLog('warn', `运行异常: ${msg}`);
+          pushLog('warn', isEn ? `Runtime error: ${msg}` : `运行异常: ${msg}`);
         });
     }, 30);
 

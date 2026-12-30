@@ -319,7 +319,13 @@ export function CommandPalette({
                 >
                   <span className="flex min-w-0 items-center gap-2">
                     <MapPin aria-hidden="true" className="size-4 shrink-0 text-[var(--accent)]" />
-                    <span className="truncate font-medium text-[var(--text-primary)]">{cand.name}</span>
+                    <span className="truncate font-medium text-[var(--text-primary)]">
+                      {cand.id === 'coordinate'
+                        ? isEn
+                          ? 'Fly to Coordinates'
+                          : '飞行到此坐标'
+                        : cand.name}
+                    </span>
                   </span>
                   <span className="shrink-0 font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
                     {cand.region || `${cand.center[0].toFixed(3)}, ${cand.center[1].toFixed(3)}`}

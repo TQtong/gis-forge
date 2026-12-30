@@ -24,8 +24,10 @@ export interface AnalysisTaskSpec {
   readonly paramLabelZh: string;
   /** 核心参数英文标签。 */
   readonly paramLabelEn: string;
-  /** 参数单位后缀（如 m / ° / 级）。 */
+  /** 参数中文单位后缀（如 m / ° / 类）。 */
   readonly paramUnit: string;
+  /** 参数英文单位后缀（可选，未提供时回退至 `paramUnit`）。 */
+  readonly paramUnitEn?: string;
   /** 参数默认值。 */
   readonly defaultParam: number;
   /** 参数最小值。 */
@@ -171,6 +173,7 @@ export const ANALYSIS_CATALOG: readonly AnalysisTaskSpec[] = [
     paramLabelZh: '分级档数',
     paramLabelEn: 'Class Count',
     paramUnit: '类',
+    paramUnitEn: ' classes',
     defaultParam: 4,
     minParam: 2,
     maxParam: 5,

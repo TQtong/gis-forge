@@ -281,6 +281,38 @@ export function formatWebGPUInitError(err: unknown, locale: StudioLocale): strin
   return extras.length > 0 ? `${baseMessage} (${extras.join(', ')})` : baseMessage;
 }
 
+/** 底图状态提示中英文映射表，确保英文模式下底栏与抽屉状态提示零中文残留。 */
+const BASEMAP_NOTICE_EN: Readonly<Record<string, string>> = {
+  '正在加载在线影像': 'Loading online imagery',
+  '正在加载近景影像': 'Loading detail imagery',
+  '当前离线': 'Offline',
+  '在线底图不可用': 'Online basemap unavailable',
+  '在线底图连接超时': 'Online basemap timed out',
+  '在线地形影像加载超时': 'Online terrain imagery timed out',
+  '部分影像加载失败，正在重试': 'Some imagery tiles failed, retrying',
+  '在线影像缺失': 'Online imagery unavailable',
+  '底图配置无效': 'Invalid basemap config',
+  '在线底图配置无效': 'Invalid online basemap config',
+  '影像图层初始化失败': 'Imagery layer init failed',
+  '本地底图': 'Local basemap',
+  'Cesium ion 影像暂不可用': 'Cesium ion imagery unavailable',
+  'Cesium ion 影像加载超时': 'Cesium ion imagery timed out',
+};
+
+/**
+ * 将底图影像控制器发布的状态文本按当前界面语言本地化。
+ *
+ * @param notice - 影像控制器返回的原始状态或署名文本
+ * @param locale - 当前界面语言
+ * @returns 适配目标语言的状态展示文本
+ * @example localizeBasemapNotice('正在加载在线影像', 'en') // 'Loading online imagery'
+ * @stability internal
+ */
+export function localizeBasemapNotice(notice: string, locale: StudioLocale): string {
+  if (locale !== 'en') return notice;
+  return BASEMAP_NOTICE_EN[notice] ?? notice;
+}
+
 /**
  * 渲染第二界面在线体验工作台。
  *
@@ -381,7 +413,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       const map = mapRef.current;
       if (!map) return;
       const closeAsPolygon = tool === 'draw-polygon' || tool === 'measure-area';
-      const overlays = buildSketchOverlayCollections(nextSketch, closeAsPolygon);
+      const overlays = buildSketchOverlayCollections(nextSketch, closeAsPolygon, localeRef.current);
 
       replaceGeoJSONLayer(map, 'studio-sketch-fill', 'fill', overlays.polygons, {
         'fill-color': '#38bdf8',
@@ -513,7 +545,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                   memoryMb,
                 }));
                 publishTelemetry({
-                  sourceName: 'Studio Workbench · Globe3D',
+                  sourceName: '在线工作台 · Globe3D',
+                  sourceNameEn: 'Studio Workbench · Globe3D',
                   mode: '3d',
                   fps,
                   frameTimeMs: Number((1000 / Math.max(1, fps)).toFixed(1)),
@@ -579,7 +612,10 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           pitch: scene.pitch,
           bearing: scene.bearing,
           maxPixelRatio: 2,
-          accessibleTitle: `GIS-Forge Workbench — ${scene.nameZh}`,
+          accessibleTitle:
+            localeRef.current === 'en'
+              ? `GIS-Forge Workbench — ${scene.nameEn}`
+              : `GIS-Forge Workbench — ${scene.nameZh}`,
         });
         mapRef.current = map;
 
@@ -619,7 +655,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           }));
           if (fpsSample !== undefined) {
             publishTelemetry({
-              sourceName: `Studio Workbench · ${scene.nameZh}`,
+              sourceName: `在线工作台 · ${scene.nameZh}`,
+              sourceNameEn: `Studio Workbench · ${scene.nameEn}`,
               mode: map.currentMode,
               fps: fpsSample,
               frameTimeMs: Number((1000 / Math.max(1, fpsSample)).toFixed(1)),
@@ -765,7 +802,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
               if (top) {
                 const propsObj = (top.properties ?? {}) as Record<string, unknown>;
                 setSelectedFeature({
-                  title: String(propsObj.name ?? top.id ?? '空间要素'),
+                  title: String(
+                    propsObj.name ??
+                      top.id ??
+                      (localeRef.current === 'en' ? 'Spatial Feature' : '空间要素'),
+                  ),
                   layerId: top._layerId ?? 'vector-layer',
                   sourceId: top._sourceId ?? 'vector-source',
                   coordinates: [coord[0], coord[1]],
@@ -807,7 +848,12 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                   type: 'Feature',
                   id: `pt-${Date.now()}`,
                   geometry: { type: 'Point', coordinates: [coord[0], coord[1]] },
-                  properties: { name: `标绘点 #${sketchRef.current.points.length + 1}` },
+                  properties: {
+                    name:
+                      localeRef.current === 'en'
+                        ? `Point #${sketchRef.current.points.length + 1}`
+                        : `标绘点 #${sketchRef.current.points.length + 1}`,
+                  },
                 },
               ],
             };
@@ -851,7 +897,13 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                     type: 'LineString',
                     coordinates: cur.activeCoords.map((c) => [c[0], c[1]]),
                   },
-                  properties: { name: `折线 #${cur.lines.length + 1}`, lengthM: Math.round(distM) },
+                  properties: {
+                    name:
+                      localeRef.current === 'en'
+                        ? `Polyline #${cur.lines.length + 1}`
+                        : `折线 #${cur.lines.length + 1}`,
+                    lengthM: Math.round(distM),
+                  },
                 },
               ],
               activeCoords: [],
@@ -873,7 +925,13 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                   type: 'Feature',
                   id: `poly-${Date.now()}`,
                   geometry: { type: 'Polygon', coordinates: [ring] },
-                  properties: { name: `面域 #${cur.polygons.length + 1}`, areaM2: Math.round(areaM2) },
+                  properties: {
+                    name:
+                      localeRef.current === 'en'
+                        ? `Polygon #${cur.polygons.length + 1}`
+                        : `面域 #${cur.polygons.length + 1}`,
+                    areaM2: Math.round(areaM2),
+                  },
                 },
               ],
               activeCoords: [],
@@ -1145,7 +1203,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       void file
         .text()
         .then((text) => {
-          const parsed = parseUploadedGeoJSON(text);
+          const parsed = parseUploadedGeoJSON(text, locale);
           const stamp = Date.now().toString(36).slice(-4);
           const addedLayers: ManagedLayerItem[] = [];
 
@@ -1245,7 +1303,13 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
             type: 'Feature',
             id: `poly-${Date.now()}`,
             geometry: { type: 'Polygon', coordinates: [ring] },
-            properties: { name: `面域 #${cur.polygons.length + 1}`, areaM2: Math.round(areaM2) },
+            properties: {
+              name:
+                localeRef.current === 'en'
+                  ? `Polygon #${cur.polygons.length + 1}`
+                  : `面域 #${cur.polygons.length + 1}`,
+              areaM2: Math.round(areaM2),
+            },
           },
         ],
         activeCoords: [],
@@ -1264,7 +1328,13 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
               type: 'LineString',
               coordinates: cur.activeCoords.map((c) => [c[0], c[1]]),
             },
-            properties: { name: `折线 #${cur.lines.length + 1}`, lengthM: Math.round(distM) },
+            properties: {
+              name:
+                localeRef.current === 'en'
+                  ? `Polyline #${cur.lines.length + 1}`
+                  : `折线 #${cur.lines.length + 1}`,
+              lengthM: Math.round(distM),
+            },
           },
         ],
         activeCoords: [],
@@ -1317,6 +1387,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           center: [center[0], center[1]],
           paramValue,
           customPoints: customPoints.length > 0 ? customPoints : undefined,
+          locale: localeRef.current,
         });
 
         replaceGeoJSONLayer(map, 'studio-analysis-fill', 'fill', output.polygons, {
@@ -1490,21 +1561,29 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     }
   };
 
-  // 实时生成 TypeScript 代码
+  // 实时生成 TypeScript 代码（随语言切换实时更新代码注释语言）
   const liveCode = useMemo(
     () =>
-      generateLiveWorkbenchCode({
-        sceneId,
-        mode: viewMode,
-        camera,
-        basemap,
-        layers,
-        style: styleState,
-        effects,
-        activeTool,
-        lastAnalysis,
-      }),
-    [sceneId, viewMode, camera, basemap, layers, styleState, effects, activeTool, lastAnalysis],
+      generateLiveWorkbenchCode(
+        {
+          sceneId,
+          mode: viewMode,
+          camera,
+          basemap,
+          layers,
+          style: styleState,
+          effects,
+          activeTool,
+          lastAnalysis,
+        },
+        locale,
+      ),
+    [sceneId, viewMode, camera, basemap, layers, styleState, effects, activeTool, lastAnalysis, locale],
+  );
+
+  const displayBasemapNotice = useMemo(
+    () => localizeBasemapNotice(basemapNotice, locale),
+    [basemapNotice, locale],
   );
 
   const handleZoomStep = (delta: number): void => {
@@ -1547,7 +1626,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
         onJumpBookmark={handleJumpBookmark}
         basemap={basemap}
         onChangeBasemap={handleChangeBasemap}
-        basemapNotice={basemapNotice}
+        basemapNotice={displayBasemapNotice}
         layers={layers}
         onToggleLayerVisible={handleToggleLayerVisible}
         onChangeLayerOpacity={handleChangeLayerOpacity}
@@ -1770,7 +1849,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           </div>
           <div className="flex shrink-0 items-center gap-3">
             <span className="hidden max-w-[140px] truncate text-[var(--text-muted)] 2xl:inline">
-              {basemapNotice}
+              {displayBasemapNotice}
             </span>
             <span className="shrink-0 font-medium text-[var(--success)]">
               {hudStats.fps > 0 ? `${hudStats.fps}\u00A0FPS` : 'WebGPU'}
