@@ -147,60 +147,9 @@ export interface WorkbenchLeftDrawerProps {
 
 /**
  * 快捷视点书签注册表。
- * 为已注册案例场景提供一键工程观测视角与 2D 平面切换。
+ * 随在线体验预置案例同步清空（0 条），后续按需随新场景注册。
  */
-export const WORKBENCH_BOOKMARKS: readonly CameraBookmarkItem[] = [
-  {
-    id: 'reservoir-overview',
-    labelZh: '峡谷大坝全景俯瞰',
-    labelEn: 'Gorge & Dam Overview',
-    sceneId: 'reservoir-dam',
-    center: [102.905, 27.2235],
-    zoom: 14.2,
-    pitch: 54,
-    bearing: 24,
-  },
-  {
-    id: 'reservoir-spillway-front',
-    labelZh: '正面挑流泄洪仰视',
-    labelEn: 'Spillway Front View',
-    sceneId: 'reservoir-dam',
-    center: [102.905, 27.2212],
-    zoom: 15.4,
-    pitch: 66,
-    bearing: 4,
-  },
-  {
-    id: 'reservoir-upstream-basin',
-    labelZh: '上游库区降雨蓄水',
-    labelEn: 'Upstream Impoundment',
-    sceneId: 'reservoir-dam',
-    center: [102.905, 27.2275],
-    zoom: 14.7,
-    pitch: 52,
-    bearing: 168,
-  },
-  {
-    id: 'reservoir-gates-closeup',
-    labelZh: '坝顶 5 孔闸门近景',
-    labelEn: 'Radial Gates Close-Up',
-    sceneId: 'reservoir-dam',
-    center: [102.9052, 27.2226],
-    zoom: 16.2,
-    pitch: 58,
-    bearing: 32,
-  },
-  {
-    id: 'reservoir-plan-2d',
-    labelZh: '2D 水文平面总览',
-    labelEn: '2D Hydro Plan View',
-    sceneId: 'reservoir-dam',
-    center: [102.905, 27.225],
-    zoom: 13.9,
-    pitch: 0,
-    bearing: 0,
-  },
-];
+export const WORKBENCH_BOOKMARKS: readonly CameraBookmarkItem[] = [];
 
 const TOOL_LIST: readonly {
   readonly id: WorkbenchToolId;
@@ -527,9 +476,7 @@ export function WorkbenchLeftDrawer(props: WorkbenchLeftDrawerProps): ReactEleme
                             </button>
                           )}
                         </div>
-                        {layer.visible &&
-                          layer.kind !== 'cesium-terrain' &&
-                          layer.kind !== 'custom-sublayer' && (
+                        {layer.visible && layer.kind !== 'cesium-terrain' && (
                           <div className="mt-1.5 flex items-center gap-2">
                             <span className="text-[10px] text-[var(--text-muted)]">
                               {locale === 'en' ? 'Alpha' : '透明'}

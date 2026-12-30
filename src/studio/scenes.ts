@@ -1,10 +1,9 @@
 /**
  * @file 门户与工作台共享的场景注册表与默认纯净工作台配置。
- * 工作台默认启动纯净原生 WebGPU `MapFull` 基础地球画布；已通过全链路验证的真实 WebGPU 业务案例
- * 注册在 `STUDIO_SCENES` 中，首页传送门、左侧抽屉与路由自动接入。
+ * 当前在线体验预置案例已按需求清空（`STUDIO_SCENES.length === 0`），工作台默认启动纯净原生 WebGPU
+ * `MapFull` 基础地球画布；后续按需逐项实现的场景只需追加注册至 `STUDIO_SCENES` 即可自动接入。
  */
 
-import { RESERVOIR_SITE_ORIGIN } from '../packages/scene/src/reservoir/canyon-terrain.ts';
 import type { StudioSceneId, StudioViewMode, WorkbenchRailId } from './types.ts';
 
 /** 单个在线工作台场景的完整描述。 */
@@ -73,30 +72,9 @@ export const DEFAULT_WORKBENCH_SCENE: StudioSceneDefinition = {
 
 /**
  * 在线体验预置场景注册表。
- * 每一项均为 100% 原生 WebGPU 真实工程仿真案例。
+ * 当前按需求清零（0 个预置案例），等待后续按用户具体需求逐一构建并注册。
  */
-export const STUDIO_SCENES: readonly StudioSceneDefinition[] = [
-  {
-    id: 'reservoir-dam',
-    engine: 'map-full',
-    nameZh: '金沙峡谷水库大坝 · 降雨蓄水与泄洪',
-    nameEn: 'Jinsha Gorge Dam · Rain Impoundment & Spillway',
-    tag: 'MapFull · WebGPU Compute · Hydrology',
-    descZh:
-      '高山峡谷参数化混凝土拱形重力坝：100% 真实降雨驱动 3D 雨丝、乌云、水面涟漪、湿岩沟谷径流与质量守恒蓄水；5 孔可动弧形钢闸门挑流泄洪、消力池水雾与尾水消落带全链路 WebGPU 仿真。',
-    descEn:
-      'Parametric concrete arch-gravity dam in an alpine gorge: realistic storm rainfall drives 3D rain streaks, storm clouds, water ripples, wet-rock gully runoff, and mass-conserving impoundment; 5 rotating radial Tainter gates drive flip-bucket jets, mist spray, and tailwater dynamics.',
-    defaultMode: '3d',
-    center: RESERVOIR_SITE_ORIGIN,
-    zoom: 14.3,
-    pitch: 56,
-    bearing: 22,
-    // 峡谷大坝自带 256×256 闭合高精局部地形，禁用远端粗略全球 DEM 防止与坝体及库水面穿插
-    hasTerrain: false,
-    hasExtrusionBuildings: false,
-    defaultRail: 'scenes',
-  },
-];
+export const STUDIO_SCENES: readonly StudioSceneDefinition[] = [];
 
 /**
  * 按 ID 查找已注册的在线体验场景定义；未匹配或场景库为空时返回默认纯净工作台配置。

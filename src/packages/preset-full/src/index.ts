@@ -30,35 +30,6 @@ export type { Globe3DOptions, EntitySpec } from '../../preset-3d/src/globe-3d.ts
 
 export { MapFull } from './map-full.ts';
 export type { MapFullOptions } from './map-full.ts';
-export {
-  isUnifiedCustomLayer,
-  DamReservoirLayer,
-  HydrologyEngine,
-  buildCanyonTerrainData,
-  buildDamModelBundle,
-  createCanyonElevationSampler,
-  getSharedCanyonTerrainData,
-  RESERVOIR_SITE_ORIGIN,
-  RESERVOIR_BASE_DATUM_M,
-  ELEV_RIVERBED_M,
-  ELEV_DEAD_LEVEL_M,
-  ELEV_SPILLWAY_CREST_M,
-  ELEV_FLOOD_LIMIT_M,
-  ELEV_NORMAL_POOL_M,
-  ELEV_CHECK_FLOOD_M,
-  ELEV_DAM_CREST_M,
-  ELEV_TAILWATER_BASE_M,
-} from '../../scene/src/index.ts';
-export type {
-  UnifiedCustomLayer,
-  DamReservoirLayerOptions,
-  ReservoirQualityTier,
-  ReservoirSubLayerKey,
-  ReservoirScenarioPreset,
-  ReservoirTelemetry,
-  HydrographSample,
-  CanyonTerrainData,
-} from '../../scene/src/index.ts';
 
 export {
   NavigationControl,

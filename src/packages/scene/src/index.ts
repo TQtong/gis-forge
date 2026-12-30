@@ -148,8 +148,6 @@ export function initializeL4(): L4Context {
 }
 export { UnifiedTerrain, type SurfacePatch, type UnifiedTerrainGpuContext } from './unified-terrain.ts';
 export { UnifiedLayer, type WorldBatch, type WorldLayerOptions } from './unified-layer.ts';
-export { isUnifiedCustomLayer, type UnifiedCustomLayer } from './unified-custom-layer.ts';
-export * from './reservoir/index.ts';
 export { UnifiedRaster } from './unified-raster.ts';
 export type { UnifiedStyle } from './unified-draw.ts';
 export {

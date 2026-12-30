@@ -10,10 +10,8 @@ import type { Feature, FilterExpression, CameraState } from '../../core/src/type
 import { UnifiedFrame } from '../../gpu/src/index.ts';
 import {
   createSceneGraph,
-  isUnifiedCustomLayer,
   UnifiedLayer,
   UnifiedRaster,
-  type UnifiedCustomLayer,
   type UnifiedStyle,
   type WorldLayerOptions,
 } from '../../scene/src/index.ts';
@@ -67,34 +65,6 @@ const INERTIA_VELOCITY_BLEND = 0.45;
 const MAX_CONSTRAINED_POLAR_LAT = 90 - (1e-2 * 180) / Math.PI;
 /** 无约束模式惯性纬度安全上界（度），防止极点精确奇异。 */
 const MAX_UNCONSTRAINED_INERTIA_LAT = 89.99;
-/** 传递给自定义 WebGPU 图层与 Compute Pass 的最大单帧物理时间步长（秒），避免后台切回造成粒子爆飞。 */
-const MAX_CUSTOM_FRAME_DT_S = 0.1;
-
-/** 统一主通道可渲染图层联合类型（内置 UnifiedLayer 或自定义 WebGPU 图层）。 */
-type RenderableWorldLayer = UnifiedLayer | UnifiedCustomLayer;
-
-/** 单帧拾取快照条目：统一映射内置要素批次与自定义 WebGPU 图层的 Color-ID 区间。 */
-type PickSnapshotEntry =
-  | {
-      /** 条目类型：内置 UnifiedLayer 批次。 */
-      readonly kind: 'unified';
-      /** 对应图层实例。 */
-      readonly layer: UnifiedLayer;
-      /** 当前帧绘制批次引用。 */
-      readonly batch: UnifiedLayer['batch'];
-      /** 1-based 起始全局 token。 */
-      readonly first: number;
-    }
-  | {
-      /** 条目类型：自定义 WebGPU 图层。 */
-      readonly kind: 'custom';
-      /** 对应自定义图层实例。 */
-      readonly layer: UnifiedCustomLayer;
-      /** 1-based 起始全局 token。 */
-      readonly first: number;
-      /** 本帧分配的局部 token 数量。 */
-      readonly count: number;
-    };
 
 /**
  * 将经度差或绝对经度规范化至 `[-180, 180)` 区间。
@@ -170,7 +140,7 @@ export class MapFull extends Map25D {
   private readonly sharedScene: Map25D['scene'] = { layers: this._layerInstances };
   /** Only explicit requests may produce a modechange event. */
   private settledMode: WorldMode;
-  private pickSnapshot: readonly PickSnapshotEntry[] = [];
+  private pickSnapshot: readonly { layer: UnifiedLayer; batch: UnifiedLayer['batch']; first: number }[] = [];
   private pickZoom = 0;
   private readonly viewport = { width: 1, height: 1, physicalWidth: 1, physicalHeight: 1, pixelRatio: 1 };
   private readonly pose: UnifiedStyle = {
@@ -206,21 +176,13 @@ export class MapFull extends Map25D {
     elevationRange: this.terrainBounds,
   };
   private readonly terrainLayers = new Map<string, TerrainElevationLayer>();
-  /** 正在经由 `addCustomLayer` 挂入主场景的自定义 WebGPU 图层临时暂存表。 */
-  private readonly pendingCustomLayers = new Map<string, UnifiedCustomLayer>();
-  /** 当前已注册的自定义 WebGPU 图层集合（按图层 ID 索引）。 */
-  private readonly customLayers = new Map<string, UnifiedCustomLayer>();
-  /** 本帧分配给各自定义 WebGPU 图层的 Color-ID 拾取基址偏移。 */
-  private readonly customPickOffsets = new Map<string, number>();
-  /** 最近一帧传入 Compute Pass 的安全时间步长（秒）。 */
-  private lastRenderDt = 0;
   private frame?: UnifiedFrame;
   private readonly orbit = new UnifiedOrbit();
 
   private serial = 0;
   private index = 0;
   private redraw = true;
-  private last: readonly RenderableWorldLayer[] = [];
+  private last: readonly UnifiedLayer[] = [];
   private readonly invalidate = (): void => {
     this.redraw = true;
   };
@@ -275,9 +237,6 @@ export class MapFull extends Map25D {
       this.frame = undefined;
       for (const layer of this._layerInstances.values()) this.graph.removeLayer(layer.id);
       this.terrainLayers.clear();
-      this.pendingCustomLayers.clear();
-      this.customLayers.clear();
-      this.customPickOffsets.clear();
       this.lastTargetElevation = 0;
       this.last = [];
       this.pickSnapshot = [];
@@ -1129,59 +1088,8 @@ export class MapFull extends Map25D {
     this.reorder();
   }
 
-  /**
-   * 挂载一个原生 WebGPU 统一多维自定义图层（可含前置 GPU Compute 通道）。
-   * 该图层共享 `MapFull` 的 `UnifiedFrame` 渲染目标（颜色、Color-ID 拾取与有限 Reversed-Z 深度），
-   * 并按 `zIndex` 与内置栅格/矢量/地形图层自然融合，随 2D / 2.5D / 3D 变形同步渲染。
-   *
-   * @param layer - 实现了 {@link UnifiedCustomLayer} 契约的自定义图层实例
-   * @param beforeId - 可选插入位置（置于指定图层 ID 之前；省略则置顶）
-   * @returns 当前 MapFull 实例（支持链式调用）
-   * @example map.addCustomLayer(damReservoirLayer)
-   * @stability experimental
-   */
-  public addCustomLayer(layer: UnifiedCustomLayer, beforeId?: string): this {
-    this._ensureAlive();
-    if (!isUnifiedCustomLayer(layer)) {
-      throw new GeoForgeError(
-        GeoForgeErrorCode.CONFIG_INVALID_VIEW,
-        'Custom layer must implement UnifiedCustomLayer (type="custom" with encodeUnified/onAdd/onUpdate/onRemove).',
-        { id: (layer as { id?: unknown } | null)?.id },
-      );
-    }
-    // 将实例暂存后复用父类 addLayer 的完整校验、排序、启动等待与回滚机制。
-    this.pendingCustomLayers.set(layer.id, layer);
-    try {
-      this.addLayer({
-        id: layer.id,
-        type: 'custom',
-        layout: { visibility: layer.visible === false ? 'none' : 'visible' },
-        ...(beforeId !== undefined ? { beforeId } : {}),
-      });
-    } finally {
-      this.pendingCustomLayers.delete(layer.id);
-    }
-    return this;
-  }
-
   /** @inheritdoc */
   protected override _createLayerInstance(spec: LayerSpec): void {
-    if (spec.type === 'custom') {
-      const custom = this.pendingCustomLayers.get(spec.id);
-      if (!custom) {
-        throw new GeoForgeError(
-          GeoForgeErrorCode.CONFIG_INVALID_VIEW,
-          'Custom layers on MapFull must be registered via map.addCustomLayer(layer).',
-          { id: spec.id },
-        );
-      }
-      this.customLayers.set(spec.id, custom);
-      this.graph.addLayer(custom);
-      this._layerInstances.set(spec.id, custom);
-      if (this._depthManager) custom.onAdd(this._buildLayerContext(spec.id));
-      this.reorder();
-      return;
-    }
     const source = typeof spec.source === 'string' ? spec.source : spec.id;
     if (spec.source && typeof spec.source === 'object') {
       this.addSource(source, spec.source);
@@ -1269,8 +1177,6 @@ export class MapFull extends Map25D {
   override removeLayer(id: string): this {
     if (this._layerInstances.has(id)) this.graph.removeLayer(id);
     this.terrainLayers.delete(id);
-    this.customLayers.delete(id);
-    this.customPickOffsets.delete(id);
     super.removeLayer(id);
     this.reorder();
     return this;
@@ -1330,22 +1236,10 @@ export class MapFull extends Map25D {
       this.advance(now);
       this.advanceInertia(dt);
       if (this._destroyed || !this._depthManager) return;
-      // 存在处于活跃动画期的自定义 WebGPU 图层（且页面在前台）时自动保持连续帧驱动。
-      const pageHidden = typeof document !== 'undefined' && document.hidden === true;
-      if (!this.redraw && !pageHidden) {
-        for (const custom of this.customLayers.values()) {
-          if (custom.visible && custom.needsContinuousRender) {
-            this.redraw = true;
-            break;
-          }
-        }
-      }
       const vp = this.viewport;
       if (!this.redraw && vp.physicalWidth === this._canvas.width && vp.physicalHeight === this._canvas.height)
         return;
       this.redraw = false;
-      const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, MAX_CUSTOM_FRAME_DT_S) : 0;
-      this.lastRenderDt = safeDt;
       const camera = this.synchronize();
       this._cameraState = camera;
       // 3D/2.5D → 2D 变形过渡期间保留已有地形缓存用于平滑展平，避免无谓触发新 `.terrain` 请求；
@@ -1368,86 +1262,41 @@ export class MapFull extends Map25D {
           this._depthManager,
           this.clips,
           (pass) => {
-            for (const layer of this.last) {
-              if (layer instanceof UnifiedLayer) {
-                layer.encode(pass);
-              } else {
-                layer.encodeUnified(pass, this.pose, this.customPickOffsets.get(layer.id) ?? 0);
-              }
-            }
-          },
-          (encoder) => {
-            for (const layer of this.last) {
-              if (!(layer instanceof UnifiedLayer) && typeof layer.encodeCompute === 'function') {
-                layer.encodeCompute(encoder, this.pose, this.lastRenderDt);
-              }
-            }
+            for (const layer of this.last) layer.encode(pass);
           },
         );
       }
       this.last = this.graph
         .getVisibleLayers()
-        .filter((layer): layer is RenderableWorldLayer => layer instanceof UnifiedLayer || isUnifiedCustomLayer(layer));
-      // Pack only current batches and custom pick ranges. Every upload keeps its own local IDs,
-      // so scrolling or replacing a tileset cannot exhaust the token space over the map lifetime.
-      this.customPickOffsets.clear();
+        .filter((layer): layer is UnifiedLayer => layer instanceof UnifiedLayer);
+      // Pack only current batches. Every upload keeps its own local IDs, so scrolling
+      // or replacing a tileset cannot exhaust the token space over the map lifetime.
       let offset = 0;
       for (const layer of this.last) {
-        if (layer instanceof UnifiedLayer) {
-          layer.onUpdate(dt, camera);
-          layer.pickOffset = offset;
-          offset += layer.batch?.features.length ?? 0;
-        } else {
-          layer.onUpdate(safeDt, camera);
-          this.customPickOffsets.set(layer.id, offset);
-          const count =
-            typeof layer.pickTokenCount === 'number' && Number.isFinite(layer.pickTokenCount) && layer.pickTokenCount > 0
-              ? Math.floor(layer.pickTokenCount)
-              : 0;
-          offset += count;
-        }
+        layer.onUpdate(dt, camera);
+        layer.pickOffset = offset;
+        offset += layer.batch?.features.length ?? 0;
         if (offset > MAX_TOKEN)
           throw new GeoForgeError(GeoForgeErrorCode.CONFIG_INVALID_ID, 'Frame picking ID range exhausted.');
       }
       const frameIndex = ++this.index;
       const framePromise = this.frame.render(camera, vp, frameIndex);
-      void framePromise;
       // A morphing frame still contains a partially unrolled Mercator camera.
       // The unified frame is the sole scene presenter for every projection.
       // No second globe graph may re-import these pixels after the layer draw.
       // Keep the source generation that produced these pixels, including when a
       // worker completes between two frames or an asynchronous read is in flight.
       this.pickZoom = camera.zoom;
-      const snapshotDirty =
+      if (
         this.last.length !== this.pickSnapshot.length ||
         this.last.some((layer, i) => {
           const entry = this.pickSnapshot[this.last.length - 1 - i];
-          if (!entry || entry.layer !== layer) return true;
-          if (layer instanceof UnifiedLayer) {
-            return entry.kind !== 'unified' || entry.batch !== layer.batch || entry.first !== layer.pickOffset + 1;
-          }
-          const customOffset = this.customPickOffsets.get(layer.id) ?? 0;
-          const customCount =
-            typeof layer.pickTokenCount === 'number' && Number.isFinite(layer.pickTokenCount) && layer.pickTokenCount > 0
-              ? Math.floor(layer.pickTokenCount)
-              : 0;
-          return entry.kind !== 'custom' || entry.first !== customOffset + 1 || entry.count !== customCount;
-        });
-      if (snapshotDirty) {
+          return entry.layer !== layer || entry.batch !== layer.batch;
+        })
+      )
         this.pickSnapshot = this.last
-          .map<PickSnapshotEntry>((layer) => {
-            if (layer instanceof UnifiedLayer) {
-              return { kind: 'unified', layer, batch: layer.batch, first: layer.pickOffset + 1 };
-            }
-            const customOffset = this.customPickOffsets.get(layer.id) ?? 0;
-            const customCount =
-              typeof layer.pickTokenCount === 'number' && Number.isFinite(layer.pickTokenCount) && layer.pickTokenCount > 0
-                ? Math.floor(layer.pickTokenCount)
-                : 0;
-            return { kind: 'custom', layer, first: customOffset + 1, count: customCount };
-          })
+          .map((layer) => ({ layer, batch: layer.batch, first: layer.pickOffset + 1 }))
           .reverse();
-      }
       this._emitBase('postrender', { type: 'postrender', target: this });
       this._emitBase('render', { type: 'render', target: this });
     } catch (error) {
@@ -1473,28 +1322,17 @@ export class MapFull extends Map25D {
     const ids = await this.frame.pick(box),
       results: Feature[] = [];
     this._ensureAlive();
-    for (const entry of candidates) {
+    for (const { layer, batch, first } of candidates) {
       if (
-        this._layerInstances.get(entry.layer.id) !== entry.layer ||
-        (options?.layers && !options.layers.includes(entry.layer.id))
+        !batch ||
+        this._layerInstances.get(layer.id) !== layer ||
+        (options?.layers && !options.layers.includes(layer.id))
       )
         continue;
-      if (entry.kind === 'unified') {
-        if (!entry.batch) continue;
-        for (const id of ids) {
-          const feature = entry.batch.features[id - entry.first];
-          if (feature && matchesGeoJSONFilter(feature, options?.filter, zoom))
-            results.push(this._featureSnapshot(feature, entry.layer.source, entry.layer.id));
-        }
-      } else if (entry.count > 0 && typeof entry.layer.resolvePickedFeature === 'function') {
-        // 自定义图层局部 token 范围为 [1, count]，映射到全局区间 [first, first + count - 1]。
-        for (const id of ids) {
-          const localToken = id - entry.first + 1;
-          if (localToken < 1 || localToken > entry.count) continue;
-          const feature = entry.layer.resolvePickedFeature(localToken);
-          if (feature && matchesGeoJSONFilter(feature, options?.filter, zoom))
-            results.push(this._featureSnapshot(feature, entry.layer.source, entry.layer.id));
-        }
+      for (const id of ids) {
+        const feature = batch.features[id - first];
+        if (feature && matchesGeoJSONFilter(feature, options?.filter, zoom))
+          results.push(this._featureSnapshot(feature, layer.source, layer.id));
       }
     }
     return results;
