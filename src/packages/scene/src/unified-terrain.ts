@@ -54,8 +54,8 @@ const SAMPLE_BUDGET_MS = 8;
 const COALESCE_MS = 16;
 /** Bounded recovery after a failed upload, without spinning the frame loop. */
 const RECOVERY_MS = 2000;
-/** Maximum LOD delta tolerated on the first unpublished build during a mode morph. */
-const FIRST_BUILD_LOD_TOLERANCE = 1;
+/** Maximum LOD delta tolerated over the same geographic focus cell before aborting an in-flight build. */
+const FOCUS_LOD_TOLERANCE = 1;
 /** Upper bound on concurrent dual-grid worker lanes dispatched per generation. */
 const MAX_PARALLEL_WORKERS = 8;
 /** Bounded LRU of recently offscreen CPU patches retained for instant pan-back reuse. */
@@ -138,7 +138,7 @@ function sharesCoarseEdge(fine: TileCoord, coarse: TileCoord, geographic: boolea
  */
 function coversFocusWithinOneLevel(tile: TileCoord, focus: TileCoord): boolean {
   const dz = tile.z - focus.z;
-  if (Math.abs(dz) > FIRST_BUILD_LOD_TOLERANCE) return false;
+  if (Math.abs(dz) > FOCUS_LOD_TOLERANCE) return false;
   if (dz === 0) return tile.x === focus.x && tile.y === focus.y;
   if (dz === 1) return Math.floor(tile.x / 2) === focus.x && Math.floor(tile.y / 2) === focus.y;
   return tile.x === Math.floor(focus.x / 2) && tile.y === Math.floor(focus.y / 2);
@@ -455,20 +455,18 @@ export class UnifiedTerrain {
   }
 
   /**
-   * Confirm that a generation can supply the latest focal mesh at its requested LOD.
-   * Before the first relief generation is published, accept a ±1 level shift over the
-   * same geographic cell so projection morphs publish immediately and then refine.
+   * Confirm that a generation still covers the latest optical focus within one quadtree
+   * level. Accepting a ±1 LOD shift over the same geographic cell allows both projection
+   * morphs and pitch-oscillation LOD boundaries to publish smoothly and refine afterward,
+   * while pans leaving the footprint and |Δz| > 1 jumps still abort immediately.
    * @param tiles Candidate geometry set.
-   * @returns Whether the centre remains covered.
+   * @returns Whether the centre remains covered within one LOD level.
    * @example this.containsFocus(this.cover)
    */
   private containsFocus(tiles: readonly TileCoord[]): boolean {
     const focus = this.focus;
     if (!focus) return false;
-    const allowMorphLod = this.live.length === 0;
-    return tiles.some(t => allowMorphLod
-      ? coversFocusWithinOneLevel(t, focus)
-      : t.z === focus.z && t.x === focus.x && t.y === focus.y);
+    return tiles.some(t => coversFocusWithinOneLevel(t, focus));
   }
 
   /**

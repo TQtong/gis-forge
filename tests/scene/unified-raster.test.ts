@@ -22,6 +22,7 @@ const gpu = vi.hoisted(() => ({
 vi.mock('../../src/packages/scene/src/unified-draw.ts', () => ({
   UnifiedDraw: class {
     readonly url: string;
+    readonly textureGroup = {} as GPUBindGroup;
     readonly imageryTexture: { width: number; height: number; url: string };
     constructor(_device: unknown, _services: unknown, vertices: Float32Array, _pipeline: unknown, image: { url: string; width?: number; height?: number }) {
       gpu.uploads++; gpu.elevations.push(vertices[10]);
@@ -446,8 +447,8 @@ describe('unified raster lifetime', () => {
       raster.encode({} as GPURenderPassEncoder, style, 1);
       return [...gpu.draws];
     }
-    const overlap = '/earth/12/3301/1629.jpg';
-    const late = '/earth/12/3304/1631.jpg';
+    const overlap = '/earth/13/6600/3259.jpg';
+    const late = '/earth/13/6604/3259.jpg';
     await vi.waitFor(() => expect(render(110.08)).toContain(overlap), { timeout: 3000 });
     const gate = Promise.withResolvers<void>();
     bitmap.mockImplementation(async blob => {
@@ -459,8 +460,8 @@ describe('unified raster lifetime', () => {
       await vi.waitFor(() => {
         const images = render(110.17);
         expect(raster.pendingTiles).toBe(1);
-        expect(images).toHaveLength(42);
-        expect(images.filter(url => url.startsWith('/earth/12/'))).toHaveLength(41);
+        expect(images).toHaveLength(63);
+        expect(images.filter(url => url.startsWith('/earth/13/'))).toHaveLength(39);
         expect(images).toContain(overlap);
         expect(images).not.toContain(late);
       }, { timeout: 2000 });
@@ -2152,5 +2153,144 @@ describe('unified raster lifetime', () => {
 
     raster.destroy();
     expect(gpu.releases).toBe(gpu.uploads);
+  });
+
+  it('never flashes 2.5D GPU terrain flat to sea level during continuous middle-mouse pitch oscillation', async () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 0x20, INDEX: 0x10, UNIFORM: 0x40, STORAGE: 0x80, COPY_DST: 0x08 });
+    let terrainIndexedDraws = 0;
+    const terrainPipeline = { getBindGroupLayout: () => ({}) } as unknown as GPURenderPipeline;
+    const bufferUploads: unknown[] = [];
+    const bufferReleases: unknown[] = [];
+    const customServices = {
+      bufferPool: {
+        acquire: vi.fn((size: number) => {
+          const lease = { buffer: { size }, size };
+          bufferUploads.push(lease);
+          return lease;
+        }),
+        release: vi.fn((lease: unknown) => {
+          bufferReleases.push(lease);
+        }),
+      },
+      uploader: {
+        uploadBuffer: vi.fn((data: ArrayBufferView) => {
+          const lease = { buffer: { size: data.byteLength }, size: data.byteLength };
+          bufferUploads.push(lease);
+          return lease;
+        }),
+        uploadFromTransferable: vi.fn((buffer: ArrayBuffer) => {
+          const lease = { buffer: { size: buffer.byteLength }, size: buffer.byteLength };
+          bufferUploads.push(lease);
+          return lease;
+        }),
+        writeUniform: vi.fn(),
+      },
+    } as unknown as UnifiedRasterOptions['services'];
+    const customDevice = {
+      createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+    } as unknown as GPUDevice;
+    const { raster, style } = setup({
+      geographic: false,
+      tms: false,
+      maxzoom: 19,
+      device: customDevice,
+      services: customServices,
+      terrainPipeline,
+    });
+
+    const huashanElevation = (lon: number, lat: number): number => {
+      if (lat > 34.505) return 380 + 40 * Math.sin(lon * 40);
+      const t = Math.min(1, (34.505 - lat) / 0.04);
+      return 400 + t * 1500 + 250 * Math.sin(lon * 90) * Math.cos(lat * 90);
+    };
+    const terrain = {
+      revision: 1,
+      geometryRevision: 1,
+      elevationRange: [-12000, 9000] as const,
+      exaggeration: 1.8,
+      lightDirection: [-0.5, -0.7, 1] as const,
+      hillshade: 0.3,
+      sampleElevation: huashanElevation,
+      isLoaded: true,
+    };
+
+    const pass = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      setScissorRect: vi.fn(),
+      drawIndexed: vi.fn(() => { terrainIndexedDraws++; }),
+    } as unknown as GPURenderPassEncoder;
+
+    style.width = 1360;
+    style.height = 880;
+    style.perspective = 1;
+    style.curvature = 0;
+    style.terrain = terrain;
+    await raster.initialize();
+
+    // 与真实 MapFull.renderWorld() 相同：同帧依次执行 update -> updateTerrain -> encode。
+    const renderGpuFrame = (
+      lon: number,
+      lat: number,
+      zoom: number,
+      pitch: number,
+    ): { patches: number; terrainDraws: number; flatDraws: number } => {
+      const elev = huashanElevation(lon, lat) * 1.8;
+      style.targetElevation = elev;
+      style.view.update(lon, lat, zoom, 201.5, pitch, 1, 0, style.width, style.height, undefined, elev);
+      raster.update(lon, lat, zoom, style);
+      raster.updateTerrain(lon, lat, zoom, style);
+      terrainIndexedDraws = 0;
+      gpu.draws.length = 0;
+      raster.encode(pass, style, 1);
+      return { patches: raster.terrainTileCount, terrainDraws: terrainIndexedDraws, flatDraws: gpu.draws.length };
+    };
+
+    // 先稳定加载 P85° 首代 2.5D GPU 地形。
+    await vi.waitFor(() => {
+      const s = renderGpuFrame(110.071, 34.497, 12.8, 85);
+      expect(s.patches).toBeGreaterThanOrEqual(48);
+      expect(s.terrainDraws).toBe(s.patches);
+      expect(s.flatDraws).toBe(0);
+    }, { timeout: 4000 });
+
+    // 连续模拟按住鼠标中键上下反复拖拽（P85 -> P35 -> P85 与 P85 <-> P50 振荡）：
+    // 每帧均必须持续绘制完整 3D 山体，绝不得出现 terrainDraws === 0 的全屏压平闪动或大量前景平坦补块。
+    const pitchSequence = [
+      82, 76, 70, 64, 60, 56, 50, 44, 38, 35,
+      41, 47, 53, 59, 62, 66, 72, 78, 85,
+      78, 70, 62, 56, 52, 58, 64, 72, 80, 85,
+      75, 65, 58, 52, 60, 66, 76, 85,
+    ];
+    for (const pitch of pitchSequence) {
+      const stats = renderGpuFrame(110.071, 34.497, 12.8, pitch);
+      expect(stats.patches, `pitch=${pitch}`).toBeGreaterThan(0);
+      expect(stats.terrainDraws, `pitch=${pitch} must not flash terrain flat`).toBe(stats.patches);
+      expect(stats.flatDraws, `pitch=${pitch} flat complement stays minimal`).toBeLessThanOrEqual(12);
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+
+    // 极端高缩放（Z16）同帧从 P0° 暴拉至 P85°：即使远景粗地平线块拆分触发补集上限，
+    // 只要旧地形仍覆盖当前焦点，也必须保活 3D 地形补丁绝不整屏压平闪动。
+    await vi.waitFor(() => {
+      const s = renderGpuFrame(110.071, 34.497, 16, 0);
+      expect(s.patches).toBeGreaterThan(0);
+      expect(s.terrainDraws).toBe(s.patches);
+      expect(s.flatDraws).toBe(0);
+    }, { timeout: 4000 });
+    const extremeTilt = renderGpuFrame(110.071, 34.497, 16, 85);
+    expect(extremeTilt.terrainDraws).toBe(extremeTilt.patches);
+    expect(extremeTilt.flatDraws).toBeLessThanOrEqual(48);
+
+    // 跨洲瞬移（同缩放但焦点完全脱离旧地形）：仍必须走全屏渐进兜底，不残留缺洞。
+    const teleport = renderGpuFrame(-74.006, 40.7128, 16, 65);
+    expect(teleport.terrainDraws).toBe(0);
+    expect(teleport.flatDraws).toBeGreaterThan(0);
+
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+    expect(bufferReleases.length).toBe(bufferUploads.length);
   });
 });

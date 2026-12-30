@@ -97,8 +97,10 @@ const RELIEF_HOLD_MIN_GAP = 1;
 const RELIEF_HOLD_LEAF_CAP = 120;
 /**
  * Upper bound on disjoint flat complement tiles drawn around stale relief patches during a rapid
- * zoom-out or fast pan; exceeding this count indicates extreme zoom divergence and falls back
- * to full-viewport progressive rendering until the next terrain generation publishes.
+ * zoom-out, tilt, or fast pan. When stale patches still cover the active focus, excess distant
+ * complement leaves are capped without discarding live 3D relief; when the focus leaves the stale
+ * footprint (e.g. distant teleport) or zoom diverges beyond `TERRAIN_COMPLEMENT_MAX_ZOOM_GAP`,
+ * rendering falls back to full-viewport progressive imagery until the next terrain generation publishes.
  */
 const TERRAIN_COMPLEMENT_LIMIT = 48;
 /** Maximum finest-level zoom divergence between stale relief patches and current cover before using full-viewport fallback. */
@@ -285,6 +287,7 @@ export class UnifiedRaster {
   /** Memoized inputs & output for `resolveReliefComplement` so steady frames pay O(1) cost. */
   private complementPatchesRef?: readonly SurfacePatch[];
   private complementMeshRef?: readonly Tile[];
+  private complementFocusKey?: string;
   private complementCache: Tile[] | null = [];
   /** Coarser relief parents currently held as cached child meshes until their own imagery arrives. */
   private readonly heldReliefParents = new Set<string>();
@@ -637,6 +640,7 @@ export class UnifiedRaster {
       this.heldReliefParents.clear();
       this.complementPatchesRef = undefined;
       this.complementMeshRef = undefined;
+      this.complementFocusKey = undefined;
       this.complementCache = [];
       this.draped.clear();
       this.bound = undefined;
@@ -749,11 +753,12 @@ export class UnifiedRaster {
     let z = Math.min(limit, Math.floor(zoom) + (this.options.geographic ? 0 : 1));
     if (z <= base) return this.roots;
     const ideal = z;
-    // Curved 3D/morph terrain — and close-up curved views over either pole — need 3D
-    // frustum AABBs and horizon culling; 9-point lon/lat unwrapping around ±90° can drop
-    // a 90° longitude wedge when the pole sits inside the viewport.
-    if (style.perspective > 0 && style.curvature > 0 &&
-        (style.terrain || (!this.options.geographic && Math.abs(lat) >= MAX_LATITUDE - 1))) {
+    // All perspective terrain views (both 2.5D planar and 3D curved/morph) — as well as
+    // close-up curved views over either pole — need elevation-aware 3D frustum AABBs and
+    // a consistent offscreen pan margin; falling through to height-blind uniform grids in
+    // 2.5D clips ridges and triggers uniform↔adaptive cliff flashes during pitch drags.
+    if (style.perspective > 0 &&
+        (style.terrain || (style.curvature > 0 && !this.options.geographic && Math.abs(lat) >= MAX_LATITUDE - 1))) {
       const leaves = unifiedCover(style, scheme, base, ideal, DETAIL_LIMIT);
       if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
     }
@@ -849,6 +854,7 @@ export class UnifiedRaster {
       this.heldReliefParents.clear();
       this.complementPatchesRef = undefined;
       this.complementMeshRef = undefined;
+      this.complementFocusKey = undefined;
       this.complementCache = [];
       this.draped.clear();
       this.bound = undefined;
@@ -1766,15 +1772,22 @@ export class UnifiedRaster {
 
   /**
    * 计算当前视口地形覆盖 `this.meshTiles` 相对正在绘制的 `patches` 的严格不重叠补集（`meshTiles \ patches`）。
-   * 稳态帧因 `patches` 与 `meshTiles` 引用未变走 O(1) 缓存；快速拉远/大跨度平移时精准补齐外缘缺失块，
+   * 稳态帧因 `patches`、`meshTiles` 与 `focus` 未变走 O(1) 缓存；快速拉远/倾斜/大跨度平移时精准补齐外缘缺失块，
    * 杜绝出现暗蓝/黑色空洞，且与已发布 3D 地形补丁数学上零重叠、零深度冲突。
+   * 当旧地形仍覆盖当前光学焦点且缩放差在容限内时，即使远景粗块拆分触发数量上限也只截断多余远景补集，
+   * 绝不丢弃前景实时 3D 山体退回平坦底图；仅在跨级拉远超限或焦点脱离旧地形溢出时返回 `null` 走全屏兜底。
    * @param patches 当前已发布的实时地形网格集合。
-   * @returns 空数组表示已 100% 覆盖；非空数组为待绘制的不重叠补集；`null` 表示缩放差距过大溢出上限需改走全屏渐进兜底。
+   * @returns 空数组表示已 100% 覆盖；非空数组为待绘制的不重叠补集；`null` 表示缩放差距过大或跨区瞬移需改走全屏渐进兜底。
    * @example this.resolveReliefComplement(patches)
    */
   private resolveReliefComplement(patches: readonly SurfacePatch[]): Tile[] | null {
     if (!this.meshTiles.length) return [];
-    if (this.complementPatchesRef === patches && this.complementMeshRef === this.meshTiles) {
+    const focusKey = this.focus?.key;
+    if (
+      this.complementPatchesRef === patches &&
+      this.complementMeshRef === this.meshTiles &&
+      this.complementFocusKey === focusKey
+    ) {
       return this.complementCache;
     }
     const rootZ = this.roots[0].z;
@@ -1789,6 +1802,7 @@ export class UnifiedRaster {
     if (maxPatchZ - maxMeshZ > TERRAIN_COMPLEMENT_MAX_ZOOM_GAP) {
       this.complementPatchesRef = patches;
       this.complementMeshRef = this.meshTiles;
+      this.complementFocusKey = focusKey;
       this.complementCache = null;
       return null;
     }
@@ -1824,16 +1838,22 @@ export class UnifiedRaster {
       return false;
     };
 
+    // 确认实时 3D 补丁是否仍承载当前光学焦点：若仍覆盖焦点，则始终保活 3D 地形，防止远景粗块拆分溢出导致整屏压平闪动。
+    const focus = this.focus;
+    const focusCovered = focus
+      ? isCoveredByPatchOrAncestor(focus) || hasPatchBelow.has(focus.key)
+      : this.meshTiles.some((t) => isCoveredByPatchOrAncestor(t) || hasPatchBelow.has(t.key));
+
     const complement: Tile[] = [];
     const seenComplement = new Set<string>();
-    let overflow = false;
+    let limitReached = false;
 
     const collectUncovered = (node: Tile): void => {
-      if (overflow || isCoveredByPatchOrAncestor(node)) return;
+      if (limitReached || isCoveredByPatchOrAncestor(node)) return;
       if (!hasPatchBelow.has(node.key)) {
         if (!seenComplement.has(node.key)) {
           if (complement.length >= TERRAIN_COMPLEMENT_LIMIT) {
-            overflow = true;
+            limitReached = true;
             return;
           }
           seenComplement.add(node.key);
@@ -1847,18 +1867,20 @@ export class UnifiedRaster {
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
           collectUncovered(tile(childZ, baseX + dx, baseY + dy));
-          if (overflow) return;
+          if (limitReached) return;
         }
       }
     };
 
-    for (let i = 0; i < this.meshTiles.length && !overflow; i++) {
+    // meshTiles 已由 unifiedCover 按屏内可见与距焦点由近及远排序，优先填补前景外缘缺口。
+    for (let i = 0; i < this.meshTiles.length && !limitReached; i++) {
       collectUncovered(this.meshTiles[i]);
     }
 
-    const result = overflow ? null : complement;
+    const result = limitReached && !focusCovered ? null : complement;
     this.complementPatchesRef = patches;
     this.complementMeshRef = this.meshTiles;
+    this.complementFocusKey = focusKey;
     this.complementCache = result;
     return result;
   }
@@ -2483,6 +2505,7 @@ export class UnifiedRaster {
     this.heldReliefParents.clear();
     this.complementPatchesRef = undefined;
     this.complementMeshRef = undefined;
+    this.complementFocusKey = undefined;
     this.complementCache = [];
     this.clearFallbackPatches();
     this.flatBridge = false;
@@ -2521,6 +2544,7 @@ export class UnifiedRaster {
     this.heldReliefParents.clear();
     this.complementPatchesRef = undefined;
     this.complementMeshRef = undefined;
+    this.complementFocusKey = undefined;
     this.complementCache = [];
     for (const resident of this.cache.values()) resident.draw.destroy();
     this.cache.clear();

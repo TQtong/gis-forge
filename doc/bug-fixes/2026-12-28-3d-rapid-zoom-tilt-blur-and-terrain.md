@@ -208,3 +208,4 @@
   - `b81777b`：`feat(studio,preset-25d): restore default 3D terrain on Workbench with real HUD telemetry`
   - `534b5c2`：`fix(scene): eliminate rapid-zoom tile flashing via cover budget, pyramid LRU, and child reuse`
   - `765ea1c`：`fix(scene): fill uncovered terrain perimeter via disjoint complement on rapid zoom-out`
+- **2026-12-30 2.5D 延伸复现与补充修复**：在 2.5D 地形模式下中键上下拖拽仍因 `cover()` 未对 2.5D 地形前置 `unifiedCover()` 及 `resolveReliefComplement()` 溢出上限误丢弃实时 3D 补丁引发整屏压平闪动，完整复现与修复记录见独立文档 [2026-12-30-25d-pitch-drag-terrain-flash.md](./2026-12-30-25d-pitch-drag-terrain-flash.md)。
