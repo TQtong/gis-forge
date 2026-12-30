@@ -125,8 +125,39 @@ const CACHE_MAX_BYTES = 256 * 1024 * 1024;
  */
 const MAX_ANCESTOR_SEARCH_DEPTH = 22;
 
-/** 最大并发请求数 */
-const MAX_CONCURRENT_REQUESTS = 6;
+// ── 主机感知并发上限 ──
+/** OpenStreetMap 公共瓦片服务礼貌并发上限（遵循 OSM Tile Usage Policy） */
+const OSM_MAX_CONCURRENT_REQUESTS = 6;
+/** 常规 HTTP/2 单主机影像服务并发上限（Bing、ArcGIS、Mapbox、自建/本地服务） */
+const HTTP2_MAX_CONCURRENT_REQUESTS = 12;
+/** 多主机/分片影像源并发上限 */
+const SHARDED_MAX_CONCURRENT_REQUESTS = 16;
+
+/**
+ * 根据影像 URL 模板列表解析主机感知的最大并发请求数：
+ * OpenStreetMap 公共服务保持礼貌上限 6；通用 HTTP/2 单主机放宽至 12；多模板或 `{s}` 分片源允许 16。
+ *
+ * @param templates - 瓦片 URL 模板列表
+ * @returns 最大并发网络请求数
+ * @example resolveRasterConcurrency(['https://ecn.t0.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=1&n=z']) // 12
+ */
+function resolveRasterConcurrency(templates: readonly string[]): number {
+  if (templates.length === 0) return HTTP2_MAX_CONCURRENT_REQUESTS;
+  let sharded = templates.length > 1;
+  for (let i = 0; i < templates.length; i++) {
+    const raw = templates[i];
+    if (raw.includes('{s}')) sharded = true;
+    try {
+      const host = new URL(raw.replace(/\{[^}]+\}/g, '0'), 'http://localhost').hostname.toLowerCase();
+      if (host === 'tile.openstreetmap.org' || host.endsWith('.tile.openstreetmap.org')) {
+        return OSM_MAX_CONCURRENT_REQUESTS;
+      }
+    } catch {
+      // 相对路径或自定义测试模板走默认 HTTP/2 并发。
+    }
+  }
+  return sharded ? SHARDED_MAX_CONCURRENT_REQUESTS : HTTP2_MAX_CONCURRENT_REQUESTS;
+}
 
 /**
  * IoU（Intersection over Union）阈值——低于此值时强制重新计算 coveringTiles。
@@ -2606,6 +2637,8 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
 
   // 瓦片 URL 模板（运行时可从 source 更新）
   let urlTemplates: string[] = [...cfg.tiles];
+  /** 按主机特性动态解析的最大并发请求数（OSM=6，通用 HTTP/2=12，分片=16） */
+  let maxConcurrentRequests = resolveRasterConcurrency(urlTemplates);
 
   // ── Overzoom 状态 ──
   /** 数据源 zoom 范围（已规范化） */
@@ -3092,7 +3125,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
       return;
     }
 
-    if (concurrentCount < MAX_CONCURRENT_REQUESTS) {
+    if (concurrentCount < maxConcurrentRequests) {
       // 直接执行
       void loadTile(key, z, x, y);
     } else {
@@ -3108,7 +3141,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
    * 从等待队列中取出请求执行，直到达到并发上限。
    */
   function flushPendingQueue(): void {
-    while (concurrentCount < MAX_CONCURRENT_REQUESTS && pendingQueue.length > 0) {
+    while (concurrentCount < maxConcurrentRequests && pendingQueue.length > 0) {
       const req = pendingQueue.shift()!;
       pendingKeys.delete(req.key);
       // 检查该瓦片是否仍然需要
@@ -3178,6 +3211,7 @@ export function createRasterTileLayer(opts: RasterTileLayerOptions): RasterTileL
     schedLastBBox = null;
     schedCachedResolved = [];
     urlTemplates = [...templates];
+    maxConcurrentRequests = resolveRasterConcurrency(urlTemplates);
     sourceZoomRange = range;
     checkIdle();
   }

@@ -516,4 +516,55 @@ describe('raster geometry and texture ownership', () => {
       layer.onRemove();
     }
   });
+
+  it('applies host-aware HTTP/2 concurrency limits (6 OSM, 12 single-host HTTP/2, 16 sharded) in standalone RasterTileLayer', async () => {
+    const measurePeak = async (tiles: string[]): Promise<number> => {
+      const gate = Promise.withResolvers<void>();
+      let active = 0;
+      let peak = 0;
+      vi.stubGlobal('GPUBufferUsage', { INDEX: 1, VERTEX: 2, UNIFORM: 4, COPY_DST: 8 });
+      vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+      vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 });
+      vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
+      vi.stubGlobal('fetch', async () => {
+        active++;
+        if (active > peak) peak = active;
+        await gate.promise;
+        active--;
+        return new Response('image', { headers: { 'Content-Type': 'image/jpeg' } });
+      });
+      vi.stubGlobal('createImageBitmap', async () => ({ width: 1, height: 1, close: vi.fn() }));
+      const device = {
+        createBindGroupLayout: vi.fn(() => ({})),
+        createRenderPipeline: vi.fn(() => ({})),
+        createShaderModule: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createSampler: vi.fn(() => ({})),
+        createBindGroup: vi.fn(() => ({})),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+        createTexture: vi.fn(() => ({ createView: vi.fn(() => ({})), destroy: vi.fn() })),
+        queue: { copyExternalImageToTexture: vi.fn(), writeBuffer: vi.fn() },
+      };
+      const layer = createRasterTileLayer({ id: 'base', source: 'xyz', tiles, maxzoom: 18 });
+      try {
+        // onAdd 会预加载 z=0..2 共 21 块全球祖先瓦片（quadkey 为 z=1..2 共 20 块），足以饱和全部并发槽。
+        layer.onAdd({ gpuDevice: device, canvasSize: [1024, 512] } as unknown as LayerContext);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } finally {
+        gate.resolve();
+      }
+      await layer.waitForIdle();
+      layer.onRemove();
+      return peak;
+    };
+
+    expect(await measurePeak(['https://tile.openstreetmap.org/{z}/{x}/{y}.png'])).toBe(6);
+    expect(await measurePeak(['https://ecn.t0.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=15664&n=z'])).toBe(12);
+    expect(
+      await measurePeak([
+        'https://a.tiles.example.com/{z}/{x}/{y}.png',
+        'https://b.tiles.example.com/{z}/{x}/{y}.png',
+      ]),
+    ).toBe(16);
+  });
 });

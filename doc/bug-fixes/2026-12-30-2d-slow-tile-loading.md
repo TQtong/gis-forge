@@ -79,11 +79,18 @@
   - `src/packages/preset-full/src/map-full.ts`：在 `renderWorld()` 中当 `this.mode === '2d' && this.world.running` 时跳过 `terrain.onUpdate(dt, camera)`，避免 3D→2D 展平动画期间继续发起注定被中止的 `.terrain` 网络请求；动画结束进入 2D 正交态后立即正常调用 `terrain.onUpdate`，由 `TerrainElevationLayer` 检测 `projectionMatrix[11] === 0` 并挂起地形；反向切回 2.5D/3D 时保持即时恢复。
   - `tests/preset-full/terrain-camera.test.ts`：新增单元测试覆盖 3D 稳态、3D→2D 变形帧跳过、2D 正交收敛挂起及 2D→3D 立即恢复完整路径。
 
+### 5.4 独立 `Map2D` 主机感知 HTTP/2 并发上限（`RasterTileLayer`）
+
+- 已完成并提交：
+  - `src/packages/layer-tile-raster/src/RasterTileLayer.ts`：新增 `resolveRasterConcurrency(templates)` 替换硬编码的 `MAX_CONCURRENT_REQUESTS = 6`；OpenStreetMap 公共主机保持礼貌上限 `6`，通用单主机 HTTP/2 影像源提升至 `12`，多模板或 `{s}` 分片源提升至 `16`，并在 `updateTemplates()` 切源时同步更新并发上限。
+  - `tests/camera/raster-world-copies.test.ts`：新增单元测试实测并发峰值严格符合 OSM=6、单主机 HTTP/2=12、多模板分片=16。
+
 ## 6. 修复验证与回归
 
 - Step 1：`npx vitest run tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts`（72/72 通过）、`npx tsc --noEmit` 通过。
 - Step 2：`npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`（73/73 通过）、`npx tsc --noEmit` 通过。
 - Step 3：`npx vitest run tests/preset-full/terrain-camera.test.ts`（12/12 通过）、`npx tsc --noEmit` 通过。
+- Step 4：`npx vitest run tests/camera/raster-world-copies.test.ts`（36/36 通过）、`npx tsc --noEmit` 通过。
 
 ## 7. 结论与后续状态
 
