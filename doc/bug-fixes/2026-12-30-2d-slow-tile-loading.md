@@ -3,7 +3,7 @@
 ## 1. 问题概述
 
 - **发现日期**：2026-12-30
-- **当前状态**：修复中
+- **当前状态**：已修复并验证
 - **用户反馈**：「有问题，为什么2d只加载瓦片这么慢，」
 - **影响模块**：
   - `src/packages/scene/src/unified-raster.ts`（`MapFull` 统一 2D/2.5D/3D 栅格调度与渲染）
@@ -87,11 +87,30 @@
 
 ## 6. 修复验证与回归
 
-- Step 1：`npx vitest run tests/scene/unified-raster.test.ts tests/scene/unified-terrain-gpu.test.ts`（72/72 通过）、`npx tsc --noEmit` 通过。
-- Step 2：`npx vitest run tests/scene/unified-terrain-gpu.test.ts tests/scene/unified-raster.test.ts`（73/73 通过）、`npx tsc --noEmit` 通过。
-- Step 3：`npx vitest run tests/preset-full/terrain-camera.test.ts`（12/12 通过）、`npx tsc --noEmit` 通过。
-- Step 4：`npx vitest run tests/camera/raster-world-copies.test.ts`（36/36 通过）、`npx tsc --noEmit` 通过。
+### 6.1 自动化测试、依赖检查与构建
+
+- **单元与集成测试**：`npx vitest run tests/scene tests/preset-full tests/camera tests/app` — **52 个测试文件、545 项测试全部通过**（含本次新增 8 项专项测试）：
+  - Step 1（`b8de5d7`）：`tests/scene/unified-raster.test.ts`（53/53 通过）、`tests/scene/unified-terrain-gpu.test.ts`（19/19 通过）
+  - Step 2（`08b61c3`）：`tests/scene/unified-terrain-gpu.test.ts`（20/20 通过）、`tests/scene/unified-raster.test.ts`（53/53 通过）
+  - Step 3（`9b5b992`）：`tests/preset-full/terrain-camera.test.ts`（12/12 通过）
+  - Step 4（`134a49e`）：`tests/camera/raster-world-copies.test.ts`（36/36 通过）
+- **类型与分层依赖检查**：`npx tsc --noEmit` 通过；`npm run check:deps` 扫描 `406` 个 `.ts` 文件，零跨层/循环依赖违规。
+- **生产构建**：`npm run build`（`tsc && vite build`）通过（`2041 modules transformed`，耗时 `8.49 s`）。
+
+### 6.2 实时 WebGPU 浏览器前后对比（`http://localhost:3018/#workbench`，`1280×800`）
+
+| 验证场景 | 修复前基线（`1df79ff`） | 修复后实测（`134a49e`） | 改善说明 |
+| --- | --- | --- | --- |
+| `3D → 2D` 模式切换耗时 | `2111 ms` | **`790 ms`** | 缩短约 **62.6%** |
+| `3D → 2D` 新增 `.terrain` 请求 | `4` 次 | **`0` 次** | 彻底消除变形期多余地形拉取 |
+| `3D → 2D` 中止影像请求（`ERR_ABORTED`） | `7` 次 | **`0` 次** | 零重复中止浪费 |
+| 2D `Z4.2 → Z6.7` 缩放响应 | 原子阻塞至全含屏外 36 块就绪 | **`235 ms` 首次渐进上屏，`408 ms` 收敛**，`0` `.terrain` | 屏内中心优先 + 12 路 HTTP/2 并发 |
+| 2D `Z6.7 → Z11.5` 连续放大 | `146` 次请求、`28` 次中止；状态栏锁死 `8 tiles` 直至含 21 块屏外边框全部完成 | 未缓存实测 **`42` 次请求**，`645 ms` 渐进提交 `1 → 9 tiles`（剩余 12 块后台到达），`869 ms` 全收敛；`Z11.5 → Z15.5` 渐进 `2 → 9 → 15 tiles` | 消除原子整批锁死与大量屏外抢占 |
+| 2D 快速拉远 & 350px 平移 & `Z15.48` 高缩放 | 易闪回低清根层；高缩放 404/`&n=z` 存在黑洞风险 | 拉远即时复用缓存零黑屏（`0` 网络请求）；平移 `5` 请求 `0` 中止 `0` 接缝；`Z15.48` 清晰无黑洞、`0` `.terrain` | 拉远子块保活 + 亚像素裁剪 + 404 父块升级 |
+| `2D → 2.5D → 3D` 回归 | 正常 | 2.5D 倾斜地形与 3D 球体/大气/地形均正常恢复，零报错 | 零回归 |
+| 浏览器 2D 平移专项测试 `unified-2d-pan.html` | 基线通过 | **`{"ok":true,"samples":15,"memory":24475085}`** | 亚像素裁剪与内存约束全部通过 |
 
 ## 7. 结论与后续状态
 
-- 修复进行中，待全部改动与实时 WebGPU 验证通过后更新最终结论。
+- 2D 模式底图瓦片加载缓慢的全部 5 项根因（2D 原子整批阻塞与 404 黑洞、屏外边框抢占与无中心优先排序、单主机并发上限 6 及 Worker 提前空转、每瓦片重复创建 `GPUSampler`、3D→2D 变形期多余 `.terrain` 请求）已完整修复，并通过全量相关单测（545/545）、分层依赖检查、生产构建及实时 WebGPU 浏览器验证。
+- 后续持续关注全屏/高分屏 2D 场景下的视口显存占用与瓦片缓存命中率，无未闭环遗留阻塞。
