@@ -2089,4 +2089,68 @@ describe('unified raster lifetime', () => {
     raster.destroy();
     expect(gpu.releases).toBe(gpu.uploads);
   });
+
+  it('keeps adaptive detail tiles rendered in flat 2.5D high-pitch views and after disabling terrain', async () => {
+    vi.stubGlobal('GPUBufferUsage', { VERTEX: 1 });
+    const { raster, style } = setup({ geographic: false, tms: false, maxzoom: 19 });
+    style.width = 1360;
+    style.height = 880;
+    style.perspective = 1;
+    style.curvature = 0;
+    await raster.initialize();
+
+    const terrain = {
+      revision: 1,
+      elevationRange: [-12000, 9000] as const,
+      exaggeration: 1.8,
+      lightDirection: [-0.5, -0.7, 1] as const,
+      hillshade: 0.3,
+      sampleElevation: () => 950,
+      isLoaded: true,
+    };
+
+    const render25d = (pitch: number, bearing: number, withTerrain: boolean): string[] => {
+      style.terrain = withTerrain ? terrain : undefined;
+      style.targetElevation = withTerrain ? 950 * 1.8 : 0;
+      style.view.update(110.071, 34.497, 12.8, bearing, pitch, 1, 0, style.width, style.height, undefined, style.targetElevation);
+      raster.update(110.071, 34.497, 12.8, style);
+      raster.updateTerrain(110.071, 34.497, 12.8, style);
+      gpu.draws.length = 0;
+      raster.encode({} as GPURenderPassEncoder, style, 1);
+      return [...gpu.draws];
+    };
+
+    // 1. 先在 2.5D 开启地形的高倾角视角（P73.6°, B186°, Z12.80）加载完整地形与精细瓦片。
+    await vi.waitFor(() => {
+      const draws = render25d(73.6, 186, true);
+      expect(raster.terrainTileCount).toBeGreaterThan(0);
+      expect(draws.some((url) => url.startsWith('/earth/13/'))).toBe(true);
+    }, { timeout: 4000 });
+    expect(style.view.unproject(style.width / 2, 0)).toBeNull();
+
+    // 2. 动态关闭地形（切回平滑 WGS84 / 2.5D 平面）：顶边仍命中天空，不得坍缩回 z=3 全球糊块或白板。
+    const immediateOff = render25d(73.6, 186, false);
+    expect(raster.terrainTileCount).toBe(0);
+    expect(immediateOff.length).toBeGreaterThan(0);
+    expect(immediateOff.some((url) => url.startsWith('/earth/13/') || url.startsWith('/earth/12/'))).toBe(true);
+    expect(immediateOff.every((url) => !url.startsWith('/earth/3/'))).toBe(true);
+
+    // 3. 等待无地形 2.5D 稳态加载完成，并在更高倾角 P85° 下持续验证焦点保持 z=13 精细瓦片。
+    await vi.waitFor(() => {
+      const settled = render25d(73.6, 186, false);
+      expect(raster.pendingTiles).toBe(0);
+      expect(settled.filter((url) => url.startsWith('/earth/13/')).length).toBeGreaterThanOrEqual(20);
+      expect(settled.every((url) => !url.startsWith('/earth/3/'))).toBe(true);
+    }, { timeout: 4000 });
+
+    await vi.waitFor(() => {
+      const grazing = render25d(85, 201.5, false);
+      expect(raster.pendingTiles).toBe(0);
+      expect(grazing.filter((url) => url.startsWith('/earth/13/')).length).toBeGreaterThanOrEqual(20);
+      expect(grazing.every((url) => !url.startsWith('/earth/3/'))).toBe(true);
+    }, { timeout: 4000 });
+
+    raster.destroy();
+    expect(gpu.releases).toBe(gpu.uploads);
+  });
 });

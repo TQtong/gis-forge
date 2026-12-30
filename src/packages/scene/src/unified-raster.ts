@@ -777,9 +777,10 @@ export class UnifiedRaster {
     }
     // If the far edge covers too many tiles, back off one level at a time.
     for (; z > base; z--) {
-      // A single far corner may see sky or kilometres of horizon. Once a
-      // uniform grid costs more than one level of detail, refine locally.
-      if (style.perspective > 0 && (style.curvature > 0 || style.terrain) && (globe || z < ideal - 1)) {
+      // A single far corner may see sky or kilometres of horizon in any perspective
+      // view (both 3D globe and flat/terrain 2.5D). Once a uniform grid costs more
+      // than one level of detail, refine locally instead of collapsing to z=3 roots.
+      if (style.perspective > 0 && (globe || z < ideal - 1)) {
         const leaves = unifiedCover(style, scheme, base, ideal, DETAIL_LIMIT);
         if (leaves.length) return leaves.map(t => tile(t.z, t.x, t.y));
       }
