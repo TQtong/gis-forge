@@ -38,6 +38,19 @@ export interface LiveCodegenState {
   readonly activeTool: WorkbenchToolId;
   /** 最近一次运行的空间分析记录（可选）。 */
   readonly lastAnalysis: AnalysisRunRecord | null;
+  /** 可选水库大坝实时调度参数（仅 `reservoir-dam` 场景同步至生成代码）。 */
+  readonly reservoir?: {
+    /** 当前工况预设。 */
+    readonly preset: string;
+    /** 实时降雨强度（mm/h）。 */
+    readonly rainIntensityMmH: number;
+    /** 5 孔弧形闸门目标开度数组 [0, 1]。 */
+    readonly gateOpenings: readonly [number, number, number, number, number];
+    /** 深孔水电站发电开关。 */
+    readonly turbineEnabled: boolean;
+    /** 水文演进时钟倍率。 */
+    readonly hydroTimeScale: number;
+  } | null;
 }
 
 /**
@@ -175,6 +188,64 @@ globe.setDateTime(new Date('2026-06-21T${hh}:${mm}:00+08:00'));
 // ${isEn ? 'Unproject screen coordinates to WGS84 lon/lat (exact ray-ellipsoid intersection)' : '屏幕坐标反算 WGS84 经纬度（射线-椭球体精确求交）'}
 const pos = globe.screenToCartographic(400, 300);
 console.log('Picked geodetic:', pos);`;
+  }
+
+  // 金沙峡谷水库大坝：生成原生 WebGPU DamReservoirLayer + MapFull 完整可运行代码
+  if (scene.id === 'reservoir-dam') {
+    const res = state.reservoir ?? {
+      preset: 'rain-impound',
+      rainIntensityMmH: 135,
+      gateOpenings: [0, 0, 0, 0, 0] as const,
+      turbineEnabled: false,
+      hydroTimeScale: 120,
+    };
+    const gateArrayText = res.gateOpenings.map((g) => g.toFixed(2)).join(', ');
+    const damLines: string[] = [
+      `// ${isEn ? 'GIS-Forge Jinsha Gorge Reservoir & Dam Live Code (Native WebGPU + GPU Compute)' : 'GIS-Forge 金沙峡谷水库大坝实时同步代码（纯 WebGPU + GPU Compute）'}`,
+      `import { DamReservoirLayer, MapFull } from '@gis-forge/preset-full';`,
+      ``,
+      `const map = new MapFull({`,
+      `  container: document.getElementById('map')!,`,
+      `  mode: '${state.mode}',`,
+      `  center: [${lon}, ${lat}],`,
+      `  zoom: ${zoom},`,
+      `  pitch: ${pitch},`,
+      `  bearing: ${bearing},`,
+      `});`,
+      ``,
+      `// ${isEn ? 'Rainfall-driven impoundment + 5-gate flip-bucket spillway WebGPU custom layer' : '真实降雨驱动蓄水 + 5 孔弧形闸门挑流泄洪 WebGPU 自定义图层'}`,
+      `const damLayer = new DamReservoirLayer({`,
+      `  id: 'reservoir-dam-sim',`,
+      `  initialPreset: '${res.preset}',`,
+      `  initialLevelM: 526.0,`,
+      `  hydroTimeScale: ${Math.round(res.hydroTimeScale)},`,
+      `  onTelemetry: (snap) => {`,
+      `    console.log(snap.reservoirLevelM.toFixed(2), 'm', snap.totalInflowM3s.toFixed(0), '->' , snap.totalOutflowM3s.toFixed(0), 'm3/s');`,
+      `  },`,
+      `});`,
+      `map.addCustomLayer(damLayer);`,
+      `await map.ready();`,
+      `await damLayer.whenReady();`,
+      ``,
+      `// ${isEn ? 'Synchronize live rainfall, 5 radial Tainter gates, and deep powerhouse turbine' : '同步实时降雨强度、5 孔弧形钢闸门开度与深孔水电站发电'}`,
+      `damLayer.setRainIntensity(${Math.round(res.rainIntensityMmH)});`,
+      `[${gateArrayText}].forEach((opening, idx) => damLayer.setGateOpening(idx, opening));`,
+      `damLayer.setTurbineEnabled(${res.turbineEnabled});`,
+      ``,
+      `// ${isEn ? 'Async GPU Color-ID picking on dam body, individual gates, and reservoir water' : '异步 GPU Color-ID 拾取大坝主体、单孔弧形闸门与库区水体'}`,
+      `const picked = await map.queryRenderedFeatures([400, 300], { layers: [damLayer.id] });`,
+      `console.log('Picked dam structure:', picked[0]?.properties);`,
+    ];
+    if (state.lastAnalysis) {
+      damLines.push(
+        ``,
+        isEn
+          ? `// Latest spatial analysis (${state.lastAnalysis.durationMs} ms)`
+          : `// 最近执行的空间分析（${state.lastAnalysis.durationMs} ms）`,
+        buildAnalysisCodeBlock(state.lastAnalysis, state.camera.center, locale),
+      );
+    }
+    return damLines.join('\n');
   }
 
   // MapFull 统一 2D / 2.5D / 3D 场景

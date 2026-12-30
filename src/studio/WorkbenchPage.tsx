@@ -32,6 +32,15 @@ import type { Globe3D } from '../packages/preset-3d/src/globe-3d.ts';
 // 直接导入 MapFull 实现入口，避免通过 preset-full 桶文件把未启用的 Globe3D / extensions / camera-3d 一并拉入工作台首屏。
 import { MapFull } from '../packages/preset-full/src/map-full.ts';
 import {
+  createCanyonElevationSampler,
+  DamReservoirLayer,
+  getSharedCanyonTerrainData,
+  RESERVOIR_BASE_DATUM_M,
+  type ReservoirScenarioPreset,
+  type ReservoirSubLayerKey,
+  type ReservoirTelemetry,
+} from '../packages/scene/src/reservoir/index.ts';
+import {
   addLocalEarth,
   connectWorkbenchImagery,
   EARTH_LAYER,
@@ -41,6 +50,7 @@ import {
 import { getAnalysisSpec } from './analysis-catalog.ts';
 import { generateLiveWorkbenchCode } from './codegen.ts';
 import { getStudioMessages } from './i18n.ts';
+import { ReservoirControlHud } from './reservoir/ReservoirControlHud.tsx';
 import { DEFAULT_TERRAIN_URL, DEFAULT_WORKBENCH_SCENE, getStudioScene } from './scenes.ts';
 import { probeWebGPUAdapterInfo, publishTelemetry } from './telemetry-store.ts';
 import type {
@@ -125,6 +135,45 @@ const TERRAIN_SOURCE_ID = 'ugis-terrain';
 
 /** 工作台默认全局三维地形图层 ID。 */
 const TERRAIN_LAYER_ID = 'terrain-3d';
+
+/** 金沙峡谷水库大坝案例的 5 组独立可开关 WebGPU 子系统图层定义。 */
+const RESERVOIR_SUBLAYER_ITEMS: readonly {
+  readonly id: string;
+  readonly subKey: ReservoirSubLayerKey;
+  readonly name: string;
+  readonly nameEn: string;
+}[] = [
+  {
+    id: 'reservoir-sub-terrain',
+    subKey: 'terrain',
+    name: '峡谷三维地形与湿岩径流',
+    nameEn: 'Canyon Terrain & Gully Runoff',
+  },
+  {
+    id: 'reservoir-sub-dam',
+    subKey: 'dam',
+    name: '混凝土拱形重力坝与 5 孔闸门',
+    nameEn: 'Arch-Gravity Dam & 5 Radial Gates',
+  },
+  {
+    id: 'reservoir-sub-water',
+    subKey: 'water',
+    name: '水库动态水面与降雨涟漪',
+    nameEn: 'Reservoir Water & Rain Ripples',
+  },
+  {
+    id: 'reservoir-sub-spillway',
+    subKey: 'spillway',
+    name: '挑流泄洪水流与消力池水雾',
+    nameEn: 'Spillway Jets & Plunge-Pool Mist',
+  },
+  {
+    id: 'reservoir-sub-rainfall',
+    subKey: 'rainfall',
+    name: '3D 降雨雨丝与暴雨乌云',
+    nameEn: '3D Rain Streaks & Storm Clouds',
+  },
+];
 
 /** 相机 HUD 交互期间节流刷新间隔（毫秒），兼顾实时反馈与低 React 开销。 */
 const CAMERA_HUD_THROTTLE_MS = 100;
@@ -330,6 +379,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
   const cursorLabelRef = useRef<HTMLSpanElement>(null);
   const mapRef = useRef<MapFull | null>(null);
   const globeRef = useRef<Globe3D | null>(null);
+  const damLayerRef = useRef<DamReservoirLayer | null>(null);
   const imageryRef = useRef<WorkbenchImagery | null>(null);
   const pointerDownPosRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const activeToolRef = useRef<WorkbenchToolId>('pan');
@@ -367,6 +417,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
   const [showOnboarding, setShowOnboarding] = useState(true);
   const [activeGlobePreset, setActiveGlobePreset] = useState<string>('space');
   const [globeDemoScene, setGlobeDemoScene] = useState<boolean>(false);
+  const [reservoirTelemetry, setReservoirTelemetry] = useState<ReservoirTelemetry | null>(null);
 
   const [effects, setEffects] = useState<EnvironmentEffectsState>({
     atmosphere: true,
@@ -445,6 +496,8 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
     setLastAnalysis(null);
     setUploadMessage(null);
     setSelectedFeature(null);
+    damLayerRef.current = null;
+    setReservoirTelemetry(null);
     setCamera({
       center: scene.center,
       zoom: scene.zoom,
@@ -632,6 +685,35 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           },
         ];
 
+        // 金沙峡谷水库大坝场景：挂载原生 WebGPU DamReservoirLayer（含真实降雨蓄水与 5 孔挑流泄洪 Compute 粒子）
+        const canyonSampler =
+          scene.id === 'reservoir-dam'
+            ? createCanyonElevationSampler(getSharedCanyonTerrainData())
+            : null;
+        if (scene.id === 'reservoir-dam') {
+          const damLayer = new DamReservoirLayer({
+            id: 'reservoir-dam-sim',
+            initialPreset: 'rain-impound',
+            initialLevelM: 526.0,
+            onTelemetry: (snap) => {
+              if (mounted) setReservoirTelemetry(snap);
+            },
+          });
+          damLayerRef.current = damLayer;
+          map.addCustomLayer(damLayer);
+          setReservoirTelemetry(damLayer.getTelemetry());
+          for (const sub of RESERVOIR_SUBLAYER_ITEMS) {
+            initialManaged.push({
+              id: sub.id,
+              name: sub.name,
+              nameEn: sub.nameEn,
+              kind: 'custom-sublayer',
+              visible: true,
+              opacity: 1,
+            });
+          }
+        }
+
         setLayers(initialManaged);
 
         // 同步真实相机姿态与图层瓦片/显存遥测（兼顾高频拖拽节流与停稳后尾部齐平，避免停帧后 HUD 冻结旧值）
@@ -796,8 +878,11 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
             void Promise.all([
               map.queryRenderedFeatures([px, py]).catch(() => [] as Feature[]),
               map.getTerrainHeight(coord[0], coord[1]).catch(() => 0),
-            ]).then(([hits, elev]) => {
+            ]).then(([hits, rawElev]) => {
               if (!mounted) return;
+              // 峡谷水库案例优先采用 256×256 高精局部峡谷高程（换算为真实海拔 m）
+              const localZ = canyonSampler ? canyonSampler(coord[0], coord[1]) : null;
+              const elev = localZ !== null ? RESERVOIR_BASE_DATUM_M + localZ : rawElev;
               const top = hits[0];
               if (top) {
                 const propsObj = (top.properties ?? {}) as Record<string, unknown>;
@@ -814,7 +899,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
                   properties: propsObj,
                   raw: top,
                 });
-                if (tool === 'select-pick') {
+                if (tool === 'select-pick' || top._layerId === 'reservoir-dam-sim') {
                   setRightOpen(true);
                   setInspectorTab('attributes');
                 }
@@ -1033,6 +1118,7 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
       }
       imageryRef.current?.dispose();
       imageryRef.current = null;
+      damLayerRef.current = null;
       if (mapRef.current) {
         try {
           mapRef.current.remove();
@@ -1090,7 +1176,15 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
   const handleJumpBookmark = (bm: CameraBookmarkItem): void => {
     if (mapRef.current) {
-      mapRef.current.setMode(mapRef.current.currentMode, {
+      // 2D 平面书签自动切换至 2D 正交视图，其余三维书签若当前处于 2D 则自动恢复 3D 视图
+      const targetMode: StudioViewMode =
+        bm.id === 'reservoir-plan-2d'
+          ? '2d'
+          : bm.pitch > 0 && mapRef.current.currentMode === '2d'
+            ? '3d'
+            : mapRef.current.currentMode;
+      setViewMode(targetMode);
+      mapRef.current.setMode(targetMode, {
         duration: 1000,
         center: [bm.center[0], bm.center[1]],
         zoom: bm.zoom,
@@ -1138,11 +1232,15 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
 
   const handleToggleLayerVisible = (layerId: string): void => {
     const map = mapRef.current;
+    const damSub = RESERVOIR_SUBLAYER_ITEMS.find((item) => item.id === layerId);
     setLayers((prev) =>
       prev.map((layer) => {
         if (layer.id !== layerId) return layer;
         const nextVisible = !layer.visible;
-        if (map && map.getLayer(layerId)) {
+        if (damSub && damLayerRef.current) {
+          damLayerRef.current.setSubLayerVisibility(damSub.subKey, nextVisible);
+          map?.triggerRepaint();
+        } else if (map && map.getLayer(layerId)) {
           map.setLayoutProperty(layerId, 'visibility', nextVisible ? 'visible' : 'none');
           map.triggerRepaint();
         }
@@ -1575,11 +1673,82 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           effects,
           activeTool,
           lastAnalysis,
+          reservoir: reservoirTelemetry
+            ? {
+                preset: reservoirTelemetry.preset,
+                rainIntensityMmH: reservoirTelemetry.rainIntensityMmH,
+                gateOpenings: reservoirTelemetry.gateTargetOpenings,
+                turbineEnabled: reservoirTelemetry.turbineEnabled,
+                hydroTimeScale: reservoirTelemetry.hydroTimeScale,
+              }
+            : null,
         },
         locale,
       ),
-    [sceneId, viewMode, camera, basemap, layers, styleState, effects, activeTool, lastAnalysis, locale],
+    [
+      sceneId,
+      viewMode,
+      camera,
+      basemap,
+      layers,
+      styleState,
+      effects,
+      activeTool,
+      lastAnalysis,
+      reservoirTelemetry?.preset,
+      reservoirTelemetry?.rainIntensityMmH,
+      reservoirTelemetry?.gateTargetOpenings,
+      reservoirTelemetry?.turbineEnabled,
+      reservoirTelemetry?.hydroTimeScale,
+      locale,
+    ],
   );
+
+  // 水库大坝调度 HUD 回调（直接操作 DamReservoirLayer 真实水文与 WebGPU 渲染状态）
+  const handleReservoirPreset = useCallback((preset: ReservoirScenarioPreset): void => {
+    damLayerRef.current?.setPreset(preset);
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirReset = useCallback((): void => {
+    damLayerRef.current?.resetSimulation();
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirRain = useCallback((mmPerHour: number): void => {
+    damLayerRef.current?.setRainIntensity(mmPerHour);
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirWind = useCallback((speedMS: number, directionDeg: number): void => {
+    damLayerRef.current?.setWind(speedMS, directionDeg);
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirLightning = useCallback((enabled: boolean): void => {
+    damLayerRef.current?.setLightningEnabled(enabled);
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirTimeScale = useCallback((scale: number): void => {
+    damLayerRef.current?.setHydroTimeScale(scale);
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirAllGates = useCallback((opening01: number): void => {
+    damLayerRef.current?.setAllGatesOpening(opening01);
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirSingleGate = useCallback((gateIndex: number, opening01: number): void => {
+    damLayerRef.current?.setGateOpening(gateIndex, opening01);
+    mapRef.current?.triggerRepaint();
+  }, []);
+
+  const handleReservoirTurbine = useCallback((enabled: boolean): void => {
+    damLayerRef.current?.setTurbineEnabled(enabled);
+    mapRef.current?.triggerRepaint();
+  }, []);
 
   const displayBasemapNotice = useMemo(
     () => localizeBasemapNotice(basemapNotice, locale),
@@ -1771,8 +1940,25 @@ export function WorkbenchPage(props: WorkbenchPageProps): ReactElement {
           </button>
         </div>
 
-        {/* 可关闭的轻量新手提示条 */}
-        {showOnboarding && engineStatus === 'ready' && (
+        {/* 水库大坝实时水文调度控制台（仅 reservoir-dam 场景展示） */}
+        {scene.id === 'reservoir-dam' && reservoirTelemetry && engineStatus === 'ready' && (
+          <ReservoirControlHud
+            locale={locale}
+            telemetry={reservoirTelemetry}
+            onSelectPreset={handleReservoirPreset}
+            onReset={handleReservoirReset}
+            onChangeRain={handleReservoirRain}
+            onChangeWind={handleReservoirWind}
+            onToggleLightning={handleReservoirLightning}
+            onChangeHydroTimeScale={handleReservoirTimeScale}
+            onChangeAllGates={handleReservoirAllGates}
+            onChangeSingleGate={handleReservoirSingleGate}
+            onToggleTurbine={handleReservoirTurbine}
+          />
+        )}
+
+        {/* 可关闭的轻量新手提示条（水库大坝场景由左下水文调度控制台承载引导） */}
+        {showOnboarding && engineStatus === 'ready' && scene.id !== 'reservoir-dam' && (
           <div className="pointer-events-auto absolute bottom-10 left-3 z-10 hidden max-w-xl items-center gap-2 rounded-md border border-[var(--border-active)] bg-[var(--bg-toolbar)]/92 px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)] backdrop-blur-md md:flex">
             <span>{t.workbench.onboardingHint}</span>
             <button
