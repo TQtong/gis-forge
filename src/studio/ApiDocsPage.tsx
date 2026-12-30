@@ -107,6 +107,9 @@ export function ApiDocsPage({
     if (group) {
       setExpandedGroups((prev) => (prev[group] ? prev : { ...prev, [group]: true }));
     }
+    if (!initialMember) {
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    }
   }, [initialPkg, initialSymbol, initialMember, defaultPkg]);
 
   // 绑定 `/` 快捷键快速聚焦 API 搜索框，`Escape` 关闭移动端抽屉或清空搜索
@@ -345,7 +348,7 @@ export function ApiDocsPage({
             />
             <input
               ref={searchInputRef}
-              type="search"
+              type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={
@@ -407,12 +410,12 @@ export function ApiDocsPage({
           </div>
 
           {/* 符号类型与稳定性精简下拉 */}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <select
               aria-label={isEn ? 'Filter by symbol kind' : '按符号类型筛选'}
               value={kindFilter}
               onChange={(e) => setKindFilter(e.target.value as ApiSymbolKind | 'all')}
-              className="h-7.5 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              className="h-8 shrink-0 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
             >
               <option value="all">{isEn ? 'All kinds' : '全部类型'}</option>
               {SYMBOL_KIND_ORDER.map((k) => (
@@ -422,17 +425,19 @@ export function ApiDocsPage({
               ))}
             </select>
 
-            <select
-              aria-label={isEn ? 'Filter by stability' : '按稳定性筛选'}
-              value={stabilityFilter}
-              onChange={(e) => setStabilityFilter(e.target.value as ApiStability | 'all')}
-              className="hidden h-7.5 rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none sm:block"
-            >
-              <option value="all">{isEn ? 'All stability' : '全部稳定性'}</option>
-              <option value="stable">{isEn ? 'Stable' : '稳定 API'}</option>
-              <option value="experimental">{isEn ? 'Experimental' : '实验性'}</option>
-              <option value="internal">{isEn ? 'Internal' : '内部'}</option>
-            </select>
+            <div className="hidden shrink-0 sm:flex">
+              <select
+                aria-label={isEn ? 'Filter by stability' : '按稳定性筛选'}
+                value={stabilityFilter}
+                onChange={(e) => setStabilityFilter(e.target.value as ApiStability | 'all')}
+                className="h-8 shrink-0 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              >
+                <option value="all">{isEn ? 'All stability' : '全部稳定性'}</option>
+                <option value="stable">{isEn ? 'Stable' : '稳定 API'}</option>
+                <option value="experimental">{isEn ? 'Experimental' : '实验性'}</option>
+                <option value="internal">{isEn ? 'Internal' : '内部'}</option>
+              </select>
+            </div>
 
             {isFiltering && (
               <button
@@ -602,6 +607,7 @@ export function ApiDocsPage({
               symbol={activeSymbol}
               activeMember={selectedMember}
               locale={locale}
+              scrollContainerRef={mainScrollRef}
               onSelectPackage={navigateToPackage}
               onSelectSymbol={navigateToSymbol}
             />
@@ -609,6 +615,7 @@ export function ApiDocsPage({
             <PackageOverviewView
               pkg={activePkg}
               locale={locale}
+              scrollContainerRef={mainScrollRef}
               onSelectSymbol={navigateToSymbol}
             />
           )}

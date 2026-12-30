@@ -4,7 +4,7 @@
  */
 
 import { ArrowUpRight, ChevronRight, Package } from 'lucide-react';
-import type { ReactElement } from 'react';
+import type { ReactElement, RefObject } from 'react';
 import { GITHUB_REPO_URL } from '../StudioShell.tsx';
 import type { StudioLocale } from '../types.ts';
 import { SYMBOL_KIND_META, SYMBOL_KIND_ORDER } from './badges.ts';
@@ -17,6 +17,8 @@ export interface PackageOverviewViewProps {
   readonly pkg: ApiPackageDoc;
   /** 当前界面语言。 */
   readonly locale: StudioLocale;
+  /** 中央阅读列滚动容器引用。 */
+  readonly scrollContainerRef?: RefObject<HTMLElement | null>;
   /** 点击符号行时的导航回调。 */
   readonly onSelectSymbol: (pkgId: string, symbolName: string) => void;
 }
@@ -58,6 +60,7 @@ function buildPackageImportSnippet(pkg: ApiPackageDoc): string {
 export function PackageOverviewView({
   pkg,
   locale,
+  scrollContainerRef,
   onSelectSymbol,
 }: PackageOverviewViewProps): ReactElement {
   const isEn = locale === 'en';
@@ -141,7 +144,18 @@ export function PackageOverviewView({
                   href={`#pkg-kind-${kind}`}
                   onClick={(ev) => {
                     ev.preventDefault();
-                    document.getElementById(`pkg-kind-${kind}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    const el = document.getElementById(`pkg-kind-${kind}`);
+                    const container = scrollContainerRef?.current;
+                    if (el && container) {
+                      const cRect = container.getBoundingClientRect();
+                      const eRect = el.getBoundingClientRect();
+                      container.scrollTo({
+                        top: Math.max(0, container.scrollTop + (eRect.top - cRect.top) - 24),
+                        behavior: 'smooth',
+                      });
+                    } else {
+                      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
                   }}
                   className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
                 >

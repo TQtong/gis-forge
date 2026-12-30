@@ -120,7 +120,7 @@ export function StudioShell({
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+    <div className="flex h-screen w-screen flex-col overflow-clip bg-[var(--bg-primary)] text-[var(--text-primary)]">
       <a href="#studio-main" className="skip-link">
         {locale === 'en' ? 'Skip to main content' : '跳至主内容'}
       </a>
@@ -207,7 +207,7 @@ export function StudioShell({
                   href={item.href}
                   aria-current={active ? 'page' : undefined}
                   onClick={(ev) => handleLinkClick(ev, item.id)}
-                  className={`relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium whitespace-nowrap transition-colors sm:text-[12.5px] ${
+                  className={`relative flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium whitespace-nowrap transition-colors xl:px-3 xl:text-[12.5px] ${
                     active
                       ? 'bg-[var(--accent)] font-semibold text-[var(--accent-ink)] shadow-[0_0_20px_-4px_var(--accent-glow)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -233,11 +233,13 @@ export function StudioShell({
             onClick={onOpenCommandPalette}
             className="hidden h-8 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--bg-input)]/90 px-3 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-active)] hover:text-[var(--text-primary)] md:flex"
           >
-            <Search aria-hidden="true" className="size-3.5 text-[var(--accent)]" />
-            <span>{t.nav.searchPlaceholder}</span>
+            <Search aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="max-w-[128px] truncate xl:max-w-[180px] 2xl:max-w-none">
+              {t.nav.searchPlaceholder}
+            </span>
             <kbd
               translate="no"
-              className="rounded-full border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
+              className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
             >
               ⌘&nbsp;K
             </kbd>

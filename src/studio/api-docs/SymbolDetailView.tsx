@@ -4,7 +4,7 @@
  * 参数表、返回值说明、代码示例以及可实时筛选的完整公开成员列表。
  */
 
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useState, type ReactElement, type RefObject } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -31,10 +31,111 @@ export interface SymbolDetailViewProps {
   readonly activeMember?: string;
   /** 当前界面语言。 */
   readonly locale: StudioLocale;
+  /** 中央阅读列滚动容器引用（避免 `scrollIntoView` 牵动外层全局顶栏偏移）。 */
+  readonly scrollContainerRef?: RefObject<HTMLElement | null>;
   /** 返回当前包总览页回调。 */
   readonly onSelectPackage: (pkgId: string) => void;
   /** 跳转到任意包或符号的回调（用于交叉引用类型链接与继承基类跳转）。 */
   readonly onSelectSymbol: (pkgId: string, symbolName: string, memberName?: string) => void;
+}
+
+/**
+ * 仅在指定的阅读列容器内平滑滚动到目标元素，绝不牵动页面顶栏与外层窗口滚动。
+ *
+ * @param container - 阅读列滚动容器
+ * @param targetId - 目标元素 DOM ID
+ * @param offsetPx - 顶部留白像素
+ */
+function scrollAnchorInsideContainer(
+  container: HTMLElement | null | undefined,
+  targetId: string,
+  offsetPx = 24,
+): void {
+  const el = document.getElementById(targetId);
+  if (!el) return;
+  if (!container) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+  const cRect = container.getBoundingClientRect();
+  const eRect = el.getBoundingClientRect();
+  const nextTop = container.scrollTop + (eRect.top - cRect.top) - offsetPx;
+  container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+}
+
+/** 匹配 JSDoc `{@link ...}` 与 Markdown 内联反引号 `` `code` `` 的词法正则。 */
+const DOC_INLINE_TOKEN_RE = /(\{@link(?:code|plain)?\s+[^}]+\}|`[^`]+`)/g;
+
+/**
+ * 格式化 JSDoc 描述正文：将 `{@link Symbol}` / `{@link import('...').Symbol}` 渲染为
+ * 可点击站内类型链接，并将反引号 `` `code` `` 渲染为等宽内联代码胶囊。
+ *
+ * @param props - 原始注释文本与导航上下文
+ * @returns 富文本节点
+ */
+function FormattedDocText({
+  text,
+  currentPkg,
+  currentSymbol,
+  onNavigateSymbol,
+}: {
+  readonly text: string;
+  readonly currentPkg: string;
+  readonly currentSymbol: string;
+  readonly onNavigateSymbol: (pkg: string, sym: string) => void;
+}): ReactElement {
+  const parts = text.split(DOC_INLINE_TOKEN_RE);
+
+  return (
+    <>
+      {parts.map((part, idx) => {
+        if (!part) return null;
+        if (part.startsWith('{@link')) {
+          const inner = part.replace(/^\{@link(?:code|plain)?\s+/, '').replace(/\}$/, '').trim();
+          // 支持 `{@link import('./globe-3d.ts').Globe3D}` 与 `{@link Map2D label}`
+          const importMatch = inner.match(/^import\s*\([^)]+\)\.([A-Za-z0-9_]+)/);
+          const rawTarget = importMatch ? importMatch[1]! : (inner.split(/[\s|]+/)[0] ?? inner);
+          const cleanName = rawTarget.replace(/^file:\/\/\.\//, '');
+          const resolved = resolveTypeLink(cleanName, currentPkg);
+          if (resolved && !(resolved.pkg === currentPkg && resolved.name === currentSymbol)) {
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => onNavigateSymbol(resolved.pkg, resolved.name)}
+                translate="no"
+                className="inline cursor-pointer rounded-xs font-mono text-[0.92em] text-[var(--accent)] underline decoration-[var(--accent)]/45 decoration-dotted underline-offset-3 hover:decoration-solid"
+              >
+                {cleanName}
+              </button>
+            );
+          }
+          return (
+            <code
+              key={idx}
+              translate="no"
+              className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[0.88em] text-[var(--text-primary)]"
+            >
+              {cleanName}
+            </code>
+          );
+        }
+        if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+          const codeText = part.slice(1, -1);
+          return (
+            <code
+              key={idx}
+              translate="no"
+              className="rounded border border-[var(--border)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[0.88em] text-[var(--text-primary)]"
+            >
+              {codeText}
+            </code>
+          );
+        }
+        return <span key={idx}>{part}</span>;
+      })}
+    </>
+  );
 }
 
 /**
@@ -135,6 +236,7 @@ export function SymbolDetailView({
   symbol,
   activeMember,
   locale,
+  scrollContainerRef,
   onSelectPackage,
   onSelectSymbol,
 }: SymbolDetailViewProps): ReactElement {
@@ -144,7 +246,7 @@ export function SymbolDetailView({
   const [copiedImport, setCopiedImport] = useState(false);
   const [copiedMember, setCopiedMember] = useState<string | null>(null);
 
-  // 切换符号时重置局部成员过滤条件，若携带 activeMember 则滚动到目标成员
+  // 切换符号时重置局部成员过滤条件，若携带 activeMember 则仅在阅读容器内平滑滚动到目标成员
   useEffect(() => {
     setMemberFilter('');
     setMemberKindFilter('all');
@@ -153,11 +255,11 @@ export function SymbolDetailView({
       if (idx >= 0) {
         const id = memberAnchorId(symbol.members[idx]!, idx);
         window.requestAnimationFrame(() => {
-          document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          scrollAnchorInsideContainer(scrollContainerRef?.current, id, 28);
         });
       }
     }
-  }, [pkg.id, symbol.name, activeMember, symbol.members]);
+  }, [pkg.id, symbol.name, activeMember, symbol.members, scrollContainerRef]);
 
   const kindMeta = SYMBOL_KIND_META[symbol.kind];
   const stabilityMeta = getStabilityMeta(symbol.stability, locale);
@@ -395,7 +497,12 @@ export function SymbolDetailView({
         {symbol.summary && (
           <section id="api-section-overview" className="scroll-mt-6 space-y-2">
             <p className="max-w-[74ch] whitespace-pre-line text-[14.5px] leading-[1.75] text-[var(--text-primary)]/90">
-              {symbol.summary}
+              <FormattedDocText
+                text={symbol.summary}
+                currentPkg={pkg.id}
+                currentSymbol={symbol.name}
+                onNavigateSymbol={onSelectSymbol}
+              />
             </p>
           </section>
         )}
@@ -527,7 +634,7 @@ export function SymbolDetailView({
                       className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--text-muted)]"
                     />
                     <input
-                      type="search"
+                      type="text"
                       value={memberFilter}
                       onChange={(e) => setMemberFilter(e.target.value)}
                       placeholder={isEn ? 'Filter members…' : '筛选成员名或描述…'}
@@ -695,7 +802,12 @@ export function SymbolDetailView({
                       {/* 成员描述 */}
                       {member.summary && (
                         <p className="mt-2.5 max-w-[74ch] whitespace-pre-line text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
-                          {member.summary}
+                          <FormattedDocText
+                            text={member.summary}
+                            currentPkg={pkg.id}
+                            currentSymbol={symbol.name}
+                            onNavigateSymbol={onSelectSymbol}
+                          />
                         </p>
                       )}
 
@@ -780,7 +892,7 @@ export function SymbolDetailView({
                 href="#api-section-signature"
                 onClick={(ev) => {
                   ev.preventDefault();
-                  document.getElementById('api-section-signature')?.scrollIntoView({ behavior: 'smooth' });
+                  scrollAnchorInsideContainer(scrollContainerRef?.current, 'api-section-signature');
                 }}
                 className="block truncate py-0.5 transition-colors hover:text-[var(--accent)]"
               >
@@ -793,7 +905,7 @@ export function SymbolDetailView({
                   href="#api-section-params"
                   onClick={(ev) => {
                     ev.preventDefault();
-                    document.getElementById('api-section-params')?.scrollIntoView({ behavior: 'smooth' });
+                    scrollAnchorInsideContainer(scrollContainerRef?.current, 'api-section-params');
                   }}
                   className="block truncate py-0.5 transition-colors hover:text-[var(--accent)]"
                 >
@@ -807,7 +919,7 @@ export function SymbolDetailView({
                   href="#api-section-examples"
                   onClick={(ev) => {
                     ev.preventDefault();
-                    document.getElementById('api-section-examples')?.scrollIntoView({ behavior: 'smooth' });
+                    scrollAnchorInsideContainer(scrollContainerRef?.current, 'api-section-examples');
                   }}
                   className="block truncate py-0.5 transition-colors hover:text-[var(--accent)]"
                 >
@@ -829,7 +941,7 @@ export function SymbolDetailView({
                           href={`#${anchorId}`}
                           onClick={(ev) => {
                             ev.preventDefault();
-                            document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            scrollAnchorInsideContainer(scrollContainerRef?.current, anchorId, 28);
                           }}
                           translate="no"
                           className={`block truncate py-0.5 font-mono text-[11.5px] transition-colors hover:text-[var(--accent)] ${
